@@ -6,14 +6,17 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
-- The Android companion APK (`iFruitCompanion.apk` v0.2.0+).
+- The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
-## What's new in v0.2.0
+## What's new in v0.2.1
 
-- **3rd-person phone camera mode** (live toggle in **Pause → Settings → PengVIn → Mods**): keeps the camera in third person when opening the phone while a companion client is connected; Camera/Waink viewfinder still switches normally.
-- **30 FPS zero-allocation capture**: double-buffered RGBA mailbox + fast frame-change hashing (static screens send ~0% CPU/bandwidth keepalives; changes encode immediately).
-- **Batched input queue** (`POST /api/input/seq?keys=...&ms=...&replace=1`) with HTTP/1.1 keep-alive and faster key turnaround (`45 ms` hold, `25 ms` gap).
-- **Self-contained package**: bundles `relay/ifruit-relay.py` and `relay/install-relay.sh`.
+- **3rd-person phone camera mode with stow latch** (live toggle in **Pause → Settings → PengVIn → Mods**): keeps the camera in crisp unblurred third person when opening, using, or stowing the phone — disconnecting `/stream` no longer snaps back to 1st person.
+- **RICO key bindings fixed**: `B` = `Esc` (`0x1B`), `X` = `F`, `Y` = `Space`, `LB` = `Q`, `RB` = `E`.
+- **Server-side multi-level stow**: `POST /api/lock` returns `{"ok":true,"stowing":true}` and backs out nested apps guarded by `state >= 0` (ignoring stale `mode=1`) so `Esc` never triggers the Pause menu.
+- **30 FPS zero-allocation capture + batched input queue** (`POST /api/input/seq`).
+- **Self-contained package**: bundles `relay/ifruit-relay.py` (latest-frame-wins MJPEG pump) and `relay/install-relay.sh`.
+
+Looking to help make this better? Contributions, mission/chat testing, and bug reports are very welcome on [GitHub](https://github.com/iggut/gta6-ifruit-companion).
 
 ## How it works
 
