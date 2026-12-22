@@ -606,16 +606,16 @@ index 0000000..a88dc85
 +    })
 +}
 +
-+/// Minimum interval between captured phone frames, set by LARP_PHONE_FPS (1-60, default 12).
++/// Minimum interval between captured phone frames, set by LARP_PHONE_FPS (1-60, default 30).
 +/// The companion stream pushes every captured JPEG, so this is the stream's frame rate cap;
-+/// keeping it near what the phone's Wi-Fi/Tailscale link carries avoids TCP backlog latency.
++/// the host relay drops stale frames so higher FPS lowers end-to-end latency without backlog.
 +fn capture_interval_ms() -> u128 {
 +    static INTERVAL: OnceLock<u128> = OnceLock::new();
 +    *INTERVAL.get_or_init(|| {
 +        let fps = std::env::var("LARP_PHONE_FPS")
 +            .ok()
 +            .and_then(|v| v.trim().parse::<u32>().ok())
-+            .unwrap_or(12)
++            .unwrap_or(30)
 +            .clamp(1, 60);
 +        (1000 / fps) as u128
 +    })

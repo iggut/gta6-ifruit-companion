@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,28 @@ const HEIGHT: u32 = 1024;
 const RGBA_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 const WAIT_AFTER_PRESS: Duration = Duration::from_millis(25);
 const WAIT_AFTER_SAME_KEY: Duration = Duration::from_millis(45);
+const STOW_RETRY_INTERVAL: Duration = Duration::from_millis(340);
+const STOW_KEY_HOLD: Duration = Duration::from_millis(65);
+const STOW_MAX_PRESSES: u8 = 8;
+const STOW_VK: u8 = 0x1B; // Esc (INPUT_GAME_MENU_CANCEL)
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
+
+/// Phone is visually/functionally open (ignore `mode`, which stays 1 after stow).
+#[inline]
+fn is_phone_visible(active: bool, state: i32) -> bool {
+    active || state >= 0
+}
+
+/// Phone is in an interactive state where Esc acts as Back rather than Pause.
+#[inline]
+fn is_phone_interactive(state: i32) -> bool {
+    state >= 0
+}
+
+fn mono_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
 
 // Retail GTA VI 1.0.2.1 ViewContext phone-camera request updater (`sub_1420b9640`).
 // Sets [ViewContext+0xd6] = 1 (phone 1st-person request), [ViewContext+0xa4] = 2 (1st-person
@@ -157,11 +178,26 @@ struct InputQueue {
     last_key: Option<u8>,
     last_release: Instant,
     next_key: Instant,
+    stow_remaining: u8,
+    next_stow_at: Instant,
 }
 
 impl InputQueue {
-    fn tick(&mut self, host: Host, bridge: &Bridge, visible: bool, ready: bool) {
+    fn tick(
+        &mut self,
+        host: Host,
+        bridge: &Bridge,
+        visible: bool,
+        interactive_open: bool,
+        ready: bool,
+    ) {
         let now = Instant::now();
+        if !interactive_open || !bridge.stow_active.load(Ordering::Relaxed) {
+            self.stow_remaining = 0;
+            if !interactive_open {
+                bridge.stow_active.store(false, Ordering::Relaxed);
+            }
+        }
         if let Some((key, release)) = self.held {
             if (now >= release || !ready) && host.input_ext().inject_key(key, false) {
                 self.held = None;
@@ -174,22 +210,55 @@ impl InputQueue {
         if now < self.next_key {
             return;
         }
-        let Some(control) = bridge.peek_command() else {
-            return;
-        };
-        if !ready {
+        if let Some(control) = bridge.peek_command() {
+            if !ready {
+                return;
+            }
+            if matches!(control, server::Control::Stow) {
+                let _ = bridge.pop_if_front_matches(control);
+                if !interactive_open {
+                    self.stow_remaining = 0;
+                    bridge.stow_active.store(false, Ordering::Relaxed);
+                    return;
+                }
+                if host.input_ext().inject_key(STOW_VK, true) {
+                    self.held = Some((STOW_VK, now + STOW_KEY_HOLD));
+                    self.stow_remaining = STOW_MAX_PRESSES.saturating_sub(1);
+                    self.next_stow_at = now + STOW_RETRY_INTERVAL;
+                    bridge.stow_active.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            if matches!(control, server::Control::Button(STOW_VK, _)) && !interactive_open {
+                let _ = bridge.pop_if_front_matches(control);
+                return;
+            }
+            let Some((key, duration)) = control.key(visible) else {
+                let _ = bridge.pop_if_front_matches(control);
+                return;
+            };
+            if self.last_key == Some(key) && now < self.last_release + WAIT_AFTER_SAME_KEY {
+                return;
+            }
+            if host.input_ext().inject_key(key, true) {
+                let _ = bridge.pop_if_front_matches(control);
+                self.held = Some((key, now + duration));
+            }
             return;
         }
-        let Some((key, duration)) = control.key(visible) else {
-            let _ = bridge.pop_if_front_matches(control);
-            return;
-        };
-        if self.last_key == Some(key) && now < self.last_release + WAIT_AFTER_SAME_KEY {
-            return;
-        }
-        if host.input_ext().inject_key(key, true) {
-            let _ = bridge.pop_if_front_matches(control);
-            self.held = Some((key, now + duration));
+        if self.stow_remaining > 0
+            && interactive_open
+            && ready
+            && bridge.stow_active.load(Ordering::Relaxed)
+        {
+            if now >= self.next_stow_at
+                && !(self.last_key == Some(STOW_VK) && now < self.last_release + WAIT_AFTER_SAME_KEY)
+                && host.input_ext().inject_key(STOW_VK, true)
+            {
+                self.held = Some((STOW_VK, now + STOW_KEY_HOLD));
+                self.stow_remaining = self.stow_remaining.saturating_sub(1);
+                self.next_stow_at = now + STOW_RETRY_INTERVAL;
+            }
         }
     }
 }
@@ -290,10 +359,7 @@ unsafe extern "C" fn after_phone_cam(user: usize, _: *mut Regs) {
         if ctx == 0 {
             return;
         }
-        if !this.bridge.stay_third_person.load(Ordering::Relaxed)
-            || !this.bridge.has_viewer()
-            || this.bridge.cell_cam_active.load(Ordering::Relaxed)
-        {
+        if !this.bridge.should_suppress_third_person(mono_ms()) {
             return;
         }
         let mem = this.host.memory();
@@ -339,9 +405,7 @@ unsafe extern "C" fn after_item_cam_cond(user: usize, regs: *mut Regs) {
             return;
         }
         let this = unsafe { &*(user as *const Companion) };
-        if !this.bridge.stay_third_person.load(Ordering::Relaxed)
-            || !this.bridge.has_viewer()
-            || this.bridge.cell_cam_active.load(Ordering::Relaxed)
+        if !this.bridge.should_suppress_third_person(mono_ms())
             || !this.bridge.visible.load(Ordering::Relaxed)
         {
             return;
@@ -481,6 +545,8 @@ impl NativeMod for Companion {
                 last_key: None,
                 last_release: Instant::now(),
                 next_key: Instant::now(),
+                stow_remaining: 0,
+                next_stow_at: Instant::now(),
             }),
             phone_active,
             phone_state,
@@ -655,8 +721,8 @@ impl NativeMod for Companion {
             }
         }
         drop(last);
-        let visible =
-            state_sample.is_some_and(|(active, state, mode, _, _)| active || state > 0 || mode > 0);
+        let visible = state_sample.is_some_and(|(active, state, _, _, _)| is_phone_visible(active, state));
+        let interactive_open = state_sample.is_some_and(|(_, state, _, _, _)| is_phone_interactive(state));
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);
         self.bridge
@@ -665,6 +731,23 @@ impl NativeMod for Companion {
         self.bridge
             .first_person_active
             .store(fp_cam, Ordering::Relaxed);
+
+        let now_ms = mono_ms();
+        let was_visible = self.bridge.visible.swap(visible, Ordering::Relaxed);
+        if visible && self.bridge.has_viewer() {
+            self.bridge.suppress_latch.store(true, Ordering::Relaxed);
+            self.bridge
+                .suppress_until_ms
+                .store(now_ms.saturating_add(2500), Ordering::Relaxed);
+        } else if !visible && was_visible {
+            self.bridge.suppress_latch.store(false, Ordering::Relaxed);
+            self.bridge
+                .suppress_until_ms
+                .store(now_ms.saturating_add(450), Ordering::Relaxed);
+            self.bridge.stow_active.store(false, Ordering::Relaxed);
+        } else if !visible && !self.bridge.has_viewer() {
+            self.bridge.suppress_latch.store(false, Ordering::Relaxed);
+        }
 
         if player_ready {
             let natives = self.host.natives();
@@ -676,10 +759,7 @@ impl NativeMod for Companion {
                         .store(r[0] as u32 as i32, Ordering::Relaxed);
                 }
                 self.cleared_phone_dof.store(false, Ordering::Relaxed);
-            } else if self.bridge.stay_third_person.load(Ordering::Relaxed)
-                && self.bridge.has_viewer()
-                && !cell_cam
-            {
+            } else if self.bridge.should_suppress_third_person(now_ms) {
                 if let Some((ped, _, state, _, _, _)) = sample
                     && state >= 0
                     && let Some(id) = self.phone_interaction_for_state
@@ -723,7 +803,6 @@ impl NativeMod for Companion {
             }
         }
 
-        let was_visible = self.bridge.visible.swap(visible, Ordering::Relaxed);
         if visible != was_visible {
             if !visible {
                 self.bridge.latest.send_replace(None);
@@ -778,6 +857,7 @@ impl NativeMod for Companion {
                 self.host,
                 &self.bridge,
                 visible,
+                interactive_open,
                 player_ready && self.host.input().window_focused(),
             );
         }
@@ -912,6 +992,25 @@ mod tests {
         assert!(is_phone_cam_condition(0xabcd_1234, 0, 0, 0xabcd_1234));
         assert!(!is_phone_cam_condition(0x1111_2222, 0, 0, 0xabcd_1234));
         assert!(!is_phone_cam_condition(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn phone_visibility_ignores_stale_mode_and_guards_esc() {
+        // Observed live tuples from GTA VI 1.0.2.1 on PengVIn:
+        assert!(!is_phone_visible(false, -1));
+        assert!(!is_phone_interactive(-1));
+        // During stow animation: visually still active, but state is already -1 -> no Esc!
+        assert!(is_phone_visible(true, -1));
+        assert!(!is_phone_interactive(-1));
+        // Open / app states (including state == 0):
+        assert!(is_phone_visible(false, 0));
+        assert!(is_phone_visible(true, 0));
+        assert!(is_phone_visible(false, 5));
+        assert!(is_phone_visible(false, 9));
+        assert!(is_phone_visible(true, 9));
+        assert!(is_phone_interactive(0));
+        assert!(is_phone_interactive(5));
+        assert!(is_phone_interactive(9));
     }
 
     #[test]

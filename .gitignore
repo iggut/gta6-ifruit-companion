@@ -11,3 +11,7 @@ target/
 
 # Release staging output
 dist/
+
+# Compiled Vodka plugin & Python bytecode
+*.asi
+__pycache__/

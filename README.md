@@ -12,11 +12,12 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ## Features
 
-- **Live `512×1024` MJPEG stream** (default `30 FPS` on PengVIn) with zero-allocation double-buffered capture, static-frame skip, `TCP_NODELAY` relay, persistent HTTP/1.1 keep-alive sockets, and a 3-slot `RGB_565` `inBitmap` ring (no GC churn or frame backlog).
-- **3rd-person phone camera mode (PengVIn v0.2.0+)**: keeps the camera in third person when opening the in-game phone while a companion client is connected (the character still holds and looks at the phone in hand; Camera/Waink viewfinder still switches normally). Toggle live in **Pause → Settings → PengVIn → Mods**.
+- **Live `512×1024` MJPEG stream** (default `30 FPS` on PengVIn; `LARP_PHONE_FPS=30` on Vodka delivers `21–24 FPS` in Photos/home) with zero-allocation double-buffered capture, static-frame skip, latest-frame-wins `TCP_NODELAY` relay (drops stale intermediate frames), persistent HTTP/1.1 keep-alive sockets, and a 3-slot `RGB_565` `inBitmap` ring (128 KB receive buffer, no GC churn or backlog).
+- **3rd-person phone camera mode on BOTH PengVIn and Vodka (`v0.2.1+`)**: keeps the camera in crisp, unblurred third person when opening, using, or stowing the in-game phone while a companion client is connected (the character still holds and looks at the phone in hand; Camera/Waink viewfinder still switches normally). A stow latch prevents snapping back to 1st person when disconnecting `/stream`.
 - **One pairing for PengVIn and Vodka** via `relay/ifruit-relay.py` on port `8768` (avoids ViceLauncher's MCP server on `:8765` and keeps PengVIn's network namespace isolated).
-- **Pro touch & swipe controls (Android v0.2.0+)**:
-  - Tap a home-grid icon → fast neutral-white ring detector + optimistic cursor prediction + batched `/api/input/seq` walk (`replace=1`) and `A`.
+- **Safe multi-level Stow & Lock (`v0.2.1+`)**: locking the phone or tapping **Stow** inside nested apps (e.g. Photos → Album → Home → Stowed) executes server-side on PengVIn (guarded by `state >= 0` so `Esc` never opens the Pause menu) and relay-side on Vodka (holds an internal `/stream` open and tracks live `frames` advancing so it never fires an extra `B` press that would make the character crouch).
+- **Pro touch & swipe controls (Android v0.2.1+)**:
+  - Tap a home-grid icon → fast neutral-white ring detector (with solid-white interior rejection for chat bubbles/cards) + optimistic cursor prediction + batched `/api/input/seq` walk (`replace=1`) and `A`.
   - Tap anywhere else → `A`.
   - Axis-locked drag → instant first D-pad step at `32 dp`, repeating every `50 dp` (deliberate perpendicular axis switching supported).
   - Quick flick → single D-pad step using `VelocityTracker` (`>= 18 dp`, `< 240 ms`, `>= 260 dp/s`).
@@ -34,10 +35,10 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 | Path | Description |
 |---|---|
-| `pengvin/ifruit-companion/` | Standalone PengVIn native mod v0.2.0 (Rust `cdylib`, Screens ABI `1.4+`, 3rd-person phone hook, bundled `relay/`). |
-| `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2`, VISE helper script (`vodka/scripts/ifruit_companion_helper.luau`), setup guide, reference launch wrappers, and technical notes. |
-| `relay/` | Low-latency `TCP_NODELAY` host relay (`ifruit-relay.py`), systemd user unit template, and installer script (`install-relay.sh`). |
-| `android/` | Pure Java Android companion app v0.2.0 (no Gradle, SDK build-tools 35). |
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod v0.2.1 (Rust `cdylib`, Screens ABI `1.4+`, RICO key bindings, 3rd-person phone hook + stow latch, server-side multi-level stow). |
+| `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2` (default `LARP_PHONE_FPS=30`), original GPL-3.0 3rd-person plugin (`vodka/ifruit-thirdperson/` → `ifruit-thirdperson.asi`), VISE helper script (`vodka/scripts/ifruit_companion_helper.luau`), setup guide, and notes. |
+| `relay/` | Latest-frame-wins `TCP_NODELAY` host relay (`ifruit-relay.py`) with safe multi-level Vodka stow, systemd user unit template, and installer script (`install-relay.sh`). |
+| `android/` | Pure Java Android companion app v0.2.1 (no Gradle, SDK build-tools 35). |
 | `catalog.json` | PengVIn Mod Browser catalog entry for 1-click install via **Mods → Browse → Sources** (`ifruit-companion-pengvin-linux-x86_64.tar.gz`). |
 | `portwatch.json` | ViceLauncher / PortWatch manifest for Vodka (`ifruit-companion-vodka-vicelauncher.zip`). |
 | `LICENSE` | GNU GPL v3.0. |
@@ -100,10 +101,10 @@ Key steps (full details in [`vodka/README.md`](vodka/README.md) and [`vodka/NOTE
 
 1. Apply `vodka/vodka-phone-companion.patch` to Vodka/larp tag **`v0.9.0-rc.2`** (commit `1066fa2b1815`) and build with **`RUSTFLAGS='-C target-cpu=x86-64-v3'`** (mandatory — omitting `v3` caused an amdgpu page fault / `0x887A0005` on RX 7900 XTX / RADV).
 2. Install the compiled binary as `app/vodka-fruitbowl.exe` (keep stock `vodka.exe` untouched).
-3. Install FruitBowl v1.1.0 (`plugins/ifruit-companion.asi`, `scripts/fruitbowl.luau`, `scripts/fruitbowl_icons/*.png`) and VISE (`xinput1_4.dll`, `vise_core.dll`, `vise-bundle.json`, `ViceHook.dll`).
+3. Install FruitBowl v1.1.0 (`plugins/ifruit-companion.asi`, `scripts/fruitbowl.luau`, `scripts/fruitbowl_icons/*.png`), VISE (`xinput1_4.dll`, `vise_core.dll`, `vise-bundle.json`, `ViceHook.dll`), and our 3rd-person plugin (`plugins/ifruit-thirdperson.asi` from `ifruit-companion-vodka-vicelauncher.zip` or built via `vodka/ifruit-thirdperson/build.sh`).
 4. On Linux/Proton, **prepend** `xinput1_4=n,b;` to the full `WINEDLLOVERRIDES` list (never replace the whole list or `D3D12CreateDevice` fails with `0x80070057`).
 5. Set `"port_http": 8769` in `<prefix>/AppData/Local/larp/ifruit_companion.json` (or `LARP_PHONE_PORT=8769`) so Vodka avoids ViceLauncher's MCP server on `:8765` and works behind the `:8768` host relay.
-6. Optional: set `LARP_PHONE_FPS=10` (default `12`, range `1–60`) to cap stream bandwidth (~0.5 MB/s) and keep touch latency low over Wi-Fi/Tailscale.
+6. Set `LARP_PHONE_FPS=30` (default in the `v0.2.1` patch; range `1–60`) for snappy `21–24 FPS` photo and UI streaming — note that ViceLauncher's `settings.json` `protonExtraEnv` overrides `run-vicelauncher.cmd` if `LARP_PHONE_FPS` is already set there.
 7. Do **not** set `LARP_NO_MODS=1` in `run-vicelauncher.cmd` — leaving it unset keeps native Vodka mods enabled alongside FruitBowl and VISE.
 
 ---
@@ -160,7 +161,7 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone
 |---|---|
 | `GET /api/status` | Returns `version`, `batch_input`, `unlocked`, `phone_visible`, `game_hooked`, `first_person`, `third_person_phone`, `stream_fps`, `mode`, `width`, `height`, `frames` (plus `app`, `lan_ips` on Vodka). |
 | `POST /api/unlock` | Opens the phone (D-pad Up). On Vodka, it is a no-op if its session is already unlocked. |
-| `POST /api/lock` | Presses `B` once (stows from the home grid, or backs out one level inside an app). |
+| `POST /api/lock` | Starts safe multi-level stow (`{"ok":true,"stowing":true}` via PengVIn `v0.2.1+` or the `v0.2.1+` host relay; backs out all nested apps and stops without pressing `Esc`/`B` after close). |
 | `POST /api/input?btn=<B>&ms=<ms>&replace=<0\|1>` | Presses a button. Valid: `A B X Y UP DOWN LEFT RIGHT LB RB` (`R3`/`L3` rejected). |
 | `POST /api/input/seq?keys=<B1,B2,...>&ms=<ms>&replace=<0\|1>` | (PengVIn v0.2.0+) Queues up to 16 button presses atomically in one HTTP request; `replace=1` cancels stale queued buttons. |
 | `POST /api/resync` | Resets/resyncs the current frame stream. |

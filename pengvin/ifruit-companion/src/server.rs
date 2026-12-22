@@ -26,7 +26,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
 
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";
 pub const MAX_QUEUE_LEN: usize = 32;
 pub const MAX_SEQ_KEYS: usize = 16;
 pub const DEFAULT_BUTTON_MS: u64 = 55;
@@ -127,7 +127,7 @@ impl Control {
     pub fn key(self, visible: bool) -> Option<(u8, Duration)> {
         match self {
             Self::Open if !visible => Some((0x26, Duration::from_millis(80))),
-            Self::Stow if visible => Some((0x08, Duration::from_millis(80))),
+            Self::Stow if visible => Some((0x1B, Duration::from_millis(65))),
             Self::Button(key, duration) if visible || key == 0x26 => Some((key, duration)),
             _ => None,
         }
@@ -145,11 +145,17 @@ pub fn parse_button(name: &str) -> Option<u8> {
         "LEFT" => Some(0x25),
         "RIGHT" => Some(0x27),
         "A" => Some(0x0D),
-        "B" => Some(0x08),
-        "X" => Some(b'X'),
-        "Y" => Some(b'Y'),
-        "LB" => Some(0x22),
-        "RB" => Some(0x21),
+        // PengVIn RICO (config/key-binds.rdr2.txt):
+        // INPUT_GAME_MENU_CANCEL / INPUT_FRONTEND_CANCEL = Esc (0x1B)
+        // INPUT_FRONTEND_X / INPUT_GAME_MENU_OPTION = F
+        // INPUT_FRONTEND_Y / INPUT_GAME_MENU_EXTRA_OPTION = Space (0x20)
+        // INPUT_FRONTEND_LB / INPUT_GAME_MENU_TAB_LEFT = Q
+        // INPUT_FRONTEND_RB / INPUT_GAME_MENU_TAB_RIGHT = E
+        "B" => Some(0x1B),
+        "X" => Some(b'F'),
+        "Y" => Some(0x20),
+        "LB" => Some(b'Q'),
+        "RB" => Some(b'E'),
         _ => None,
     }
 }
@@ -196,6 +202,9 @@ pub struct Bridge {
     pub first_person_active: AtomicBool,
     pub stay_third_person: AtomicBool,
     pub third_person_hooked: AtomicBool,
+    pub stow_active: AtomicBool,
+    pub suppress_latch: AtomicBool,
+    pub suppress_until_ms: AtomicU64,
     pub phone_interaction_hash: AtomicU32,
     pub stream_fps: AtomicU32,
     pub jpeg_quality: AtomicU8,
@@ -217,6 +226,9 @@ impl Bridge {
             first_person_active: AtomicBool::new(false),
             stay_third_person: AtomicBool::new(true),
             third_person_hooked: AtomicBool::new(false),
+            stow_active: AtomicBool::new(false),
+            suppress_latch: AtomicBool::new(false),
+            suppress_until_ms: AtomicU64::new(0),
             phone_interaction_hash: AtomicU32::new(0),
             stream_fps: AtomicU32::new(30),
             jpeg_quality: AtomicU8::new(62),
@@ -227,6 +239,18 @@ impl Bridge {
 
     pub fn has_viewer(&self) -> bool {
         self.latest.receiver_count() > 0
+    }
+
+    pub fn should_suppress_third_person(&self, now_ms: u64) -> bool {
+        if !self.stay_third_person.load(Ordering::Relaxed)
+            || self.cell_cam_active.load(Ordering::Relaxed)
+        {
+            return false;
+        }
+        self.has_viewer()
+            || (self.suppress_latch.load(Ordering::Relaxed)
+                && self.visible.load(Ordering::Relaxed))
+            || now_ms < self.suppress_until_ms.load(Ordering::Relaxed)
     }
 
     pub fn publish(&self, jpeg: &[u8]) {
@@ -317,6 +341,7 @@ async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
         "game_hooked": bridge.ready.load(Ordering::Relaxed),
         "first_person": bridge.first_person_active.load(Ordering::Relaxed),
         "third_person_phone": bridge.stay_third_person.load(Ordering::Relaxed) && bridge.third_person_hooked.load(Ordering::Relaxed),
+        "stowing": bridge.stow_active.load(Ordering::Relaxed),
         "stream_fps": bridge.stream_fps.load(Ordering::Relaxed),
         "mode": mode,
         "width": if frames > 0 { WIDTH } else { 0 },
@@ -360,6 +385,7 @@ async fn input(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
         .ms
         .unwrap_or(DEFAULT_BUTTON_MS)
         .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
+    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.enqueue(
         &[Control::Button(key, Duration::from_millis(ms))],
         req.replace.unwrap_or(0) != 0,
@@ -382,6 +408,7 @@ async fn input_seq(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>
                 .into_response();
         }
     };
+    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.enqueue(&controls, req.replace.unwrap_or(0) != 0)
 }
 
@@ -389,6 +416,7 @@ async fn unlock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     if !req.authorized(&bridge.config) {
         return rejected();
     }
+    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.command(Control::Open)
 }
 
@@ -396,7 +424,23 @@ async fn lock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> 
     if !req.authorized(&bridge.config) {
         return rejected();
     }
-    bridge.command(Control::Stow)
+    if !bridge.ready.load(Ordering::Relaxed) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok": false, "error": "loading"})),
+        )
+            .into_response();
+    }
+    let visible = bridge.visible.load(Ordering::Relaxed);
+    if visible {
+        bridge.stow_active.store(true, Ordering::Relaxed);
+        let mut queue = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        queue.clear();
+        let _ = enqueue_controls(&mut queue, &[Control::Stow], false);
+    } else {
+        bridge.stow_active.store(false, Ordering::Relaxed);
+    }
+    Json(json!({"ok": true, "stowing": true, "phone_visible": visible})).into_response()
 }
 
 async fn resync(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
@@ -533,7 +577,7 @@ mod tests {
     fn control_key_respects_phone_visibility() {
         assert_eq!(Control::Open.key(false).map(|(k, _)| k), Some(0x26));
         assert_eq!(Control::Open.key(true), None);
-        assert_eq!(Control::Stow.key(true).map(|(k, _)| k), Some(0x08));
+        assert_eq!(Control::Stow.key(true).map(|(k, _)| k), Some(0x1B));
         assert_eq!(Control::Stow.key(false), None);
         assert_eq!(
             Control::Button(0x26, Duration::from_millis(DEFAULT_BUTTON_MS))
@@ -573,8 +617,13 @@ mod tests {
         let clamped_hi = parse_key_seq("B", 500).unwrap();
         assert_eq!(
             clamped_hi[0],
-            Control::Button(0x08, Duration::from_millis(MAX_BUTTON_MS))
+            Control::Button(0x1B, Duration::from_millis(MAX_BUTTON_MS))
         );
+
+        assert_eq!(parse_button("X"), Some(b'F'));
+        assert_eq!(parse_button("Y"), Some(0x20));
+        assert_eq!(parse_button("LB"), Some(b'Q'));
+        assert_eq!(parse_button("RB"), Some(b'E'));
 
         assert_eq!(parse_key_seq("", DEFAULT_BUTTON_MS), Err("empty_keys"));
         assert_eq!(
@@ -586,6 +635,39 @@ mod tests {
             parse_key_seq(&too_many, DEFAULT_BUTTON_MS),
             Err("too_many_keys")
         );
+    }
+
+    #[test]
+    fn third_person_suppression_latch_holds_through_stow() {
+        let bridge = Bridge::new(Config {
+            token: "0123456789abcdef".into(),
+            pin: "1234".into(),
+        });
+        assert!(!bridge.should_suppress_third_person(100));
+
+        // Viewer connected -> suppress even before latch.
+        let rx = bridge.latest.subscribe();
+        assert!(bridge.should_suppress_third_person(100));
+
+        // Latch while visible + viewer connected, then drop viewer.
+        bridge.visible.store(true, Ordering::Relaxed);
+        bridge.suppress_latch.store(true, Ordering::Relaxed);
+        bridge.suppress_until_ms.store(2600, Ordering::Relaxed);
+        drop(rx);
+        assert!(bridge.should_suppress_third_person(100));
+        assert!(bridge.should_suppress_third_person(9999)); // still visible + latched
+
+        // Phone finished stowing: cooldown holds until suppress_until_ms (450 ms tail).
+        bridge.visible.store(false, Ordering::Relaxed);
+        bridge.suppress_latch.store(false, Ordering::Relaxed);
+        bridge.suppress_until_ms.store(1450, Ordering::Relaxed);
+        assert!(bridge.should_suppress_third_person(1200));
+        assert!(!bridge.should_suppress_third_person(1500));
+
+        // Cell cam (viewfinder) always disables suppression.
+        bridge.suppress_until_ms.store(9999, Ordering::Relaxed);
+        bridge.cell_cam_active.store(true, Ordering::Relaxed);
+        assert!(!bridge.should_suppress_third_person(100));
     }
 
     #[test]

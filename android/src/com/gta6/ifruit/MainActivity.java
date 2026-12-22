@@ -195,24 +195,29 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
         streamView.setOnTouchListener((v, ev) -> onStreamTouch(ev));
 
         findViewById(R.id.btnBack).setOnClickListener(v -> {
+            predUntilMs = 0L;
             touchOverlay.showBadge("BACK");
-            sendInput("B", 50, false);
+            sendInput("B", 55, false);
         });
         findViewById(R.id.btnLb).setOnClickListener(v -> {
+            predUntilMs = 0L;
             touchOverlay.showBadge("LB");
-            sendInput("LB", 50, false);
+            sendInput("LB", 55, false);
         });
         findViewById(R.id.btnRb).setOnClickListener(v -> {
+            predUntilMs = 0L;
             touchOverlay.showBadge("RB");
-            sendInput("RB", 50, false);
+            sendInput("RB", 55, false);
         });
         findViewById(R.id.btnAction).setOnClickListener(v -> {
+            predUntilMs = 0L;
             touchOverlay.showBadge("X");
-            sendInput("X", 50, false);
+            sendInput("X", 55, false);
         });
         findViewById(R.id.btnY).setOnClickListener(v -> {
+            predUntilMs = 0L;
             touchOverlay.showBadge("Y");
-            sendInput("Y", 50, false);
+            sendInput("Y", 55, false);
         });
         btnLock.setOnClickListener(v -> {
             haptic(14);
@@ -274,7 +279,7 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
         boolean wasViewing = viewing;
         wantPhoneOpen = false;
         super.onPause();
-        if (wasViewing && wasRendered) {
+        if (wasViewing && (wasRendered || lastPhoneVisible)) {
             syncExec.execute(() -> {
                 stowPhone();
                 main.post(() -> {
@@ -305,8 +310,9 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
             return;
         }
         if (viewing && wantPhoneOpen) {
+            predUntilMs = 0L;
             touchOverlay.showBadge("BACK");
-            sendInput("B", 50, false);
+            sendInput("B", 55, false);
             return;
         }
         super.onBackPressed();
@@ -499,22 +505,48 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
     private void stowPhone() {
         try {
             String base = Config.baseUrl(this), token = Config.token(this), pin = Config.pin(this);
-            boolean rendering = SystemClock.elapsedRealtime() - lastFrameAt < 1500;
-            if (!rendering) {
-                CompanionClient.Status s = CompanionClient.status(base, token, pin);
-                lastPhoneVisible = s.phoneVisible && s.unlocked;
-                if (lastPhoneVisible) CompanionClient.lock(base, token, pin);
-            } else {
+            // Prefer server-side / relay-side multi-level stow (never presses B/Esc after closed).
+            String resp = null;
+            try {
+                resp = CompanionClient.lock(base, token, pin);
+            } catch (Exception e) {
+                Log.w(TAG, "lock request failed: " + e);
+            }
+            if (resp != null && resp.contains("\"stowing\":true")) {
+                // Keep stream alive briefly while the server/relay completes stow so 3P stays latched.
                 for (int i = 0; i < 6; i++) {
-                    if (SystemClock.elapsedRealtime() - lastFrameAt > 700) break;
+                    if (!resumed || wantPhoneOpen) break;
+                    Thread.sleep(180);
                     try {
-                        CompanionClient.input(base, token, pin, "B", 60);
-                    } catch (Exception e) {
-                        CompanionClient.lock(base, token, pin);
+                        CompanionClient.Status s = CompanionClient.status(base, token, pin);
+                        lastStatus = s;
+                        lastPhoneVisible = s.phoneVisible;
+                        if (!s.phoneVisible) break;
+                    } catch (Exception ignored) {
+                        break;
                     }
-                    Thread.sleep(360);
                 }
-                lastPhoneVisible = SystemClock.elapsedRealtime() - lastFrameAt < 700;
+                return;
+            }
+
+            // Direct Vodka fallback (no relay): check phoneVisible BEFORE every B press to avoid crouching.
+            for (int i = 0; i < 8; i++) {
+                if (wantPhoneOpen) break;
+                CompanionClient.Status s;
+                try {
+                    s = CompanionClient.status(base, token, pin);
+                    lastStatus = s;
+                    lastPhoneVisible = s.phoneVisible;
+                } catch (Exception e) {
+                    break;
+                }
+                if (!s.phoneVisible) break;
+                try {
+                    CompanionClient.input(base, token, pin, "B", 55, false);
+                } catch (Exception e) {
+                    break;
+                }
+                Thread.sleep(280);
             }
         } catch (Exception e) {
             Log.w(TAG, "stow failed: " + e);
@@ -744,6 +776,7 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
                     predRow = tgtRow;
                     predUntilMs = now + OPTIMISTIC_CURSOR_TTL_MS;
                     if (dRow == 0 && dCol == 0) {
+                        predUntilMs = 0L;
                         sendInput("A", 55, false);
                     } else {
                         navigateRelative(dCol, dRow);
@@ -752,6 +785,7 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
                 }
             }
         }
+        predUntilMs = 0L;
         sendInput("A", 55, false);
     }
 
@@ -762,6 +796,8 @@ public class MainActivity extends Activity implements MjpegStream.Listener, Touc
         for (int i = 0; i < Math.abs(dCol); i++) seq.add(hk);
         for (int i = 0; i < Math.abs(dRow); i++) seq.add(vk);
         seq.add("A");
+        // Final "A" opens the app/item and leaves the home grid, so clear optimistic cursor state.
+        predUntilMs = 0L;
         haptic(10);
 
         CompanionClient.Status st = lastStatus;

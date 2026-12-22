@@ -102,7 +102,7 @@ public final class MjpegStream implements Runnable {
                 sock = new Socket();
                 sock.setTcpNoDelay(true);
                 sock.setKeepAlive(true);
-                sock.setReceiveBufferSize(65536);
+                sock.setReceiveBufferSize(131072);
                 sock.setSoTimeout(READ_TIMEOUT_MS);
                 activeSocket = sock;
                 sock.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);

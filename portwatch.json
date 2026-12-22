@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "iggut.ifruit-companion",
   "name": "iFruit Companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "iggut",
-  "description": "Use a real Android phone as GTA VI's live in-game iFruit phone across both PengVIn and Vodka (FruitBowl + VISE). Includes low-latency TCP_NODELAY host relay, Android APK touch/swipe overhaul, and 3rd-person phone camera mode on PengVIn.",
+  "description": "Use a real Android phone as GTA VI's live in-game iFruit phone across both PengVIn and Vodka (FruitBowl + VISE). Includes 3rd-person phone camera plugin (plugins/ifruit-thirdperson.asi), latest-frame-wins TCP_NODELAY host relay with safe multi-level stow, and Android APK v0.2.1.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Companion",
@@ -12,13 +12,14 @@
   "releaseAsset": "ifruit-companion-vodka-vicelauncher.zip",
   "installTarget": "vise",
   "files": [
+    "plugins/ifruit-thirdperson.asi",
     "scripts/ifruit_companion_helper.luau",
     "mods/ifruit-companion/portwatch.json",
     "mods/ifruit-companion/README.md",
     "mods/ifruit-companion/relay/ifruit-relay.py",
     "mods/ifruit-companion/relay/install-relay.sh",
     "mods/ifruit-companion/vodka/vodka-phone-companion.patch",
-    "mods/ifruit-companion/vodka/ifruit_companion.json.example"
+    "mods/ifruit-companion/vodka/README.md"
   ],
   "dependencies": [
     {

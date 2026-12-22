@@ -20,7 +20,7 @@ public final class GridDetector {
     public static final float[] GRID_COLS = {100f, 204f, 308f, 412f};
     public static final float[] GRID_ROWS = {376f, 492f, 608f, 724f};
     public static final float ROW_SPACING = 116f;
-    private static final float RING_SCORE_MIN = 0.50f;
+    private static final float RING_SCORE_MIN = 0.56f;
 
     private static final float[] COS8 = new float[8];
     private static final float[] SIN8 = new float[8];
@@ -156,6 +156,15 @@ public final class GridDetector {
     }
 
     private static float scoreThinRing(boolean[] mask, int cx, int ry, int r) {
+        // Reject solid-white interiors (e.g. WhatUp chat bubbles / cards) that happen to share a bright edge.
+        int innerWhite = 0;
+        for (int dy = -12; dy <= 12; dy += 12) {
+            for (int dx = -12; dx <= 12; dx += 12) {
+                if (isMask(mask, cx + dx, ry + dy)) innerWhite++;
+            }
+        }
+        if (innerWhite >= 7) return 0f;
+
         int thin = 0;
         for (int a = 0; a < 36; a++) {
             float ct = COS36[a], st = SIN36[a];
