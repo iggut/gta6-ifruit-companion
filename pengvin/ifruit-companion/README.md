@@ -1,12 +1,19 @@
 # iFruit Companion
 
-Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired Android companion app and forwards touch controls back into the game.
+Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired Android companion app with low latency, keeps the game in **3rd-person camera** while the companion is active (the character still holds and looks at the phone in hand), and forwards touch/swipe controls back into the game.
 
 ## Requirements
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
-- The shared host relay (`relay/ifruit-relay.py`) running on your PC so the Android app can reach the mod over Tailscale or LAN.
-- The Android companion APK (`iFruitCompanion.apk`).
+- The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
+- The Android companion APK (`iFruitCompanion.apk` v0.2.0+).
+
+## What's new in v0.2.0
+
+- **3rd-person phone camera mode** (live toggle in **Pause → Settings → PengVIn → Mods**): keeps the camera in third person when opening the phone while a companion client is connected; Camera/Waink viewfinder still switches normally.
+- **30 FPS zero-allocation capture**: double-buffered RGBA mailbox + fast frame-change hashing (static screens send ~0% CPU/bandwidth keepalives; changes encode immediately).
+- **Batched input queue** (`POST /api/input/seq?keys=...&ms=...&replace=1`) with HTTP/1.1 keep-alive and faster key turnaround (`45 ms` hold, `25 ms` gap).
+- **Self-contained package**: bundles `relay/ifruit-relay.py` and `relay/install-relay.sh`.
 
 ## How it works
 
@@ -16,7 +23,7 @@ The title stays inside PengVIn's network namespace. This mod listens only on a p
 $XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock  (mode 0600)
 ```
 
-The host relay listens on your PC's Tailscale or LAN IP (default port `8768`), forwards requests to `pengvin.sock` while PengVIn is running, and falls back to Vodka (`127.0.0.1:8769`) otherwise.
+The host relay listens on your PC's Tailscale or LAN IP (default port `8768`), sets `TCP_NODELAY`, forwards requests to `pengvin.sock` while PengVIn is running, and falls back to Vodka (`127.0.0.1:8769`) otherwise.
 
 ## Pairing credentials
 
@@ -41,26 +48,24 @@ Never share `companion.json` publicly.
 
 ## Relay setup
 
-See the main repository for `relay/install-relay.sh` and `relay/ifruit-companion.service.example`:
+Run the bundled installer script:
 
 ```sh
 ./relay/install-relay.sh --address <YOUR_TAILSCALE_OR_LAN_IP>
 ```
 
-Then pair the Android app to:
+Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the `token` and `pin` from `companion.json`.
 
-```text
-http://<YOUR_TAILSCALE_OR_LAN_IP>:8768
-```
+## Live Settings (**Pause → Settings → PengVIn → Mods**)
 
-using the `token` and `pin` from `companion.json`.
+| Setting | Default | Range | Effect |
+|---|---|---|---|
+| Keep 3rd-person camera on phone | `true` | on/off | Suppresses 1st-person zoom when companion is connected |
+| Companion stream FPS | `30` | `10–60` | Screen capture cadence |
+| Companion JPEG quality | `62` | `35–90` | Quality vs Wi-Fi/Tailscale bandwidth |
 
-## Lifecycle
+## Supported input endpoints & buttons
 
-- Open iFruit Companion on Android (with the game loaded into story mode) → the mod sends D-pad Up to open the in-game phone and starts streaming.
-- Leave the app or lock your phone → sends Back (`B`) to stow the phone and stops capture.
-- Capture only runs while a viewer is connected and the in-game phone is active.
-
-## Supported input buttons
-
-`A`, `B`, `X`, `Y`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `LB`, `RB`.
+- `POST /api/input?btn=<B>&ms=<ms>&replace=<0|1>`
+- `POST /api/input/seq?keys=<B1,B2,...>&ms=<ms>&replace=<0|1>` (max 16 keys)
+- Valid buttons: `A`, `B`, `X`, `Y`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `LB`, `RB`.

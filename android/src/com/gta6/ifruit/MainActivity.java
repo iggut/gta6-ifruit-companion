@@ -2,6 +2,8 @@ package com.gta6.ifruit;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
@@ -10,97 +12,124 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.text.InputType;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * iFruit Companion Android app.
+ * iFruit Companion Android app (v0.2.0).
  *
- * Shows the in-game phone stream from GTA VI (PengVIn native mod via the shared host
- * relay, or Vodka/FruitBowl), turns the touchscreen into A/B/X/D-pad input, and keeps
- * the in-game phone in step with the real phone: opening iFruit opens the phone, leaving
- * iFruit (Home, app switch, or locking the screen) stows it, and unlocking only brings
- * it back when iFruit is the app in front.
+ * Displays the live 512x1024 iFruit phone screen from GTA VI (PengVIn native mod via the
+ * shared host relay, or Vodka/FruitBowl), turns touch/swipes/flicks/long-press into crisp
+ * controller inputs with visual feedback, keeps the in-game phone synced to app lifecycle,
+ * and uses persistent HTTP/1.1 Keep-Alive + TCP_NODELAY + zero-alloc MJPEG decoding.
  */
-public class MainActivity extends Activity implements MjpegStream.Listener {
+public class MainActivity extends Activity implements MjpegStream.Listener, TouchController.Callbacks {
     private static final String TAG = "iFruit";
-    private static final float TAP_SLOP_DP = 24f;
-    private static final float SWIPE_MIN_DP = 48f;
-    private static final long TAP_MAX_MS = 450L;
-    private static final long SWIPE_MAX_MS = 700L;
+    private static final long OPTIMISTIC_CURSOR_TTL_MS = 900L;
 
-    // In-game iFruit home grid, measured on the 512x1024 stream: 4 columns x 4 rows of circular
-    // icons (bottom-right cell is empty). A selected icon draws a thin white ring around it.
-    private static final float[] GRID_COLS = {101f, 205f, 306f, 410f};
-    private static final float[] GRID_ROWS = {400f, 512f, 628f, 744f};
-    private static final float ROW_SPACING = 113f;   // measured; rows shift a little between screens
-    private static final float RING_SCORE_MIN = 0.55f;
+    private static final class FrameEntry {
+        final MjpegStream owner;
+        final Bitmap bitmap;
+        final int slot;
+
+        FrameEntry(MjpegStream owner, Bitmap bitmap, int slot) {
+            this.owner = owner;
+            this.bitmap = bitmap;
+            this.slot = slot;
+        }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
     private final ExecutorService inputExec = Executors.newSingleThreadExecutor();
-    // Phone open/stow flows run one at a time, in order (pause stow, resume open...).
     private final ExecutorService syncExec = Executors.newSingleThreadExecutor();
 
-    // Latest-frame-only handoff: the stream thread replaces the pending frame and posts at
-    // most one draw runnable, so a slow UI never builds a queue (and never drifts behind).
-    private final AtomicReference<Bitmap> pendingFrame = new AtomicReference<>();
+    private final GridDetector gridDetector = new GridDetector();
+    private final AtomicReference<FrameEntry> pendingFrame = new AtomicReference<>();
     private final AtomicBoolean frameScheduled = new AtomicBoolean(false);
+    private FrameEntry displayedFrame; // UI thread only
+
     private final Runnable showFrame = new Runnable() {
         @Override
         public void run() {
             frameScheduled.set(false);
-            Bitmap b = pendingFrame.getAndSet(null);
-            if (b == null) return;
-            if (!resumed || !viewing) return;
-            streamView.setImageBitmap(b);
+            FrameEntry next = pendingFrame.getAndSet(null);
+            if (next == null) return;
+            if (!resumed || !viewing || next.owner != stream) {
+                next.owner.releaseSlot(next.slot);
+                return;
+            }
+            streamView.setImageBitmap(next.bitmap);
+            FrameEntry prev = displayedFrame;
+            displayedFrame = next;
+            if (prev != null) {
+                prev.owner.releaseSlot(prev.slot);
+            }
+        }
+    };
+
+    private final Runnable longPressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (resumed && viewing && touchController != null) {
+                touchController.onLongPressTimer(wantPhoneOpen);
+            }
         }
     };
 
     private ImageView streamView;
+    private TouchOverlayView touchOverlay;
     private TextView statusText;
     private View controls;
+    private Button btnLock;
     private ScrollView setupPanel;
     private EditText hostInput;
     private EditText tokenInput;
     private EditText pinInput;
+    private CheckBox chkNaturalScroll;
+    private CheckBox chkHaptics;
+    private CheckBox chkOverlay;
+    private CheckBox chkLockPortrait;
     private TextView setupMsg;
     private Button connectBtn;
 
     private MjpegStream stream;
     private Vibrator vibrator;
+    private TouchController touchController;
+    private VelocityTracker velocityTracker;
 
     private volatile boolean resumed;
     private volatile boolean viewing;
     private volatile boolean lastPhoneVisible;
     private volatile CompanionClient.Status lastStatus;
     private volatile int streamFps = 0;
-    // The user's intent for this viewing session: phone should be out while iFruit is in front.
     private volatile boolean wantPhoneOpen;
     private volatile boolean showingStowed;
     private volatile long lastOpenAttemptMs = 0;
-    private volatile long lastFrameAt = 0;   // elapsedRealtime of the newest decoded frame
-    private volatile int ringCx = -1, ringCy = -1, ringR = 0;  // selection ring on the home grid
+    private volatile long lastFrameAt = 0;
 
-    // touch gesture state
-    private float downX, downY, density;
-    private long downT;
-    private int maxPointers;
-    private float lastX, lastY, dragAccX, dragAccY;
-    private boolean dragSent;
+    // Optimistic grid cursor for crisp back-to-back icon taps (UI thread only).
+    private int predCol = -1;
+    private int predRow = -1;
+    private long predUntilMs = 0;
+
+    private boolean hapticsEnabled = true;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
@@ -109,12 +138,12 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
             io.execute(() -> {
                 try {
                     CompanionClient.Status s = CompanionClient.status(
-                            Config.baseUrl(MainActivity.this), Config.token(MainActivity.this), Config.pin(MainActivity.this));
+                            Config.baseUrl(MainActivity.this),
+                            Config.token(MainActivity.this),
+                            Config.pin(MainActivity.this));
                     lastStatus = s;
                     lastPhoneVisible = s.phoneVisible;
                     long now = SystemClock.elapsedRealtime();
-                    // The phone fields can be stale when no capture is running; frames are the
-                    // truth. No frames for 5s while iFruit should be up -> toggle and re-check.
                     if (resumed && viewing && wantPhoneOpen && now - lastFrameAt > 5000
                             && now - lastOpenAttemptMs > 5000) {
                         lastOpenAttemptMs = now;
@@ -129,35 +158,64 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
                     });
                 }
             });
-            main.postDelayed(this, 1500);
+            main.postDelayed(this, 1200);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
         setContentView(R.layout.activity_main);
 
         streamView = findViewById(R.id.stream);
+        touchOverlay = findViewById(R.id.touchOverlay);
         statusText = findViewById(R.id.status);
         controls = findViewById(R.id.controls);
+        btnLock = findViewById(R.id.btnLock);
         setupPanel = findViewById(R.id.setup);
         hostInput = findViewById(R.id.hostInput);
         tokenInput = findViewById(R.id.tokenInput);
         pinInput = findViewById(R.id.pinInput);
+        chkNaturalScroll = findViewById(R.id.chkNaturalScroll);
+        chkHaptics = findViewById(R.id.chkHaptics);
+        chkOverlay = findViewById(R.id.chkOverlay);
+        chkLockPortrait = findViewById(R.id.chkLockPortrait);
         setupMsg = findViewById(R.id.setupMsg);
         connectBtn = findViewById(R.id.connectBtn);
 
-        density = getResources().getDisplayMetrics().density;
         vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        touchController = new TouchController(this, getResources().getDisplayMetrics().density);
+        applyPreferences();
 
         streamView.setOnTouchListener((v, ev) -> onStreamTouch(ev));
 
-        findViewById(R.id.btnBack).setOnClickListener(v -> sendInput("B", 80));
-        findViewById(R.id.btnLb).setOnClickListener(v -> sendInput("LB", 80));
-        findViewById(R.id.btnRb).setOnClickListener(v -> sendInput("RB", 80));
-        findViewById(R.id.btnAction).setOnClickListener(v -> sendInput("X", 80));
-        findViewById(R.id.btnLock).setOnClickListener(v -> {
+        findViewById(R.id.btnBack).setOnClickListener(v -> {
+            touchOverlay.showBadge("BACK");
+            sendInput("B", 50, false);
+        });
+        findViewById(R.id.btnLb).setOnClickListener(v -> {
+            touchOverlay.showBadge("LB");
+            sendInput("LB", 50, false);
+        });
+        findViewById(R.id.btnRb).setOnClickListener(v -> {
+            touchOverlay.showBadge("RB");
+            sendInput("RB", 50, false);
+        });
+        findViewById(R.id.btnAction).setOnClickListener(v -> {
+            touchOverlay.showBadge("X");
+            sendInput("X", 50, false);
+        });
+        findViewById(R.id.btnY).setOnClickListener(v -> {
+            touchOverlay.showBadge("Y");
+            sendInput("Y", 50, false);
+        });
+        btnLock.setOnClickListener(v -> {
+            haptic(14);
             if (wantPhoneOpen) {
                 wantPhoneOpen = false;
                 statusText.setText("… stowing phone");
@@ -179,6 +237,15 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (touchController != null) {
+            touchController.setDensity(getResources().getDisplayMetrics().density);
+        }
+        immersive(viewing);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         applyExtras(intent);
@@ -189,6 +256,7 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        applyPreferences();
         if (!Config.configured(this)) {
             showSetup();
         } else {
@@ -200,16 +268,18 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
     protected void onPause() {
         resumed = false;
         main.removeCallbacks(pollRunnable);
+        main.removeCallbacks(longPressRunnable);
+        recycleVelocityTracker();
         boolean wasRendered = SystemClock.elapsedRealtime() - lastFrameAt < 3000;
         boolean wasViewing = viewing;
         wantPhoneOpen = false;
         super.onPause();
-        // Leaving iFruit (Home, app switch, or locking the Fold7) stows the in-game phone.
         if (wasViewing && wasRendered) {
-            // keep the stream alive for the frame-based stow detection, then close it
             syncExec.execute(() -> {
                 stowPhone();
-                main.post(() -> { if (!resumed) stopStream(); });
+                main.post(() -> {
+                    if (!resumed) stopStream();
+                });
             });
         } else {
             stopStream();
@@ -217,9 +287,48 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
     }
 
     @Override
+    protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        recycleVelocityTracker();
+        stopStream();
+        CompanionClient.closeAll();
+        io.shutdownNow();
+        inputExec.shutdownNow();
+        syncExec.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (setupPanel.getVisibility() == View.VISIBLE && Config.configured(this)) {
+            beginViewing();
+            return;
+        }
+        if (viewing && wantPhoneOpen) {
+            touchOverlay.showBadge("BACK");
+            sendInput("B", 50, false);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) immersive(viewing);
+    }
+
+    private void applyPreferences() {
+        boolean natural = Config.naturalScroll(this);
+        hapticsEnabled = Config.hapticsEnabled(this);
+        boolean overlayOn = Config.showOverlay(this);
+        boolean lockPort = Config.lockPortrait(this);
+        touchController.setDensity(getResources().getDisplayMetrics().density);
+        touchController.setNaturalScroll(natural);
+        touchOverlay.setOverlayEnabled(overlayOn);
+        setRequestedOrientation(lockPort
+                ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
 
     private void applyExtras(Intent it) {
@@ -231,7 +340,7 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         Config.Parsed parsed = Config.parseInput(h != null ? h : Config.host(this),
                 t != null ? t : Config.token(this));
         String pin = p != null ? p : Config.pin(this);
-        if (!parsed.host.isEmpty() && parsed.token != null && !parsed.token.isEmpty()) {
+        if (!parsed.host.isEmpty() && !parsed.token.isEmpty()) {
             Config.save(this, parsed.host, parsed.token, pin);
         }
     }
@@ -241,16 +350,21 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
     private void showSetup() {
         viewing = false;
         main.removeCallbacks(pollRunnable);
+        main.removeCallbacks(longPressRunnable);
         stopStream();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hostInput.setText(Config.host(this));
         tokenInput.setText(Config.token(this));
         pinInput.setText(Config.pin(this));
+        chkNaturalScroll.setChecked(Config.naturalScroll(this));
+        chkHaptics.setChecked(Config.hapticsEnabled(this));
+        chkOverlay.setChecked(Config.showOverlay(this));
+        chkLockPortrait.setChecked(Config.lockPortrait(this));
         setupMsg.setText("");
         setupPanel.setVisibility(View.VISIBLE);
         controls.setVisibility(View.GONE);
         statusText.setVisibility(View.GONE);
-        streamView.setImageBitmap(null);
+        touchOverlay.setVisibility(View.GONE);
         immersive(false);
     }
 
@@ -259,11 +373,14 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         setupPanel.setVisibility(View.GONE);
         controls.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.VISIBLE);
+        touchOverlay.setVisibility(View.VISIBLE);
         statusText.setText("Connecting…");
         lastPhoneVisible = false;
         wantPhoneOpen = true;
         showingStowed = false;
-        ((Button) findViewById(R.id.btnLock)).setText("STOW");
+        predCol = -1;
+        predRow = -1;
+        btnLock.setText("STOW");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         immersive(true);
         startStream();
@@ -276,17 +393,25 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         String rawHost = hostInput.getText().toString().trim();
         String rawToken = tokenInput.getText().toString().trim();
         String pin = pinInput.getText().toString().trim();
+        Config.savePrefs(this,
+                chkNaturalScroll.isChecked(),
+                chkHaptics.isChecked(),
+                chkOverlay.isChecked(),
+                chkLockPortrait.isChecked());
+        applyPreferences();
+
         Config.Parsed parsed = Config.parseInput(rawHost, rawToken);
-        if (parsed.host.isEmpty() || parsed.token == null || parsed.token.isEmpty()) {
-            setupMsg.setText("Enter the PC address (e.g. http://<pc-ip>:8768 or :8765 for direct Vodka) and the token, or paste the pairing link.");
+        if (parsed.host.isEmpty() || parsed.token.isEmpty()) {
+            setupMsg.setText("Enter the PC address (e.g. http://<pc-ip>:8768 for relay or :8765 for direct Vodka) and the token, or paste the pairing link.");
             return;
         }
         setupMsg.setText("Connecting…");
         connectBtn.setEnabled(false);
         io.execute(() -> {
             try {
-                CompanionClient.status(parsed.host, parsed.token, pin);
+                CompanionClient.Status s = CompanionClient.status(parsed.host, parsed.token, pin);
                 Config.save(MainActivity.this, parsed.host, parsed.token, pin);
+                lastStatus = s;
                 main.post(() -> {
                     connectBtn.setEnabled(true);
                     setupMsg.setText("");
@@ -301,56 +426,68 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         });
     }
 
-    /** Phone is stowed on purpose: blank the stale frame and offer OPEN. */
     private void applyStowed() {
         if (showingStowed) return;
         showingStowed = true;
-        streamView.setImageBitmap(null);
+        predCol = -1;
+        predRow = -1;
         stopStream();
-        statusText.setText("○ phone stowed — tap OPEN or the screen to bring iFruit back");
-        ((Button) findViewById(R.id.btnLock)).setText("OPEN");
+        statusText.setText("○ phone stowed — tap OPEN or the screen");
+        btnLock.setText("OPEN");
     }
 
     // ---------------------------------------------------------------- phone lifecycle sync
 
-    /** Opens the in-game phone if it is not already up (D-pad Up toggles, so never send it blind). */
+    /**
+     * Checks /api/status immediately instead of sleeping 1.65s up front:
+     * - If the game already reports phoneVisible, waits briefly for frames.
+     * - Otherwise sends D-pad Up immediately to open the phone.
+     */
     private void openPhoneIfNeeded() {
         main.post(() -> {
             if (wantPhoneOpen && viewing) {
                 boolean restart = showingStowed || stream == null;
                 showingStowed = false;
-                ((Button) findViewById(R.id.btnLock)).setText("STOW");
+                btnLock.setText("STOW");
                 if (restart && resumed) startStream();
             }
         });
         try {
             String b = Config.baseUrl(this), t = Config.token(this), p = Config.pin(this);
-            // Frames are the truth: if the stream is already delivering the phone is up and the
-            // status fields (which can be stale when capture stopped) do not matter.
-            for (int i = 0; i < 11; i++) {
-                if (SystemClock.elapsedRealtime() - lastFrameAt < 1200) return;
-                Thread.sleep(150);
+            if (SystemClock.elapsedRealtime() - lastFrameAt < 1000) return;
+
+            boolean alreadyVisible = false;
+            try {
+                CompanionClient.Status s = CompanionClient.status(b, t, p);
+                lastStatus = s;
+                lastPhoneVisible = s.phoneVisible;
+                alreadyVisible = s.phoneVisible && s.unlocked && s.frames > 0;
+            } catch (Exception ignored) {}
+
+            if (alreadyVisible) {
+                for (int i = 0; i < 6; i++) {
+                    if (SystemClock.elapsedRealtime() - lastFrameAt < 900) return;
+                    Thread.sleep(100);
+                }
             }
-            pressUp(b, t, p);                      // toggles the phone (D-pad Up)
-            for (int i = 0; i < 12; i++) {
-                Thread.sleep(150);
-                if (SystemClock.elapsedRealtime() - lastFrameAt < 700) return;
+            if (!wantPhoneOpen || !resumed) return;
+            pressUp(b, t, p);
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(120);
+                if (SystemClock.elapsedRealtime() - lastFrameAt < 600) return;
             }
-            pressUp(b, t, p);                      // first press not picked up - try once more
+            if (!wantPhoneOpen || !resumed) return;
+            pressUp(b, t, p);
         } catch (Exception e) {
             Log.w(TAG, "open failed: " + e);
         }
     }
 
-    /** D-pad Up toggle that works in both plugin states: /api/input when the session is live,
-     *  /api/unlock (which also re-arms the session and presses Up) when the plugin is locked. */
     private void pressUp(String b, String t, String p) throws Exception {
-        String r = CompanionClient.input(b, t, p, "UP", 70);
+        String r = CompanionClient.input(b, t, p, "UP", 65);
         if (r != null && r.contains("\"ok\":false")) CompanionClient.unlock(b, t, p);
     }
 
-    /** Inconsistent state (no frames while iFruit should be up): one D-pad Up toggle and the
-     *  next frames, or the next watchdog tick, settle it. */
     private void recoverPhone() {
         try {
             pressUp(Config.baseUrl(this), Config.token(this), Config.pin(this));
@@ -359,11 +496,6 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         }
     }
 
-    /**
-     * Stows the in-game phone: one B per level (app screen -> home grid -> stowed).
-     * B goes through /api/input so the plugin session and the frame stream stay live, which
-     * makes the incoming frames the truth: they stop exactly when the phone is put away.
-     */
     private void stowPhone() {
         try {
             String base = Config.baseUrl(this), token = Config.token(this), pin = Config.pin(this);
@@ -371,18 +503,18 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
             if (!rendering) {
                 CompanionClient.Status s = CompanionClient.status(base, token, pin);
                 lastPhoneVisible = s.phoneVisible && s.unlocked;
-                if (lastPhoneVisible) CompanionClient.lock(base, token, pin);   // stream dead: best-effort single B
+                if (lastPhoneVisible) CompanionClient.lock(base, token, pin);
             } else {
                 for (int i = 0; i < 6; i++) {
-                    if (SystemClock.elapsedRealtime() - lastFrameAt > 900) break;   // frames stopped: phone away
+                    if (SystemClock.elapsedRealtime() - lastFrameAt > 700) break;
                     try {
-                        CompanionClient.input(base, token, pin, "B", 70);
+                        CompanionClient.input(base, token, pin, "B", 60);
                     } catch (Exception e) {
                         CompanionClient.lock(base, token, pin);
                     }
-                    Thread.sleep(500);
+                    Thread.sleep(360);
                 }
-                lastPhoneVisible = SystemClock.elapsedRealtime() - lastFrameAt < 900;
+                lastPhoneVisible = SystemClock.elapsedRealtime() - lastFrameAt < 700;
             }
         } catch (Exception e) {
             Log.w(TAG, "stow failed: " + e);
@@ -409,6 +541,12 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         MjpegStream s = stream;
         stream = null;
         if (s != null) s.stop();
+        streamView.setImageBitmap(null);
+        FrameEntry pending = pendingFrame.getAndSet(null);
+        if (pending != null) pending.owner.releaseSlot(pending.slot);
+        FrameEntry disp = displayedFrame;
+        displayedFrame = null;
+        if (disp != null) disp.owner.releaseSlot(disp.slot);
     }
 
     private void showStatus(CompanionClient.Status s) {
@@ -418,89 +556,33 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         }
         if (showingStowed) {
             showingStowed = false;
-            ((Button) findViewById(R.id.btnLock)).setText("STOW");
+            btnLock.setText("STOW");
         }
         boolean live = SystemClock.elapsedRealtime() - lastFrameAt < 2500;
-        String st = live ? "● live" : "◌ connecting…";
-        StringBuilder b = new StringBuilder(st);
+        StringBuilder b = new StringBuilder(live ? "● live" : "◌ connecting…");
         if (!s.app.isEmpty()) b.append(" · ").append(s.app);
-        if (!s.mode.isEmpty()) b.append("/").append(s.mode);
+        if (!s.mode.isEmpty()) b.append(" · ").append(s.mode);
         if (s.width > 0) b.append(" · ").append(s.width).append("×").append(s.height);
-        if (s.frames > 0) b.append(" · f").append(s.frames);
-        if (streamFps > 0) b.append(" · ").append(streamFps).append("/s");
+        if (streamFps > 0) b.append(" · ").append(streamFps).append(" fps");
+        long rtt = CompanionClient.lastRttMs();
+        if (rtt >= 0) b.append(" · ").append(rtt).append(" ms");
+        if (s.thirdPersonPhone) b.append(" · 3P");
         String text = b.toString();
         if (!text.equals(statusText.getText().toString())) statusText.setText(text);
     }
 
     @Override
-    public void onFrame(Bitmap frame, int fps) {
+    public void onFrame(Bitmap frame, int slot, int fps) {
+        MjpegStream owner = stream;
+        if (owner == null || !resumed || !viewing) {
+            if (owner != null) owner.releaseSlot(slot);
+            return;
+        }
         lastFrameAt = SystemClock.elapsedRealtime();
-        detectRing(frame);
         if (fps >= 0) streamFps = fps;
-        pendingFrame.set(frame);
+        FrameEntry old = pendingFrame.getAndSet(new FrameEntry(owner, frame, slot));
+        if (old != null) old.owner.releaseSlot(old.slot);
         if (frameScheduled.compareAndSet(false, true)) main.post(showFrame);
-    }
-
-    /** Finds the thin white selection ring on the home grid (its position shifts a little with
-     *  the layout, so it is searched instead of assumed): coarse 8-direction scan, then a
-     *  thinness check that rejects white app content. */
-    private void detectRing(Bitmap b) {
-        int w = b.getWidth(), h = b.getHeight();
-        if (w != 512 || h != 1024) { ringCx = -1; return; }
-        int[] px = new int[w * h];
-        b.getPixels(px, 0, w, 0, 0, w, h);
-        boolean[] mask = new boolean[w * h];
-        for (int i = 0; i < px.length; i++) {
-            int p = px[i];
-            mask[i] = ((p >> 16) & 0xff) > 195 && ((p >> 8) & 0xff) > 195 && (p & 0xff) > 195;
-        }
-        int bestCx = -1, bestCy = -1, bestR = 0, refined = 0;
-        float bestScore = 0f;
-        outer:
-        for (int cy = 330; cy <= 790; cy += 6) {
-            for (int cx = 44; cx <= 470; cx += 6) {
-                int hit = 0;
-                for (int a = 0; a < 360; a += 45) {
-                    double t = Math.toRadians(a), ct = Math.cos(t), st = Math.sin(t);
-                    boolean ok = false;
-                    for (int rr = 34; rr <= 44; rr += 2) {
-                        if (isMask(mask, w, h, cx + ct * rr, cy + st * rr)) { ok = true; break; }
-                    }
-                    if (ok) hit++;
-                }
-                if (hit < 7) continue;
-                for (int cy2 = cy - 3; cy2 <= cy + 3; cy2 += 3) {
-                    for (int cx2 = cx - 3; cx2 <= cx + 3; cx2 += 3) {
-                        for (int r = 36; r <= 42; r += 3) {
-                            int thin = 0, tot = 0;
-                            for (int a = 0; a < 360; a += 10) {
-                                tot++;
-                                double t = Math.toRadians(a), ct = Math.cos(t), st = Math.sin(t);
-                                boolean rw = false;
-                                for (int k = -2; k <= 2 && !rw; k += 2) {
-                                    if (isMask(mask, w, h, cx2 + ct * (r + k), cy2 + st * (r + k))) rw = true;
-                                }
-                                if (rw && !isMask(mask, w, h, cx2 + ct * (r - 6), cy2 + st * (r - 6))
-                                        && !isMask(mask, w, h, cx2 + ct * (r + 6), cy2 + st * (r + 6))
-                                        && !isMask(mask, w, h, cx2 + ct * (r + 8), cy2 + st * (r + 8))) {
-                                    thin++;
-                                }
-                            }
-                            float sc = thin / (float) tot;
-                            if (sc > bestScore) { bestScore = sc; bestCx = cx2; bestCy = cy2; bestR = r; }
-                        }
-                    }
-                }
-                if (++refined > 60) break outer;
-            }
-        }
-        if (bestScore >= RING_SCORE_MIN) { ringCx = bestCx; ringCy = bestCy; ringR = bestR; }
-        else { ringCx = -1; ringCy = -1; }
-    }
-
-    private static boolean isMask(boolean[] mask, int w, int h, double xf, double yf) {
-        int x = (int) Math.round(xf), y = (int) Math.round(yf);
-        return x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x];
     }
 
     @Override
@@ -511,120 +593,158 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
         });
     }
 
-    // ---------------------------------------------------------------- input
+    // ---------------------------------------------------------------- touch + input
 
-    private void sendInput(String btn, int ms) {
-        haptic();
-        inputExec.execute(() -> {
-            try {
-                CompanionClient.input(Config.baseUrl(MainActivity.this), Config.token(MainActivity.this),
-                        Config.pin(MainActivity.this), btn, ms);
-            } catch (Exception e) {
-                Log.w(TAG, "input " + btn + " failed: " + e);
-            }
-        });
+    private void recycleVelocityTracker() {
+        if (velocityTracker != null) {
+            velocityTracker.recycle();
+            velocityTracker = null;
+        }
     }
 
     private boolean onStreamTouch(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            recycleVelocityTracker();
+            velocityTracker = VelocityTracker.obtain();
+        }
+        if (velocityTracker != null) {
+            velocityTracker.addMovement(ev);
+        }
+
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
-                downX = lastX = ev.getX();
-                downY = lastY = ev.getY();
-                dragAccX = dragAccY = 0f;
-                dragSent = false;
-                downT = SystemClock.uptimeMillis();
-                maxPointers = 1;
+                touchController.onDown(ev.getX(), ev.getY(), ev.getEventTime());
+                main.removeCallbacks(longPressRunnable);
+                if (wantPhoneOpen) {
+                    main.postDelayed(longPressRunnable, TouchController.LONG_PRESS_MS);
+                }
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
-                maxPointers = Math.max(maxPointers, ev.getPointerCount());
+                main.removeCallbacks(longPressRunnable);
+                touchController.onPointerDown(ev.getPointerCount());
                 return true;
             case MotionEvent.ACTION_MOVE: {
-                if (!wantPhoneOpen || maxPointers != 1) return true;
-                float x = ev.getX(), y = ev.getY();
-                dragAccX += x - lastX;
-                dragAccY += y - lastY;
-                lastX = x;
-                lastY = y;
-                float step = 70f * density;   // about one icon cell
-                while (Math.abs(dragAccX) >= step || Math.abs(dragAccY) >= step) {
-                    if (Math.abs(dragAccX) >= step) {
-                        sendInput(dragAccX > 0 ? "RIGHT" : "LEFT", 60);
-                        dragAccX -= Math.signum(dragAccX) * step;
-                    } else {
-                        sendInput(dragAccY > 0 ? "DOWN" : "UP", 60);
-                        dragAccY -= Math.signum(dragAccY) * step;
-                    }
-                    dragSent = true;
+                boolean cancelLp = touchController.onMove(ev.getX(), ev.getY(), wantPhoneOpen);
+                if (cancelLp) {
+                    main.removeCallbacks(longPressRunnable);
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP: {
-                float dx = ev.getX() - downX;
-                float dy = ev.getY() - downY;
-                double dist = Math.hypot(dx, dy);
-                long dt = SystemClock.uptimeMillis() - downT;
-                float tapSlop = TAP_SLOP_DP * density;
-                float swipeMin = SWIPE_MIN_DP * density;
-                if (!wantPhoneOpen) {
-                    if (dist < swipeMin && dt < TAP_MAX_MS) {
-                        wantPhoneOpen = true;
-                        syncExec.execute(this::openPhoneIfNeeded);
-                    }
-                    return true;
+                main.removeCallbacks(longPressRunnable);
+                float vx = 0f, vy = 0f;
+                if (velocityTracker != null) {
+                    velocityTracker.computeCurrentVelocity(1000);
+                    vx = velocityTracker.getXVelocity();
+                    vy = velocityTracker.getYVelocity();
                 }
-                if (maxPointers >= 2 && dist < swipeMin && dt < TAP_MAX_MS) {
-                    sendInput("B", 70);                      // two-finger tap = B
-                } else if (!dragSent && dist < tapSlop && dt < TAP_MAX_MS) {
-                    handleTap(ev.getX(), ev.getY());         // tap: icon under the finger, else A
-                } else if (!dragSent && dist >= swipeMin && dt < SWIPE_MAX_MS) {
-                    if (Math.abs(dx) > Math.abs(dy)) {
-                        sendInput(dx > 0 ? "RIGHT" : "LEFT", 110);
-                    } else {
-                        sendInput(dy > 0 ? "DOWN" : "UP", 110);
-                    }
-                }
+                touchController.onUp(ev.getX(), ev.getY(), ev.getEventTime(), vx, vy, wantPhoneOpen);
+                recycleVelocityTracker();
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
+                main.removeCallbacks(longPressRunnable);
+                touchController.onCancel();
+                recycleVelocityTracker();
                 return true;
             default:
                 return true;
         }
     }
 
-    /** A tap on the mirrored home grid: walk the highlight from the ring position to the icon
-     *  under the finger, then press A. Anywhere else (or when no ring is visible) a tap is A. */
+    // TouchController.Callbacks
+
+    @Override
+    public void onTap(float x, float y) {
+        touchOverlay.showTap(x, y);
+        handleTap(x, y);
+    }
+
+    @Override
+    public void onDirection(String btn, int ms, float x, float y) {
+        predUntilMs = 0L; // Manual D-pad move invalidates optimistic icon prediction.
+        touchOverlay.showSwipe(btn, x, y);
+        sendInput(btn, ms, false);
+    }
+
+    @Override
+    public void onBack(float x, float y) {
+        predUntilMs = 0L;
+        touchOverlay.showBadge("BACK");
+        sendInput("B", 55, false);
+    }
+
+    @Override
+    public void onAction(float x, float y) {
+        haptic(20);
+        touchOverlay.showBadge("X");
+        sendInput("X", 55, false);
+    }
+
+    @Override
+    public void onWake() {
+        haptic(14);
+        wantPhoneOpen = true;
+        syncExec.execute(this::openPhoneIfNeeded);
+    }
+
+    private void sendInput(String btn, int ms, boolean replace) {
+        haptic(10);
+        inputExec.execute(() -> {
+            try {
+                CompanionClient.input(
+                        Config.baseUrl(MainActivity.this),
+                        Config.token(MainActivity.this),
+                        Config.pin(MainActivity.this),
+                        btn, ms, replace);
+            } catch (Exception e) {
+                Log.w(TAG, "input " + btn + " failed: " + e);
+            }
+        });
+    }
+
     private void handleTap(float vx, float vy) {
         if (SystemClock.elapsedRealtime() - lastFrameAt > 1500) {
-            // screen is stale (phone hidden in game or stream stalled): wake it instead of
-            // sending an A press into normal gameplay
             lastOpenAttemptMs = SystemClock.elapsedRealtime();
             syncExec.execute(this::recoverPhone);
             return;
         }
         float w = streamView.getWidth(), h = streamView.getHeight();
-        int rcx = ringCx, rcy = ringCy;
-        if (w > 0 && h > 0 && rcx >= 0) {
-            float sc = Math.min(w / 512f, h / 1024f);
-            float ox = (w - 512f * sc) / 2f, oy = (h - 1024f * sc) / 2f;
-            float sx = (vx - ox) / sc, sy = (vy - oy) / sc;
+        FrameEntry cur = displayedFrame;
+        if (w > 0 && h > 0 && cur != null && cur.bitmap != null
+                && cur.bitmap.getWidth() == GridDetector.STREAM_W
+                && cur.bitmap.getHeight() == GridDetector.STREAM_H) {
+            float sc = Math.min(w / GridDetector.STREAM_W, h / GridDetector.STREAM_H);
+            float ox = (w - GridDetector.STREAM_W * sc) * 0.5f;
+            float oy = (h - GridDetector.STREAM_H * sc) * 0.5f;
+            float sx = (vx - ox) / sc;
+            float sy = (vy - oy) / sc;
+
             if (sx >= 44f && sx <= 470f && sy >= 330f && sy <= 800f) {
-                int curCol = 0, tgtCol = 0;
-                float bd = Float.MAX_VALUE;
-                for (int c = 0; c < 4; c++) {
-                    float d = Math.abs(rcx - GRID_COLS[c]);
-                    if (d < bd) { bd = d; curCol = c; }
+                long now = SystemClock.elapsedRealtime();
+                int curCol = -1, curRow = -1;
+                if (predCol >= 0 && predRow >= 0 && now < predUntilMs) {
+                    curCol = predCol;
+                    curRow = predRow;
+                } else {
+                    GridDetector.RingResult ring = gridDetector.detect(cur.bitmap);
+                    if (ring != null) {
+                        curCol = GridDetector.nearestCol(ring.cx);
+                        curRow = GridDetector.nearestRow(ring.cy);
+                    }
                 }
-                bd = Float.MAX_VALUE;
-                for (int c = 0; c < 4; c++) {
-                    float d = Math.abs(sx - GRID_COLS[c]);
-                    if (d < bd) { bd = d; tgtCol = c; }
-                }
-                int dRow = Math.round((sy - rcy) / ROW_SPACING);
-                if (Math.abs(dRow) <= 3) {
+                if (curCol >= 0 && curRow >= 0) {
+                    int tgtCol = GridDetector.nearestCol(sx);
+                    int tgtRow = GridDetector.nearestRow(sy);
                     int dCol = tgtCol - curCol;
+                    int dRow = tgtRow - curRow;
+                    touchOverlay.showTargetRing(GridDetector.GRID_COLS[tgtCol], GridDetector.GRID_ROWS[tgtRow], 45f);
+                    predCol = tgtCol;
+                    predRow = tgtRow;
+                    predUntilMs = now + OPTIMISTIC_CURSOR_TTL_MS;
                     if (dRow == 0 && dCol == 0) {
-                        sendInput("A", 70);
+                        sendInput("A", 55, false);
                     } else {
                         navigateRelative(dCol, dRow);
                     }
@@ -632,43 +752,50 @@ public class MainActivity extends Activity implements MjpegStream.Listener {
                 }
             }
         }
-        sendInput("A", 70);
+        sendInput("A", 55, false);
     }
 
-    /** Walks the iFruit highlight across the grid with D-pad presses, then presses A. */
     private void navigateRelative(int dCol, int dRow) {
-        final java.util.List<String> seq = new java.util.ArrayList<>();
+        final List<String> seq = new ArrayList<>(Math.abs(dCol) + Math.abs(dRow) + 1);
         String hk = dCol > 0 ? "RIGHT" : "LEFT";
         String vk = dRow > 0 ? "DOWN" : "UP";
         for (int i = 0; i < Math.abs(dCol); i++) seq.add(hk);
         for (int i = 0; i < Math.abs(dRow); i++) seq.add(vk);
-        haptic();
+        seq.add("A");
+        haptic(10);
+
+        CompanionClient.Status st = lastStatus;
+        final boolean useBatch = st != null && st.batchInput;
         inputExec.execute(() -> {
             try {
                 String b = Config.baseUrl(this), t = Config.token(this), p = Config.pin(this);
-                for (String k : seq) {
-                    CompanionClient.input(b, t, p, k, 55);
-                    Thread.sleep(150);   // let each D-pad press release before the next one
+                if (useBatch) {
+                    CompanionClient.inputSeq(b, t, p, seq, 55, true);
+                } else {
+                    for (int i = 0; i < seq.size(); i++) {
+                        String k = seq.get(i);
+                        boolean last = i == seq.size() - 1;
+                        CompanionClient.input(b, t, p, k, 55, false);
+                        if (!last) Thread.sleep(100);
+                    }
                 }
-                CompanionClient.input(b, t, p, "A", 70);
             } catch (Exception e) {
                 Log.w(TAG, "navigate failed: " + e);
             }
         });
     }
 
-    private void haptic() {
+    private void haptic(int ms) {
+        if (!hapticsEnabled) return;
         try {
             if (vibrator == null || !vibrator.hasVibrator()) return;
             if (Build.VERSION.SDK_INT >= 26) {
-                vibrator.vibrate(VibrationEffect.createOneShot(12, 120));
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
             } else {
-                vibrator.vibrate(12);
+                vibrator.vibrate(ms);
             }
         } catch (Exception ignored) {}
     }
-
-    // ---------------------------------------------------------------- misc
 
     private void immersive(boolean on) {
         View decor = getWindow().getDecorView();

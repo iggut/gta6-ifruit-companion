@@ -1,0 +1,208 @@
+package com.gta6.ifruit;
+
+/**
+ * Pure gesture recognizer for the iFruit touchscreen:
+ * - Instant tap dispatch (< 18 dp slop, < 320 ms)
+ * - Axis-locked drag with immediate first step at 32 dp and repeats every 50 dp
+ * - Deliberate axis switching when perpendicular travel exceeds 55 dp & 1.7x primary
+ * - Quick flick rescue on fast short swipes (>= 18 dp, < 240 ms, >= 260 dp/s)
+ * - Long-press (420 ms) -> Action (X)
+ * - Two-finger tap -> Back (B)
+ * - Optional natural scroll (inverts vertical swipe direction)
+ *
+ * Kept free of Android framework classes so it can be unit-tested directly on JVM.
+ */
+public final class TouchController {
+    public interface Callbacks {
+        void onTap(float x, float y);
+        void onDirection(String btn, int ms, float x, float y);
+        void onBack(float x, float y);
+        void onAction(float x, float y);
+        void onWake();
+    }
+
+    public static final float TAP_SLOP_DP = 18f;
+    public static final float AXIS_LOCK_DP = 14f;
+    public static final float FIRST_STEP_DP = 32f;
+    public static final float REPEAT_STEP_DP = 50f;
+    public static final float SWITCH_PERP_DP = 55f;
+    public static final float FLICK_MIN_DP = 18f;
+    public static final float FLICK_VEL_DP_S = 260f;
+    public static final float TWO_FINGER_SLOP_DP = 44f;
+
+    public static final long LONG_PRESS_MS = 420L;
+    public static final long TAP_MAX_MS = 320L;
+    public static final long FLICK_MAX_MS = 240L;
+    public static final long TWO_FINGER_MAX_MS = 350L;
+
+    private static final int AXIS_NONE = 0;
+    private static final int AXIS_X = 1;
+    private static final int AXIS_Y = 2;
+
+    private final Callbacks callbacks;
+    private float density;
+    private boolean naturalScroll;
+
+    private boolean active;
+    private float downX, downY, lastX, lastY;
+    private float accX, accY;
+    private long downTimeMs;
+    private int maxPointers;
+    private int lockedAxis;
+    private int stepsSent;
+    private boolean longPressFired;
+
+    public TouchController(Callbacks callbacks, float density) {
+        this.callbacks = callbacks;
+        this.density = Math.max(0.5f, density);
+    }
+
+    public void setDensity(float density) {
+        this.density = Math.max(0.5f, density);
+    }
+
+    public void setNaturalScroll(boolean naturalScroll) {
+        this.naturalScroll = naturalScroll;
+    }
+
+    public void onDown(float x, float y, long timeMs) {
+        active = true;
+        downX = lastX = x;
+        downY = lastY = y;
+        accX = accY = 0f;
+        downTimeMs = timeMs;
+        maxPointers = 1;
+        lockedAxis = AXIS_NONE;
+        stepsSent = 0;
+        longPressFired = false;
+    }
+
+    public void onPointerDown(int pointerCount) {
+        if (!active) return;
+        if (pointerCount > maxPointers) {
+            maxPointers = pointerCount;
+        }
+    }
+
+    /** Called by the host timer at LONG_PRESS_MS after ACTION_DOWN. Returns true if X fired. */
+    public boolean onLongPressTimer(boolean phoneOpen) {
+        if (!active || !phoneOpen || maxPointers != 1 || stepsSent > 0 || lockedAxis != AXIS_NONE || longPressFired) {
+            return false;
+        }
+        longPressFired = true;
+        callbacks.onAction(lastX, lastY);
+        return true;
+    }
+
+    /** Returns true if a long-press timer should be cancelled because the finger moved past slop. */
+    public boolean onMove(float x, float y, boolean phoneOpen) {
+        if (!active) return false;
+        float dx = x - lastX;
+        float dy = y - lastY;
+        lastX = x;
+        lastY = y;
+
+        float totalDx = x - downX;
+        float totalDy = y - downY;
+        boolean cancelLongPress = Math.hypot(totalDx, totalDy) >= AXIS_LOCK_DP * density;
+
+        if (!phoneOpen || maxPointers != 1 || longPressFired) {
+            return cancelLongPress;
+        }
+
+        accX += dx;
+        accY += dy;
+
+        if (lockedAxis == AXIS_NONE) {
+            float lockPx = AXIS_LOCK_DP * density;
+            if (Math.hypot(accX, accY) >= lockPx) {
+                lockedAxis = Math.abs(accX) >= Math.abs(accY) ? AXIS_X : AXIS_Y;
+            }
+        } else {
+            // Allow deliberate perpendicular axis switch mid-drag.
+            float switchPx = SWITCH_PERP_DP * density;
+            float ax = Math.abs(accX), ay = Math.abs(accY);
+            if (lockedAxis == AXIS_X && ay >= switchPx && ay > ax * 1.7f) {
+                lockedAxis = AXIS_Y;
+                accX = 0f;
+            } else if (lockedAxis == AXIS_Y && ax >= switchPx && ax > ay * 1.7f) {
+                lockedAxis = AXIS_X;
+                accY = 0f;
+            }
+        }
+
+        if (lockedAxis == AXIS_X) {
+            float threshold = (stepsSent == 0 ? FIRST_STEP_DP : REPEAT_STEP_DP) * density;
+            while (Math.abs(accX) >= threshold) {
+                String btn = accX > 0f ? "RIGHT" : "LEFT";
+                callbacks.onDirection(btn, 55, x, y);
+                accX -= Math.signum(accX) * threshold;
+                accY = 0f;
+                stepsSent++;
+                threshold = REPEAT_STEP_DP * density;
+            }
+        } else if (lockedAxis == AXIS_Y) {
+            float threshold = (stepsSent == 0 ? FIRST_STEP_DP : REPEAT_STEP_DP) * density;
+            while (Math.abs(accY) >= threshold) {
+                String btn = verticalButton(accY);
+                callbacks.onDirection(btn, 55, x, y);
+                accY -= Math.signum(accY) * threshold;
+                accX = 0f;
+                stepsSent++;
+                threshold = REPEAT_STEP_DP * density;
+            }
+        }
+        return cancelLongPress;
+    }
+
+    public void onUp(float x, float y, long timeMs, float vxPxPerSec, float vyPxPerSec, boolean phoneOpen) {
+        if (!active) return;
+        active = false;
+        float dx = x - downX;
+        float dy = y - downY;
+        double dist = Math.hypot(dx, dy);
+        long dt = Math.max(0L, timeMs - downTimeMs);
+
+        if (!phoneOpen) {
+            if (dist < TWO_FINGER_SLOP_DP * density && dt < TAP_MAX_MS + 100L) {
+                callbacks.onWake();
+            }
+            return;
+        }
+        if (longPressFired) {
+            return;
+        }
+        if (maxPointers >= 2 && dist < TWO_FINGER_SLOP_DP * density && dt < TWO_FINGER_MAX_MS) {
+            callbacks.onBack(x, y);
+            return;
+        }
+        if (stepsSent > 0) {
+            return;
+        }
+        if (dist < TAP_SLOP_DP * density && dt < TAP_MAX_MS) {
+            callbacks.onTap(x, y);
+            return;
+        }
+        double velDpS = Math.hypot(vxPxPerSec, vyPxPerSec) / density;
+        if (dist >= FLICK_MIN_DP * density && dt < FLICK_MAX_MS && velDpS >= FLICK_VEL_DP_S) {
+            if (Math.abs(dx) >= Math.abs(dy)) {
+                callbacks.onDirection(dx > 0f ? "RIGHT" : "LEFT", 55, x, y);
+            } else {
+                callbacks.onDirection(verticalButton(dy), 55, x, y);
+            }
+        }
+    }
+
+    public void onCancel() {
+        active = false;
+        longPressFired = false;
+        stepsSent = 0;
+        lockedAxis = AXIS_NONE;
+    }
+
+    private String verticalButton(float dy) {
+        boolean down = dy > 0f;
+        if (naturalScroll) down = !down;
+        return down ? "DOWN" : "UP";
+    }
+}

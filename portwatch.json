@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "iggut.ifruit-companion",
+  "name": "iFruit Companion",
+  "version": "0.2.0",
+  "author": "iggut",
+  "description": "Use a real Android phone as GTA VI's live in-game iFruit phone across both PengVIn and Vodka (FruitBowl + VISE). Includes low-latency TCP_NODELAY host relay, Android APK touch/swipe overhaul, and 3rd-person phone camera mode on PengVIn.",
+  "game": "gtavi",
+  "gameVersion": "1.0.2.1",
+  "category": "Companion",
+  "repository": "https://github.com/iggut/gta6-ifruit-companion",
+  "releaseAsset": "ifruit-companion-vodka-vicelauncher.zip",
+  "installTarget": "vise",
+  "files": [
+    "scripts/ifruit_companion_helper.luau",
+    "mods/ifruit-companion/portwatch.json",
+    "mods/ifruit-companion/README.md",
+    "mods/ifruit-companion/relay/ifruit-relay.py",
+    "mods/ifruit-companion/relay/install-relay.sh",
+    "mods/ifruit-companion/vodka/vodka-phone-companion.patch",
+    "mods/ifruit-companion/vodka/ifruit_companion.json.example"
+  ],
+  "dependencies": [
+    {
+      "id": "vise",
+      "name": "VISE (VI Script Engine)",
+      "required": true,
+      "notes": "Installed automatically by ViceLauncher. Required for Luau helper and FruitBowl."
+    },
+    {
+      "id": "lethaltoast.fruitbowl",
+      "name": "FruitBowl v1.1.0 + patched vodka-fruitbowl.exe",
+      "required": true,
+      "url": "https://github.com/lethaltoast/FruitBowl",
+      "notes": "Provides plugins/ifruit-companion.asi and the Local\\iFruitCompanionFrame shared-memory capture bridge (build vodka-fruitbowl.exe with RUSTFLAGS='-C target-cpu=x86-64-v3')."
+    }
+  ]
+}

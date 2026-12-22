@@ -12,15 +12,19 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ## Features
 
-- **Live `512×1024` MJPEG stream** with latest-frame-only rendering and `RGB_565` decode (no frame queue buildup).
+- **Live `512×1024` MJPEG stream** (default `30 FPS` on PengVIn) with zero-allocation double-buffered capture, static-frame skip, `TCP_NODELAY` relay, persistent HTTP/1.1 keep-alive sockets, and a 3-slot `RGB_565` `inBitmap` ring (no GC churn or frame backlog).
+- **3rd-person phone camera mode (PengVIn v0.2.0+)**: keeps the camera in third person when opening the in-game phone while a companion client is connected (the character still holds and looks at the phone in hand; Camera/Waink viewfinder still switches normally). Toggle live in **Pause → Settings → PengVIn → Mods**.
 - **One pairing for PengVIn and Vodka** via `relay/ifruit-relay.py` on port `8768` (avoids ViceLauncher's MCP server on `:8765` and keeps PengVIn's network namespace isolated).
-- **Touch controls**:
-  - Tap a home-grid icon → dynamically detects the white selection ring, walks the highlight with D-pad presses (150 ms spacing), and presses `A`.
+- **Pro touch & swipe controls (Android v0.2.0+)**:
+  - Tap a home-grid icon → fast neutral-white ring detector + optimistic cursor prediction + batched `/api/input/seq` walk (`replace=1`) and `A`.
   - Tap anywhere else → `A`.
-  - Drag → repeated D-pad steps (~70 dp per cell).
-  - Short swipe → single D-pad press.
-  - Two-finger tap → `B`.
-  - Bottom bar: `Back` (`B`), `LB`, `RB`, `Action` (`X`), `Stow`/`Open`, `Setup`.
+  - Axis-locked drag → instant first D-pad step at `32 dp`, repeating every `50 dp` (deliberate perpendicular axis switching supported).
+  - Quick flick → single D-pad step using `VelocityTracker` (`>= 18 dp`, `< 240 ms`, `>= 260 dp/s`).
+  - Long-press (`420 ms`) → `X` (Action).
+  - Two-finger tap or Android **Back** gesture → `B` (Back).
+  - Visual feedback overlay: tap ripple, target icon ring glow, swipe chevrons, action/back badges.
+  - Non-overlapping bottom bar: `Back` (`B`), `LB`, `RB`, `X`, `Y`, `Stow`/`Open`, `Setup`.
+  - Setup preferences: Natural vertical scroll, Haptics, Touch overlay, Lock portrait.
 - **Automatic phone lifecycle sync**:
   - Opening iFruit Companion (with story mode loaded) opens the in-game phone.
   - Leaving the app (Home, app switch, or locking your screen) stows the in-game phone.
@@ -30,11 +34,12 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 | Path | Description |
 |---|---|
-| `pengvin/ifruit-companion/` | Standalone PengVIn native mod (Rust `cdylib`, Screens ABI `1.4+`, vendored `pengvin-mod` SDK in `third_party/`). |
-| `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2`, setup guide, reference launch wrappers, and technical notes. |
-| `relay/` | Shared host relay (`ifruit-relay.py`), systemd user unit template, and installer script (`install-relay.sh`). |
-| `android/` | Pure Java Android companion app (no Gradle, SDK build-tools 35). |
-| `catalog.json` | PengVIn Mod Browser catalog entry for 1-click install via **Mods → Browse → Sources**. |
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod v0.2.0 (Rust `cdylib`, Screens ABI `1.4+`, 3rd-person phone hook, bundled `relay/`). |
+| `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2`, VISE helper script (`vodka/scripts/ifruit_companion_helper.luau`), setup guide, reference launch wrappers, and technical notes. |
+| `relay/` | Low-latency `TCP_NODELAY` host relay (`ifruit-relay.py`), systemd user unit template, and installer script (`install-relay.sh`). |
+| `android/` | Pure Java Android companion app v0.2.0 (no Gradle, SDK build-tools 35). |
+| `catalog.json` | PengVIn Mod Browser catalog entry for 1-click install via **Mods → Browse → Sources** (`ifruit-companion-pengvin-linux-x86_64.tar.gz`). |
+| `portwatch.json` | ViceLauncher / PortWatch manifest for Vodka (`ifruit-companion-vodka-vicelauncher.zip`). |
 | `LICENSE` | GNU GPL v3.0. |
 
 ---
@@ -153,10 +158,11 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone
 
 | Endpoint | Effect |
 |---|---|
-| `GET /api/status` | Returns `unlocked`, `phone_visible`, `game_hooked`, `mode`, `width`, `height`, `frames` (plus `app`, `lan_ips` on Vodka). |
+| `GET /api/status` | Returns `version`, `batch_input`, `unlocked`, `phone_visible`, `game_hooked`, `first_person`, `third_person_phone`, `stream_fps`, `mode`, `width`, `height`, `frames` (plus `app`, `lan_ips` on Vodka). |
 | `POST /api/unlock` | Opens the phone (D-pad Up). On Vodka, it is a no-op if its session is already unlocked. |
 | `POST /api/lock` | Presses `B` once (stows from the home grid, or backs out one level inside an app). |
-| `POST /api/input?btn=<B>&ms=<ms>` | Presses a button. Valid: `A B X Y UP DOWN LEFT RIGHT LB RB` (`R3`/`L3` rejected). |
+| `POST /api/input?btn=<B>&ms=<ms>&replace=<0\|1>` | Presses a button. Valid: `A B X Y UP DOWN LEFT RIGHT LB RB` (`R3`/`L3` rejected). |
+| `POST /api/input/seq?keys=<B1,B2,...>&ms=<ms>&replace=<0\|1>` | (PengVIn v0.2.0+) Queues up to 16 button presses atomically in one HTTP request; `replace=1` cancels stale queued buttons. |
 | `POST /api/resync` | Resets/resyncs the current frame stream. |
 | `GET /stream` | Multipart MJPEG stream of the `512×1024` phone render target. |
 

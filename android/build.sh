@@ -9,7 +9,7 @@ PLATFORM_VER=${ANDROID_PLATFORM:-35}
 BT="$SDK/build-tools/$BUILD_TOOLS_VER"
 PLATFORM="$SDK/platforms/android-$PLATFORM_VER/android.jar"
 OUT=build
-KS="$PWD/debug.keystore"
+KS="${KEYSTORE:-$PWD/debug.keystore}"
 
 if ! command -v javac >/dev/null 2>&1; then
     echo "Error: javac not found. Install JDK 17+ and set JAVA_HOME." >&2

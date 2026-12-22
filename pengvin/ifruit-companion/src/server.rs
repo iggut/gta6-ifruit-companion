@@ -1,12 +1,12 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -25,6 +25,13 @@ use tokio::sync::{oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
+
+pub const VERSION: &str = "0.2.0";
+pub const MAX_QUEUE_LEN: usize = 32;
+pub const MAX_SEQ_KEYS: usize = 16;
+pub const DEFAULT_BUTTON_MS: u64 = 55;
+pub const MIN_BUTTON_MS: u64 = 30;
+pub const MAX_BUTTON_MS: u64 = 180;
 
 #[derive(Deserialize, serde::Serialize)]
 pub struct Config {
@@ -80,7 +87,10 @@ impl Config {
                 let _ = write!(out, "{byte:02x}");
                 out
             });
-        let pin = format!("{:04}", u16::from_le_bytes([entropy[8], entropy[9]]) % 10_000);
+        let pin = format!(
+            "{:04}",
+            u16::from_le_bytes([entropy[8], entropy[9]]) % 10_000
+        );
         Ok(Self { token, pin })
     }
 }
@@ -90,7 +100,9 @@ struct Request {
     t: Option<String>,
     pin: Option<String>,
     btn: Option<String>,
+    keys: Option<String>,
     ms: Option<u64>,
+    replace: Option<u8>,
 }
 
 impl Request {
@@ -104,6 +116,7 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Open,
     Stow,
@@ -113,33 +126,100 @@ pub enum Control {
 impl Control {
     pub fn key(self, visible: bool) -> Option<(u8, Duration)> {
         match self {
-            Self::Open if !visible => Some((0x26, Duration::from_millis(90))),
-            Self::Stow if visible => Some((0x08, Duration::from_millis(90))),
+            Self::Open if !visible => Some((0x26, Duration::from_millis(80))),
+            Self::Stow if visible => Some((0x08, Duration::from_millis(80))),
             Self::Button(key, duration) if visible || key == 0x26 => Some((key, duration)),
             _ => None,
         }
     }
+
+    pub fn is_button(self) -> bool {
+        matches!(self, Self::Button(_, _))
+    }
+}
+
+pub fn parse_button(name: &str) -> Option<u8> {
+    match name.trim() {
+        "UP" => Some(0x26),
+        "DOWN" => Some(0x28),
+        "LEFT" => Some(0x25),
+        "RIGHT" => Some(0x27),
+        "A" => Some(0x0D),
+        "B" => Some(0x08),
+        "X" => Some(b'X'),
+        "Y" => Some(b'Y'),
+        "LB" => Some(0x22),
+        "RB" => Some(0x21),
+        _ => None,
+    }
+}
+
+pub fn parse_key_seq(raw: &str, ms: u64) -> Result<Vec<Control>, &'static str> {
+    let duration = Duration::from_millis(ms.clamp(MIN_BUTTON_MS, MAX_BUTTON_MS));
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if out.len() >= MAX_SEQ_KEYS {
+            return Err("too_many_keys");
+        }
+        let Some(key) = parse_button(name) else {
+            return Err("invalid_button");
+        };
+        out.push(Control::Button(key, duration));
+    }
+    if out.is_empty() {
+        return Err("empty_keys");
+    }
+    Ok(out)
+}
+
+pub fn enqueue_controls(queue: &mut VecDeque<Control>, controls: &[Control], replace: bool) -> bool {
+    if replace {
+        queue.retain(|c| !c.is_button());
+    }
+    if queue.len() + controls.len() > MAX_QUEUE_LEN {
+        return false;
+    }
+    queue.extend(controls.iter().copied());
+    true
 }
 
 pub struct Bridge {
     config: Config,
-    commands: SyncSender<Control>,
+    pub commands: Mutex<VecDeque<Control>>,
     pub ready: AtomicBool,
     pub visible: Arc<AtomicBool>,
+    pub cell_cam_active: AtomicBool,
+    pub first_person_active: AtomicBool,
+    pub stay_third_person: AtomicBool,
+    pub third_person_hooked: AtomicBool,
+    pub phone_interaction_hash: AtomicU32,
+    pub stream_fps: AtomicU32,
+    pub jpeg_quality: AtomicU8,
     pub stopping: AtomicBool,
     frames: AtomicU64,
     pub latest: watch::Sender<Option<Bytes>>,
 }
 
 impl Bridge {
-    pub fn new(config: Config, commands: SyncSender<Control>) -> Self {
+    pub fn new(config: Config) -> Self {
         let (latest, _) = watch::channel(None);
         Self {
             config,
-            commands,
+            commands: Mutex::new(VecDeque::with_capacity(MAX_QUEUE_LEN)),
             latest,
             ready: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
+            cell_cam_active: AtomicBool::new(false),
+            first_person_active: AtomicBool::new(false),
+            stay_third_person: AtomicBool::new(true),
+            third_person_hooked: AtomicBool::new(false),
+            phone_interaction_hash: AtomicU32::new(0),
+            stream_fps: AtomicU32::new(30),
+            jpeg_quality: AtomicU8::new(62),
             stopping: AtomicBool::new(false),
             frames: AtomicU64::new(0),
         }
@@ -149,19 +229,20 @@ impl Bridge {
         self.latest.receiver_count() > 0
     }
 
-    pub fn publish(&self, jpeg: Vec<u8>) {
-        let mut part = format!(
+    pub fn publish(&self, jpeg: &[u8]) {
+        let header = format!(
             "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
             jpeg.len()
-        )
-        .into_bytes();
-        part.extend(jpeg);
+        );
+        let mut part = Vec::with_capacity(header.len() + jpeg.len() + 2);
+        part.extend_from_slice(header.as_bytes());
+        part.extend_from_slice(jpeg);
         part.extend_from_slice(b"\r\n");
         self.latest.send_replace(Some(Bytes::from(part)));
         self.frames.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn command(&self, control: Control) -> Response {
+    fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
         if !self.ready.load(Ordering::Relaxed) {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -169,15 +250,40 @@ impl Bridge {
             )
                 .into_response();
         }
-        match self.commands.try_send(control) {
-            Ok(()) => Json(json!({"ok": true})).into_response(),
-            Err(TrySendError::Full(_)) => (
+        let mut queue = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if enqueue_controls(&mut queue, controls, replace) {
+            Json(json!({"ok": true, "queued": queue.len()})).into_response()
+        } else {
+            (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({"ok": false, "error": "busy"})),
             )
-                .into_response(),
-            Err(TrySendError::Disconnected(_)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                .into_response()
         }
+    }
+
+    fn command(&self, control: Control) -> Response {
+        self.enqueue(&[control], false)
+    }
+
+    pub fn peek_command(&self) -> Option<Control> {
+        self.commands.lock().ok()?.front().copied()
+    }
+
+    pub fn pop_if_front_matches(&self, expected: Control) -> bool {
+        if let Ok(mut queue) = self.commands.lock()
+            && queue.front().copied() == Some(expected)
+        {
+            queue.pop_front();
+            return true;
+        }
+        false
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn pop_command(&self) -> Option<Control> {
+        self.commands.lock().ok()?.pop_front()
     }
 }
 
@@ -194,12 +300,25 @@ async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
         return rejected();
     }
     let visible = bridge.visible.load(Ordering::Relaxed);
+    let cell_cam = bridge.cell_cam_active.load(Ordering::Relaxed);
     let frames = bridge.frames.load(Ordering::Relaxed);
+    let mode = if !visible {
+        "hidden"
+    } else if cell_cam {
+        "camera"
+    } else {
+        "phone"
+    };
     Json(json!({
+        "version": VERSION,
+        "batch_input": true,
         "unlocked": true,
         "phone_visible": visible,
         "game_hooked": bridge.ready.load(Ordering::Relaxed),
-        "mode": if visible { "phone" } else { "hidden" },
+        "first_person": bridge.first_person_active.load(Ordering::Relaxed),
+        "third_person_phone": bridge.stay_third_person.load(Ordering::Relaxed) && bridge.third_person_hooked.load(Ordering::Relaxed),
+        "stream_fps": bridge.stream_fps.load(Ordering::Relaxed),
+        "mode": mode,
         "width": if frames > 0 { WIDTH } else { 0 },
         "height": if frames > 0 { HEIGHT } else { 0 },
         "frames": frames
@@ -230,29 +349,40 @@ async fn input(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
     if !req.authorized(&bridge.config) {
         return rejected();
     }
-    let key = match req.btn.as_deref() {
-        Some("UP") => 0x26,
-        Some("DOWN") => 0x28,
-        Some("LEFT") => 0x25,
-        Some("RIGHT") => 0x27,
-        Some("A") => 0x0D,
-        Some("B") => 0x08,
-        Some("X") => b'X',
-        Some("Y") => b'Y',
-        Some("LB") => 0x22,
-        Some("RB") => 0x21,
-        _ => {
+    let Some(key) = req.btn.as_deref().and_then(parse_button) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_button"})),
+        )
+            .into_response();
+    };
+    let ms = req
+        .ms
+        .unwrap_or(DEFAULT_BUTTON_MS)
+        .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
+    bridge.enqueue(
+        &[Control::Button(key, Duration::from_millis(ms))],
+        req.replace.unwrap_or(0) != 0,
+    )
+}
+
+async fn input_seq(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
+    if !req.authorized(&bridge.config) {
+        return rejected();
+    }
+    let ms = req.ms.unwrap_or(DEFAULT_BUTTON_MS);
+    let raw = req.keys.as_deref().unwrap_or_default();
+    let controls = match parse_key_seq(raw, ms) {
+        Ok(list) => list,
+        Err(err) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "invalid_button"})),
+                Json(json!({"ok": false, "error": err})),
             )
                 .into_response();
         }
     };
-    bridge.command(Control::Button(
-        key,
-        Duration::from_millis(req.ms.unwrap_or(70).clamp(60, 180)),
-    ))
+    bridge.enqueue(&controls, req.replace.unwrap_or(0) != 0)
 }
 
 async fn unlock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
@@ -311,6 +441,7 @@ impl RunningServer {
         let app = Router::new()
             .route("/api/status", get(status))
             .route("/api/input", post(input))
+            .route("/api/input/seq", post(input_seq))
             .route("/api/unlock", post(unlock))
             .route("/api/lock", post(lock))
             .route("/api/resync", post(resync))
@@ -332,6 +463,7 @@ impl RunningServer {
                                 let service = TowerToHyperService::new(app.clone());
                                 tokio::spawn(async move {
                                     let _ = http1::Builder::new()
+                                        .keep_alive(true)
                                         .serve_connection(TokioIo::new(stream), service).await;
                                 });
                             }
@@ -404,17 +536,85 @@ mod tests {
         assert_eq!(Control::Stow.key(true).map(|(k, _)| k), Some(0x08));
         assert_eq!(Control::Stow.key(false), None);
         assert_eq!(
-            Control::Button(0x26, Duration::from_millis(70))
+            Control::Button(0x26, Duration::from_millis(DEFAULT_BUTTON_MS))
                 .key(false)
                 .map(|(k, _)| k),
             Some(0x26)
         );
-        assert_eq!(Control::Button(0x0D, Duration::from_millis(70)).key(false), None);
         assert_eq!(
-            Control::Button(0x0D, Duration::from_millis(70))
+            Control::Button(0x0D, Duration::from_millis(DEFAULT_BUTTON_MS)).key(false),
+            None
+        );
+        assert_eq!(
+            Control::Button(0x0D, Duration::from_millis(DEFAULT_BUTTON_MS))
                 .key(true)
                 .map(|(k, _)| k),
             Some(0x0D)
+        );
+    }
+
+    #[test]
+    fn parse_key_seq_validates_and_clamps() {
+        let seq = parse_key_seq("RIGHT, DOWN, A", 10).unwrap();
+        assert_eq!(seq.len(), 3);
+        assert_eq!(
+            seq[0],
+            Control::Button(0x27, Duration::from_millis(MIN_BUTTON_MS))
+        );
+        assert_eq!(
+            seq[1],
+            Control::Button(0x28, Duration::from_millis(MIN_BUTTON_MS))
+        );
+        assert_eq!(
+            seq[2],
+            Control::Button(0x0D, Duration::from_millis(MIN_BUTTON_MS))
+        );
+
+        let clamped_hi = parse_key_seq("B", 500).unwrap();
+        assert_eq!(
+            clamped_hi[0],
+            Control::Button(0x08, Duration::from_millis(MAX_BUTTON_MS))
+        );
+
+        assert_eq!(parse_key_seq("", DEFAULT_BUTTON_MS), Err("empty_keys"));
+        assert_eq!(
+            parse_key_seq("RIGHT,L3", DEFAULT_BUTTON_MS),
+            Err("invalid_button")
+        );
+        let too_many = vec!["RIGHT"; MAX_SEQ_KEYS + 1].join(",");
+        assert_eq!(
+            parse_key_seq(&too_many, DEFAULT_BUTTON_MS),
+            Err("too_many_keys")
+        );
+    }
+
+    #[test]
+    fn enqueue_controls_replace_clears_only_buttons() {
+        let mut q = VecDeque::new();
+        assert!(enqueue_controls(
+            &mut q,
+            &[
+                Control::Open,
+                Control::Button(0x27, Duration::from_millis(DEFAULT_BUTTON_MS)),
+                Control::Button(0x28, Duration::from_millis(DEFAULT_BUTTON_MS)),
+            ],
+            false
+        ));
+        assert_eq!(q.len(), 3);
+        assert!(enqueue_controls(
+            &mut q,
+            &[Control::Button(
+                0x0D,
+                Duration::from_millis(DEFAULT_BUTTON_MS)
+            )],
+            true
+        ));
+        assert_eq!(
+            q.into_iter().collect::<Vec<_>>(),
+            vec![
+                Control::Open,
+                Control::Button(0x0D, Duration::from_millis(DEFAULT_BUTTON_MS)),
+            ]
         );
     }
 }

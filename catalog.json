@@ -5,26 +5,26 @@
     {
       "id": "ifruit-companion",
       "name": "iFruit Companion",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": "iggut",
       "category": "Companion",
-      "summary": "Use a real Android phone as GTA VI's live in-game iFruit phone.",
-      "description": "Streams the native 512x1024 iFruit phone screen over a private Unix socket using PengVIn's Screens ABI (1.4+) so the title stays network-isolated. Pair with the included host relay (relay/ifruit-relay.py) and Android APK (iFruitCompanion.apk); shares one endpoint and pairing across both PengVIn and Vodka.",
+      "summary": "Use a real Android phone as GTA VI's live in-game iFruit phone (low latency + 3rd-person camera mode).",
+      "description": "Streams the native 512x1024 iFruit phone screen over a private Unix socket using PengVIn's Screens ABI (1.4+) so the title stays network-isolated. v0.2.0 adds 3rd-person phone camera mode (keeps the character holding and looking at the phone without switching to 1st person), 30 FPS zero-allocation double-buffered capture with static-screen skip, batched input sequences (/api/input/seq), and bundles relay/ifruit-relay.py + install-relay.sh. Pair with iFruitCompanion.apk v0.2.0+.",
       "library": "libpengvin_ifruit_companion.so",
       "path": "pengvin/ifruit-companion",
       "workspace": false,
       "cxx": false,
       "requires": [],
       "hotkeys": "",
-      "notes": "Auto-generates private companion.json (mode 0600) in the mod data directory on first load. Requires relay/ifruit-relay.py on the host to bridge PengVIn's Unix socket to your Android phone.",
+      "notes": "Auto-generates private companion.json (mode 0600) in the mod data directory on first load. Run the bundled relay/install-relay.sh on the host to bridge PengVIn's Unix socket to your Android phone. Live settings live in Pause -> Settings -> PengVIn -> Mods.",
       "upstream": "https://github.com/iggut/gta6-ifruit-companion",
       "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\" width=\"40\" height=\"40\">\n  <rect width=\"40\" height=\"40\" rx=\"9\" fill=\"#101815\"/>\n  <rect x=\"11\" y=\"4\" width=\"18\" height=\"32\" rx=\"4\" fill=\"#1d2b24\" stroke=\"#6fe86f\" stroke-width=\"2\"/>\n  <rect x=\"14\" y=\"8\" width=\"12\" height=\"21\" rx=\"2\" fill=\"#0b110f\"/>\n  <circle cx=\"20\" cy=\"18.5\" r=\"4.5\" fill=\"none\" stroke=\"#6fe86f\" stroke-width=\"1.6\"/>\n  <circle cx=\"20\" cy=\"18.5\" r=\"1.6\" fill=\"#6fe86f\"/>\n  <rect x=\"17\" y=\"32\" width=\"6\" height=\"1.6\" rx=\"0.8\" fill=\"#6fe86f\"/>\n</svg>\n",
       "prebuilt": {
         "repo": "iggut/gta6-ifruit-companion",
-        "tag": "v0.1.0",
+        "tag": "v0.2.0",
         "asset": "ifruit-companion-pengvin-linux-x86_64.tar.gz",
-        "sha256": "16f13364ffd48734d308f6f33bcfe0a65181cabe5a57e22cc9c704c4937151f6",
-        "size": 2274114
+        "sha256": "3d1e9a3f4537246dbc9d682986f4be7151081a90b362c764ddd8023699788b80",
+        "size": 2244466
       }
     }
   ]
