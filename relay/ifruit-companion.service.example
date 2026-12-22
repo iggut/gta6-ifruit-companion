@@ -1,0 +1,17 @@
+[Unit]
+Description=GTA VI iFruit Companion relay (PengVIn + Vodka)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+RuntimeDirectory=ifruit-companion
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Replace <PC_IP> with your PC's Tailscale IP (recommended) or LAN IP (or 0.0.0.0).
+ExecStart=/usr/bin/python3 %h/.local/libexec/ifruit-relay.py --address <PC_IP> --port 8768 --vodka-port 8769
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,195 @@
+# GTA VI iFruit Companion
+
+Use a real **Android phone** as GTA VI's live in-game iFruit phone on both **PengVIn** and **Vodka** (FruitBowl + VISE). A lightweight host relay lets your phone stay paired to a **single address, token, and PIN** when switching between the two ports.
+
+```text
+Android APK ─── Tailscale / LAN ─── Host Relay (:8768)
+                                      ├─ PengVIn native mod ($XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock)
+                                      └─ Vodka FruitBowl / VISE (127.0.0.1:8769)
+```
+
+Both ports stream native `512×1024` phone frames as MJPEG and accept controller/button input over the same HTTP API.
+
+## Features
+
+- **Live `512×1024` MJPEG stream** with latest-frame-only rendering and `RGB_565` decode (no frame queue buildup).
+- **One pairing for PengVIn and Vodka** via `relay/ifruit-relay.py` on port `8768` (avoids ViceLauncher's MCP server on `:8765` and keeps PengVIn's network namespace isolated).
+- **Touch controls**:
+  - Tap a home-grid icon → dynamically detects the white selection ring, walks the highlight with D-pad presses (150 ms spacing), and presses `A`.
+  - Tap anywhere else → `A`.
+  - Drag → repeated D-pad steps (~70 dp per cell).
+  - Short swipe → single D-pad press.
+  - Two-finger tap → `B`.
+  - Bottom bar: `Back` (`B`), `LB`, `RB`, `Action` (`X`), `Stow`/`Open`, `Setup`.
+- **Automatic phone lifecycle sync**:
+  - Opening iFruit Companion (with story mode loaded) opens the in-game phone.
+  - Leaving the app (Home, app switch, or locking your screen) stows the in-game phone.
+  - Unlocking your phone only reopens iFruit if it was the foreground app.
+
+## Repository layout
+
+| Path | Description |
+|---|---|
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod (Rust `cdylib`, Screens ABI `1.4+`, vendored `pengvin-mod` SDK in `third_party/`). |
+| `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2`, setup guide, reference launch wrappers, and technical notes. |
+| `relay/` | Shared host relay (`ifruit-relay.py`), systemd user unit template, and installer script (`install-relay.sh`). |
+| `android/` | Pure Java Android companion app (no Gradle, SDK build-tools 35). |
+| `catalog.json` | PengVIn Mod Browser catalog entry for 1-click install via **Mods → Browse → Sources**. |
+| `LICENSE` | GNU GPL v3.0. |
+
+---
+
+## Quickstart — PengVIn
+
+The PengVIn mod uses the Screens ABI to capture the native `512×1024` phone render target without giving the game network access. It exposes a private Unix socket at `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock` (`0600`).
+
+### Option A: PengVIn Mod Browser (recommended)
+
+1. Open **PengVIn Launcher → Mods → Browse → Sources**.
+2. Add this repository URL:
+   ```text
+   https://github.com/iggut/gta6-ifruit-companion
+   ```
+   (Or add the direct mod folder link `https://github.com/iggut/gta6-ifruit-companion/tree/main/pengvin/ifruit-companion` to build from source.)
+3. Install **iFruit Companion**, enable it, and launch the game once (it auto-creates `companion.json` with `0600` permissions on first load).
+
+### Option B: Prebuilt release archive
+
+1. Download `ifruit-companion-pengvin-linux-x86_64.tar.gz` from the [Releases](https://github.com/iggut/gta6-ifruit-companion/releases) page.
+2. Extract it into your PengVIn mods directory so it forms `<mods-dir>/ifruit-companion/`:
+   ```sh
+   tar -xzf ifruit-companion-pengvin-linux-x86_64.tar.gz -C /path/to/pengvin/mods
+   ```
+3. Enable **iFruit Companion** in **PengVIn Launcher → Mods**.
+
+### Option C: Build from source
+
+```sh
+cargo build --release --locked --manifest-path pengvin/ifruit-companion/Cargo.toml
+```
+
+Copy `target/release/libpengvin_ifruit_companion.so`, `mod.toml`, `README.md`, and `icon.svg` into `<mods-dir>/ifruit-companion/`.
+
+### Pairing file location (PengVIn)
+
+```text
+<mods-dir>/.pengvin/data/ifruit-companion/companion.json
+```
+
+Generated automatically on first load with `0600` permissions:
+
+```json
+{
+  "token": "<16-hex-char-token>",
+  "pin": "<4-digit-pin>"
+}
+```
+
+---
+
+## Quickstart — Vodka (FruitBowl + VISE)
+
+Vodka requires a patched executable (`vodka-fruitbowl.exe`) alongside the [FruitBowl](https://github.com/lethaltoast/FruitBowl) v1.1.0 payload and VISE.
+
+Key steps (full details in [`vodka/README.md`](vodka/README.md) and [`vodka/NOTES.md`](vodka/NOTES.md)):
+
+1. Apply `vodka/vodka-phone-companion.patch` to Vodka/larp tag **`v0.9.0-rc.2`** (commit `1066fa2b1815`) and build with **`RUSTFLAGS='-C target-cpu=x86-64-v3'`** (mandatory — omitting `v3` caused an amdgpu page fault / `0x887A0005` on RX 7900 XTX / RADV).
+2. Install the compiled binary as `app/vodka-fruitbowl.exe` (keep stock `vodka.exe` untouched).
+3. Install FruitBowl v1.1.0 (`plugins/ifruit-companion.asi`, `scripts/fruitbowl.luau`, `scripts/fruitbowl_icons/*.png`) and VISE (`xinput1_4.dll`, `vise_core.dll`, `vise-bundle.json`, `ViceHook.dll`).
+4. On Linux/Proton, **prepend** `xinput1_4=n,b;` to the full `WINEDLLOVERRIDES` list (never replace the whole list or `D3D12CreateDevice` fails with `0x80070057`).
+5. Set `"port_http": 8769` in `<prefix>/AppData/Local/larp/ifruit_companion.json` (or `LARP_PHONE_PORT=8769`) so Vodka avoids ViceLauncher's MCP server on `:8765` and works behind the `:8768` host relay.
+6. Optional: set `LARP_PHONE_FPS=10` (default `12`, range `1–60`) to cap stream bandwidth (~0.5 MB/s) and keep touch latency low over Wi-Fi/Tailscale.
+7. Do **not** set `LARP_NO_MODS=1` in `run-vicelauncher.cmd` — leaving it unset keeps native Vodka mods enabled alongside FruitBowl and VISE.
+
+---
+
+## Quickstart — Shared Host Relay
+
+The relay exposes a single HTTP endpoint (`:8768`) that forwards to PengVIn's Unix socket when PengVIn is running and falls back to Vodka on `127.0.0.1:8769` otherwise.
+
+```sh
+./relay/install-relay.sh --address <YOUR_TAILSCALE_OR_LAN_IP>
+```
+
+Or run manually:
+
+```sh
+python3 relay/ifruit-relay.py --address <YOUR_TAILSCALE_OR_LAN_IP> --port 8768 --vodka-port 8769
+```
+
+To use the same pairing for both ports, copy the `token` and `pin` between:
+
+- **PengVIn:** `<mods-dir>/.pengvin/data/ifruit-companion/companion.json`
+- **Vodka:** `<prefix>/AppData/Local/larp/ifruit_companion.json`
+
+See [`relay/README.md`](relay/README.md) for details and the systemd user unit template.
+
+---
+
+## Quickstart — Android Companion App
+
+1. Download `iFruitCompanion.apk` from [Releases](https://github.com/iggut/gta6-ifruit-companion/releases) (or build from source — see [`android/README.md`](android/README.md)):
+   ```sh
+   JAVA_HOME=/path/to/jdk17 ANDROID_HOME=/path/to/android-sdk ./android/build.sh
+   adb install -r android/iFruitCompanion.apk
+   ```
+2. Pair via the **Setup** screen with:
+   - Host: `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` (or `:8765` for standalone Vodka without ViceLauncher/relay)
+   - Token & PIN: from `companion.json` / `ifruit_companion.json`
+   Or preconfigure over ADB:
+   ```sh
+   adb shell am start -n com.gta6.ifruit/.MainActivity \
+     --es host "http://<YOUR_TAILSCALE_OR_LAN_IP>:8768" --es token <token> --es pin <pin>
+   ```
+3. Launch either PengVIn or Vodka, wait for story mode to load, and open **iFruit Companion** on your phone.
+
+> Prefer **Tailscale** if your Wi-Fi router blocks peer-to-peer LAN TCP connections.
+
+---
+
+## Companion HTTP API
+
+Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone Vodka). Every request requires `?t=<token>&pin=<pin>`.
+
+| Endpoint | Effect |
+|---|---|
+| `GET /api/status` | Returns `unlocked`, `phone_visible`, `game_hooked`, `mode`, `width`, `height`, `frames` (plus `app`, `lan_ips` on Vodka). |
+| `POST /api/unlock` | Opens the phone (D-pad Up). On Vodka, it is a no-op if its session is already unlocked. |
+| `POST /api/lock` | Presses `B` once (stows from the home grid, or backs out one level inside an app). |
+| `POST /api/input?btn=<B>&ms=<ms>` | Presses a button. Valid: `A B X Y UP DOWN LEFT RIGHT LB RB` (`R3`/`L3` rejected). |
+| `POST /api/resync` | Resets/resyncs the current frame stream. |
+| `GET /stream` | Multipart MJPEG stream of the `512×1024` phone render target. |
+
+### Protocol quirks handled by the Android app
+
+- `UP` toggles the phone. `/api/unlock` refuses on Vodka when its session is already unlocked; `/api/input?btn=UP` always presses D-pad Up.
+- On Vodka, `phone_visible` / `unlocked` can stay stale-true once capture stops. The app treats arriving frames as ground truth and sends a recovery `UP` toggle after 5 seconds without frames while in front.
+- Capture only runs while a viewer is connected (`/stream`) or after recent input activity.
+- Input presses are spaced ~150 ms apart so consecutive presses of the same button do not merge.
+
+---
+
+## Troubleshooting
+
+| Symptom | Port | Cause / Fix |
+|---|---|---|
+| Relay returns `503 Service Unavailable` | Both | Neither PengVIn's `pengvin.sock` nor Vodka on `127.0.0.1:8769` is running. Start a game and wait for story mode. |
+| App connects on PC browser, times out on phone | Both | Wi-Fi router blocks LAN TCP. Use Tailscale IPs on both devices or allow the relay port (`8768`) in your firewall. |
+| `401 unauthorized (PIN/token)` | Both | Mismatched `token` or `pin` between Android app, PengVIn's `companion.json`, and Vodka's `ifruit_companion.json`. |
+| PengVIn mod fails to enable / missing ABI | PengVIn | Requires PengVIn with Mod ABI `1.4+`. Check `<mods-dir>/.pengvin/logs/ifruit-companion.log`. |
+| `listen for iFruit: ...` error in PengVIn log | PengVIn | Ensure `$XDG_RUNTIME_DIR` is set and writable. Stale `pengvin.sock` files from crashes are cleaned automatically on startup. |
+| No frames captured with FG enabled | Vodka | Build predates the `dlssfg::present` gating fix — apply `vodka/vodka-phone-companion.patch` and rebuild. |
+| Phone screen never captured / partial | Vodka | Build missing the candidate-throttle fix (`CANDIDATES` consumed after throttle check). |
+| Crash ~50–70 s in (`0x887A0005` / amdgpu page fault) | Vodka | Built without `RUSTFLAGS='-C target-cpu=x86-64-v3'`. Rebuild with the `v3` flag. |
+| `D3D12CreateDevice failed 0x80070057` | Vodka | `WINEDLLOVERRIDES` dropped the cached `d3d12`/`dxgi` entries — prepend `xinput1_4=n,b;` to the full list. |
+| ViceLauncher MCP conflicts with FruitBowl | Vodka | ViceLauncher binds `:8765`. Set `"port_http": 8769` in `ifruit_companion.json` and connect through the `:8768` relay. |
+| ~0.5 s touch/stream lag over Wi-Fi | Vodka | Set `LARP_PHONE_FPS=10` to stay within ~0.5 MB/s throughput. |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` on `adb install` | Android | Debug keystore differs from the previously installed APK. Run `adb uninstall com.gta6.ifruit` first. |
+
+---
+
+## Credits & License
+
+- Licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)).
+- Vendors the `pengvin-mod` ABI crate from **PengVIn** (0.3.1, ABI v1.6, GPL-3.0-or-later).
+- Vodka capture bridge builds on **Vodka / larp** (`v0.9.0-rc.2`), **[FruitBowl](https://github.com/lethaltoast/FruitBowl)** by `lethaltoast`, and **VISE** by `letilav0`.

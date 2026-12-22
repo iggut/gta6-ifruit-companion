@@ -1,0 +1,11 @@
+{
+  "network_mode": "lan_http",
+  "custom_ip": "",
+  "require_pin": true,
+  "pin": "0000",
+  "token": "replace-with-16-plus-char-random-token",
+  "port_http": 8769,
+  "port_https": 8766,
+  "installed_apps": "companion",
+  "pinned_apps": ""
+}

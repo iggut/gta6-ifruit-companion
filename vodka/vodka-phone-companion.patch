@@ -1,0 +1,1489 @@
+diff --git i/crates/larp-gpu/src/draw.rs w/crates/larp-gpu/src/draw.rs
+index e1ed28e..a83617a 100644
+--- i/crates/larp-gpu/src/draw.rs
++++ w/crates/larp-gpu/src/draw.rs
+@@ -7917,6 +7917,14 @@ impl State {
+             self.targets.push(record.resource as usize);
+             #[cfg(feature = "diagnostics")]
+             crate::capture::note_target(record.resource);
++            if crate::phone_companion::is_capturing() {
++                static CAP_HOOK: std::sync::atomic::AtomicBool =
++                    std::sync::atomic::AtomicBool::new(false);
++                if !CAP_HOOK.swap(true, std::sync::atomic::Ordering::Relaxed) {
++                    tracing::info!("iFruit companion: draw hook active");
++                }
++                crate::phone_companion::note_rt(record.resource, texture);
++            }
+             rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc.as_ref()));
+         }
+         self.depth = 0;
+diff --git i/crates/larp-gpu/src/host.rs w/crates/larp-gpu/src/host.rs
+index e9d54b5..c319034 100644
+--- i/crates/larp-gpu/src/host.rs
++++ w/crates/larp-gpu/src/host.rs
+@@ -22088,7 +22088,13 @@ impl Host {
+         crate::sharpen::trim_disabled();
+         crate::framewarp::trim_disabled();
+         let dlssfg_t0 = std::time::Instant::now();
+-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
++        // iFruit Companion: the frame generator presents the frame itself and
++        // returns early, before the present path the phone capture bridge is
++        // hooked into. Fall back to the plain present while a companion client
++        // is capturing, so the phone render target is seen.
++        let dlssfg_presented = !xefg
++            && !crate::phone_companion::is_capturing()
++            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
+         if dlssfg_presented {
+             p.meter.frame(p.hwnd);
+@@ -22220,6 +22226,7 @@ impl Host {
+             #[cfg(feature = "diagnostics")]
+             let rows = crate::passrec::rows(list, texture, frame);
+             crate::barriers::record_textures(list, &unread);
++            crate::phone_companion::on_present(&self.device, list, &back, &mut state);
+             if state != D3D12_RESOURCE_STATE_PRESENT {
+                 list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
+             }
+diff --git i/crates/larp-gpu/src/lib.rs w/crates/larp-gpu/src/lib.rs
+index c5c81a4..13b1325 100644
+--- i/crates/larp-gpu/src/lib.rs
++++ w/crates/larp-gpu/src/lib.rs
+@@ -231,3 +231,5 @@ fn enabled_by_default(name: &str) -> bool {
+         value == "0" || value.eq_ignore_ascii_case("off")
+     })
+ }
++
++pub mod phone_companion;
+diff --git i/crates/larp-gpu/src/phone_companion.rs w/crates/larp-gpu/src/phone_companion.rs
+new file mode 100644
+index 0000000..a88dc85
+--- /dev/null
++++ w/crates/larp-gpu/src/phone_companion.rs
+@@ -0,0 +1,1407 @@
++//! Phone Companion: 1:1 D3D12 render-target capture and fast baseline JPEG
++//! frame publisher for streaming the in-game phone screen to a physical phone.
++//!
++//! Zero-overhead when idle: a single `AtomicBool` check gates render-target
++//! observation in `draw.rs` and GPU readback in `host.rs`.
++
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
++use std::sync::{Arc, Condvar, Mutex, OnceLock};
++use std::time::Instant;
++
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::*;
++
++/// Capture modes selectable from Kerosene or the companion API.
++pub const MODE_AUTO_RT: u32 = 0;
++pub const MODE_MANUAL_RT: u32 = 1;
++pub const MODE_HUD_CROP: u32 = 2;
++
++static UNLOCKED: AtomicBool = AtomicBool::new(false);
++static PHONE_VISIBLE: AtomicBool = AtomicBool::new(false);
++static VIEWFINDER: AtomicBool = AtomicBool::new(false);
++static MANUAL_VIEWFINDER: AtomicBool = AtomicBool::new(false);
++static AUTO_VIEWFINDER: AtomicBool = AtomicBool::new(true);
++static SHOW_ON_BOTH: AtomicBool = AtomicBool::new(false);
++static CAPTURE_MODE: AtomicU32 = AtomicU32::new(MODE_AUTO_RT);
++static MANUAL_RT_IDX: AtomicU32 = AtomicU32::new(0);
++static LAST_RT_COUNT: AtomicU32 = AtomicU32::new(0);
++static ACTIVE_CLIENTS: AtomicU32 = AtomicU32::new(0);
++static LAST_W: AtomicU32 = AtomicU32::new(0);
++static LAST_H: AtomicU32 = AtomicU32::new(0);
++static SEEN_SINCE_UNLOCK: AtomicBool = AtomicBool::new(false);
++
++static UNLOCK_MS: AtomicU64 = AtomicU64::new(0);
++static LAST_PORTRAIT_DRAW_MS: AtomicU64 = AtomicU64::new(0);
++static LAST_SELECT_MS: AtomicU64 = AtomicU64::new(0);
++static LAST_BACK_MS: AtomicU64 = AtomicU64::new(0);
++static BACK_GRACE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
++
++static DIAG_VF_ACTIVE_LOGGED: AtomicBool = AtomicBool::new(false);
++static DIAG_VF_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
++
++/// Monotonic milliseconds since first call, always >= 1 (0 means "never").
++#[inline]
++fn mono_ms() -> u64 {
++    static EPOCH: OnceLock<Instant> = OnceLock::new();
++    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
++}
++
++/// Record a Select / A press from the webphone UI.
++pub fn notify_select_pressed() {
++    LAST_SELECT_MS.store(mono_ms(), Ordering::Relaxed);
++}
++
++/// Record a Select / A press from the webphone UI (legacy alias).
++pub fn note_select_pressed() {
++    notify_select_pressed();
++}
++
++/// Record a Back / B press from the webphone UI.
++/// If Camera/Waink viewfinder mode is active, exits viewfinder and grants a
++/// 1.5s grace period for the portrait phone RT to reappear without locking out.
++pub fn notify_back_pressed() {
++    let now = mono_ms();
++    LAST_BACK_MS.store(now, Ordering::Relaxed);
++    if VIEWFINDER.swap(false, Ordering::Relaxed) {
++        MANUAL_VIEWFINDER.store(false, Ordering::Relaxed);
++        BACK_GRACE_UNTIL_MS.store(now.saturating_add(1500), Ordering::Relaxed);
++        PHONE_VISIBLE.store(true, Ordering::Relaxed);
++        DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++        tracing::info!("iFruit companion: exiting viewfinder via Back/B (1.5s grace period)");
++    }
++}
++
++/// Record a Back / B press from the webphone UI (legacy alias).
++pub fn note_back_pressed() {
++    notify_back_pressed();
++}
++
++/// Record a physical controller A (Cross) press edge from `larp-hle::gameinput`.
++pub fn notify_controller_a_pressed() {
++    notify_select_pressed();
++}
++
++/// Record a physical controller B (Circle) press edge from `larp-hle::gameinput`.
++pub fn notify_controller_b_pressed() {
++    notify_back_pressed();
++}
++
++pub fn is_viewfinder_mode() -> bool {
++    VIEWFINDER.load(Ordering::Relaxed)
++}
++
++pub fn is_viewfinder() -> bool {
++    is_viewfinder_mode()
++}
++
++pub fn set_viewfinder_mode(v: bool) {
++    let now = mono_ms();
++    let was = VIEWFINDER.swap(v, Ordering::Relaxed);
++    MANUAL_VIEWFINDER.store(v, Ordering::Relaxed);
++    if v {
++        PHONE_VISIBLE.store(true, Ordering::Relaxed);
++        BACK_GRACE_UNTIL_MS.store(0, Ordering::Relaxed);
++        if !was {
++            DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++        }
++    } else if was {
++        // Grant a 1.5s grace period when leaving viewfinder so the phone RT can return.
++        BACK_GRACE_UNTIL_MS.store(now.saturating_add(1500), Ordering::Relaxed);
++        DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++    }
++}
++
++pub fn set_viewfinder(v: bool) {
++    set_viewfinder_mode(v);
++}
++
++pub fn is_auto_viewfinder() -> bool {
++    AUTO_VIEWFINDER.load(Ordering::Relaxed)
++}
++
++pub fn set_auto_viewfinder(v: bool) {
++    AUTO_VIEWFINDER.store(v, Ordering::Relaxed);
++}
++
++/// High-level companion mode for `/api/status` and UI contextual controls.
++pub fn phone_mode() -> &'static str {
++    if !is_unlocked() {
++        "locked"
++    } else if is_viewfinder_mode() {
++        "camera"
++    } else {
++        "phone"
++    }
++}
++
++/// Fast check called on every `OMSetRenderTargets` and `present`.
++#[inline]
++pub fn is_capturing() -> bool {
++    if UNLOCKED.load(Ordering::Relaxed) && ACTIVE_CLIENTS.load(Ordering::Relaxed) > 0 {
++        return true;
++    }
++    if let Some(hdr) = shm_header() {
++        return hdr.asi_clients.load(Ordering::Relaxed) > 0;
++    }
++    false
++}
++
++pub fn is_unlocked() -> bool {
++    UNLOCKED.load(Ordering::Relaxed)
++}
++
++pub fn is_phone_visible() -> bool {
++    PHONE_VISIBLE.load(Ordering::Relaxed)
++}
++
++pub fn set_unlocked(v: bool) {
++    UNLOCKED.store(v, Ordering::Relaxed);
++    if v {
++        SEEN_SINCE_UNLOCK.store(false, Ordering::Relaxed);
++        VIEWFINDER.store(false, Ordering::Relaxed);
++        MANUAL_VIEWFINDER.store(false, Ordering::Relaxed);
++        UNLOCK_MS.store(mono_ms(), Ordering::Relaxed);
++        LAST_PORTRAIT_DRAW_MS.store(0, Ordering::Relaxed);
++        BACK_GRACE_UNTIL_MS.store(0, Ordering::Relaxed);
++        DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++        DIAG_VF_FAIL_LOGGED.store(false, Ordering::Relaxed);
++    } else {
++        PHONE_VISIBLE.store(false, Ordering::Relaxed);
++        SEEN_SINCE_UNLOCK.store(false, Ordering::Relaxed);
++        VIEWFINDER.store(false, Ordering::Relaxed);
++        MANUAL_VIEWFINDER.store(false, Ordering::Relaxed);
++        BACK_GRACE_UNTIL_MS.store(0, Ordering::Relaxed);
++        DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++    }
++}
++
++pub fn show_on_both() -> bool {
++    SHOW_ON_BOTH.load(Ordering::Relaxed)
++}
++
++pub fn set_show_on_both(v: bool) {
++    SHOW_ON_BOTH.store(v, Ordering::Relaxed);
++}
++
++pub fn capture_mode() -> u32 {
++    CAPTURE_MODE.load(Ordering::Relaxed)
++}
++
++pub fn set_capture_mode(mode: u32) {
++    CAPTURE_MODE.store(mode.min(MODE_HUD_CROP), Ordering::Relaxed);
++}
++
++pub fn cycle_rt() -> u32 {
++    let count = LAST_RT_COUNT.load(Ordering::Relaxed).max(1);
++    let prev = MANUAL_RT_IDX.fetch_add(1, Ordering::Relaxed);
++    let next = (prev + 1) % count;
++    MANUAL_RT_IDX.store(next, Ordering::Relaxed);
++    CAPTURE_MODE.store(MODE_MANUAL_RT, Ordering::Relaxed);
++    next
++}
++
++pub fn rt_info() -> (u32, u32, u32, u32) {
++    (
++        MANUAL_RT_IDX.load(Ordering::Relaxed),
++        LAST_RT_COUNT.load(Ordering::Relaxed),
++        LAST_W.load(Ordering::Relaxed),
++        LAST_H.load(Ordering::Relaxed),
++    )
++}
++
++pub fn client_connected() {
++    ACTIVE_CLIENTS.fetch_add(1, Ordering::Relaxed);
++}
++
++pub fn client_disconnected() {
++    ACTIVE_CLIENTS
++        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)))
++        .ok();
++}
++
++pub fn active_clients() -> u32 {
++    ACTIVE_CLIENTS.load(Ordering::Relaxed)
++}
++
++/// Latest encoded JPEG frame shared with HTTP MJPEG clients.
++struct FrameBus {
++    state: Mutex<(u64, Arc<Vec<u8>>)>,
++    notify: Condvar,
++}
++
++fn frame_bus() -> &'static FrameBus {
++    static BUS: OnceLock<FrameBus> = OnceLock::new();
++    BUS.get_or_init(|| FrameBus {
++        state: Mutex::new((0, Arc::new(Vec::new()))),
++        notify: Condvar::new(),
++    })
++}
++
++// ============================================================================
++// Shared-Memory Frame Bridge (`Local\iFruitCompanionFrame`) for standalone ASI
++// ============================================================================
++
++const SHM_MAGIC: u32 = 0x4946_5231; // "IFR1"
++const SHM_TOTAL_BYTES: usize = 2 * 1024 * 1024;
++const SHM_DATA_OFFSET: usize = 64;
++const SHM_MAX_JPEG: usize = SHM_TOTAL_BYTES - SHM_DATA_OFFSET;
++
++#[repr(C)]
++struct SharedFrameHeader {
++    magic: AtomicU32,
++    _pad0: u32,
++    seq: AtomicU64,
++    // Written by standalone ifruit-companion.asi:
++    asi_clients: AtomicU32,
++    asi_unlocked: AtomicU32,
++    asi_viewfinder: AtomicU32,
++    // Written by larp-gpu:
++    phone_visible: AtomicU32,
++    width: AtomicU32,
++    height: AtomicU32,
++    jpeg_len: AtomicU32,
++    _pad1: u32,
++}
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn CreateFileMappingA(
++        hfile: isize,
++        attrs: *const std::ffi::c_void,
++        protect: u32,
++        max_high: u32,
++        max_low: u32,
++        name: *const u8,
++    ) -> isize;
++    fn MapViewOfFile(
++        hmap: isize,
++        access: u32,
++        off_high: u32,
++        off_low: u32,
++        bytes: usize,
++    ) -> *mut std::ffi::c_void;
++}
++
++static SHM_BASE: OnceLock<usize> = OnceLock::new();
++
++fn shm_base() -> usize {
++    *SHM_BASE.get_or_init(|| unsafe {
++        const INVALID_HANDLE_VALUE: isize = -1;
++        const PAGE_READWRITE: u32 = 0x04;
++        const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
++        let name = b"Local\\iFruitCompanionFrame\0";
++        let hmap = CreateFileMappingA(
++            INVALID_HANDLE_VALUE,
++            std::ptr::null(),
++            PAGE_READWRITE,
++            0,
++            SHM_TOTAL_BYTES as u32,
++            name.as_ptr(),
++        );
++        if hmap == 0 {
++            tracing::warn!("iFruit companion: CreateFileMappingA failed");
++            return 0;
++        }
++        let view = MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, SHM_TOTAL_BYTES);
++        if view.is_null() {
++            tracing::warn!("iFruit companion: MapViewOfFile failed");
++            return 0;
++        }
++        let hdr = &*(view as *const SharedFrameHeader);
++        hdr.magic.store(SHM_MAGIC, Ordering::Release);
++        let seen_magic = hdr.magic.load(Ordering::Relaxed);
++        tracing::info!(view = format!("{view:p}"), magic = format!("{seen_magic:08x}"), "iFruit companion: shared frame bridge mapped");
++        view as usize
++    })
++}
++
++#[inline]
++fn shm_header() -> Option<&'static SharedFrameHeader> {
++    let base = shm_base();
++    if base == 0 {
++        None
++    } else {
++        Some(unsafe { &*(base as *const SharedFrameHeader) })
++    }
++}
++
++fn shm_publish_jpeg(jpeg: &[u8]) {
++    let base = shm_base();
++    if base == 0 || jpeg.is_empty() || jpeg.len() > SHM_MAX_JPEG {
++        return;
++    }
++    unsafe {
++        let hdr = &*(base as *const SharedFrameHeader);
++        let cur = hdr.seq.load(Ordering::Relaxed);
++        let odd = (cur & !1).wrapping_add(1);
++        hdr.seq.store(odd, Ordering::Release);
++        let dst = (base + SHM_DATA_OFFSET) as *mut u8;
++        std::ptr::copy_nonoverlapping(jpeg.as_ptr(), dst, jpeg.len());
++        hdr.jpeg_len.store(jpeg.len() as u32, Ordering::Relaxed);
++        hdr.width.store(LAST_W.load(Ordering::Relaxed), Ordering::Relaxed);
++        hdr.height.store(LAST_H.load(Ordering::Relaxed), Ordering::Relaxed);
++        hdr.phone_visible
++            .store(u32::from(PHONE_VISIBLE.load(Ordering::Relaxed)), Ordering::Relaxed);
++        hdr.seq.store(odd.wrapping_add(1), Ordering::Release);
++    }
++}
++
++pub fn publish_jpeg(jpeg: Vec<u8>) {
++    {
++        static PUBLISHED: AtomicBool = AtomicBool::new(false);
++        if !PUBLISHED.swap(true, Ordering::Relaxed) {
++            tracing::info!(len = jpeg.len(), "iFruit companion: first JPEG published");
++        }
++    }
++    shm_publish_jpeg(&jpeg);
++    let bus = frame_bus();
++    let mut guard = bus.state.lock().unwrap_or_else(|e| e.into_inner());
++    guard.0 = guard.0.wrapping_add(1);
++    guard.1 = Arc::new(jpeg);
++    bus.notify.notify_all();
++}
++
++/// Wait for a frame newer than `last_seq`, timing out after `timeout_ms`.
++pub fn wait_frame(last_seq: u64, timeout_ms: u64) -> Option<(u64, Arc<Vec<u8>>)> {
++    let bus = frame_bus();
++    let guard = bus.state.lock().unwrap_or_else(|e| e.into_inner());
++    if guard.0 != last_seq && !guard.1.is_empty() {
++        return Some((guard.0, Arc::clone(&guard.1)));
++    }
++    let (guard, _) = bus
++        .notify
++        .wait_timeout(guard, std::time::Duration::from_millis(timeout_ms))
++        .unwrap_or_else(|e| e.into_inner());
++    if guard.0 != last_seq && !guard.1.is_empty() {
++        Some((guard.0, Arc::clone(&guard.1)))
++    } else {
++        None
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum PixelFormat {
++    Rgba8,
++    Bgra8,
++    Rgb10A2,
++    Rgba16F,
++}
++
++/// Candidate 8-bit 2D render target observed during the current frame.
++struct CandidateRt {
++    resource_ptr: usize,
++    copy: Arc<crate::resource::HostTexture>,
++    width: u32,
++    height: u32,
++    format: PixelFormat,
++    score: i32,
++}
++
++static CANDIDATES: Mutex<Vec<CandidateRt>> = Mutex::new(Vec::new());
++
++fn is_8bit_color(fmt: DXGI_FORMAT) -> Option<PixelFormat> {
++    match fmt {
++        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(PixelFormat::Rgba8),
++        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(PixelFormat::Bgra8),
++        _ => None,
++    }
++}
++
++fn classify_backbuffer_format(fmt: DXGI_FORMAT) -> Option<PixelFormat> {
++    match fmt {
++        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(PixelFormat::Rgba8),
++        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(PixelFormat::Bgra8),
++        DXGI_FORMAT_R10G10B10A2_UNORM => Some(PixelFormat::Rgb10A2),
++        DXGI_FORMAT_R16G16B16A16_FLOAT => Some(PixelFormat::Rgba16F),
++        _ => None,
++    }
++}
++
++fn score_phone_rt(w: u32, h: u32) -> i32 {
++    // GTA VI's iFruit phone UI renders to a portrait 8-bit render target (height > width).
++    // Strictly reject full-screen framebuffers and non-portrait/square shadow or noise atlases
++    // in Auto RT mode so closing the phone never falls back to glitchy internal buffers.
++    if w < 180 || h < 300 || w > 1400 || h > 2200 {
++        return -1;
++    }
++    if (w == 1920 && h == 1080) || (w == 3840 && h == 2160) || (w == 2560 && h == 1440) {
++        return -1;
++    }
++    let ratio = h as f32 / w as f32;
++    if h > w && (1.35..=2.45).contains(&ratio) {
++        let mut score = 300;
++        if (256..=1080).contains(&w) && (400..=1920).contains(&h) {
++            score += 50;
++        }
++        return score;
++    }
++    // Keep non-portrait candidates low-scored only for Manual RT cycling, never Auto RT.
++    if w == h && (256..=1024).contains(&w) {
++        return 10;
++    }
++    -1
++}
++
++/// Called from `draw.rs` when `is_capturing()` is true.
++pub(crate) fn note_rt(resource: crate::object::This, texture: &ID3D12Resource) {
++    if resource.is_null() {
++        return;
++    }
++    {
++        static CALLS: AtomicU32 = AtomicU32::new(0);
++        let n = CALLS.fetch_add(1, Ordering::Relaxed);
++        if n < 5 {
++            tracing::info!(call = n, "iFruit companion: note_rt called");
++        }
++    }
++    let ptr = resource as usize;
++    // Fast check if already recorded this frame.
++    {
++        let cands = CANDIDATES.lock().unwrap_or_else(|e| e.into_inner());
++        if cands.len() >= 32 || cands.iter().any(|c| c.resource_ptr == ptr) {
++            return;
++        }
++    }
++    let d = unsafe { texture.GetDesc() };
++    {
++        static SEEN: Mutex<Vec<(u32, u32, i32, i32, u32)>> = Mutex::new(Vec::new());
++        if let Ok(mut seen) = SEEN.lock() {
++            let key = (d.Width as u32, d.Height, d.Format.0, d.Dimension.0, d.SampleDesc.Count);
++            if !seen.contains(&key) && seen.len() < 200 {
++                seen.push(key);
++                tracing::info!(
++                    w = d.Width as u32,
++                    h = d.Height,
++                    format = d.Format.0,
++                    dimension = d.Dimension.0,
++                    samples = d.SampleDesc.Count,
++                    score = score_phone_rt(d.Width as u32, d.Height),
++                    "iFruit companion: RT bound"
++                );
++            }
++        }
++    }
++    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count > 1 {
++        return;
++    }
++    let Some(format) = is_8bit_color(d.Format) else {
++        return;
++    };
++    let w = d.Width as u32;
++    let h = d.Height;
++    let score = score_phone_rt(w, h);
++    if score < 0 {
++        return;
++    }
++    if score >= 300 {
++        LAST_PORTRAIT_DRAW_MS.store(mono_ms(), Ordering::Relaxed);
++    }
++    let Some(copy) = crate::resource::host_copy(resource) else {
++        return;
++    };
++    let mut cands = CANDIDATES.lock().unwrap_or_else(|e| e.into_inner());
++    if !cands.iter().any(|c| c.resource_ptr == ptr) {
++        cands.push(CandidateRt {
++            resource_ptr: ptr,
++            copy,
++            width: w,
++            height: h,
++            format,
++            score,
++        });
++    }
++}
++
++struct ReadbackSlot {
++    buffer: ID3D12Resource,
++    capacity: u64,
++    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
++    width: u32,
++    height: u32,
++    format: PixelFormat,
++    crop: Option<(u32, u32, u32, u32)>,
++    scale_div: u32,
++    pending: bool,
++}
++
++// SAFETY: D3D12 resources are free-threaded; slot is only accessed under READBACK mutex.
++unsafe impl Send for ReadbackSlot {}
++
++struct ReadbackState {
++    slots: [Option<ReadbackSlot>; 2],
++    next_slot: usize,
++    last_capture: Instant,
++}
++
++fn readback_state() -> &'static Mutex<ReadbackState> {
++    static STATE: OnceLock<Mutex<ReadbackState>> = OnceLock::new();
++    STATE.get_or_init(|| {
++        Mutex::new(ReadbackState {
++            slots: [None, None],
++            next_slot: 0,
++            last_capture: Instant::now() - std::time::Duration::from_secs(1),
++        })
++    })
++}
++
++/// Minimum interval between captured phone frames, set by LARP_PHONE_FPS (1-60, default 12).
++/// The companion stream pushes every captured JPEG, so this is the stream's frame rate cap;
++/// keeping it near what the phone's Wi-Fi/Tailscale link carries avoids TCP backlog latency.
++fn capture_interval_ms() -> u128 {
++    static INTERVAL: OnceLock<u128> = OnceLock::new();
++    *INTERVAL.get_or_init(|| {
++        let fps = std::env::var("LARP_PHONE_FPS")
++            .ok()
++            .and_then(|v| v.trim().parse::<u32>().ok())
++            .unwrap_or(12)
++            .clamp(1, 60);
++        (1000 / fps) as u128
++    })
++}
++
++fn ensure_readback_buffer<'a>(
++    device: &ID3D12Device,
++    slot: &'a mut Option<ReadbackSlot>,
++    needed: u64,
++) -> Option<&'a mut ReadbackSlot> {
++    let recreate = match slot {
++        Some(s) => s.capacity < needed,
++        None => true,
++    };
++    if recreate {
++        let alloc_size = needed.next_power_of_two().max(1024 * 1024);
++        let heap = D3D12_HEAP_PROPERTIES {
++            Type: D3D12_HEAP_TYPE_READBACK,
++            ..Default::default()
++        };
++        let desc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++            Width: alloc_size,
++            Height: 1,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++            ..Default::default()
++        };
++        let mut buf: Option<ID3D12Resource> = None;
++        unsafe {
++            device
++                .CreateCommittedResource(
++                    &heap,
++                    D3D12_HEAP_FLAG_NONE,
++                    &desc,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    None,
++                    &mut buf,
++                )
++                .ok()?;
++        }
++        *slot = Some(ReadbackSlot {
++            buffer: buf?,
++            capacity: alloc_size,
++            footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(),
++            width: 0,
++            height: 0,
++            format: PixelFormat::Rgba8,
++            crop: None,
++            scale_div: 1,
++            pending: false,
++        });
++    }
++    slot.as_mut()
++}
++
++/// Called from `Host::present` right before closing the present command list.
++/// Pipelined: reads back the *previous* slot (already completed on the GPU)
++/// and records a copy for the *current* slot on `list`.
++pub(crate) fn on_present(
++    device: &ID3D12Device,
++    list: &ID3D12GraphicsCommandList,
++    back_buffer: &ID3D12Resource,
++    back_state: &mut D3D12_RESOURCE_STATES,
++) {
++    {
++        static LAST_CAP: AtomicU32 = AtomicU32::new(u32::MAX);
++        let cap_now = u32::from(is_capturing());
++        if LAST_CAP.swap(cap_now, Ordering::Relaxed) != cap_now {
++            let queued = CANDIDATES.lock().map(|c| c.len()).unwrap_or(0);
++            tracing::info!(
++                capturing = cap_now,
++                candidates = queued,
++                asi_clients = shm_header().map(|h| h.asi_clients.load(Ordering::Relaxed)).unwrap_or(0),
++                direct_unlocked = UNLOCKED.load(Ordering::Relaxed),
++                active_clients = ACTIVE_CLIENTS.load(Ordering::Relaxed),
++                "iFruit companion: capture state"
++            );
++        }
++        if cap_now == 0 {
++            return;
++        }
++    }
++
++    let mut rb = readback_state().lock().unwrap_or_else(|e| e.into_inner());
++
++    // 1. Harvest the completed previous slot (~1 frame ago, already finished on GPU).
++    let prev_idx = 1 - rb.next_slot;
++    if let Some(prev) = rb.slots[prev_idx].as_mut()
++        && prev.pending
++    {
++        prev.pending = false;
++        let f = prev.footprint.Footprint;
++        let mut ptr = std::ptr::null_mut();
++        unsafe {
++            if prev.buffer.Map(0, None, Some(&mut ptr)).is_ok() {
++                let pitch = f.RowPitch as usize;
++                let total_bytes = pitch * f.Height as usize;
++                let rows = std::slice::from_raw_parts(ptr.cast::<u8>(), total_bytes);
++                let (cx, cy, cw, ch) = prev.crop.unwrap_or((0, 0, prev.width, prev.height));
++                let cw = cw.min(prev.width.saturating_sub(cx));
++                let ch = ch.min(prev.height.saturating_sub(cy));
++                if cw >= 16 && ch >= 16 {
++                    let step = prev.scale_div.max(1);
++                    let jpeg = encode_jpeg_scaled(rows, pitch, cx, cy, cw, ch, prev.format, step);
++                    publish_jpeg(jpeg);
++                }
++                prev.buffer.Unmap(0, None);
++            }
++        }
++    }
++
++    // Throttle capture to ~30 FPS (every 32 ms) to keep GPU/CPU overhead negligible.
++    let now = Instant::now();
++    if now.duration_since(rb.last_capture).as_millis() < capture_interval_ms() {
++        return;
++    }
++    rb.last_capture = now;
++
++    // Take the render targets only on a frame that is actually captured, so
++    // candidates seen while throttled survive to the next captured frame.
++    let candidates = std::mem::take(&mut *CANDIDATES.lock().unwrap_or_else(|e| e.into_inner()));
++
++    // 2. Select source texture: Auto RT, Manual RT, or HUD Crop Fallback.
++    LAST_RT_COUNT.store(candidates.len() as u32, Ordering::Relaxed);
++    let mode = capture_mode();
++
++    // Detect whether the genuine portrait iFruit phone render target is active this frame.
++    let now_ms = mono_ms();
++    let portrait_rt = candidates.iter().filter(|c| c.score >= 300).max_by_key(|c| c.score);
++    {
++        static LOGGED_CANDS: AtomicBool = AtomicBool::new(false);
++        if !candidates.is_empty() && !LOGGED_CANDS.swap(true, Ordering::Relaxed) {
++            tracing::info!(count = candidates.len(), "iFruit companion: RT candidates collected");
++        }
++        static LOGGED_PORTRAIT: AtomicBool = AtomicBool::new(false);
++        if portrait_rt.is_some() && !LOGGED_PORTRAIT.swap(true, Ordering::Relaxed) {
++            tracing::info!("iFruit companion: portrait RT matched");
++        }
++    }
++    let asi_vf = shm_header()
++        .map(|h| h.asi_viewfinder.load(Ordering::Relaxed) != 0)
++        .unwrap_or(false);
++    let mut capture_viewfinder = asi_vf;
++    if let Some(hdr) = shm_header() {
++        hdr.phone_visible
++            .store(u32::from(portrait_rt.is_some() || asi_vf), Ordering::Relaxed);
++    }
++    if portrait_rt.is_some() {
++        LAST_PORTRAIT_DRAW_MS.store(now_ms, Ordering::Relaxed);
++        PHONE_VISIBLE.store(true, Ordering::Relaxed);
++        SEEN_SINCE_UNLOCK.store(true, Ordering::Relaxed);
++        BACK_GRACE_UNTIL_MS.store(0, Ordering::Relaxed);
++        if MANUAL_VIEWFINDER.load(Ordering::Relaxed) && VIEWFINDER.load(Ordering::Relaxed) {
++            // Respect explicit manual viewfinder toggle even while portrait RT is still bound.
++            capture_viewfinder = true;
++        } else {
++            if VIEWFINDER.swap(false, Ordering::Relaxed) {
++                DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++                tracing::info!("iFruit companion: portrait RT returned, exiting viewfinder mode");
++            }
++        }
++    } else if mode == MODE_AUTO_RT {
++        let seen = SEEN_SINCE_UNLOCK.load(Ordering::Relaxed);
++        let unlock_ms = UNLOCK_MS.load(Ordering::Relaxed);
++        let last_portrait = LAST_PORTRAIT_DRAW_MS.load(Ordering::Relaxed);
++        let last_select = LAST_SELECT_MS.load(Ordering::Relaxed);
++        let last_back = LAST_BACK_MS.load(Ordering::Relaxed);
++        let grace_until = BACK_GRACE_UNTIL_MS.load(Ordering::Relaxed);
++
++        let portrait_absent_ms = if last_portrait > 0 {
++            now_ms.saturating_sub(last_portrait)
++        } else {
++            u64::MAX
++        };
++        let since_unlock_ms = if unlock_ms > 0 {
++            now_ms.saturating_sub(unlock_ms)
++        } else {
++            u64::MAX
++        };
++        let since_select_ms = if last_select > 0 {
++            now_ms.saturating_sub(last_select)
++        } else {
++            u64::MAX
++        };
++        let in_back_grace = grace_until > 0 && now_ms < grace_until;
++
++        if VIEWFINDER.load(Ordering::Relaxed) {
++            // Stay in live Camera Viewfinder mode until portrait RT returns, Back is pressed, or user locks.
++            capture_viewfinder = true;
++            PHONE_VISIBLE.store(true, Ordering::Relaxed);
++        } else if seen
++            && AUTO_VIEWFINDER.load(Ordering::Relaxed)
++            && !in_back_grace
++            && portrait_absent_ms > 250
++            && since_select_ms <= 3000
++            && last_select > last_back
++        {
++            // Portrait RT vanished right after pressing Select/A (webphone OR physical controller):
++            // user opened Camera / Waink!
++            VIEWFINDER.store(true, Ordering::Relaxed);
++            PHONE_VISIBLE.store(true, Ordering::Relaxed);
++            capture_viewfinder = true;
++        } else if in_back_grace {
++            // Waiting for portrait RT to return after exiting Camera/Waink via Back/B.
++            PHONE_VISIBLE.store(true, Ordering::Relaxed);
++            return;
++        } else if (seen && portrait_absent_ms > 350) || (!seen && since_unlock_ms >= 2500) {
++            // Phone genuinely closed (e.g. Back from home screen) -> auto-lock cleanly!
++            PHONE_VISIBLE.store(false, Ordering::Relaxed);
++            VIEWFINDER.store(false, Ordering::Relaxed);
++            MANUAL_VIEWFINDER.store(false, Ordering::Relaxed);
++            UNLOCKED.store(false, Ordering::Relaxed);
++            DIAG_VF_ACTIVE_LOGGED.store(false, Ordering::Relaxed);
++            return;
++        } else {
++            return;
++        }
++    } else if mode == MODE_HUD_CROP {
++        PHONE_VISIBLE.store(true, Ordering::Relaxed);
++    }
++
++    let chosen_rt: Option<&CandidateRt> = if capture_viewfinder {
++        None
++    } else {
++        match mode {
++            MODE_AUTO_RT => portrait_rt,
++            MODE_MANUAL_RT => {
++                if candidates.is_empty() {
++                    None
++                } else {
++                    let idx = (MANUAL_RT_IDX.load(Ordering::Relaxed) as usize) % candidates.len();
++                    Some(&candidates[idx])
++                }
++            }
++            _ => None,
++        }
++    };
++
++    let cur_idx = rb.next_slot;
++    if let Some(rt) = chosen_rt {
++        LAST_W.store(rt.width, Ordering::Relaxed);
++        LAST_H.store(rt.height, Ordering::Relaxed);
++        let tex = &rt.copy.texture;
++        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
++        let mut total = 0u64;
++        unsafe {
++            let desc = tex.GetDesc();
++            device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
++        }
++        if total == 0 {
++            return;
++        }
++        if let Some(slot) = ensure_readback_buffer(device, &mut rb.slots[cur_idx], total) {
++            let (there, back) = crate::barriers::bracket(&rt.copy, crate::barriers::ACCESS_COPY_SOURCE);
++            crate::barriers::record_textures(list, &there);
++            unsafe {
++                let to = D3D12_TEXTURE_COPY_LOCATION {
++                    pResource: std::mem::transmute_copy(&slot.buffer),
++                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
++                };
++                let from = D3D12_TEXTURE_COPY_LOCATION {
++                    pResource: std::mem::transmute_copy(tex),
++                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++                };
++                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++            }
++            crate::barriers::record_textures(list, &back);
++            slot.footprint = footprint;
++            slot.width = rt.width;
++            slot.height = rt.height;
++            slot.format = rt.format;
++            slot.crop = None;
++            slot.scale_div = 1;
++            slot.pending = true;
++            rb.next_slot = 1 - cur_idx;
++        }
++    } else {
++        // Live Camera/Waink Viewfinder OR HUD Crop Fallback from swap-chain back buffer.
++        let desc = unsafe { back_buffer.GetDesc() };
++        let Some(fmt) = classify_backbuffer_format(desc.Format) else {
++            if !DIAG_VF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
++                tracing::warn!(
++                    format = desc.Format.0,
++                    width = desc.Width,
++                    height = desc.Height,
++                    viewfinder = capture_viewfinder,
++                    "iFruit companion: backbuffer capture skipped (unsupported DXGI_FORMAT)"
++                );
++            }
++            return;
++        };
++        let bw = desc.Width as u32;
++        let bh = desc.Height;
++        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
++        let mut total = 0u64;
++        unsafe {
++            device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
++        }
++        if total == 0 {
++            if !DIAG_VF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
++                tracing::warn!(
++                    format = desc.Format.0,
++                    width = bw,
++                    height = bh,
++                    "iFruit companion: backbuffer GetCopyableFootprints returned 0 bytes"
++                );
++            }
++            return;
++        }
++        let Some(slot) = ensure_readback_buffer(device, &mut rb.slots[cur_idx], total) else {
++            if !DIAG_VF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
++                tracing::warn!(
++                    bytes = total,
++                    width = bw,
++                    height = bh,
++                    "iFruit companion: failed to allocate readback buffer for backbuffer capture"
++                );
++            }
++            return;
++        };
++        if *back_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
++            let barrier = D3D12_RESOURCE_BARRIER {
++                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
++                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++                Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
++                        pResource: unsafe { std::mem::transmute_copy(back_buffer) },
++                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
++                        StateBefore: *back_state,
++                        StateAfter: D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    }),
++                },
++            };
++            unsafe { list.ResourceBarrier(&[barrier]) };
++            *back_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
++        }
++        unsafe {
++            let to = D3D12_TEXTURE_COPY_LOCATION {
++                pResource: std::mem::transmute_copy(&slot.buffer),
++                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
++            };
++            let from = D3D12_TEXTURE_COPY_LOCATION {
++                pResource: std::mem::transmute_copy(back_buffer),
++                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++            };
++            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++        }
++        if capture_viewfinder {
++            // Full-frame live Camera Viewfinder preview (2x downscaled for crisp low-latency 30fps)
++            let div = if bw >= 1280 { 2 } else { 1 };
++            if !DIAG_VF_ACTIVE_LOGGED.swap(true, Ordering::Relaxed) {
++                tracing::info!(
++                    width = bw,
++                    height = bh,
++                    out_w = bw / div,
++                    out_h = bh / div,
++                    format = desc.Format.0,
++                    pixel_fmt = ?fmt,
++                    "iFruit companion: live Camera/Waink viewfinder capture active"
++                );
++            }
++            LAST_W.store(bw / div, Ordering::Relaxed);
++            LAST_H.store(bh / div, Ordering::Relaxed);
++            slot.crop = Some((0, 0, bw, bh));
++            slot.scale_div = div;
++        } else {
++            // HUD Crop Fallback: bottom-right phone quadrant
++            let cw = ((bw as f32 * 0.21) as u32).max(160);
++            let ch = ((bh as f32 * 0.56) as u32).max(280);
++            let cx = bw.saturating_sub(cw + (bw as f32 * 0.035) as u32);
++            let cy = bh.saturating_sub(ch + (bh as f32 * 0.04) as u32);
++            LAST_W.store(cw, Ordering::Relaxed);
++            LAST_H.store(ch, Ordering::Relaxed);
++            slot.crop = Some((cx, cy, cw, ch));
++            slot.scale_div = 1;
++        }
++        slot.footprint = footprint;
++        slot.width = bw;
++        slot.height = bh;
++        slot.format = fmt;
++        slot.pending = true;
++        rb.next_slot = 1 - cur_idx;
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Minimal, fast, zero-dependency pure-Rust Baseline JPEG Encoder (4:4:4 YCbCr)
++// ---------------------------------------------------------------------------
++
++const ZIGZAG: [usize; 64] = [
++    0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42, 3, 8, 12, 17, 25, 30, 41, 43, 9, 11,
++    18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60, 21, 34,
++    37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
++];
++
++// Quality ~80 quantization tables (sharp UI text, compact size).
++const Y_QT: [u8; 64] = [
++    6, 4, 4, 6, 10, 16, 20, 24, 5, 5, 6, 8, 10, 23, 24, 22, 6, 5, 6, 10, 16, 23, 28, 22, 6, 7, 9,
++    12, 20, 35, 32, 25, 7, 9, 15, 22, 27, 44, 41, 31, 10, 14, 22, 26, 32, 42, 45, 37, 20, 26, 31,
++    35, 41, 48, 48, 40, 29, 37, 38, 39, 45, 40, 41, 40,
++];
++
++const UV_QT: [u8; 64] = [
++    7, 7, 10, 19, 40, 40, 40, 40, 7, 8, 10, 26, 40, 40, 40, 40, 10, 10, 22, 40, 40, 40, 40, 40, 19,
++    26, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
++    40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
++];
++
++const STD_DC_LUM_NRCODES: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
++const STD_DC_LUM_VALUES: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
++const STD_AC_LUM_NRCODES: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d];
++const STD_AC_LUM_VALUES: [u8; 162] = [
++    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
++    0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0,
++    0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
++    0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
++    0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
++    0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
++    0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
++    0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
++    0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
++    0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
++    0xf9, 0xfa,
++];
++const STD_DC_CHR_NRCODES: [u8; 16] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
++const STD_DC_CHR_VALUES: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
++const STD_AC_CHR_NRCODES: [u8; 16] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77];
++const STD_AC_CHR_VALUES: [u8; 162] = [
++    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
++    0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0,
++    0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
++    0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
++    0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
++    0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
++    0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
++    0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
++    0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
++    0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
++    0xf9, 0xfa,
++];
++
++struct HuffTables {
++    ydc: [(u16, u8); 12],
++    yac: [(u16, u8); 256],
++    uvdc: [(u16, u8); 12],
++    uvac: [(u16, u8); 256],
++    fdtbl_y: [f32; 64],
++    fdtbl_uv: [f32; 64],
++}
++
++fn build_huff<const N: usize>(nrcodes: &[u8; 16], values: &[u8]) -> [(u16, u8); N] {
++    let mut table = [(0u16, 0u8); N];
++    let mut code = 0u16;
++    let mut k = 0usize;
++    for bits in 1..=16 {
++        for _ in 0..nrcodes[bits - 1] {
++            let sym = values[k] as usize;
++            if sym < N {
++                table[sym] = (code, bits as u8);
++            }
++            code += 1;
++            k += 1;
++        }
++        code <<= 1;
++    }
++    table
++}
++
++fn huff_tables() -> &'static HuffTables {
++    static T: OnceLock<HuffTables> = OnceLock::new();
++    T.get_or_init(|| {
++        const AASF: [f32; 8] = [
++            1.0, 1.387039845, 1.306562965, 1.175875602, 1.0, 0.785694958, 0.541196100, 0.275899379,
++        ];
++        let mut fdtbl_y = [0.0f32; 64];
++        let mut fdtbl_uv = [0.0f32; 64];
++        for row in 0..8 {
++            for col in 0..8 {
++                let i = row * 8 + col;
++                let s = AASF[row] * AASF[col] * 8.0;
++                fdtbl_y[i] = 1.0 / (Y_QT[ZIGZAG[i]] as f32 * s);
++                fdtbl_uv[i] = 1.0 / (UV_QT[ZIGZAG[i]] as f32 * s);
++            }
++        }
++        HuffTables {
++            ydc: build_huff(&STD_DC_LUM_NRCODES, &STD_DC_LUM_VALUES),
++            yac: build_huff(&STD_AC_LUM_NRCODES, &STD_AC_LUM_VALUES),
++            uvdc: build_huff(&STD_DC_CHR_NRCODES, &STD_DC_CHR_VALUES),
++            uvac: build_huff(&STD_AC_CHR_NRCODES, &STD_AC_CHR_VALUES),
++            fdtbl_y,
++            fdtbl_uv,
++        }
++    })
++}
++
++struct BitWriter {
++    out: Vec<u8>,
++    buf: u32,
++    bits: u32,
++}
++
++impl BitWriter {
++    fn new(cap: usize) -> Self {
++        Self { out: Vec::with_capacity(cap), buf: 0, bits: 0 }
++    }
++
++    #[inline]
++    fn put_bits(&mut self, code: u16, len: u8) {
++        self.buf = (self.buf << len) | u32::from(code);
++        self.bits += u32::from(len);
++        while self.bits >= 8 {
++            self.bits -= 8;
++            let b = ((self.buf >> self.bits) & 0xFF) as u8;
++            self.out.push(b);
++            if b == 0xFF {
++                self.out.push(0x00);
++            }
++        }
++    }
++
++    fn flush(&mut self) {
++        if self.bits > 0 {
++            let pad = (8 - self.bits) as u8;
++            self.put_bits((1u16 << pad) - 1, pad);
++        }
++    }
++}
++
++fn fdct_quant(data: &mut [f32; 64], fdtbl: &[f32; 64]) -> [i16; 64] {
++    for row in 0..8 {
++        let i = row * 8;
++        let tmp0 = data[i] + data[i + 7];
++        let tmp7 = data[i] - data[i + 7];
++        let tmp1 = data[i + 1] + data[i + 6];
++        let tmp6 = data[i + 1] - data[i + 6];
++        let tmp2 = data[i + 2] + data[i + 5];
++        let tmp5 = data[i + 2] - data[i + 5];
++        let tmp3 = data[i + 3] + data[i + 4];
++        let tmp4 = data[i + 3] - data[i + 4];
++
++        let tmp10 = tmp0 + tmp3;
++        let tmp13 = tmp0 - tmp3;
++        let tmp11 = tmp1 + tmp2;
++        let tmp12 = tmp1 - tmp2;
++
++        data[i] = tmp10 + tmp11;
++        data[i + 4] = tmp10 - tmp11;
++        let z1 = (tmp12 + tmp13) * 0.707106781;
++        data[i + 2] = tmp13 + z1;
++        data[i + 6] = tmp13 - z1;
++
++        let tmp10 = tmp4 + tmp5;
++        let tmp11 = tmp5 + tmp6;
++        let tmp12 = tmp6 + tmp7;
++        let z5 = (tmp10 - tmp12) * 0.382683433;
++        let z2 = 0.541196100 * tmp10 + z5;
++        let z4 = 1.306562965 * tmp12 + z5;
++        let z3 = tmp11 * 0.707106781;
++        let z11 = tmp7 + z3;
++        let z13 = tmp7 - z3;
++        data[i + 5] = z13 + z2;
++        data[i + 3] = z13 - z2;
++        data[i + 1] = z11 + z4;
++        data[i + 7] = z11 - z4;
++    }
++    for col in 0..8 {
++        let tmp0 = data[col] + data[col + 56];
++        let tmp7 = data[col] - data[col + 56];
++        let tmp1 = data[col + 8] + data[col + 48];
++        let tmp6 = data[col + 8] - data[col + 48];
++        let tmp2 = data[col + 16] + data[col + 40];
++        let tmp5 = data[col + 16] - data[col + 40];
++        let tmp3 = data[col + 24] + data[col + 32];
++        let tmp4 = data[col + 24] - data[col + 32];
++
++        let tmp10 = tmp0 + tmp3;
++        let tmp13 = tmp0 - tmp3;
++        let tmp11 = tmp1 + tmp2;
++        let tmp12 = tmp1 - tmp2;
++
++        data[col] = tmp10 + tmp11;
++        data[col + 32] = tmp10 - tmp11;
++        let z1 = (tmp12 + tmp13) * 0.707106781;
++        data[col + 16] = tmp13 + z1;
++        data[col + 48] = tmp13 - z1;
++
++        let tmp10 = tmp4 + tmp5;
++        let tmp11 = tmp5 + tmp6;
++        let tmp12 = tmp6 + tmp7;
++        let z5 = (tmp10 - tmp12) * 0.382683433;
++        let z2 = 0.541196100 * tmp10 + z5;
++        let z4 = 1.306562965 * tmp12 + z5;
++        let z3 = tmp11 * 0.707106781;
++        let z11 = tmp7 + z3;
++        let z13 = tmp7 - z3;
++        data[col + 40] = z13 + z2;
++        data[col + 24] = z13 - z2;
++        data[col + 8] = z11 + z4;
++        data[col + 56] = z11 - z4;
++    }
++    let mut du = [0i16; 64];
++    for i in 0..64 {
++        let v = data[i] * fdtbl[i];
++        du[ZIGZAG[i]] = (if v >= 0.0 { v + 0.5 } else { v - 0.5 }) as i16;
++    }
++    du
++}
++
++#[inline]
++fn bit_code(val: i16) -> (u16, u8) {
++    let abs = val.unsigned_abs();
++    let bits = (16 - abs.leading_zeros()) as u8;
++    let code = if val < 0 {
++        ((val as i32 + (1 << bits) - 1) & 0xFFFF) as u16
++    } else {
++        abs
++    };
++    (code, bits)
++}
++
++fn encode_du(
++    bw: &mut BitWriter,
++    du: &[i16; 64],
++    prev_dc: i16,
++    dc_tbl: &[(u16, u8); 12],
++    ac_tbl: &[(u16, u8); 256],
++) -> i16 {
++    let diff = du[0] - prev_dc;
++    if diff == 0 {
++        let (c, l) = dc_tbl[0];
++        bw.put_bits(c, l);
++    } else {
++        let (code, bits) = bit_code(diff);
++        let (hc, hl) = dc_tbl[bits as usize];
++        bw.put_bits(hc, hl);
++        bw.put_bits(code, bits);
++    }
++    let mut end = 63usize;
++    while end > 0 && du[end] == 0 {
++        end -= 1;
++    }
++    if end == 0 {
++        let (c, l) = ac_tbl[0x00];
++        bw.put_bits(c, l);
++        return du[0];
++    }
++    let mut i = 1usize;
++    while i <= end {
++        let start = i;
++        while du[i] == 0 && i <= end {
++            i += 1;
++        }
++        let mut nrzeroes = i - start;
++        while nrzeroes >= 16 {
++            let (c, l) = ac_tbl[0xF0];
++            bw.put_bits(c, l);
++            nrzeroes -= 16;
++        }
++        let (code, bits) = bit_code(du[i]);
++        let sym = (nrzeroes << 4) | (bits as usize);
++        let (hc, hl) = ac_tbl[sym];
++        bw.put_bits(hc, hl);
++        bw.put_bits(code, bits);
++        i += 1;
++    }
++    if end != 63 {
++        let (c, l) = ac_tbl[0x00];
++        bw.put_bits(c, l);
++    }
++    du[0]
++}
++
++fn write_dht(out: &mut Vec<u8>, id: u8, nrcodes: &[u8; 16], values: &[u8]) {
++    let len = (2 + 1 + 16 + values.len()) as u16;
++    out.extend_from_slice(&[0xFF, 0xC4, (len >> 8) as u8, len as u8, id]);
++    out.extend_from_slice(nrcodes);
++    out.extend_from_slice(values);
++}
++
++#[inline]
++fn f16_to_f32(h: u16) -> f32 {
++    let sign = ((h >> 15) & 1) as u32;
++    let exp = ((h >> 10) & 0x1F) as u32;
++    let mant = (h & 0x3FF) as u32;
++    let bits = if exp == 0 {
++        if mant == 0 {
++            sign << 31
++        } else {
++            let mut m = mant;
++            let mut e = 127 - 14;
++            while (m & 0x400) == 0 {
++                m <<= 1;
++                e -= 1;
++            }
++            m &= 0x3FF;
++            (sign << 31) | (e << 23) | (m << 13)
++        }
++    } else if exp == 31 {
++        (sign << 31) | (0xFF << 23) | (mant << 13)
++    } else {
++        (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13)
++    };
++    f32::from_bits(bits)
++}
++
++#[inline]
++fn linear_to_srgb_255(v: f32) -> f32 {
++    if !v.is_finite() || v <= 0.0 {
++        return 0.0;
++    }
++    let mapped = if v > 1.0 { v / (1.0 + v) * 2.0 } else { v };
++    mapped.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0
++}
++
++pub fn encode_jpeg_rgba_scaled(
++    rows: &[u8],
++    pitch: usize,
++    cx: u32,
++    cy: u32,
++    w: u32,
++    h: u32,
++    bgra: bool,
++    step: u32,
++) -> Vec<u8> {
++    let fmt = if bgra { PixelFormat::Bgra8 } else { PixelFormat::Rgba8 };
++    encode_jpeg_scaled(rows, pitch, cx, cy, w, h, fmt, step)
++}
++
++fn encode_jpeg_scaled(
++    rows: &[u8],
++    pitch: usize,
++    cx: u32,
++    cy: u32,
++    w: u32,
++    h: u32,
++    fmt: PixelFormat,
++    step: u32,
++) -> Vec<u8> {
++    let step = step.max(1);
++    let out_w = (w / step).max(8);
++    let out_h = (h / step).max(8);
++    let t = huff_tables();
++    let mut bw = BitWriter::new((out_w * out_h / 4) as usize + 1024);
++
++    // SOI + APP0 (JFIF)
++    bw.out.extend_from_slice(&[
++        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00,
++        0x01, 0x00, 0x01, 0x00, 0x00,
++    ]);
++    // DQT (Y and UV)
++    bw.out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
++    bw.out.extend_from_slice(&Y_QT);
++    bw.out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x01]);
++    bw.out.extend_from_slice(&UV_QT);
++    // SOF0 (Baseline 4:4:4)
++    bw.out.extend_from_slice(&[
++        0xFF, 0xC0, 0x00, 0x11, 0x08, (out_h >> 8) as u8, out_h as u8, (out_w >> 8) as u8,
++        out_w as u8, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
++    ]);
++    // DHT
++    write_dht(&mut bw.out, 0x00, &STD_DC_LUM_NRCODES, &STD_DC_LUM_VALUES);
++    write_dht(&mut bw.out, 0x10, &STD_AC_LUM_NRCODES, &STD_AC_LUM_VALUES);
++    write_dht(&mut bw.out, 0x01, &STD_DC_CHR_NRCODES, &STD_DC_CHR_VALUES);
++    write_dht(&mut bw.out, 0x11, &STD_AC_CHR_NRCODES, &STD_AC_CHR_VALUES);
++    // SOS
++    bw.out.extend_from_slice(&[
++        0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3F, 0x00,
++    ]);
++
++    let (mut dc_y, mut dc_cb, mut dc_cr) = (0i16, 0i16, 0i16);
++    let mut y_blk = [0.0f32; 64];
++    let mut cb_blk = [0.0f32; 64];
++    let mut cr_blk = [0.0f32; 64];
++    let bpp: usize = if fmt == PixelFormat::Rgba16F { 8 } else { 4 };
++
++    for by in (0..out_h).step_by(8) {
++        for bx in (0..out_w).step_by(8) {
++            for dy in 0..8 {
++                let sy = cy + ((by + dy).min(out_h - 1) * step).min(h - 1);
++                let row_off = sy as usize * pitch;
++                for dx in 0..8 {
++                    let sx = cx + ((bx + dx).min(out_w - 1) * step).min(w - 1);
++                    let off = row_off + sx as usize * bpp;
++                    let (r, g, b) = if off + bpp <= rows.len() {
++                        match fmt {
++                            PixelFormat::Rgba8 => (
++                                rows[off] as f32,
++                                rows[off + 1] as f32,
++                                rows[off + 2] as f32,
++                            ),
++                            PixelFormat::Bgra8 => (
++                                rows[off + 2] as f32,
++                                rows[off + 1] as f32,
++                                rows[off] as f32,
++                            ),
++                            PixelFormat::Rgb10A2 => {
++                                let px = u32::from_le_bytes([
++                                    rows[off],
++                                    rows[off + 1],
++                                    rows[off + 2],
++                                    rows[off + 3],
++                                ]);
++                                (
++                                    (px & 0x3FF) as f32 * (255.0 / 1023.0),
++                                    ((px >> 10) & 0x3FF) as f32 * (255.0 / 1023.0),
++                                    ((px >> 20) & 0x3FF) as f32 * (255.0 / 1023.0),
++                                )
++                            }
++                            PixelFormat::Rgba16F => {
++                                let rh = u16::from_le_bytes([rows[off], rows[off + 1]]);
++                                let gh = u16::from_le_bytes([rows[off + 2], rows[off + 3]]);
++                                let bh = u16::from_le_bytes([rows[off + 4], rows[off + 5]]);
++                                (
++                                    linear_to_srgb_255(f16_to_f32(rh)),
++                                    linear_to_srgb_255(f16_to_f32(gh)),
++                                    linear_to_srgb_255(f16_to_f32(bh)),
++                                )
++                            }
++                        }
++                    } else {
++                        (0.0, 0.0, 0.0)
++                    };
++                    let idx = (dy * 8 + dx) as usize;
++                    y_blk[idx] = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
++                    cb_blk[idx] = -0.168736 * r - 0.331264 * g + 0.5 * b;
++                    cr_blk[idx] = 0.5 * r - 0.418688 * g - 0.081312 * b;
++                }
++            }
++            let du_y = fdct_quant(&mut y_blk, &t.fdtbl_y);
++            let du_cb = fdct_quant(&mut cb_blk, &t.fdtbl_uv);
++            let du_cr = fdct_quant(&mut cr_blk, &t.fdtbl_uv);
++            dc_y = encode_du(&mut bw, &du_y, dc_y, &t.ydc, &t.yac);
++            dc_cb = encode_du(&mut bw, &du_cb, dc_cb, &t.uvdc, &t.uvac);
++            dc_cr = encode_du(&mut bw, &du_cr, dc_cr, &t.uvdc, &t.uvac);
++        }
++    }
++    bw.flush();
++    bw.out.extend_from_slice(&[0xFF, 0xD9]);
++    bw.out
++}
++
++/// Suppress unused warning for monotonic counter if needed later.
++#[allow(dead_code)]
++static _RESERVED: AtomicU64 = AtomicU64::new(0);
+diff --git i/crates/larp-hle/src/modules/gameinput/sdl.rs w/crates/larp-hle/src/modules/gameinput/sdl.rs
+index 9fe2b15..3a532da 100644
+--- i/crates/larp-hle/src/modules/gameinput/sdl.rs
++++ w/crates/larp-hle/src/modules/gameinput/sdl.rs
+@@ -569,6 +569,15 @@ impl Thread<'_> {
+             };
+             let raw = Raw::read(&self.api, pad.gamepad);
+             if raw != pad.raw {
++                if pad.name.contains("iFruit Companion") {
++                    tracing::info!(
++                        slot,
++                        buttons = format!("{:08x}", raw.buttons),
++                        axes = ?raw.axes,
++                        down = format!("{:08x}", raw.down()),
++                        "host pads: virtual pad changed"
++                    );
++                }
+                 pad.raw = raw;
+                 self.changes[slot] = self.changes[slot].wrapping_add(1);
+                 changed[slot] = Some(Snapshot {

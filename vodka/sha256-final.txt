@@ -1,0 +1,7 @@
+# Reference SHA-256 hashes (2026-12-22)
+# Tested vodka-fruitbowl.exe (built with RUSTFLAGS='-C target-cpu=x86-64-v3', patch applied)
+e7b0d1bc76c8bea3db57995c44b09ac9aa069e40b596f8b12f8d34a32cc38e31  app/vodka-fruitbowl.exe
+# Current repository files
+df66e41582c7987d4fbc6bce43952f1e93091e96676ee7893056c2ebffa66be2  vodka/vodka-phone-companion.patch
+7209b26c943d50877ea8a15312b02be7da68363c88851eac40b2242ce93c87e9  vodka/launch/Play-Vodka.sh
+198495a1d1d6c6e771bb3eb7e88646a965366c0d5f01a7f2ae3b524cc5743939  vodka/launch/run-vicelauncher.cmd

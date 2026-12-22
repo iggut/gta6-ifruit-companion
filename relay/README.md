@@ -1,0 +1,45 @@
+# Shared Host Relay (`ifruit-relay.py`)
+
+The relay gives the Android companion app **one stable HTTP endpoint** (default port `8768`) whether you launch **PengVIn** or **Vodka**.
+
+## Why use the relay?
+
+1. **Preserves PengVIn's network isolation** — PengVIn runs GTA VI inside an isolated network namespace. The native mod exposes a private Unix socket (`$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`, mode `0600`) instead of opening a network port inside the game.
+2. **Avoids the ViceLauncher MCP port conflict** — ViceLauncher's built-in MCP server listens on `127.0.0.1:8765`, which is FruitBowl's default HTTP port. Moving Vodka to `8769` and exposing the relay on `8768` keeps all three services conflict-free.
+3. **One pairing for both ports** — When PengVIn is running, the relay connects to its Unix socket; otherwise it forwards to Vodka at `127.0.0.1:8769`. If neither game is running, it returns `503 Service Unavailable`.
+
+## Install as a user systemd service (Linux)
+
+```sh
+chmod +x relay/install-relay.sh
+./relay/install-relay.sh --address <YOUR_TAILSCALE_OR_LAN_IP>
+```
+
+Use `--dry-run` first if you want to preview the generated unit file. You can also copy `relay/ifruit-companion.service.example` manually to `~/.config/systemd/user/ifruit-companion.service` and replace `<PC_IP>`.
+
+## Run manually (foreground)
+
+```sh
+python3 relay/ifruit-relay.py --address <YOUR_TAILSCALE_OR_LAN_IP> --port 8768 --vodka-port 8769
+```
+
+Optional flag:
+
+- `--socket /path/to/pengvin.sock` — override the default `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`.
+
+## Share one pairing between PengVIn and Vodka
+
+Both ports use the same `token` (16+ characters) and `pin` (4 digits) query parameters (`?t=<token>&pin=<pin>`):
+
+- **PengVIn:** `<mods-dir>/.pengvin/data/ifruit-companion/companion.json`
+  ```json
+  {
+    "token": "<same-token>",
+    "pin": "<same-pin>"
+  }
+  ```
+- **Vodka:** `<prefix>/AppData/Local/larp/ifruit_companion.json` (set `"port_http": 8769` to match `--vodka-port`).
+
+Copy the `token` and `pin` from whichever one you want as the source of truth into the other, then pair your Android APK once to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768`.
+
+> Tip: Keep `companion.json` and `ifruit_companion.json` private (`chmod 600` on Linux). Prefer a Tailscale address if your Wi-Fi router blocks peer-to-peer LAN TCP connections.

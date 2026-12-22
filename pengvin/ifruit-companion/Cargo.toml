@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "pengvin-ifruit-companion"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "third_party/pengvin-mod" }
+axum = "0.7"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["net", "rt", "sync", "macros"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"

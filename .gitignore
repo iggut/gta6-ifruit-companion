@@ -1,0 +1,13 @@
+# Android build output / generated keys
+android/build/
+android/*.apk
+android/*.idsig
+android/debug.keystore
+*.keystore
+
+# Rust build artifacts
+pengvin/**/target/
+target/
+
+# Release staging output
+dist/
