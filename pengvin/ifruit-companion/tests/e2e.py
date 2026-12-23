@@ -571,10 +571,16 @@ def main():
         report.check('camera-selfie', api.status().get('camera') is True,
                      'camera flag stays true after selfie')
         save('03_camera_selfie.jpg', wait_frame(0.3) or b'')
-        api.post('/api/camera', action='exit')
-        report.check('camera-exit', wait_for(
-            api, lambda: not api.status().get('phone_visible') and not api.status().get('camera'), 4.0) is True,
-            'phone stowed and camera false after exit')
+        # The exit key can land while the camera app is still opening and be lost, so retry.
+        exited = False
+        for _ in range(4):
+            api.post('/api/camera', action='exit')
+            exited = wait_for(
+                api, lambda: not api.status().get('phone_visible') and not api.status().get('camera'), 1.5) is True
+            if exited:
+                break
+        report.check('camera-exit', exited,
+                     'phone stowed and camera false after exit')
 
         # 5. Gallery app: reopen the phone and tap the Gallery icon (retrying from home if needed).
         # After leaving the Camera app the phone may reopen into the camera viewfinder again;
