@@ -59,6 +59,8 @@ Run the bundled installer script:
 
 Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the `token` and `pin` from `companion.json`.
 
+> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
+
 ## Live Settings (**Pause → Settings → PengVIn → Mods**)
 
 | Setting | Default | Range | Effect |

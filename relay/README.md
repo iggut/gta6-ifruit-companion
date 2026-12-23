@@ -42,4 +42,6 @@ Both ports use the same `token` (16+ characters) and `pin` (4 digits) query para
 
 Copy the `token` and `pin` from whichever one you want as the source of truth into the other, then pair your Android APK once to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768`.
 
+> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
+>
 > Tip: Keep `companion.json` and `ifruit_companion.json` private (`chmod 600` on Linux). Prefer a Tailscale address if your Wi-Fi router blocks peer-to-peer LAN TCP connections.

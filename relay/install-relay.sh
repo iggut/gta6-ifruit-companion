@@ -17,7 +17,7 @@ Installs ifruit-relay.py to ~/.local/libexec/ifruit-relay.py and configures
 to a single address for both PengVIn and Vodka.
 
 Options:
-  --address <IP>     Tailscale IP (recommended), LAN IP, or 0.0.0.0 to bind to
+  --address <IP>     Tailscale IP (recommended) or private LAN IP; avoid 0.0.0.0 on untrusted networks (token/PIN travel over plain HTTP)
   --port <PORT>      Relay listen port (default: 8768)
   --vodka-port <P>   Local Vodka/FruitBowl HTTP port (default: 8769)
   --dry-run          Print the unit file and actions without modifying anything
@@ -87,7 +87,7 @@ EOF
 if (( dry_run )); then
     printf 'Would install: %s -> %s\n' "$script_dir/ifruit-relay.py" "$relay_dst"
     printf 'Would write:   %s\n\n%s\n\n' "$unit_dst" "$unit_content"
-    printf 'Would run:     systemctl --user daemon-reload && systemctl --user enable --now ifruit-companion.service\n'
+    printf 'Would run:     systemctl --user daemon-reload && systemctl --user enable ifruit-companion.service && systemctl --user restart ifruit-companion.service\n'
     exit 0
 fi
 
@@ -96,10 +96,11 @@ mkdir -p "$(dirname -- "$unit_dst")"
 printf '%s\n' "$unit_content" > "$unit_dst"
 
 systemctl --user daemon-reload
-systemctl --user enable --now ifruit-companion.service
+systemctl --user enable ifruit-companion.service
+systemctl --user restart ifruit-companion.service
 
 cat <<EOF
-Installed and started ifruit-companion.service on http://${address}:${port}
+Installed and (re)started ifruit-companion.service on http://${address}:${port}
   PengVIn upstream: \$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock
   Vodka upstream:   http://127.0.0.1:${vodka_port}
 
