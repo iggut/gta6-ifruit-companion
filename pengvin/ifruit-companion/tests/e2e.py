@@ -327,18 +327,36 @@ def title_log_tail(nbytes=400000):
 
 def world_state():
     """'vehicle' while Rico's input context says the character sits in a vehicle, 'foot' when on
-    foot in the loaded world, None while the title is still loading."""
-    lines = [line for line in title_log_tail().splitlines()
-             if 'input context changed' in line or "player's seat" in line]
-    state = None
-    for line in lines:
-        if 'input context changed' not in line:
-            continue
-        if 'vehicle veh=true' in line:
-            state = 'vehicle'
-        elif 'vehicle veh=false' in line or 'walking=true' in line:
-            state = 'foot'
-    return state
+    foot in the loaded world, None while the title is still loading.
+
+    Reads the log backwards in chunks: other mods can spam the tail fast enough that the last
+    input-context line is megabytes back."""
+    path = os.path.expanduser('~/.local/state/PengVIn/runs/last.log')
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(0, 2)
+            pos = fh.tell()
+            carry = b''
+            for _ in range(64):                 # at most 16 MB back
+                start = max(0, pos - 262144)
+                fh.seek(start)
+                chunk = fh.read(pos - start) + carry
+                lines = chunk.split(b'\n')
+                carry = lines[0] if start > 0 else b''
+                for raw in reversed(lines[1:] if start > 0 else lines):
+                    line = raw.decode('utf-8', 'replace')
+                    if 'input context changed' not in line:
+                        continue
+                    if 'vehicle veh=true' in line:
+                        return 'vehicle'
+                    if 'vehicle veh=false' in line or 'walking=true' in line:
+                        return 'foot'
+                pos = start
+                if pos <= 0:
+                    break
+    except OSError:
+        pass
+    return None
 
 
 def press_enter(attempt=0):
