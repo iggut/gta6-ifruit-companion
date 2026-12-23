@@ -10,7 +10,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-38bdf8?style=flat-square)](LICENSE)
 [![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.1-4ade80?style=flat-square)](#quickstart--pengvin)
 [![Vodka](https://img.shields.io/badge/Vodka-VISE%20%2B%20FruitBowl-7dd3fc?style=flat-square)](#quickstart--vodka-fruitbowl--vise)
-[![Android](https://img.shields.io/badge/Android-APK%20v0.2.1%20(~41%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
+[![Android](https://img.shields.io/badge/Android-APK%20v0.3.0--dev%20(~53%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome!-f472b6?style=flat-square)](#help-make-it-better)
 
 [Screenshots](#screenshots) &middot; [Current State](#current-state-v021) &middot; [Help Make It Better](#help-make-it-better) &middot; [Install](#quickstart--pengvin) &middot; [Downloads](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.1)
@@ -66,7 +66,7 @@ Everything below is **live-verified in-game** on both PengVIn and Vodka (retail 
 | **Vodka 3P plugin** (`ifruit-thirdperson.asi`) | Working | Original GPL-3.0 Win64 ASI hooking retail `1.0.2.1` `+0x20b9640` & `+0x43f71a0` with byte verification + shared-memory stow latch. Crisp unblurred **3rd-person phone camera** (no extra Luau DOF script needed). |
 | **Vodka streaming & stow** | Working | Raised `LARP_PHONE_FPS` default to `30` (**21.3 FPS** home / **24.4 FPS** deep app, up from 7.7 FPS). Relay-side multi-level stow holds an internal `/stream` open and tracks live `frames` advancing so locking from deep inside apps backs out completely with **zero extra `B` press (zero crouch)**. |
 | **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, and safe Vodka stow. |
-| **Android APK** (`v0.2.1`, `~41 KB`) | Working | Pure Java (no Gradle), HTTP/1.1 keep-alive, 3-slot zero-GC `RGB_565` ring (`128 KB` recv buffer), fast white-ring home-grid detector with solid-white interior guard (ignores chat bubbles/cards), drag/flick/long-press/2-finger-back gestures, visual overlay, auto-stow on screen lock. |
+| **Android APK** (`v0.3.0-dev`, `~53 KB`) | Working | Pure Java (no Gradle), full-screen phone view with pull-up control sheet and tap-to-wake standby screen, HTTP/1.1 keep-alive with HTTPS hostname checks, 3-slot `ARGB_8888` ring, fast white-ring home-grid detector with solid-white interior guard (ignores chat bubbles/cards), drag/flick/long-press/two-finger-back gestures, visual overlay, hardened reconnect and auto-stow on screen lock. |
 
 ### Known Limitations & Rough Edges
 
