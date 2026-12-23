@@ -692,8 +692,14 @@ def main():
 
         # 6. Back to home, then the left-edge swipe (Fold7 app) should send one Back and stow.
         if not args.no_device and adb_device():
-            api.btn('B')  # Gallery -> phone home (phone stays open)
-            time.sleep(1.2)
+            # The steps before leave the phone on the Snapmatic feed (or a gallery screen); Back
+            # goes up one page and Back from home stows, so press Back until the phone is stowed
+            # and reopen it onto home below.
+            for _ in range(5):
+                if not api.status().get('phone_visible'):
+                    break
+                api.btn('B')
+                time.sleep(1.1)
             # The Fold7 app handles the swipe: bring it up and let it connect first.
             subprocess.run(['adb', 'shell', 'am', 'start', '-n', 'com.gta6.ifruit/.MainActivity'],
                            capture_output=True, timeout=15)
@@ -711,6 +717,7 @@ def main():
                 time.sleep(3.0)
             before = api.status()
             if not before.get('phone_visible'):
+                focus_title()
                 api.btn('UP')
                 wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
                 time.sleep(1.0)
