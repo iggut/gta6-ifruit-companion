@@ -426,6 +426,11 @@ struct State {
     hidden_at: u64,
     /// What was opened over what: a menu over a page.
     over: Vec<Over>,
+    /// The finger is on a Snapmatic post's heart icon: a tap opens its Post options (Like).
+    heart: bool,
+    /// A like under way: stage (0 = F sent, waiting to Accept; 1 = Accept sent, waiting to go Back)
+    /// and when that stage began.
+    like: Option<(u8, u64)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -455,6 +460,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     hidden: Vec::new(),
     hidden_at: 0,
     over: Vec::new(),
+    heart: false,
+    like: None,
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -1312,6 +1319,7 @@ fn point(base: usize, screens: u64) {
         // SAFETY: a widget shown now, on the thread of its screens.
         let over = now_selected.and_then(|w| unsafe { widget_bounds(base, w) }).is_some_and(|b| beside(at, b) == 0.0);
         let mut st = state();
+        st.heart = false;
         if count == 0 {
             // Looked at again each frame: it may still be opening.
             let since = *st.empty.get_or_insert(now);
@@ -1325,7 +1333,15 @@ fn point(base: usize, screens: u64) {
         return;
     };
     {
+        // The like row of a Snapmatic post (the card is 512x875): its heart icon sits at
+        // (19..50, 819..854) from the card's top left. A tap there opens the Post options
+        // (F) instead of Accept — the game has no focused widget for the heart itself.
+        let heart = {
+            let (x, y) = (place[0] + 19.0, place[1] + 819.0);
+            at[0] >= x && at[0] <= x + 31.0 && at[1] >= y && at[1] <= y + 35.0
+        };
         let mut st = state();
+        st.heart = heart;
         (st.lead, st.empty) = (false, None);
         // Or something in it: some have parts that were selected once.
         if now_selected.is_some_and(|w| w == item || inside(w, item)) {
@@ -2317,7 +2333,27 @@ pub fn pump(visible: bool) -> Vec<u8> {
         _ => {}
     }
     if tapped() {
-        keys.push(0x0D);
+        if state().heart {
+            // Snapmatic heart: the Post options menu opens with Like focused.
+            keys.push(0x46); // F
+            state().like = Some((0, now_us()));
+        } else {
+            keys.push(0x0D);
+        }
+    }
+    {
+        let now = now_us();
+        let mut st = state();
+        if let Some((stage, at)) = st.like {
+            let elapsed = now.saturating_sub(at);
+            if stage == 0 && elapsed >= 420_000 {
+                keys.push(0x0D); // Accept: Like
+                st.like = Some((1, now));
+            } else if stage == 1 && elapsed >= 420_000 {
+                keys.push(0x1B); // Back: close the Post menu
+                st.like = None;
+            }
+        }
     }
     let arrows = arrows();
     for _ in 0..arrows.abs() {

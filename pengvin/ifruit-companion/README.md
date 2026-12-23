@@ -8,6 +8,16 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
+## What's new in v0.2.7
+
+- **Snapmatic: tap the heart to like a post.** The heart is not a focusable widget in the game
+  (no controller, the game's own selectable check is false for it), so the touch layer now
+  recognises a tap on a post's heart icon (19–50, 819–854 from the card's top left) and instead
+  of Accept sends the game's Post options key (F, `0x46`) — that menu opens with **Like**
+  focused — waits, Accepts, and sends Back to close the menu. Liking toggles (Like/Unlike).
+  Tapping anywhere else on a post still sends Accept (View comments).
+  E2E: `snapmatic-like` check (heart dark pixels double).
+
 ## What's new in v0.2.6
 
 - **Companion stream FPS default is now 60** (was 30): the phone screen is read every 16 ms instead of
@@ -134,8 +144,9 @@ python3 tests/e2e.py --no-device    # skip the adb left-edge back swipe check
 
 Steps: title loads (`game_hooked`), `/api/status` fields, the character steps out of the vehicle the
 save starts in, `UP` opens the phone with a 512×1024 frame, Camera app (icon tap → `camera: true`,
-viewfinder frame, selfie, exit), Gallery app card shows the newest photo, the Fold7 left-edge swipe
-sends one Back, and `/api/lock` stows the phone. 12 checks, exit code 0 when all pass.
+viewfinder frame, selfie, exit), Gallery app card shows the newest photo, Snapmatic heart tap likes
+the first post (Post options → Like → Back; heart dark pixels double), the Fold7 left-edge swipe
+sends one Back, and `/api/lock` stows the phone. 13 checks, exit code 0 when all pass.
 
 Notes for anyone scripting the title:
 

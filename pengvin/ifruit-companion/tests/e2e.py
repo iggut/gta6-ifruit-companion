@@ -45,6 +45,12 @@ BASE_CANDIDATES = ['http://127.0.0.1:8768', 'http://100.78.13.86:8768']
 # Camera button positions on the 512x1024 phone screen (normalized).
 CAMERA_ICON = (93 / 512, 493 / 1024)
 GALLERY_ICON = (410 / 512, 493 / 1024)
+SNAPMATIC_ICON = (95 / 512, 605 / 1024)
+# The heart of the first Snapmatic post, in the widget tree's screen space (its bounds are
+# (19..50, 819..854) from the card's top left); the drawn heart sits a little higher in the
+# 512x1024 frame (rows 758..800, x 15..70).
+HEART_TAP = (34.5 / 512, 836 / 1024)
+HEART_BOX = (15, 758, 70, 800)
 PLACEHOLDER_GREY = (193, 196, 201)
 
 
@@ -644,6 +650,45 @@ def main():
             time.sleep(1.2)
         report.check('gallery-photo', gallery_ok, gallery_detail or 'gallery card shows the photo')
         save('04_gallery.jpg', gallery_frame or b'')
+
+        # 5b. Snapmatic: tap the heart of the first post. The game has no focused widget for the
+        # heart itself — the touch layer opens the Post options (F), Accepts Like and goes Back.
+        # The heart fills in, so the dark pixels in its box more than double.
+        heart_ok = False
+        heart_detail = ''
+        heart_frame = None
+        for _ in range(3):
+            api.btn('B')                       # back to the phone home screen
+            time.sleep(1.1)
+            api.tap(*SNAPMATIC_ICON)
+            time.sleep(2.6)
+            f0 = wait_drawn(2.5) or wait_frame(0.3)
+            img0 = frame_pixels(f0) if f0 else None
+            if img0 is None:
+                heart_detail = 'no frame'
+                continue
+            l0 = img0.convert('L')
+
+            def dark_count(img):
+                x0, y0, x1, y1 = HEART_BOX
+                return sum(1 for y in range(y0, y1) for x in range(x0, x1) if img.getpixel((x, y)) < 120)
+
+            before_dark = dark_count(l0)
+            api.tap(*HEART_TAP)
+            time.sleep(2.6)
+            f1 = wait_drawn(2.5) or wait_frame(0.3)
+            heart_frame = f1
+            img1 = frame_pixels(f1) if f1 else None
+            if img1 is None:
+                heart_detail = 'no frame after tap'
+                continue
+            after_dark = dark_count(img1.convert('L'))
+            heart_detail = f'heart dark px {before_dark} -> {after_dark}'
+            if after_dark - before_dark > 150 and after_dark * 2 > before_dark * 3:
+                heart_ok = True
+                break
+        report.check('snapmatic-like', heart_ok, heart_detail)
+        save('05_snapmatic_like.jpg', heart_frame or b'')
 
         # 6. Back to home, then the left-edge swipe (Fold7 app) should send one Back and stow.
         if not args.no_device and adb_device():
