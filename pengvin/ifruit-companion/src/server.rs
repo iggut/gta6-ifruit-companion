@@ -26,7 +26,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
 
-pub const VERSION: &str = "0.2.5";
+pub const VERSION: &str = "0.2.6";
 pub const MAX_QUEUE_LEN: usize = 32;
 pub const MAX_SEQ_KEYS: usize = 16;
 pub const DEFAULT_BUTTON_MS: u64 = 55;
@@ -257,7 +257,7 @@ impl Bridge {
             viewer_last_ms: AtomicU64::new(0),
             suppress_until_ms: AtomicU64::new(0),
             phone_interaction_hash: AtomicU32::new(0),
-            stream_fps: AtomicU32::new(30),
+            stream_fps: AtomicU32::new(60),
             jpeg_quality: AtomicU8::new(62),
             stopping: AtomicBool::new(false),
             frames: AtomicU64::new(0),

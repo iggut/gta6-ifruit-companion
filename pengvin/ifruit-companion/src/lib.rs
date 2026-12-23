@@ -705,8 +705,8 @@ impl NativeMod for Companion {
         if let Some(id) = cfg.register_int(
             "stream_fps",
             "Companion stream FPS",
-            "Target capture rate for the paired Android app (10-60 FPS).",
-            30,
+            "Target capture rate for the paired Android app (10-60 FPS); 60 keeps scroll/typing lag down.",
+            60,
             10,
             60,
             5,

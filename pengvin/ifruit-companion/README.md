@@ -8,6 +8,13 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
+## What's new in v0.2.6
+
+- **Companion stream FPS default is now 60** (was 30): the phone screen is read every 16 ms instead of
+  33 ms. Measured in-game while scrolling Snapmatic: ~33 frames/s delivered (the title's phone screen
+  itself redraws at about 30 Hz), so the capture cap no longer adds to latency; make it 30 again in
+  PengVIn → Mods → iFruit Companion if you prefer less CPU.
+
 ## What's new in v0.2.5
 
 - **Gallery photo browser**: the title's Gallery app has one placeholder card, so the mod now
