@@ -19,9 +19,12 @@
   `let dlssfg_presented = !xefg && !crate::phone_companion::is_capturing() && crate::dlssfg::present(...)`
   — FG is suspended while a companion client is capturing (the phone UI is static, so no
   visible loss) and resumes when capture stops.
-- **Capture pacing**: `LARP_PHONE_FPS` env (1–60, default 12) throttles the capture interval
-  (`capture_interval_ms()`); set to `10` in `protonExtraEnv` when phone↔PC throughput is limited
-  (~0.3–0.6 MB/s) because 22 fps × ~52 KB JPEG ≈ 1.1 MB/s causes TCP send backlog latency.
+- **Capture pacing**: `LARP_PHONE_FPS` (1–60, default 30) sets the cap in
+  `capture_interval_ms()`. Lower it in `protonExtraEnv` for slow connections.
+- **Camera viewfinder**: When FruitBowl requests the live viewfinder and the portrait
+  target disappears, the bridge continues streaming the camera preview. After a viewer
+  disconnects the third-person plugin allows up to 2.5 seconds for stow. If the game
+  reports that the phone has closed, the remaining delay becomes 450 ms.
 - **Diagnostics** kept in this build: capture-state changes
   (`capture state capturing=… candidates=… asi_clients=…`), RT bindings
   (`RT bound w=… h=… format=… score=…`), `portrait RT matched`, `first JPEG published len=…`,
@@ -43,7 +46,7 @@ cargo xwin build --release --locked --target x86_64-pc-windows-msvc --bin vodka
   in every run on RX 7900 XTX / RADV.
 - Install the result as `app/vodka-fruitbowl.exe`; leave stock `app/vodka.exe` alone.
 
-## Verification highlights
+## Earlier in-game observations (10 FPS override)
 
 - With FG on (2×) and FSR upscaling, the normal settings: `./Play-Vodka.sh` (FruitBowl
   default) → in world, 36–39 fps. One `POST /api/unlock` → phone opens in ~0.3 s,

@@ -1,0 +1,66 @@
+<resources>
+    <style name="Label" parent="@android:style/Widget.Material.TextView">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">#FFFCFAFF</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <style name="Hint" parent="Label">
+        <item name="android:textColor">#FFBAB8CE</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+    </style>
+    <style name="Field" parent="@android:style/Widget.Material.EditText">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:layout_marginTop">9dp</item>
+        <item name="android:background">@drawable/field</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:textColor">#FFFFFFFF</item>
+        <item name="android:textColorHint">#FFAFACC3</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:importantForAutofill">no</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="Preference" parent="@android:style/Widget.Material.CompoundButton.CheckBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:layoutDirection">rtl</item>
+        <item name="android:gravity">left|center_vertical</item>
+        <item name="android:textColor">#FFEDEBF8</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:buttonTint">#FFC5B1FF</item>
+    </style>
+    <style name="Action" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:background">@drawable/button</item>
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_margin">4dp</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">#FFF8F6FF</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:paddingHorizontal">4dp</item>
+    </style>
+    <style name="Primary" parent="Action">
+        <item name="android:backgroundTint">#FFC6B6FF</item>
+        <item name="android:textColor">#FF23173B</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Row">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:baselineAligned">false</item>
+    </style>
+    <style name="Full">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">match_parent</item>
+    </style>
+</resources>

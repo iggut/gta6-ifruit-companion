@@ -2,7 +2,7 @@ package com.gta6.ifruit;
 
 /**
  * Pure gesture recognizer for the iFruit touchscreen:
- * - Instant tap dispatch (< 18 dp slop, < 320 ms)
+ * - Instant tap dispatch (< 18 dp slop, < 420 ms)
  * - Axis-locked drag with immediate first step at 32 dp and repeats every 50 dp
  * - Deliberate axis switching when perpendicular travel exceeds 55 dp & 1.7x primary
  * - Quick flick rescue on fast short swipes (>= 18 dp, < 240 ms, >= 260 dp/s)
@@ -31,7 +31,7 @@ public final class TouchController {
     public static final float TWO_FINGER_SLOP_DP = 44f;
 
     public static final long LONG_PRESS_MS = 420L;
-    public static final long TAP_MAX_MS = 320L;
+    public static final long TAP_MAX_MS = LONG_PRESS_MS;
     public static final long FLICK_MAX_MS = 240L;
     public static final long TWO_FINGER_MAX_MS = 350L;
 
@@ -157,6 +157,8 @@ public final class TouchController {
 
     public void onUp(float x, float y, long timeMs, float vxPxPerSec, float vyPxPerSec, boolean phoneOpen) {
         if (!active) return;
+        // Android can coalesce the last movement into ACTION_UP.
+        if (maxPointers == 1) onMove(x, y, phoneOpen);
         active = false;
         float dx = x - downX;
         float dy = y - downY;
@@ -164,7 +166,7 @@ public final class TouchController {
         long dt = Math.max(0L, timeMs - downTimeMs);
 
         if (!phoneOpen) {
-            if (dist < TWO_FINGER_SLOP_DP * density && dt < TAP_MAX_MS + 100L) {
+            if (maxPointers == 1 && dist < TAP_SLOP_DP * density && dt < TAP_MAX_MS) {
                 callbacks.onWake();
             }
             return;
@@ -172,11 +174,10 @@ public final class TouchController {
         if (longPressFired) {
             return;
         }
-        if (maxPointers >= 2 && dist < TWO_FINGER_SLOP_DP * density && dt < TWO_FINGER_MAX_MS) {
-            callbacks.onBack(x, y);
-            return;
-        }
-        if (stepsSent > 0) {
+        if (stepsSent > 0) return;
+        if (maxPointers > 1) {
+            if (maxPointers == 2 && dist < TWO_FINGER_SLOP_DP * density && dt < TWO_FINGER_MAX_MS)
+                callbacks.onBack(x, y);
             return;
         }
         if (dist < TAP_SLOP_DP * density && dt < TAP_MAX_MS) {

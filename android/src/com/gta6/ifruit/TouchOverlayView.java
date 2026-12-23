@@ -13,7 +13,7 @@ import android.view.View;
  * tap ripples, target icon ring glow, swipe chevron pulses, and action/back badges.
  */
 public final class TouchOverlayView extends View {
-    private static final long RIPPLE_MS = 240L;
+    private static final long RIPPLE_MS = 180L;
     private static final long SWIPE_MS = 220L;
     private static final long BADGE_MS = 340L;
 
@@ -57,23 +57,23 @@ public final class TouchOverlayView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         ripplePaint.setStyle(Paint.Style.STROKE);
-        ripplePaint.setStrokeWidth(2.5f * density);
-        ripplePaint.setColor(0xFF6FE86F);
+        ripplePaint.setStrokeWidth(1.6f * density);
+        ripplePaint.setColor(0xFFFFFFFF);
 
         ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setStrokeWidth(3f * density);
-        ringPaint.setColor(0xFF6FE86F);
+        ringPaint.setStrokeWidth(2f * density);
+        ringPaint.setColor(0xFFFFFFFF);
 
         chevronPaint.setStyle(Paint.Style.STROKE);
         chevronPaint.setStrokeWidth(3.5f * density);
         chevronPaint.setStrokeCap(Paint.Cap.ROUND);
         chevronPaint.setStrokeJoin(Paint.Join.ROUND);
-        chevronPaint.setColor(0xFFE8FFE8);
+        chevronPaint.setColor(0xFFFFFFFF);
 
         badgeBgPaint.setStyle(Paint.Style.FILL);
-        badgeBgPaint.setColor(0xCC121A14);
+        badgeBgPaint.setColor(0xCC171620);
 
-        badgeTextPaint.setColor(0xFF6FE86F);
+        badgeTextPaint.setColor(0xFFFFFFFF);
         badgeTextPaint.setTextSize(15f * density);
         badgeTextPaint.setTextAlign(Paint.Align.CENTER);
         badgeTextPaint.setFakeBoldText(true);
@@ -131,7 +131,7 @@ public final class TouchOverlayView extends View {
         if (rippleStartMs >= 0) {
             float t = (now - rippleStartMs) / (float) RIPPLE_MS;
             if (t < 1f) {
-                float r = (12f + 34f * t) * density;
+                float r = (12f + 18f * t) * density;
                 ripplePaint.setAlpha((int) ((1f - t) * 220f));
                 canvas.drawCircle(rippleX, rippleY, r, ripplePaint);
                 animate = true;

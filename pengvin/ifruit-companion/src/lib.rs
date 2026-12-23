@@ -14,17 +14,16 @@ use pengvin_mod::config::ConfigId;
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::screens::ScreenWatcher;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
-use server::{Bridge, RunningServer};
+use server::{Bridge, Control, RunningServer};
 
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
 const RGBA_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 const WAIT_AFTER_PRESS: Duration = Duration::from_millis(25);
 const WAIT_AFTER_SAME_KEY: Duration = Duration::from_millis(45);
+const WAKE_TIMEOUT: Duration = Duration::from_millis(1200);
 const STOW_RETRY_INTERVAL: Duration = Duration::from_millis(340);
-const STOW_KEY_HOLD: Duration = Duration::from_millis(65);
 const STOW_MAX_PRESSES: u8 = 8;
-const STOW_VK: u8 = 0x1B; // Esc (INPUT_GAME_MENU_CANCEL)
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
 
 /// Phone is visually/functionally open (ignore `mode`, which stays 1 after stow).
@@ -53,9 +52,9 @@ const PHONE_CAM_PROLOGUE: [u8; 13] = [
 ];
 const PHONE_CAM_TAIL_RVA: usize = 0x020b_96b0;
 const PHONE_CAM_TAIL: [u8; 33] = [
-    0xf6, 0x80, 0x1f, 0x05, 0x00, 0x00, 0x01, 0x74, 0xdb, 0xb0, 0x01, 0x88, 0x86, 0xd6, 0x00,
-    0x00, 0x00, 0xc7, 0x86, 0xa4, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x88, 0x86, 0xed,
-    0x00, 0x00, 0x00,
+    0xf6, 0x80, 0x1f, 0x05, 0x00, 0x00, 0x01, 0x74, 0xdb, 0xb0, 0x01, 0x88, 0x86, 0xd6, 0x00, 0x00,
+    0x00, 0xc7, 0x86, 0xa4, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x88, 0x86, 0xed, 0x00, 0x00,
+    0x00,
 ];
 const PHONE_CAM_MIN_IMAGE_SIZE: usize = 0x020b_96d5;
 
@@ -174,7 +173,7 @@ unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usi
 }
 
 struct InputQueue {
-    held: Option<(u8, Instant)>,
+    held: Option<(u8, Instant, bool)>,
     last_key: Option<u8>,
     last_release: Instant,
     next_key: Instant,
@@ -183,23 +182,60 @@ struct InputQueue {
 }
 
 impl InputQueue {
+    fn new(now: Instant) -> Self {
+        Self {
+            held: None,
+            last_key: None,
+            last_release: now,
+            next_key: now,
+            stow_remaining: 0,
+            next_stow_at: now,
+        }
+    }
+
     fn tick(
         &mut self,
-        host: Host,
+        now: Instant,
+        mut inject: impl FnMut(u8, bool) -> bool,
         bridge: &Bridge,
         visible: bool,
         interactive_open: bool,
         ready: bool,
     ) {
-        let now = Instant::now();
-        if !interactive_open || !bridge.stow_active.load(Ordering::Relaxed) {
-            self.stow_remaining = 0;
-            if !interactive_open {
-                bridge.stow_active.store(false, Ordering::Relaxed);
-            }
+        // Read the front, inject and consume under one lock so a simultaneous
+        // replace/lock cannot release a stale command or discard a fresh one.
+        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        pending.ready = ready;
+        let server::PendingControls {
+            queue,
+            opening_until,
+            ..
+        } = &mut *pending;
+        let wake_expired = opening_until.is_some_and(|end| now >= end);
+        if wake_expired {
+            queue.retain(|c| *c != Control::Stow);
         }
-        if let Some((key, release)) = self.held {
-            if (now >= release || !ready) && host.input_ext().inject_key(key, false) {
+        if !ready || interactive_open || wake_expired {
+            *opening_until = None;
+        }
+        if !ready {
+            queue.clear();
+        } else if !interactive_open {
+            // During the stow animation the phone can still be visible, but
+            // X, Y, Esc, etc. would already act on the game or pause menu.
+            // A lock after an injected wake may wait only for that wake.
+            queue.retain(|c| match c {
+                Control::Open => !visible,
+                Control::Stow => opening_until.is_some(),
+                Control::Button(..) => false,
+            });
+        }
+        if queue.front() != Some(&Control::Stow) {
+            bridge.stow_active.store(false, Ordering::Relaxed);
+            self.stow_remaining = 0;
+        }
+        if let Some((key, release, opening)) = self.held {
+            if (now >= release || !ready || (!interactive_open && !opening)) && inject(key, false) {
                 self.held = None;
                 self.last_key = Some(key);
                 self.last_release = now;
@@ -210,58 +246,45 @@ impl InputQueue {
         if now < self.next_key {
             return;
         }
-        if let Some(control) = bridge.peek_command() {
-            if !ready {
+        let Some(control) = queue.front().copied() else {
+            return;
+        };
+        if control == Control::Stow {
+            if !interactive_open {
                 return;
             }
-            if matches!(control, server::Control::Stow) {
-                let _ = bridge.pop_if_front_matches(control);
-                if !interactive_open {
-                    self.stow_remaining = 0;
-                    bridge.stow_active.store(false, Ordering::Relaxed);
-                    return;
-                }
-                if host.input_ext().inject_key(STOW_VK, true) {
-                    self.held = Some((STOW_VK, now + STOW_KEY_HOLD));
-                    self.stow_remaining = STOW_MAX_PRESSES.saturating_sub(1);
-                    self.next_stow_at = now + STOW_RETRY_INTERVAL;
-                    bridge.stow_active.store(true, Ordering::Relaxed);
-                }
+            if self.stow_remaining == 0 {
+                self.stow_remaining = STOW_MAX_PRESSES;
+            } else if now < self.next_stow_at {
                 return;
             }
-            if matches!(control, server::Control::Button(STOW_VK, _)) && !interactive_open {
-                let _ = bridge.pop_if_front_matches(control);
-                return;
-            }
-            let Some((key, duration)) = control.key(visible) else {
-                let _ = bridge.pop_if_front_matches(control);
-                return;
-            };
-            if self.last_key == Some(key) && now < self.last_release + WAIT_AFTER_SAME_KEY {
-                return;
-            }
-            if host.input_ext().inject_key(key, true) {
-                let _ = bridge.pop_if_front_matches(control);
-                self.held = Some((key, now + duration));
-            }
+        }
+        let Some((key, duration)) = control.key(visible) else {
+            queue.pop_front();
+            return;
+        };
+        if self.last_key == Some(key) && now < self.last_release + WAIT_AFTER_SAME_KEY {
             return;
         }
-        if self.stow_remaining > 0
-            && interactive_open
-            && ready
-            && bridge.stow_active.load(Ordering::Relaxed)
-        {
-            if now >= self.next_stow_at
-                && !(self.last_key == Some(STOW_VK) && now < self.last_release + WAIT_AFTER_SAME_KEY)
-                && host.input_ext().inject_key(STOW_VK, true)
-            {
-                self.held = Some((STOW_VK, now + STOW_KEY_HOLD));
-                self.stow_remaining = self.stow_remaining.saturating_sub(1);
-                self.next_stow_at = now + STOW_RETRY_INTERVAL;
-            }
+        if !inject(key, true) {
+            return; // The host queue was full. Retry on the next game tick.
         }
+        self.held = Some((key, now + duration, control == Control::Open));
+        if control == Control::Open {
+            *opening_until = Some(now + WAKE_TIMEOUT);
+        } else if control == Control::Stow {
+            self.stow_remaining -= 1;
+            self.next_stow_at = now + STOW_RETRY_INTERVAL;
+            if self.stow_remaining > 0 {
+                return;
+            }
+            bridge.stow_active.store(false, Ordering::Relaxed);
+        }
+        queue.pop_front();
     }
 }
+
+type PhoneSample = (bool, i32, i32, bool, bool);
 
 struct Companion {
     host: Host,
@@ -281,7 +304,7 @@ struct Companion {
     cleared_phone_dof: AtomicBool,
     phone_cam_ctx: AtomicUsize,
     seen_item_conds: Mutex<Vec<(u32, [u8; 4])>>,
-    last_phone_sample: Mutex<Option<(bool, i32, i32, bool, bool)>>,
+    last_phone_sample: Mutex<Option<PhoneSample>>,
     player_ped: u64,
     server: Mutex<Option<RunningServer>>,
     encoder: Mutex<Option<JoinHandle<()>>>,
@@ -314,9 +337,7 @@ fn verify_item_cam_cond_site(host: Host) -> bool {
     let mut prologue = [0u8; ITEM_CAM_COND_PROLOGUE.len()];
     let mut tail = [0u8; ITEM_CAM_COND_TAIL.len()];
     if !host.memory().read(base + ITEM_CAM_COND_RVA, &mut prologue)
-        || !host
-            .memory()
-            .read(base + ITEM_CAM_COND_TAIL_RVA, &mut tail)
+        || !host.memory().read(base + ITEM_CAM_COND_TAIL_RVA, &mut tail)
     {
         return false;
     }
@@ -379,7 +400,9 @@ unsafe extern "C" fn after_phone_cam(user: usize, _: *mut Regs) {
         if PHONE_CAM_SUPPRESSED.fetch_add(1, Ordering::Relaxed) < 4 {
             this.host.log(
                 LogLevel::Info,
-                &format!("iFruit Companion: suppressed ViewContext phone 1P request (ctx={ctx:#x})"),
+                &format!(
+                    "iFruit Companion: suppressed ViewContext phone 1P request (ctx={ctx:#x})"
+                ),
             );
         }
     }));
@@ -540,14 +563,7 @@ impl NativeMod for Companion {
             },
             bridge,
             watch: Mutex::new(None),
-            input: Mutex::new(InputQueue {
-                held: None,
-                last_key: None,
-                last_release: Instant::now(),
-                next_key: Instant::now(),
-                stow_remaining: 0,
-                next_stow_at: Instant::now(),
-            }),
+            input: Mutex::new(InputQueue::new(Instant::now())),
             phone_active,
             phone_state,
             phone_mode,
@@ -684,7 +700,6 @@ impl NativeMod for Companion {
     }
 
     fn tick(&self, _: u32, _: f64, player_ready: bool) {
-        self.bridge.ready.store(player_ready, Ordering::Relaxed);
         let sample = if player_ready {
             let natives = self.host.natives();
             // The host calls tick on the script thread. PengVIn ped handles occupy two cells.
@@ -707,6 +722,7 @@ impl NativeMod for Companion {
         } else {
             None
         };
+        self.bridge.ready.store(sample.is_some(), Ordering::Relaxed);
         let state_sample = sample.map(|(_, a, s, m, c, f)| (a, s, m, c, f));
         let mut last = self.last_phone_sample.lock().unwrap();
         if state_sample != *last {
@@ -721,8 +737,10 @@ impl NativeMod for Companion {
             }
         }
         drop(last);
-        let visible = state_sample.is_some_and(|(active, state, _, _, _)| is_phone_visible(active, state));
-        let interactive_open = state_sample.is_some_and(|(_, state, _, _, _)| is_phone_interactive(state));
+        let visible =
+            state_sample.is_some_and(|(active, state, _, _, _)| is_phone_visible(active, state));
+        let interactive_open =
+            state_sample.is_some_and(|(_, state, _, _, _)| is_phone_interactive(state));
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);
         self.bridge
@@ -849,16 +867,21 @@ impl NativeMod for Companion {
             }
         } else if let Some((handle, _)) = watch.take() {
             self.host.screens().unwatch(handle);
+            // A later subscriber must see a fresh capture, not an old menu.
+            self.bridge.latest.send_replace(None);
         }
         drop(watch);
 
         if let Ok(mut input) = self.input.try_lock() {
             input.tick(
-                self.host,
+                Instant::now(),
+                |key, down| self.host.input_ext().inject_key(key, down),
                 &self.bridge,
                 visible,
                 interactive_open,
-                player_ready && self.host.input().window_focused(),
+                sample.is_some()
+                    && self.host.input().window_focused()
+                    && !self.host.input_ext().focus_held(),
             );
         }
     }
@@ -876,33 +899,61 @@ impl NativeMod for Companion {
             let _ = encoder.join();
         }
         if let Ok(input) = self.input.lock()
-            && let Some((key, _)) = input.held
+            && let Some((key, _, _)) = input.held
         {
             self.host.input_ext().inject_key(key, false);
         }
     }
 }
 
-/// Fast 64-bit sampled + chunk hash of an RGBA buffer for skipping redundant JPEG encodes on
-/// static phone screens without touching every byte with a slow byte-at-a-time loop.
-fn frame_fingerprint(rgba: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let chunks = rgba.as_chunks::<8>().0;
-    // Sample every 16th 8-byte word (128 KB read across 2 MB) for ultra-fast ~15 us check,
-    // plus head and tail lines.
-    for word in chunks.iter().step_by(16) {
-        hash ^= u64::from_ne_bytes(*word);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+struct FrameEncoder {
+    previous: Vec<u8>,
+    previous_quality: u8,
+    rgb: Vec<u8>,
+    jpeg: Vec<u8>,
+}
+
+impl FrameEncoder {
+    fn new() -> Self {
+        Self {
+            previous: vec![0; RGBA_BYTES],
+            previous_quality: 0,
+            rgb: Vec::with_capacity((WIDTH * HEIGHT * 3) as usize),
+            jpeg: Vec::with_capacity(48 * 1024),
+        }
     }
-    hash
+
+    fn encode(&mut self, bridge: &Bridge, rgba: &mut Vec<u8>) -> bool {
+        let quality = bridge.jpeg_quality.load(Ordering::Relaxed).clamp(35, 90);
+        // A sampled hash misses narrow changes like cursors and text strokes.
+        // Swap buffers after encoding so exact comparison needs no new copies.
+        if self.previous_quality == quality
+            && self.previous == *rgba
+            && bridge.latest.borrow().is_some()
+        {
+            return false;
+        }
+        self.rgb.clear();
+        for pixel in rgba.as_chunks::<4>().0 {
+            self.rgb.extend_from_slice(&pixel[..3]);
+        }
+        self.jpeg.clear();
+        if JpegEncoder::new_with_quality(&mut self.jpeg, quality)
+            .encode(&self.rgb, WIDTH, HEIGHT, ExtendedColorType::Rgb8)
+            .is_err()
+            || !bridge.publish(&self.jpeg)
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.previous, rgba);
+        self.previous_quality = quality;
+        true
+    }
 }
 
 fn encode_frames(bridge: &Bridge, latest: &LatestRgba) {
     let mut rgba = vec![0u8; RGBA_BYTES];
-    let mut rgb = Vec::with_capacity((WIDTH * HEIGHT * 3) as usize);
-    let mut jpeg = Vec::with_capacity(48 * 1024);
-    let mut last_hash: Option<u64> = None;
-    let mut last_quality: u8 = 0;
+    let mut encoder = FrameEncoder::new();
     let mut last_push = Instant::now();
 
     while !bridge.stopping.load(Ordering::Relaxed) {
@@ -910,42 +961,13 @@ fn encode_frames(bridge: &Bridge, latest: &LatestRgba) {
         if bridge.stopping.load(Ordering::Relaxed) {
             break;
         }
-        if !got {
-            if bridge.visible.load(Ordering::Relaxed)
-                && bridge.has_viewer()
-                && last_push.elapsed() >= KEEPALIVE_INTERVAL
-            {
-                bridge.latest.send_modify(|_| {});
-                last_push = Instant::now();
-            }
+        if !bridge.visible.load(Ordering::Relaxed) || !bridge.has_viewer() {
             continue;
         }
-        if !bridge.visible.load(Ordering::Relaxed) {
-            last_hash = None;
-            continue;
-        }
-        let hash = frame_fingerprint(&rgba);
-        let quality = bridge.jpeg_quality.load(Ordering::Relaxed).clamp(35, 90);
-        if last_hash == Some(hash) && last_quality == quality {
-            if bridge.has_viewer() && last_push.elapsed() >= KEEPALIVE_INTERVAL {
-                bridge.latest.send_modify(|_| {});
-                last_push = Instant::now();
-            }
-            continue;
-        }
-        rgb.clear();
-        for pixel in rgba.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&pixel[..3]);
-        }
-        jpeg.clear();
-        if JpegEncoder::new_with_quality(&mut jpeg, quality)
-            .encode(&rgb, WIDTH, HEIGHT, ExtendedColorType::Rgb8)
-            .is_ok()
-            && bridge.visible.load(Ordering::Relaxed)
-        {
-            bridge.publish(&jpeg);
-            last_hash = Some(hash);
-            last_quality = quality;
+        if got && encoder.encode(bridge, &mut rgba) {
+            last_push = Instant::now();
+        } else if last_push.elapsed() >= KEEPALIVE_INTERVAL {
+            bridge.latest.send_if_modified(|frame| frame.is_some());
             last_push = Instant::now();
         }
     }
@@ -1016,17 +1038,6 @@ mod tests {
     #[test]
     fn repeat_key_gap_exceeds_distinct_key_gap() {
         assert!(WAIT_AFTER_SAME_KEY > WAIT_AFTER_PRESS);
-    }
-
-    #[test]
-    fn frame_fingerprint_detects_changes() {
-        let mut a = vec![0x20u8; RGBA_BYTES];
-        let mut b = a.clone();
-        assert_eq!(frame_fingerprint(&a), frame_fingerprint(&b));
-        b[128 * 37] = 0xFF;
-        assert_ne!(frame_fingerprint(&a), frame_fingerprint(&b));
-        a[128 * 37] = 0xFF;
-        assert_eq!(frame_fingerprint(&a), frame_fingerprint(&b));
     }
 
     #[test]

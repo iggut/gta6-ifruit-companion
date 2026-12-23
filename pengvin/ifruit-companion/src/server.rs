@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -182,7 +182,11 @@ pub fn parse_key_seq(raw: &str, ms: u64) -> Result<Vec<Control>, &'static str> {
     Ok(out)
 }
 
-pub fn enqueue_controls(queue: &mut VecDeque<Control>, controls: &[Control], replace: bool) -> bool {
+pub fn enqueue_controls(
+    queue: &mut VecDeque<Control>,
+    controls: &[Control],
+    replace: bool,
+) -> bool {
     if replace {
         queue.retain(|c| !c.is_button());
     }
@@ -193,9 +197,15 @@ pub fn enqueue_controls(queue: &mut VecDeque<Control>, controls: &[Control], rep
     true
 }
 
+pub struct PendingControls {
+    pub queue: VecDeque<Control>,
+    pub ready: bool,
+    pub opening_until: Option<Instant>,
+}
+
 pub struct Bridge {
     config: Config,
-    pub commands: Mutex<VecDeque<Control>>,
+    pub commands: Mutex<PendingControls>,
     pub ready: AtomicBool,
     pub visible: Arc<AtomicBool>,
     pub cell_cam_active: AtomicBool,
@@ -218,7 +228,11 @@ impl Bridge {
         let (latest, _) = watch::channel(None);
         Self {
             config,
-            commands: Mutex::new(VecDeque::with_capacity(MAX_QUEUE_LEN)),
+            commands: Mutex::new(PendingControls {
+                queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
+                ready: false,
+                opening_until: None,
+            }),
             latest,
             ready: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
@@ -248,12 +262,11 @@ impl Bridge {
             return false;
         }
         self.has_viewer()
-            || (self.suppress_latch.load(Ordering::Relaxed)
-                && self.visible.load(Ordering::Relaxed))
+            || (self.suppress_latch.load(Ordering::Relaxed) && self.visible.load(Ordering::Relaxed))
             || now_ms < self.suppress_until_ms.load(Ordering::Relaxed)
     }
 
-    pub fn publish(&self, jpeg: &[u8]) {
+    pub fn publish(&self, jpeg: &[u8]) -> bool {
         let header = format!(
             "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
             jpeg.len()
@@ -262,20 +275,58 @@ impl Bridge {
         part.extend_from_slice(header.as_bytes());
         part.extend_from_slice(jpeg);
         part.extend_from_slice(b"\r\n");
-        self.latest.send_replace(Some(Bytes::from(part)));
-        self.frames.fetch_add(1, Ordering::Relaxed);
+        // Serialize the last visibility check with the stow-time cache clear.
+        self.latest.send_if_modified(|frame| {
+            if !self.visible.load(Ordering::Relaxed) || !self.has_viewer() {
+                return false;
+            }
+            *frame = Some(Bytes::from(part));
+            self.frames.fetch_add(1, Ordering::Relaxed);
+            true
+        })
     }
 
     fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
-        if !self.ready.load(Ordering::Relaxed) {
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let loaded = self.ready.load(Ordering::Relaxed);
+        if !loaded || !pending.ready {
+            let reason = if loaded { "unfocused" } else { "loading" };
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"ok": false, "error": "loading"})),
+                Json(json!({"ok": false, "error": reason})),
             )
                 .into_response();
         }
-        let mut queue = self.commands.lock().unwrap_or_else(|e| e.into_inner());
-        if enqueue_controls(&mut queue, controls, replace) {
+        let visible = self.visible.load(Ordering::Relaxed);
+        let opening = pending.opening_until.is_some();
+        let queue = &mut pending.queue;
+        if controls == [Control::Stow] {
+            // A fast wake/lock pair can arrive entirely between game ticks.
+            queue.clear();
+            self.stow_active
+                .store(visible || opening, Ordering::Relaxed);
+            if visible || opening {
+                queue.push_back(Control::Stow);
+            }
+            return Json(json!({"ok": true, "stowing": true, "phone_visible": visible}))
+                .into_response();
+        }
+        // New actions cancel both a pending first Esc and subsequent retries.
+        queue.retain(|c| *c != Control::Stow);
+        // Older clients wake with a single Up. Mark that intent at receipt:
+        // Up in an existing swipe sequence must never reopen a closed phone.
+        if controls == [Control::Open]
+            || (!visible && matches!(controls, [Control::Button(0x26, _)]))
+        {
+            if !visible && !opening {
+                queue.clear();
+                queue.push_back(Control::Open);
+            }
+            self.stow_active.store(false, Ordering::Relaxed);
+            return Json(json!({"ok": true, "queued": queue.len()})).into_response();
+        }
+        if enqueue_controls(queue, controls, replace) {
+            self.stow_active.store(false, Ordering::Relaxed);
             Json(json!({"ok": true, "queued": queue.len()})).into_response()
         } else {
             (
@@ -290,24 +341,9 @@ impl Bridge {
         self.enqueue(&[control], false)
     }
 
-    pub fn peek_command(&self) -> Option<Control> {
-        self.commands.lock().ok()?.front().copied()
-    }
-
-    pub fn pop_if_front_matches(&self, expected: Control) -> bool {
-        if let Ok(mut queue) = self.commands.lock()
-            && queue.front().copied() == Some(expected)
-        {
-            queue.pop_front();
-            return true;
-        }
-        false
-    }
-
     #[cfg(test)]
-    #[allow(dead_code)]
     pub fn pop_command(&self) -> Option<Control> {
-        self.commands.lock().ok()?.pop_front()
+        self.commands.lock().ok()?.queue.pop_front()
     }
 }
 
@@ -385,7 +421,6 @@ async fn input(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
         .ms
         .unwrap_or(DEFAULT_BUTTON_MS)
         .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
-    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.enqueue(
         &[Control::Button(key, Duration::from_millis(ms))],
         req.replace.unwrap_or(0) != 0,
@@ -408,7 +443,6 @@ async fn input_seq(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>
                 .into_response();
         }
     };
-    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.enqueue(&controls, req.replace.unwrap_or(0) != 0)
 }
 
@@ -416,7 +450,6 @@ async fn unlock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     if !req.authorized(&bridge.config) {
         return rejected();
     }
-    bridge.stow_active.store(false, Ordering::Relaxed);
     bridge.command(Control::Open)
 }
 
@@ -424,30 +457,16 @@ async fn lock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> 
     if !req.authorized(&bridge.config) {
         return rejected();
     }
-    if !bridge.ready.load(Ordering::Relaxed) {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"ok": false, "error": "loading"})),
-        )
-            .into_response();
-    }
-    let visible = bridge.visible.load(Ordering::Relaxed);
-    if visible {
-        bridge.stow_active.store(true, Ordering::Relaxed);
-        let mut queue = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-        queue.clear();
-        let _ = enqueue_controls(&mut queue, &[Control::Stow], false);
-    } else {
-        bridge.stow_active.store(false, Ordering::Relaxed);
-    }
-    Json(json!({"ok": true, "stowing": true, "phone_visible": visible})).into_response()
+    bridge.command(Control::Stow)
 }
 
 async fn resync(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
     if !req.authorized(&bridge.config) {
         return rejected();
     }
-    bridge.latest.send_replace(None);
+    // Replay the current part even when no new screen read is due. Dropping it
+    // here can leave a viewer of a completely static screen waiting forever.
+    bridge.latest.send_if_modified(|frame| frame.is_some());
     Json::<Value>(json!({"ok": true})).into_response()
 }
 
@@ -540,7 +559,280 @@ impl Drop for RunningServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use crate::InputQueue;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    fn paired() -> (Arc<Bridge>, Query<Request>) {
+        let config = Config::generate().unwrap();
+        let query = Query(
+            serde_json::from_value(json!({
+                "t": config.token,
+                "pin": config.pin,
+            }))
+            .unwrap(),
+        );
+        let bridge = Arc::new(Bridge::new(config));
+        bridge.ready.store(true, Ordering::Relaxed);
+        bridge.commands.lock().unwrap().ready = true;
+        (bridge, query)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lock_cancels_a_pending_wake_even_if_hidden() {
+        let (bridge, query) = paired();
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+        assert_eq!(
+            lock(State(Arc::clone(&bridge)), query).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(bridge.pop_command(), None);
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn lock_during_wake_waits_for_interactive_state_before_esc() {
+        let (bridge, _) = paired();
+        let start = Instant::now();
+        let mut inputs = InputQueue::new(start);
+        let mut edges = Vec::new();
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+        for (ms, visible, interactive) in [
+            (0, false, false),
+            (100, false, false),
+            (200, true, false),
+            (300, true, true),
+            (400, true, false),
+            (500, false, false),
+        ] {
+            bridge.visible.store(visible, Ordering::Relaxed);
+            inputs.tick(
+                start + Duration::from_millis(ms),
+                |vk, down| {
+                    edges.push((ms, vk, down));
+                    true
+                },
+                &bridge,
+                visible,
+                interactive,
+                true,
+            );
+            if ms == 0 {
+                assert_eq!(bridge.command(Control::Stow).status(), StatusCode::OK);
+            }
+        }
+        assert_eq!(
+            edges,
+            [
+                (0, 0x26, true),
+                (100, 0x26, false),
+                (300, 0x1b, true),
+                (400, 0x1b, false)
+            ]
+        );
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn unlock_when_already_visible_does_not_reopen_after_stow() {
+        let (bridge, _) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+        bridge.visible.store(false, Ordering::Relaxed);
+        let now = Instant::now();
+        InputQueue::new(now).tick(
+            now,
+            |_, _| panic!("stale wake"),
+            &bridge,
+            false,
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn failed_wake_cannot_stow_a_future_phone_session() {
+        let (bridge, _) = paired();
+        let start = Instant::now();
+        let mut inputs = InputQueue::new(start);
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+        inputs.tick(start, |_, _| true, &bridge, false, false, true);
+        assert_eq!(bridge.command(Control::Stow).status(), StatusCode::OK);
+        inputs.tick(
+            start + Duration::from_millis(100),
+            |_, _| true,
+            &bridge,
+            false,
+            false,
+            true,
+        );
+        bridge.visible.store(true, Ordering::Relaxed);
+        inputs.tick(
+            start + Duration::from_secs(5),
+            |_, _| panic!("stale stow"),
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn new_gesture_cancels_a_stow_that_has_not_run() {
+        let (bridge, query) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        assert_eq!(
+            lock(State(Arc::clone(&bridge)), query).await.status(),
+            StatusCode::OK
+        );
+        let tap = Control::Button(0x0d, Duration::from_millis(55));
+        assert_eq!(bridge.enqueue(&[tap], true).status(), StatusCode::OK);
+        assert_eq!(bridge.pop_command(), Some(tap));
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn losing_focus_releases_held_key_and_discards_remaining_taps() {
+        let (bridge, _) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let seq = parse_key_seq("RIGHT,A", 55).unwrap();
+        assert_eq!(bridge.enqueue(&seq, false).status(), StatusCode::OK);
+        let start = Instant::now();
+        let mut inputs = InputQueue::new(start);
+        let mut edges = Vec::new();
+        for (ms, focused) in [(0, true), (10, false), (200, true)] {
+            inputs.tick(
+                start + Duration::from_millis(ms),
+                |vk, down| {
+                    edges.push((vk, down));
+                    true
+                },
+                &bridge,
+                true,
+                true,
+                focused,
+            );
+            if !focused {
+                assert_eq!(
+                    bridge.command(Control::Open).status(),
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+        }
+        assert_eq!(edges, [(0x27, true), (0x27, false)]);
+    }
+
+    #[test]
+    fn closing_animation_cancels_gameplay_keys_and_stale_up() {
+        let (bridge, _) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let seq = parse_key_seq("X,UP,A", 55).unwrap();
+        assert_eq!(bridge.enqueue(&seq, false).status(), StatusCode::OK);
+        let start = Instant::now();
+        let mut inputs = InputQueue::new(start);
+        for (ms, visible) in [(0, true), (300, false)] {
+            bridge.visible.store(visible, Ordering::Relaxed);
+            inputs.tick(
+                start + Duration::from_millis(ms),
+                |_, _| panic!("stale key injected during stow"),
+                &bridge,
+                visible,
+                false,
+                true,
+            );
+        }
+        assert_eq!(bridge.pop_command(), None);
+        // Older clients send one explicit Up to wake a hidden phone.
+        let wake = parse_key_seq("UP", 65).unwrap();
+        assert_eq!(bridge.enqueue(&wake, false).status(), StatusCode::OK);
+        let mut edges = Vec::new();
+        inputs.tick(
+            start + Duration::from_millis(400),
+            |vk, down| {
+                edges.push((vk, down));
+                true
+            },
+            &bridge,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(edges, [(0x26, true)]);
+    }
+
+    #[test]
+    fn stow_recovers_from_full_host_queue_and_times_out() {
+        let (bridge, _) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        assert_eq!(bridge.command(Control::Stow).status(), StatusCode::OK);
+        let start = Instant::now();
+        let mut inputs = InputQueue::new(start);
+        inputs.tick(start, |_, _| false, &bridge, true, true, true);
+        let mut edges = Vec::new();
+        for tick in 1..=50 {
+            inputs.tick(
+                start + Duration::from_millis(tick * 100),
+                |vk, down| {
+                    edges.push((vk, down));
+                    true
+                },
+                &bridge,
+                true,
+                true,
+                true,
+            );
+        }
+        assert_eq!(edges, [(0x1b, true), (0x1b, false)].repeat(8));
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resync_immediately_replays_static_frame() {
+        let (bridge, query) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let mut viewer = bridge.latest.subscribe();
+        bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
+        let shown = viewer.borrow_and_update().clone().unwrap();
+        assert_eq!(
+            resync(State(Arc::clone(&bridge)), query).await.status(),
+            StatusCode::OK
+        );
+        assert!(viewer.has_changed().unwrap());
+        assert_eq!(*viewer.borrow(), Some(shown));
+    }
+
+    #[test]
+    fn static_reopen_and_narrow_caret_move_publish_new_frames() {
+        use crate::{FrameEncoder, RGBA_BYTES};
+        let (bridge, _) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let viewer = bridge.latest.subscribe();
+        let mut rgba = vec![0u8; RGBA_BYTES];
+        let mut encoder = FrameEncoder::new();
+        assert!(encoder.encode(&bridge, &mut rgba));
+        let blank = viewer.borrow().clone().unwrap();
+        assert!(!encoder.encode(&bridge, &mut rgba));
+        // A stow clears the cached JPEG. The reopened home screen can be identical.
+        bridge.latest.send_replace(None);
+        assert!(encoder.encode(&bridge, &mut rgba));
+        assert_eq!(viewer.borrow().as_ref(), Some(&blank));
+        for y in 42..62 {
+            let start = (y * 512 + 12) * 4;
+            rgba[start..start + 8].fill(255);
+        }
+        assert!(encoder.encode(&bridge, &mut rgba));
+        assert_ne!(viewer.borrow().as_ref(), Some(&blank));
+        assert_eq!(bridge.frames.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn late_encoder_publish_cannot_restore_a_stowed_frame() {
+        let (bridge, _) = paired();
+        let viewer = bridge.latest.subscribe();
+        bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
+        assert!(viewer.borrow().is_none());
+        assert_eq!(bridge.frames.load(Ordering::Relaxed), 0);
+    }
 
     fn temp_config_path(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -548,7 +840,10 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir()
-            .join(format!("ifruit-test-{label}-{}-{nanos}", std::process::id()))
+            .join(format!(
+                "ifruit-test-{label}-{}-{nanos}",
+                std::process::id()
+            ))
             .join("companion.json")
     }
 

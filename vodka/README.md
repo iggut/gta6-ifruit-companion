@@ -12,6 +12,7 @@ Vodka uses a **patched executable** (`vodka-fruitbowl.exe`) paired with the **Fr
   - `scripts/fruitbowl.luau`
   - `scripts/fruitbowl_icons/*.png`
 - VISE (`xinput1_4.dll`, `vise_core.dll`, `vise-bundle.json`, `ViceHook.dll`) in Vodka's `app/` directory.
+- For third-person mode, build `vodka/ifruit-thirdperson/build.sh` with MinGW-w64 and copy the resulting `ifruit-thirdperson.asi` to `app/plugins/` alongside FruitBowl.
 - Rust toolchain with `cargo-xwin` (for Linux → Windows cross-compilation) and `dxc`.
 
 ## 2. Build `vodka-fruitbowl.exe`
@@ -30,6 +31,8 @@ cargo xwin build --release --locked --target x86_64-pc-windows-msvc --bin vodka
 > **Why `-C target-cpu=x86-64-v3` is mandatory:** Without it, the build crashed with an amdgpu page fault / `device removed: 0x887A0005` roughly 50–70 seconds after launch on RX 7900 XTX / RADV. The `x86-64-v3` build matches upstream `scripts/build-release.ps1` and runs cleanly.
 
 Copy the compiled binary into Vodka's `app/` directory as `vodka-fruitbowl.exe`.
+
+If an older build freezes when you enter Camera, rebuild the executable with the current patch. The bridge now honors FruitBowl's viewfinder request when the portrait render target disappears. The separate third-person plugin also releases the camera after a dropped viewer, even when the last visible flag is stale.
 
 ## 3. Port entry & native mods
 
@@ -62,13 +65,13 @@ If you run ViceLauncher (whose local MCP server occupies `127.0.0.1:8765`) and/o
 
 ### Cap capture frame rate (`LARP_PHONE_FPS`)
 
-The bridge defaults to `12` fps (range `1–60`). On slower Wi-Fi/Tailscale paths, set:
+The bridge defaults to a `30` FPS cap (range `1–60`). Remove any old `LARP_PHONE_FPS=10` override in ViceLauncher's `protonExtraEnv` to restore the default. For a slow connection you can lower the cap, for example with
 
 ```text
-LARP_PHONE_FPS=10
+LARP_PHONE_FPS=15
 ```
 
-in `protonExtraEnv` (or your Windows environment) to keep stream throughput around `~0.5 MB/s` and prevent TCP send-queue lag.
+in `protonExtraEnv` or your Windows environment. Frame rate and bandwidth depend on your PC, network, and the current phone app.
 
 ## 6. Share pairing with PengVIn
 

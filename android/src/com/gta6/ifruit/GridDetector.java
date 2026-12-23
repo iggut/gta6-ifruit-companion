@@ -22,17 +22,10 @@ public final class GridDetector {
     public static final float ROW_SPACING = 116f;
     private static final float RING_SCORE_MIN = 0.56f;
 
-    private static final float[] COS8 = new float[8];
-    private static final float[] SIN8 = new float[8];
     private static final float[] COS36 = new float[36];
     private static final float[] SIN36 = new float[36];
 
     static {
-        for (int i = 0; i < 8; i++) {
-            double rad = Math.toRadians(i * 45.0);
-            COS8[i] = (float) Math.cos(rad);
-            SIN8[i] = (float) Math.sin(rad);
-        }
         for (int i = 0; i < 36; i++) {
             double rad = Math.toRadians(i * 10.0);
             COS36[i] = (float) Math.cos(rad);
@@ -66,9 +59,36 @@ public final class GridDetector {
         return detectRoi(pixels, mask);
     }
 
+    /** Call after detecting the ring, using the same frame. The last row can be incomplete. */
+    boolean hasIcon(int col, int row) {
+        return hasIcon(pixels, col, row);
+    }
+
+    static boolean hasIcon(int[] roi, int col, int row) {
+        if (row != GRID_ROWS.length - 1) return true;
+        // Look for detail inside the glyph. A diagonal wallpaper stripe can have one
+        // strong edge, but rarely has repeated transitions along both axes.
+        int center = ((int) GRID_ROWS[row] - ROI_Y0) * STREAM_W + (int) GRID_COLS[col];
+        int edges = 0;
+        for (int y = -24; y <= 24; y += 4) {
+            for (int x = -24; x <= 24; x += 4) {
+                int i = center + y * STREAM_W + x;
+                if (edge(roi[i], roi[i + 4])) edges++;
+                if (edge(roi[i], roi[i + 4 * STREAM_W])) edges++;
+            }
+        }
+        return edges >= 18;
+    }
+
+    private static boolean edge(int a, int b) {
+        return Math.abs((a & 255) - (b & 255))
+                + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255))
+                + Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)) > 140;
+    }
+
     /** Pure pixel-array detector usable directly from JVM unit tests. */
     public static RingResult detectFromFullArgb(int[] fullPixels, int width, int height) {
-        if (fullPixels == null || width != STREAM_W || height != STREAM_H) return null;
+        if (fullPixels == null || fullPixels.length < STREAM_W * STREAM_H || width != STREAM_W || height != STREAM_H) return null;
         int[] roi = new int[STREAM_W * ROI_H];
         System.arraycopy(fullPixels, ROI_Y0 * STREAM_W, roi, 0, roi.length);
         return detectRoi(roi, new boolean[roi.length]);
@@ -111,47 +131,7 @@ public final class GridDetector {
                 }
             }
         }
-        if (bestScore >= RING_SCORE_MIN) {
-            return new RingResult(bestCx, bestCy, bestR, bestScore);
-        }
-
-        // Fallback coarse scan in case the icon grid shifts slightly.
-        int refined = 0;
-        outer:
-        for (int cy = 336; cy <= 786; cy += 6) {
-            int ry = cy - ROI_Y0;
-            for (int cx = 48; cx <= 466; cx += 6) {
-                int hit = 0;
-                for (int d = 0; d < 8; d++) {
-                    float ct = COS8[d], st = SIN8[d];
-                    boolean ok = false;
-                    for (int rr = 38; rr <= 50; rr += 2) {
-                        if (isMask(mask, cx + ct * rr, ry + st * rr)) {
-                            ok = true;
-                            break;
-                        }
-                    }
-                    if (ok) hit++;
-                }
-                if (hit < 6) continue;
-
-                for (int cy2 = cy - 3; cy2 <= cy + 3; cy2 += 3) {
-                    int ry2 = cy2 - ROI_Y0;
-                    for (int cx2 = cx - 3; cx2 <= cx + 3; cx2 += 3) {
-                        for (int r = 40; r <= 46; r += 3) {
-                            float sc = scoreThinRing(mask, cx2, ry2, r);
-                            if (sc > bestScore) {
-                                bestScore = sc;
-                                bestCx = cx2;
-                                bestCy = cy2;
-                                bestR = r;
-                            }
-                        }
-                    }
-                }
-                if (++refined > 192) break outer;
-            }
-        }
+        // An off-grid white circle in Photos or chat is not a selection.
         return bestScore >= RING_SCORE_MIN ? new RingResult(bestCx, bestCy, bestR, bestScore) : null;
     }
 

@@ -56,7 +56,7 @@ index c5c81a4..13b1325 100644
 +pub mod phone_companion;
 diff --git i/crates/larp-gpu/src/phone_companion.rs w/crates/larp-gpu/src/phone_companion.rs
 new file mode 100644
-index 0000000..a88dc85
+index 0000000..f4db405
 --- /dev/null
 +++ w/crates/larp-gpu/src/phone_companion.rs
 @@ -0,0 +1,1407 @@
@@ -805,8 +805,8 @@ index 0000000..a88dc85
 +        };
 +        let in_back_grace = grace_until > 0 && now_ms < grace_until;
 +
-+        if VIEWFINDER.load(Ordering::Relaxed) {
-+            // Stay in live Camera Viewfinder mode until portrait RT returns, Back is pressed, or user locks.
++        if asi_vf || VIEWFINDER.load(Ordering::Relaxed) {
++            // FruitBowl can request the viewfinder independently of the native toggle.
 +            capture_viewfinder = true;
 +            PHONE_VISIBLE.store(true, Ordering::Relaxed);
 +        } else if seen

@@ -35,7 +35,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
   <tr>
     <td colspan="2" align="center">
       <img src="docs/images/screenshot-android-controls.png" alt="Android companion app controls and live screens" width="100%" /><br/>
-      <sub><b>Android Companion App (v0.2.1)</b> &mdash; Home-grid auto-navigation, axis-locked drag &amp; flick, safe multi-level Lock/Stow</sub>
+      <sub><b>Android Companion App</b> &mdash; Full-screen phone view, pull-up controls, standby wake screen, safe multi-level Stow</sub>
     </td>
   </tr>
 </table>
@@ -93,7 +93,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 
 ## Key Features
 
-- **Live `512×1024` MJPEG stream** (`30 FPS` on PengVIn, `21–24 FPS` on Vodka) with latest-frame-wins relay, persistent HTTP/1.1 keep-alive, and zero-GC `RGB_565` rendering.
+- **Live `512×1024` MJPEG stream** (`30 FPS` on PengVIn, `21–24 FPS` on Vodka) with latest-frame-wins relay, persistent HTTP/1.1 keep-alive, HTTPS hostname checks, and a 3-slot `ARGB_8888` bitmap ring.
 - **3rd-person phone camera on both PengVIn & Vodka** — character holds the phone naturally in hand with crisp unblurred world view; Camera/Waink viewfinder switches normally. Stow latch prevents snapping to 1st person on stream disconnect.
 - **Safe multi-level Stow & Lock** — locking your phone or tapping **Stow** inside nested apps exits completely without opening PengVIn's Pause menu or crouching in Vodka.
 - **Pro touch & swipe controls (Android)**
@@ -102,7 +102,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
   - Axis-locked drag → instant first step at `32 dp`, repeating every `50 dp` (deliberate axis switch supported).
   - Quick flick → single D-pad step (`>= 18 dp`, `< 240 ms`, `>= 260 dp/s`).
   - Long-press (`420 ms`) → `X` (Action) · Two-finger tap or Android **Back** → `B`.
-  - Bottom bar: `Back`, `LB`, `RB`, `X`, `Y`, `Stow`/`Open`, `Setup` (plus preferences for natural scroll, haptics, touch overlay, and portrait lock).
+  - Full-screen phone view with a slim bottom handle that pulls up a control sheet (`Back`, `Select`, `X`, `Y`, `LB`, `RB`, `Setup`, `Stow`, live FPS/RTT/3P stats) and a tap-to-wake standby screen (preferences for inverted swipes, haptics, touch hints, and portrait lock). Taps in the side margins or empty grid slots are ignored.
 
 ---
 
@@ -113,7 +113,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 | `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.1` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
 | `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2` (default `LARP_PHONE_FPS=30`), original GPL-3.0 3rd-person plugin (`vodka/ifruit-thirdperson/` → `ifruit-thirdperson.asi`), VISE helper script, and setup notes. |
 | `relay/` | Latest-frame-wins `TCP_NODELAY` host relay (`ifruit-relay.py`) with safe multi-level Vodka stow, systemd user unit template, and installer (`install-relay.sh`). |
-| `android/` | Pure Java Android companion app `v0.2.1` (no Gradle, SDK build-tools 35). |
+| `android/` | Pure Java Android companion app `v0.3.0-dev` (no Gradle, SDK build-tools 35). |
 | `docs/images/` | Banner, icon, and showcase screenshots used by this README and mod catalogs. |
 | `catalog.json` | PengVIn Mod Browser catalog entry (`ifruit-companion-pengvin-linux-x86_64.tar.gz`). |
 | `portwatch.json` | ViceLauncher / PortWatch manifest (`ifruit-companion-vodka-vicelauncher.zip`). |

@@ -27,6 +27,12 @@ Optional flag:
 
 - `--socket /path/to/pengvin.sock` — override the default `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`.
 
+Without a runtime directory or Unix socket support, the relay connects directly to Vodka. The relay accepts `GET /api/status`, `GET /stream`, and `POST` requests to `/api/unlock`, `/api/lock`, `/api/input`, `/api/input/seq`, and `/api/resync`. Use the game itself for local administration.
+
+The relay retries a status read when a reused game connection closes. It never replays a tap or a sequence after a lost reply. When connected to Vodka, the relay checks the pairing and the game's status before acknowledging a stow. A successful response means it accepted the request. Each Back press also requires a new frame while the phone is visible.
+
+Run `python3 -m unittest discover -s relay -v` in the repository root to test the relay against a local stand-in for the game.
+
 ## Share one pairing between PengVIn and Vodka
 
 Both ports use the same `token` (16+ characters) and `pin` (4 digits) query parameters (`?t=<token>&pin=<pin>`):

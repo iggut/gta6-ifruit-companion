@@ -20,7 +20,7 @@ import json
 import os
 import socket
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode
 
 
 UNAVAILABLE = (
@@ -29,6 +29,10 @@ UNAVAILABLE = (
 )
 BAD_REQUEST = (
     b"HTTP/1.1 400 Bad Request\r\n"
+    b"Connection: close\r\nContent-Length: 0\r\n\r\n"
+)
+UNAUTHORIZED = (
+    b"HTTP/1.1 401 Unauthorized\r\n"
     b"Connection: close\r\nContent-Length: 0\r\n\r\n"
 )
 REQUEST_TIMEOUT = (
@@ -64,6 +68,13 @@ STOW_TAIL_DELAY_S = 0.20
 
 _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 
+# Vodka sees relay traffic as localhost, including requests from the network.
+# Only expose the companion API, never local pairing/administration routes.
+COMPANION_ROUTES = {
+    "GET": {"/api/status", "/stream"},
+    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync"},
+}
+
 
 class HttpClientError(Exception):
     response = BAD_REQUEST
@@ -71,6 +82,10 @@ class HttpClientError(Exception):
 
 class BadRequestError(HttpClientError):
     response = BAD_REQUEST
+
+
+class UnauthorizedError(HttpClientError):
+    response = UNAUTHORIZED
 
 
 class RequestTimeoutError(HttpClientError):
@@ -121,6 +136,21 @@ def quickack(sock):
             sock.setsockopt(socket.IPPROTO_TCP, opt, 1)
     except OSError:
         pass
+
+
+def tune_stream_output(writer, sock):
+    """Keep unsent frames in the replaceable slot instead of the TCP queue."""
+    writer.transport.set_write_buffer_limits(high=8192, low=0)
+    if sock is None:
+        return
+    try:
+        # Limit unsent bytes while keeping TCP's full window for in-flight data.
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, 8192)
+    except (AttributeError, OSError):
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        except OSError:
+            pass
 
 
 def _is_ascii_digits(text):
@@ -235,6 +265,10 @@ async def read_http_head(
             break
 
     raw = bytes(buf)
+    if is_client:
+        content = raw.replace(b"\r\n", b"")
+        if b"\r" in content or b"\n" in content or b"\0" in content:
+            raise BadRequestError("invalid line ending or NUL in request")
     lines = raw.decode("latin-1").split("\r\n")
     start_line = lines[0].rstrip("\r\n")
     if is_client:
@@ -251,6 +285,8 @@ async def read_http_head(
                 raise BadRequestError("malformed HTTP header")
             continue
         k, v = hdr.split(":", 1)
+        if is_client and (not k or any(c.isspace() for c in k)):
+            raise BadRequestError("invalid header name")
         key = k.strip().lower()
         val = v.strip()
         if key == "content-length":
@@ -273,12 +309,14 @@ async def read_http_head(
 
 
 def parse_request_target(start_line):
-    parts = start_line.split(" ", 2)
-    if len(parts) < 2:
-        return "", "", ""
-    method = parts[0].upper()
-    parsed = urlsplit(parts[1])
-    return method, parsed.path, parsed.query
+    parts = start_line.split(" ")
+    if len(parts) != 3 or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
+        raise BadRequestError("malformed HTTP request line")
+    method = parts[0]
+    path, _, query = parts[1].partition("?")
+    if path not in COMPANION_ROUTES.get(method, ()):
+        raise BadRequestError("unknown companion route")
+    return method, path, query
 
 
 def parse_status_code(status_line):
@@ -294,6 +332,7 @@ async def read_http_body(
     max_bytes=MAX_REQUEST_BODY_BYTES,
     timeout=BODY_READ_TIMEOUT_S,
     is_client=True,
+    dechunk=False,
 ):
     """Read a bounded HTTP message body using Content-Length or Transfer-Encoding: chunked.
 
@@ -342,7 +381,8 @@ async def read_http_body(
                     raise PayloadTooLargeError("HTTP body too large")
                 raise ValueError("HTTP body too large")
 
-            out.extend(size_line)
+            if not dechunk:
+                out.extend(size_line)
             if size == 0:
                 trailer_bytes = 0
                 while True:
@@ -362,7 +402,8 @@ async def read_http_body(
                         if is_client:
                             raise HeadersTooLargeError("chunk trailers too large")
                         raise ValueError("chunk trailers too large")
-                    out.extend(trailer)
+                    if not dechunk:
+                        out.extend(trailer)
                     if trailer in (b"\r\n", b"\n"):
                         break
                 break
@@ -381,7 +422,7 @@ async def read_http_body(
                     raise BadRequestError("missing CRLF after chunk")
                 raise ValueError("missing CRLF after chunk")
             total_payload += size
-            out.extend(chunk)
+            out.extend(chunk[:-2] if dechunk else chunk)
         return bytes(out)
 
     cl_raw = headers.get("content-length")
@@ -493,13 +534,17 @@ class ChunkedStreamReader:
                     return line
                 return b""
 
-    async def read(self, n=65536, timeout=None):
-        if not self._buf:
-            if not await self._fill(timeout=timeout):
-                return b""
-        data = bytes(self._buf[:n])
-        del self._buf[:n]
-        return data
+    async def readuntil(self, marker):
+        offset = 0
+        while True:
+            i = self._buf.find(marker, offset)
+            if i >= 0:
+                return await self.readexactly(i + len(marker))
+            if len(self._buf) > MAX_PART_BYTES:
+                raise ValueError("MJPEG frame too large")
+            offset = max(0, len(self._buf) - len(marker) + 1)
+            if not await self._fill():
+                raise asyncio.IncompleteReadError(bytes(self._buf), None)
 
     async def readexactly(self, n, timeout=None):
         while len(self._buf) < n:
@@ -545,13 +590,22 @@ async def _src_readline(source, src_sock, timeout):
     return line
 
 
-async def _src_read(source, src_sock, n, timeout):
-    if isinstance(source, ChunkedStreamReader):
-        return await source.read(n, timeout=timeout)
-    data = await _await_with_timeout(source.read(n), timeout)
-    if data and src_sock is not None:
-        quickack(src_sock)
-    return data
+async def read_unframed_jpeg(source):
+    # readuntil leaves the next part in the stream, including when both
+    # frames arrive in one TCP read. StreamReader's line limit can be smaller
+    # than a single Gallery photo, so consume scanned prefixes as we go.
+    if await source.readexactly(2) != b"\xff\xd8":
+        raise ValueError("expected JPEG start")
+    jpeg = bytearray(b"\xff\xd8")
+    while len(jpeg) <= MAX_PART_BYTES:
+        try:
+            jpeg.extend(await source.readuntil(b"\xff\xd9"))
+        except asyncio.LimitOverrunError as exc:
+            jpeg.extend(await source.readexactly(exc.consumed))
+            continue
+        if len(jpeg) <= MAX_PART_BYTES:
+            return bytes(jpeg)
+    raise ValueError("MJPEG frame too large")
 
 
 async def _src_readexactly(source, src_sock, n, timeout):
@@ -607,31 +661,7 @@ async def read_mjpeg_part(source, src_sock=None):
             raise ValueError(f"MJPEG frame too large: {content_length}")
         jpeg = await _src_readexactly(source, src_sock, content_length, UPSTREAM_IO_TIMEOUT_S)
     else:
-        # Fallback SOI/EOI scan if upstream omits Content-Length.
-        buf = bytearray()
-        prev = -1
-        started = False
-        while True:
-            chunk = await _src_read(source, src_sock, 16384, UPSTREAM_IO_TIMEOUT_S)
-            if not chunk:
-                return None
-            for b in chunk:
-                if not started:
-                    if prev == 0xFF and b == 0xD8:
-                        started = True
-                        buf.extend((0xFF, 0xD8))
-                else:
-                    buf.append(b)
-                    if prev == 0xFF and b == 0xD9:
-                        jpeg = bytes(buf)
-                        break
-                    if len(buf) > MAX_PART_BYTES:
-                        started = False
-                        buf.clear()
-                prev = b
-            else:
-                continue
-            break
+        jpeg = await asyncio.wait_for(read_unframed_jpeg(source), UPSTREAM_IO_TIMEOUT_S)
 
     header = (
         f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
@@ -664,7 +694,7 @@ async def proxy_mjpeg_latest(
         is_client=False,
     )
     if resp is None:
-        return
+        raise ConnectionError("stream closed before response")
     raw_resp, status_line, resp_headers = resp
     status_code = parse_status_code(status_line)
 
@@ -684,6 +714,7 @@ async def proxy_mjpeg_latest(
 
     if on_response_start is not None:
         on_response_start()
+    tune_stream_output(writer, client_sock)
     writer.write(format_mjpeg_response_head(raw_resp))
     await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
 
@@ -716,7 +747,7 @@ async def proxy_mjpeg_latest(
                     slot["part"] = None
                     writer.write(part)
                     await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
-                if stopped.is_set():
+                if stopped.is_set() and slot["part"] is None:
                     break
         finally:
             stopped.set()
@@ -730,16 +761,17 @@ async def proxy_mjpeg_latest(
             stopped.set()
             new_frame.set()
 
-    tasks = [
-        asyncio.create_task(pump_upstream()),
-        asyncio.create_task(pump_client()),
-        asyncio.create_task(watch_client_close()),
-    ]
-    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for task in tasks:
-        if not task.done():
+    receiving = asyncio.create_task(pump_upstream())
+    sending = asyncio.create_task(pump_client())
+    watching = asyncio.create_task(watch_client_close())
+    try:
+        # Upstream EOF signals the sender via new_frame. Let it flush the
+        # newest complete part even if an earlier write was backpressured.
+        await asyncio.wait((sending, watching), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (receiving, sending, watching):
             task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(receiving, sending, watching, return_exceptions=True)
 
 
 async def vodka_http_request(port, method, path_and_query, timeout=2.5):
@@ -777,9 +809,16 @@ async def vodka_http_request(port, method, path_and_query, timeout=2.5):
                 max_bytes=MAX_RESPONSE_BODY_BYTES,
                 timeout=timeout,
                 is_client=False,
+                dechunk=True,
             )
         else:
-            body = await asyncio.wait_for(reader.read(65536), timeout=timeout)
+            # Connection: close responses may be split across TCP reads.
+            try:
+                await asyncio.wait_for(reader.readexactly(MAX_RESPONSE_BODY_BYTES + 1), timeout)
+            except asyncio.IncompleteReadError as exc:
+                body = exc.partial
+            else:
+                raise ValueError("HTTP body too large")
         return code, body
     finally:
         writer.close()
@@ -827,65 +866,46 @@ async def _drain_stream(port, auth_qs):
             pass
 
 
-async def vodka_stow_all(port, raw_query):
-    """Safely back out of nested Vodka phone apps without pressing B once stowed.
+async def vodka_visible_frame(port, auth_qs):
+    """Check pairing with the game and get the visible frame counter."""
+    code, body = await vodka_http_request(port, "GET", f"/api/status?{auth_qs}")
+    if code in (401, 403):
+        raise UnauthorizedError()
+    if code != 200:
+        raise ConnectionError("Vodka status unavailable")
+    status = json.loads(body)
+    if not isinstance(status, dict) or "phone_visible" not in status:
+        raise ValueError("invalid Vodka status")
+    if not status["phone_visible"]:
+        return None
+    frame = status.get("frames")
+    if not isinstance(frame, int) or frame < 0:
+        raise ValueError("invalid Vodka frame counter")
+    return frame
 
-    Holds an internal /stream connection open during stow so vodka-fruitbowl.exe keeps
-    running on_present() (asi_clients >= 1). Because Vodka's ifruit-companion.asi can
-    leave phone_visible stuck True after the portrait RT disappears, we also verify
-    that the published frame counter is still advancing before every B press — stopping
-    immediately once frames stop advancing (zero extra B press -> zero crouch).
+
+async def vodka_stow_all(port, auth_qs, baseline):
+    """Keep capture active during stow. Only press Back after seeing new frames.
+
+    A stale phone_visible or a counter reset after a restart must not trigger
+    another Back in the world, where it can make the character crouch.
     """
-    auth_qs = build_auth_query(raw_query)
-    if not auth_qs:
-        return
-    status_path = f"/api/status?{auth_qs}"
     back_path = f"/api/input?{auth_qs}&btn=B&ms=60"
     keep_stream = asyncio.create_task(_drain_stream(port, auth_qs))
     try:
-        code, body = await vodka_http_request(port, "GET", status_path)
-        if code != 200:
-            return
-        data = json.loads(body.decode("utf-8", errors="replace"))
-        if not data.get("phone_visible", False):
-            return
-        f0 = int(data.get("frames", 0))
-        await asyncio.sleep(0.20)
-        code, body = await vodka_http_request(port, "GET", status_path)
-        if code != 200:
-            return
-        data = json.loads(body.decode("utf-8", errors="replace"))
-        if not data.get("phone_visible", False):
-            return
-        f1 = int(data.get("frames", 0))
-        if f1 == f0:
-            return
-
         for _ in range(STOW_MAX_PRESSES):
+            await asyncio.sleep(STOW_TAIL_DELAY_S)
+            current = await vodka_visible_frame(port, auth_qs)
+            if current is None or current <= baseline:
+                return
             code, _ = await vodka_http_request(port, "POST", back_path)
             if code != 200:
                 return
             await asyncio.sleep(STOW_POLL_DELAY_S)
-            code, body = await vodka_http_request(port, "GET", status_path)
-            if code != 200:
+            baseline = await vodka_visible_frame(port, auth_qs)
+            if baseline is None or baseline < current:
                 return
-            data = json.loads(body.decode("utf-8", errors="replace"))
-            if not data.get("phone_visible", False):
-                return
-            fa = int(data.get("frames", 0))
-            await asyncio.sleep(STOW_TAIL_DELAY_S)
-            code, body = await vodka_http_request(port, "GET", status_path)
-            if code != 200:
-                return
-            data = json.loads(body.decode("utf-8", errors="replace"))
-            if not data.get("phone_visible", False):
-                return
-            fb = int(data.get("frames", 0))
-            if fb == fa:
-                return
-    except asyncio.CancelledError:
-        raise
-    except Exception:
+    except (OSError, asyncio.TimeoutError, ValueError, HttpClientError, asyncio.IncompleteReadError):
         return
     finally:
         keep_stream.cancel()
@@ -951,7 +971,9 @@ async def handle_http_keepalive(
 
     async def ensure_upstream():
         nonlocal source, upstream, upstream_sock
-        if upstream is None or upstream.is_closing():
+        if upstream is not None and (upstream.is_closing() or source.at_eof()):
+            await close_upstream()
+        if upstream is None:
             if is_vodka:
                 source, upstream = await asyncio.wait_for(
                     asyncio.open_connection("127.0.0.1", vodka_port),
@@ -1003,26 +1025,38 @@ async def handle_http_keepalive(
             client_wants_close = _client_wants_close(start_line, req_headers)
             method, path, query = parse_request_target(start_line)
 
-            if is_vodka:
-                if path == "/api/lock" and method in ("POST", "GET"):
-                    cancel_stow()
-                    stow_state["task"] = asyncio.create_task(vodka_stow_all(vodka_port, query))
-                    if on_response_start is not None:
-                        on_response_start()
-                    writer.write(
-                        json_keepalive_response(
-                            {"ok": True, "stowing": True}, close=client_wants_close
-                        )
+            if path == "/stream":
+                await ensure_upstream()
+                await proxy_mjpeg_latest(
+                    source, upstream, reader, writer, client_sock, upstream_sock,
+                    raw_req, req_body, on_response_start=on_response_start,
+                )
+                break
+
+            if is_vodka and path == "/api/lock":
+                auth_qs = build_auth_query(query)
+                if not auth_qs:
+                    raise UnauthorizedError()
+                # Validate with the live game *before* acknowledging or touching
+                # an existing stow. Two rapid lock events share the same task.
+                baseline = await vodka_visible_frame(vodka_port, auth_qs)
+                task = stow_state.get("task")
+                if baseline is not None and (task is None or task.done()):
+                    stow_state["task"] = asyncio.create_task(
+                        vodka_stow_all(vodka_port, auth_qs, baseline)
                     )
-                    await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
-                    if client_wants_close:
-                        break
-                    continue
+                if on_response_start is not None:
+                    on_response_start()
+                writer.write(json_keepalive_response(
+                    {"ok": True, "stowing": True}, close=client_wants_close,
+                ))
+                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                if client_wants_close:
+                    break
+                continue
 
-                if path in ("/api/unlock", "/api/input", "/api/input/seq"):
-                    cancel_stow()
-
-            # Forward this HTTP request upstream (retry once if a reused upstream closed cleanly).
+            # Only status polling is safe to replay after a lost response.
+            # The upstream may already have accepted a tap or a whole sequence.
             resp = None
             for attempt in range(2):
                 reused = upstream is not None and not upstream.is_closing()
@@ -1044,12 +1078,16 @@ async def handle_http_keepalive(
                 except (OSError, asyncio.TimeoutError, TimeoutError):
                     pass
                 await close_upstream()
-                if not reused or attempt == 1:
+                if method != "GET" or not reused or attempt == 1:
                     raise ConnectionError("upstream closed")
 
             raw_resp, resp_status_line, resp_headers = resp
             status_code = parse_status_code(resp_status_line)
-            no_body = method == "HEAD" or (100 <= status_code < 200) or status_code in (204, 304)
+            if is_vodka and 200 <= status_code < 300 and path in (
+                "/api/unlock", "/api/input", "/api/input/seq"
+            ):
+                cancel_stow()
+            no_body = (100 <= status_code < 200) or status_code in (204, 304)
             has_len = "content-length" in resp_headers
             is_chunked = "chunked" in resp_headers.get("transfer-encoding", "").lower()
             upstream_closes = "close" in resp_headers.get("connection", "").lower()
@@ -1102,11 +1140,12 @@ async def handle_http_keepalive(
 
 
 async def serve(args):
-    title_socket = (
-        Path(args.socket)
-        if args.socket
-        else Path(os.environ["XDG_RUNTIME_DIR"]) / "ifruit-companion/pengvin.sock"
-    )
+    title_socket = None
+    if hasattr(asyncio, "open_unix_connection"):
+        if args.socket:
+            title_socket = Path(args.socket)
+        elif os.environ.get("XDG_RUNTIME_DIR"):
+            title_socket = Path(os.environ["XDG_RUNTIME_DIR"]) / "ifruit-companion/pengvin.sock"
     connections = 0
     stow_state = {"task": None}
 
@@ -1143,7 +1182,7 @@ async def serve(args):
             )
             if first_req is None:
                 return
-            raw_req, start_line, first_headers = first_req
+            _, _, first_headers = first_req
             first_body = await read_http_body(
                 reader,
                 first_headers,
@@ -1152,59 +1191,33 @@ async def serve(args):
                 timeout=BODY_READ_TIMEOUT_S,
                 is_client=True,
             )
-            method, path, _ = parse_request_target(start_line)
-
-            try:
-                source, upstream = await asyncio.wait_for(
-                    asyncio.open_unix_connection(title_socket),
-                    timeout=UPSTREAM_IO_TIMEOUT_S,
-                )
-                upstream_sock = None
-                is_vodka = False
-            except (FileNotFoundError, ConnectionRefusedError):
-                is_vodka = True
-                source = None
-                upstream = None
-                upstream_sock = None
-
-            if method == "GET" and path == "/stream":
-                if is_vodka:
+            source = None
+            if title_socket is not None:
+                try:
                     source, upstream = await asyncio.wait_for(
-                        asyncio.open_connection("127.0.0.1", args.vodka_port),
+                        asyncio.open_unix_connection(title_socket),
                         timeout=UPSTREAM_IO_TIMEOUT_S,
                     )
-                    upstream_sock = upstream.get_extra_info("socket")
-                    tune_tcp_socket(upstream_sock)
-                await proxy_mjpeg_latest(
-                    source,
-                    upstream,
-                    reader,
-                    writer,
-                    client_sock,
-                    upstream_sock,
-                    raw_req,
-                    first_body,
-                    on_response_start=mark_response_started,
-                )
-            else:
-                await handle_http_keepalive(
-                    reader,
-                    writer,
-                    client_sock,
-                    first_req,
-                    first_body,
-                    is_vodka=is_vodka,
-                    title_socket=title_socket,
-                    vodka_port=args.vodka_port,
-                    stow_state=stow_state,
-                    source=source,
-                    upstream=upstream,
-                    upstream_sock=upstream_sock,
-                    on_response_start=mark_response_started,
-                    reset_response_state=reset_response_started,
-                )
-                # handle_http_keepalive closes upstream in its finally block.
-                upstream = None
+                except (FileNotFoundError, ConnectionRefusedError):
+                    pass
+
+            await handle_http_keepalive(
+                reader,
+                writer,
+                client_sock,
+                first_req,
+                first_body,
+                is_vodka=upstream is None,
+                title_socket=title_socket,
+                vodka_port=args.vodka_port,
+                stow_state=stow_state,
+                source=source,
+                upstream=upstream,
+                on_response_start=mark_response_started,
+                reset_response_state=reset_response_started,
+            )
+            # handle_http_keepalive closes upstream in its finally block.
+            upstream = None
         except IdleTimeoutError:
             pass
         except HttpClientError as exc:

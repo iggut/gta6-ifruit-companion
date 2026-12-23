@@ -1,291 +1,111 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="#FF050706">
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Full"
+    android:background="#070711">
 
-    <!-- Main non-overlapping layout: stream fills everything above the compact bottom bar -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical">
+    <com.gta6.ifruit.PhoneScreen android:id="@+id/stream" style="@style/Full"
+        android:contentDescription="iFruit live screen"/>
+    <com.gta6.ifruit.TouchOverlayView android:id="@+id/touchOverlay" style="@style/Full"/>
 
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="#FF000000">
-
-            <ImageView
-                android:id="@+id/stream"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:background="#FF000000"
-                android:contentDescription="iFruit live screen"
-                android:scaleType="fitCenter" />
-
-            <com.gta6.ifruit.TouchOverlayView
-                android:id="@+id/touchOverlay"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent" />
-
-            <TextView
-                android:id="@+id/status"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="top|start"
-                android:layout_marginLeft="12dp"
-                android:layout_marginTop="10dp"
-                android:background="#B0101612"
-                android:paddingLeft="10dp"
-                android:paddingTop="4dp"
-                android:paddingRight="10dp"
-                android:paddingBottom="4dp"
-                android:text="Connecting…"
-                android:textColor="#FFEAF4EC"
-                android:textSize="12sp" />
-        </FrameLayout>
-
-        <LinearLayout
-            android:id="@+id/controls"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="#FF0D120F"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingLeft="4dp"
-            android:paddingTop="4dp"
-            android:paddingRight="4dp"
-            android:paddingBottom="6dp">
-
-            <Button
-                android:id="@+id/btnBack"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="Back"
-                android:textColor="#FFEAF4EC"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnLb"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="LB"
-                android:textColor="#FFEAF4EC"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnRb"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="RB"
-                android:textColor="#FFEAF4EC"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnAction"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="X"
-                android:textColor="#FF6FE86F"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnY"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="Y"
-                android:textColor="#FFEAF4EC"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnLock"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1.15"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="Stow"
-                android:textColor="#FFEAF4EC"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnSetup"
-                style="?android:attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1.05"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="Setup"
-                android:textColor="#FFB5C6BA"
-                android:textSize="11sp" />
+    <!-- Waiting for the game or intentionally asleep. No game inputs pass through. -->
+    <FrameLayout android:id="@+id/standby" style="@style/Full" android:clickable="true">
+        <com.gta6.ifruit.Wallpaper style="@style/Full"/>
+        <LinearLayout style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
+            android:paddingHorizontal="26dp" android:paddingVertical="24dp">
+            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1"/>
+            <TextClock style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
+                android:textSize="18sp" android:fontFamily="sans-serif-medium"/>
+            <TextClock style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
+                android:textSize="82sp" android:includeFontPadding="false" android:letterSpacing="-0.055"
+                android:fontFamily="sans-serif-medium"/>
+            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="3"/>
+            <TextView style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
+            <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
+                android:layout_marginTop="6dp" android:text="Connecting…" android:accessibilityLiveRegion="polite"/>
+            <Button android:id="@+id/standbySetup" style="@android:style/Widget.Material.Button.Borderless"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textAllCaps="false" android:text="Setup" android:textColor="#E2E0FF"/>
         </LinearLayout>
-    </LinearLayout>
+    </FrameLayout>
 
-    <!-- Pairing & preferences panel -->
-    <ScrollView
-        android:id="@+id/setup"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#FF090D0B"
-        android:fillViewport="true"
-        android:visibility="gone">
+    <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
+        android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
+        android:contentDescription="Phone controls" android:tooltipText="Phone controls" android:visibility="gone">
+        <View android:layout_width="112dp" android:layout_height="5dp" android:elevation="3dp"
+            android:layout_gravity="center_horizontal|bottom" android:layout_marginBottom="10dp"
+            android:background="@drawable/handle"/>
+    </FrameLayout>
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            android:padding="24dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:text="iFruit Companion"
-                android:textColor="#FF6FE86F"
-                android:textSize="26sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="v0.2.0 · PengVIn &amp; Vodka"
-                android:textColor="#FF7AA384"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:layout_marginBottom="14dp"
-                android:text="Connect to the shared host relay on port 8768 (works for both PengVIn and Vodka), or directly to FruitBowl on port 8765. Tailscale or LAN Wi-Fi both work. Copy token and PIN from companion.json / ifruit_companion.json."
-                android:textColor="#FFB4C0B8"
-                android:textSize="13sp" />
-
-            <EditText
-                android:id="@+id/hostInput"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="http://&lt;pc-ip&gt;:8768 (or paste pairing link)"
-                android:inputType="textUri"
-                android:singleLine="true"
-                android:textColor="#FFFFFFFF"
-                android:textColorHint="#FF6F7B73"
-                android:textSize="15sp" />
-
-            <EditText
-                android:id="@+id/tokenInput"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:hint="Token"
-                android:inputType="text"
-                android:singleLine="true"
-                android:textColor="#FFFFFFFF"
-                android:textColorHint="#FF6F7B73"
-                android:textSize="15sp" />
-
-            <EditText
-                android:id="@+id/pinInput"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:hint="PIN"
-                android:inputType="number"
-                android:singleLine="true"
-                android:textColor="#FFFFFFFF"
-                android:textColorHint="#FF6F7B73"
-                android:textSize="15sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="vertical">
-
-                <CheckBox
-                    android:id="@+id/chkNaturalScroll"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Natural vertical scroll (invert swipe up/down)"
-                    android:textColor="#FFD8E4DC"
-                    android:textSize="13sp" />
-
-                <CheckBox
-                    android:id="@+id/chkHaptics"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Haptic feedback on taps and swipes"
-                    android:textColor="#FFD8E4DC"
-                    android:textSize="13sp" />
-
-                <CheckBox
-                    android:id="@+id/chkOverlay"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Show touch ripple, target ring, and swipe chevrons"
-                    android:textColor="#FFD8E4DC"
-                    android:textSize="13sp" />
-
-                <CheckBox
-                    android:id="@+id/chkLockPortrait"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Lock portrait orientation"
-                    android:textColor="#FFD8E4DC"
-                    android:textSize="13sp" />
+    <FrameLayout android:id="@+id/controls" style="@style/Full" android:visibility="gone"
+        android:background="#66050510" android:clickable="true">
+        <ScrollView android:id="@+id/sheet" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal" android:layout_margin="10dp"
+            android:background="@drawable/sheet" android:clickable="true">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="14dp">
+                <LinearLayout style="@style/Row" android:gravity="center_vertical" android:paddingHorizontal="8dp">
+                    <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1"
+                        android:text="iFruit" android:textStyle="bold" android:textSize="22sp"/>
+                    <TextView android:id="@+id/stats" style="@style/Hint" android:textSize="13sp"/>
+                    <Button android:id="@+id/closeControls" style="@android:style/Widget.Material.Button.Borderless"
+                        android:layout_width="48dp" android:layout_height="48dp" android:text="×"
+                        android:contentDescription="Close controls" android:textColor="#FFFFFF" android:textSize="22sp"/>
+                </LinearLayout>
+                <LinearLayout style="@style/Row">
+                    <Button android:id="@+id/btnBack" style="@style/Action" android:text="Back"/>
+                    <Button android:id="@+id/btnSelect" style="@style/Action" android:text="Select"/>
+                    <Button android:id="@+id/btnAction" style="@style/Action" android:text="X"/>
+                    <Button android:id="@+id/btnY" style="@style/Action" android:text="Y"/>
+                </LinearLayout>
+                <LinearLayout style="@style/Row">
+                    <Button android:id="@+id/btnLb" style="@style/Action" android:text="LB"/>
+                    <Button android:id="@+id/btnRb" style="@style/Action" android:text="RB"/>
+                    <Button android:id="@+id/btnSetup" style="@style/Action" android:text="Setup"/>
+                    <Button android:id="@+id/btnLock" style="@style/Primary" android:text="Stow"/>
+                </LinearLayout>
+                <TextView style="@style/Hint" android:textSize="13sp" android:layout_margin="8dp"
+                    android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
             </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 
-            <Button
-                android:id="@+id/connectBtn"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:backgroundTint="#FF2F6F38"
-                android:text="Save &amp; connect"
-                android:textColor="#FFFFFFFF" />
-
-            <TextView
-                android:id="@+id/setupMsg"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text=""
-                android:textColor="#FFE0C86F"
-                android:textSize="13sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:text="Gestures: tap icon = jump &amp; select (A) · drag/flick = D-pad (axis-locked) · long-press = X · two-finger tap or Back gesture = B. Leaving the app or locking stows the phone."
-                android:textColor="#FF88948C"
-                android:textSize="12sp" />
-        </LinearLayout>
+    <ScrollView android:id="@+id/setup" style="@style/Full" android:visibility="gone"
+        android:background="#12111E" android:fillViewport="true" android:clickable="true">
+        <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+            <com.gta6.ifruit.Wallpaper android:layout_width="match_parent" android:layout_height="212dp"/>
+            <LinearLayout android:id="@+id/form" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal" android:orientation="vertical"
+                android:paddingHorizontal="24dp" android:paddingTop="56dp" android:paddingBottom="30dp">
+                <TextView style="@style/Label" android:text="iFruit" android:textStyle="bold"
+                    android:letterSpacing="-0.045" android:textSize="46sp"/>
+                <TextView style="@style/Label" android:text="Connect your phone" android:textSize="22sp"
+                    android:layout_marginTop="38dp" android:fontFamily="sans-serif-medium"/>
+                <TextView style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
+                    android:text="Paste a pairing link or enter your PC address, token and PIN. Use Tailscale or a trusted private network."/>
+                <EditText android:id="@+id/hostInput" style="@style/Field" android:hint="PC address or pairing link"
+                    android:inputType="textUri|textNoSuggestions" android:imeOptions="actionNext"/>
+                <LinearLayout style="@style/Row">
+                    <EditText android:id="@+id/tokenInput" style="@style/Field" android:layout_width="0dp"
+                        android:layout_weight="2" android:inputType="textPassword" android:hint="Token" android:imeOptions="actionNext"/>
+                    <EditText android:id="@+id/pinInput" style="@style/Field" android:layout_width="0dp"
+                        android:layout_weight="1" android:layout_marginStart="10dp" android:hint="PIN"
+                        android:inputType="numberPassword" android:imeOptions="actionDone"/>
+                </LinearLayout>
+                <TextView style="@style/Hint" android:layout_marginTop="10dp" android:textSize="13sp"
+                    android:text="Relay 8768   ·   Direct FruitBowl 8765"/>
+                <TextView android:id="@+id/setupMsg" style="@style/Hint" android:visibility="gone"
+                    android:layout_marginTop="10dp" android:textColor="#FFFFB8AC" android:accessibilityLiveRegion="polite"/>
+                <Button android:id="@+id/connectBtn" style="@style/Primary" android:layout_width="match_parent"
+                    android:layout_weight="0" android:layout_margin="0dp" android:layout_marginTop="18dp"
+                    android:text="Save and connect" android:textSize="16sp"/>
+                <TextView style="@style/Label" android:text="Touch and display" android:fontFamily="sans-serif-medium"
+                    android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
+                <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes"/>
+                <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
+                <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
+                <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
+                <TextView style="@style/Hint" android:layout_marginTop="14dp"
+                    android:text="Tap or swipe up on the bottom handle for controls, setup and stow. Leaving the app puts the phone away."/>
+            </LinearLayout>
+        </FrameLayout>
     </ScrollView>
 </FrameLayout>

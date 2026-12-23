@@ -1,0 +1,216 @@
+"""Run with python3 -m unittest discover -s relay. No game or handset required."""
+
+import asyncio
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+
+here = Path(__file__).parent
+spec = importlib.util.spec_from_file_location("relay", here / "ifruit-relay.py")
+relay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay)
+
+OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+STATUS = b"GET /api/status?t=example HTTP/1.1\r\n\r\n"
+LOCK = b"POST /api/lock?t=example HTTP/1.1\r\n\r\n"
+INPUT = b"POST /api/input?t=example&btn=A HTTP/1.1\r\n\r\n"
+PART = b"--camera\r\nContent-Type: image/jpeg\r\n\r\n"
+JPEG = b"\xff\xd8test\xff\xd9"
+
+
+def chunked(part):
+    return (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + b"%x\r\n" % len(part) + part + b"\r\n0\r\n\r\n")
+
+
+class RelayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.stow = {}
+        self.calls = []
+        self.replies = []
+        self.game = await asyncio.start_server(self.backend, "127.0.0.1", 0)
+        self.port = self.game.sockets[0].getsockname()[1]
+        self.proxy = await asyncio.start_server(self.forward, "127.0.0.1", 0)
+
+    async def asyncTearDown(self):
+        for server in (self.proxy, self.game):
+            server.close()
+            await server.wait_closed()
+        task = self.stow.get("task")
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def backend(self, reader, writer):
+        try:
+            while True:
+                req = await reader.readuntil(b"\r\n\r\n")
+                self.calls.append(req)
+                reply = self.replies.pop(0) if self.replies else None
+                if reply is None:
+                    break  # lost reply after the game accepted the request
+                writer.write(reply)
+                await writer.drain()
+                if b"Connection: close" in req:
+                    break
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def forward(self, reader, writer):
+        try:
+            head = await relay.read_http_head(reader)
+            await relay.handle_http_keepalive(
+                reader, writer, None, head, b"", is_vodka=True,
+                title_socket=None, vodka_port=self.port, stow_state=self.stow,
+            )
+        except relay.HttpClientError as exc:
+            writer.write(exc.response)
+        except ConnectionError:
+            writer.write(relay.UNAVAILABLE)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def request(self, *requests):
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.proxy.sockets[0].getsockname()[1])
+        try:
+            writer.write(b"".join(requests[:-1]) + requests[-1][:-2] + b"Connection: close\r\n\r\n")
+            await writer.drain()
+            return await asyncio.wait_for(reader.read(), 2)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_do_not_replay_a_tap_after_lost_response(self):
+        self.replies = [OK, None, OK]
+        reply = await self.request(STATUS, INPUT)
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn(b"503", reply)
+
+    async def test_status_can_retry_after_lost_response(self):
+        self.replies = [OK, None, OK]
+        self.assertEqual(await self.request(STATUS, STATUS), OK + OK)
+
+    async def test_stream_on_reused_connection_also_gets_normalized(self):
+        stream = b"GET /stream?t=example HTTP/1.1\r\n\r\n"
+        self.replies = [OK, chunked(PART + JPEG + b"\r\n")]
+        reply = await self.request(STATUS, stream)
+        self.assertNotIn(b"Transfer-Encoding:", reply)
+        self.assertIn(b"boundary=frame", reply)
+        self.assertTrue(reply.endswith(JPEG + b"\r\n"))
+
+    async def test_stow_needs_live_authenticated_status(self):
+        self.replies = [b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"]
+        self.assertIn(b"401", await self.request(LOCK))
+        self.assertIsNone(self.stow.get("task"))
+
+    async def test_stow_without_game(self):
+        self.assertIn(b"503", await self.request(LOCK))
+        self.assertIsNone(self.stow.get("task"))
+
+    async def test_stow_can_parse_chunked_status(self):
+        status = b'{"phone_visible":true,"frames":44}'
+        self.replies = [chunked(status)]
+        self.assertEqual(await relay.vodka_http_request(self.port, "GET", "/api/status"), (200, status))
+
+    async def test_only_forward_phone_endpoints(self):
+        self.replies = [OK, OK]
+        await self.request(STATUS, b"GET /local/settings HTTP/1.1\r\n\r\n")
+        self.assertEqual(self.calls, [STATUS])
+
+    async def test_invalid_input_cannot_interrupt_stow(self):
+        self.stow["task"] = asyncio.create_task(asyncio.Event().wait())
+        self.replies = [b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"]
+        self.assertIn(b"401", await self.request(INPUT))
+        self.assertIsNotNone(self.stow.get("task"))
+        self.assertFalse(self.stow["task"].done())
+
+    async def test_no_back_on_stale_visible_or_reset_frame_counter(self):
+        for frame in (20, 1):
+            with self.subTest(frame=frame):
+                self.calls.clear()
+                self.replies = [
+                    relay.json_keepalive_response({"phone_visible": True, "frames": f})
+                    for f in (20, frame)
+                ]
+                with patch.object(relay, "_drain_stream", new=AsyncMock()):
+                    self.assertIn(b'"stowing":true', await self.request(LOCK))
+                    await self.stow["task"]
+                self.assertEqual(len(self.calls), 2)
+                self.assertFalse(any(b"btn=B" in call for call in self.calls))
+
+    async def test_no_extra_back_after_stow(self):
+        self.replies = [
+            relay.json_keepalive_response({"phone_visible": True, "frames": f})
+            for f in (20, 21, 22, 22)
+        ]
+        self.replies.insert(2, OK)
+        with patch.object(relay, "_drain_stream", new=AsyncMock()):
+            self.assertIn(b'"stowing":true', await self.request(LOCK))
+            await self.stow["task"]
+        self.assertEqual(sum(b"btn=B" in call for call in self.calls), 1)
+
+    async def test_lengthless_parts_do_not_eat_next_frame(self):
+        for use_chunks in (False, True):
+            with self.subTest(chunked=use_chunks):
+                src = asyncio.StreamReader()
+                frames = (PART + JPEG + b"\r\n") * 2
+                src.feed_data(chunked(frames).split(b"\r\n\r\n", 1)[1] if use_chunks else frames)
+                src.feed_eof()
+                if use_chunks:
+                    src = relay.ChunkedStreamReader(src)
+                first = await relay.read_mjpeg_part(src)
+                self.assertIn(JPEG, first)
+                self.assertEqual(await relay.read_mjpeg_part(src), first)
+
+    async def test_slow_reader_gets_last_complete_frame_on_close(self):
+        consumed = asyncio.Event()
+
+        class Source(asyncio.StreamReader):
+            async def readline(self):
+                data = await super().readline()
+                if not data:
+                    consumed.set()
+                return data
+
+        source, reader = Source(), asyncio.StreamReader()
+        source.feed_data(b"HTTP/1.1 200 OK\r\n\r\n" + PART + JPEG + b"\r\n")
+        sent_first = asyncio.Event()
+        resume = asyncio.Event()
+        writes = []
+
+        async def drain():
+            if len(writes) == 2:
+                sent_first.set()
+                await resume.wait()
+
+        writer = Mock()
+        writer.write = writes.append
+        writer.drain = drain
+        upstream = Mock(drain=AsyncMock())
+        task = asyncio.create_task(relay.proxy_mjpeg_latest(
+            source, upstream, reader, writer, None, None, b"GET /stream HTTP/1.1\r\n\r\n",
+        ))
+        await asyncio.wait_for(sent_first.wait(), 1)
+        final_jpeg = JPEG.replace(b"test", b"last")
+        source.feed_data(PART + JPEG + b"\r\n" + PART + final_jpeg + b"\r\n")
+        source.feed_eof()
+        await asyncio.wait_for(consumed.wait(), 1)
+        resume.set()
+        await asyncio.wait_for(task, 1)
+        self.assertEqual(len(writes), 3)  # response head, first frame, latest frame
+        self.assertIn(final_jpeg, writes[-1])
+
+    def test_installer_copies_match(self):
+        for name in ("ifruit-relay.py", "install-relay.sh"):
+            bundled = here.parent / "pengvin" / "ifruit-companion" / "relay" / name
+            self.assertEqual((here / name).read_bytes(), bundled.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

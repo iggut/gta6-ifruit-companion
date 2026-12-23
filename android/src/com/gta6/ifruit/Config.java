@@ -2,7 +2,8 @@ package com.gta6.ifruit;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.Uri;
+import java.net.URI;
+import java.net.URLDecoder;
 
 /** Persistent pairing settings and user preferences. */
 public final class Config {
@@ -21,7 +22,7 @@ public final class Config {
 
     public static boolean naturalScroll(Context c) { return prefs(c).getBoolean("natural_scroll", false); }
     public static boolean hapticsEnabled(Context c) { return prefs(c).getBoolean("haptics", true); }
-    public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", true); }
+    public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
 
     public static boolean configured(Context c) {
@@ -45,40 +46,35 @@ public final class Config {
                 .apply();
     }
 
-    /** Normalises a host or pairing link into "http://host:port" and extracts ?t= as token. */
     public static final class Parsed {
         public String host = "";
         public String token = "";
+        public String pin = "";
     }
 
-    public static Parsed parseInput(String raw, String fallbackToken) {
-        Parsed p = new Parsed();
-        String s = raw == null ? "" : raw.trim();
-        if (s.isEmpty()) {
-            p.token = fallbackToken == null ? "" : fallbackToken;
-            return p;
+    public static Parsed parseInput(String raw, String token, String pin) {
+        Parsed result = new Parsed();
+        if (raw == null || raw.trim().isEmpty()) return result;
+        String s = raw.trim();
+        try {
+            URI uri = new URI(s.contains("://") ? s : "http://" + s);
+            String scheme = uri.getScheme();
+            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null || uri.getUserInfo() != null || uri.getPort() == 0
+                    || uri.getPort() > 65535 || uri.getRawAuthority().endsWith(":")) return result;
+            int port = uri.getPort() < 0 ? DEFAULT_PORT : uri.getPort();
+            result.host = scheme + "://" + uri.getHost() + ":" + port;
+            result.token = token == null ? "" : token.trim();
+            result.pin = pin == null ? "" : pin.trim();
+            if (uri.getRawQuery() != null) {
+                for (String part : uri.getRawQuery().split("&")) {
+                    if (part.startsWith("t=")) result.token = URLDecoder.decode(part.substring(2), "UTF-8");
+                    if (part.startsWith("pin=")) result.pin = URLDecoder.decode(part.substring(4), "UTF-8");
+                }
+            }
+            return result;
+        } catch (Exception malformed) {
+            return new Parsed();
         }
-        if (!s.startsWith("http://") && !s.startsWith("https://")) {
-            s = "http://" + s;
-        }
-        Uri u = Uri.parse(s);
-        String authority = u.getEncodedAuthority();
-        if (authority == null || authority.isEmpty()) authority = u.getHost();
-        int port = u.getPort();
-        String scheme = u.getScheme() == null ? "http" : u.getScheme();
-        StringBuilder h = new StringBuilder(scheme).append("://").append(authority == null ? "" : authority);
-        if (port == -1 && authority != null && !authority.isEmpty()) {
-            h.append(':').append(DEFAULT_PORT);
-        }
-        p.host = h.toString();
-        String t = u.getQueryParameter("t");
-        p.token = (t != null && !t.isEmpty()) ? t : (fallbackToken == null ? "" : fallbackToken);
-        return p;
-    }
-
-    public static String baseUrl(Context c) {
-        String h = host(c).trim();
-        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
-        return h;
     }
 }

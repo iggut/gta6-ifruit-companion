@@ -83,7 +83,6 @@ std::atomic<uintptr_t> g_orig_item_cam_cond{0};
 std::atomic<const SharedFrameHeader*> g_shm{nullptr};
 std::atomic<uint64_t> g_last_shm_try_ms{0};
 
-std::atomic<bool> g_suppress_latch{false};
 std::atomic<uint64_t> g_suppress_until_ms{0};
 std::atomic<bool> g_last_visible{false};
 std::atomic<uint32_t> g_view_suppressed_logs{0};
@@ -164,20 +163,16 @@ bool should_suppress_3p(bool* out_visible) {
     if (out_visible) *out_visible = visible;
 
     const uint64_t t = now_ms();
+    // Once the last viewer disconnects the capture bridge stops refreshing
+    // phone_visible. Never let a stale bit pin third-person mode indefinitely.
     if (visible && clients > 0) {
-        g_suppress_latch.store(true, std::memory_order_relaxed);
         g_suppress_until_ms.store(t + 2500, std::memory_order_relaxed);
     } else if (!visible && was_visible) {
-        g_suppress_latch.store(false, std::memory_order_relaxed);
         g_suppress_until_ms.store(t + 450, std::memory_order_relaxed);
-    } else if (!visible && clients == 0) {
-        g_suppress_latch.store(false, std::memory_order_relaxed);
     }
 
     if (viewfinder != 0) return false;
-    return clients > 0
-        || (g_suppress_latch.load(std::memory_order_relaxed) && visible)
-        || t < g_suppress_until_ms.load(std::memory_order_relaxed);
+    return clients > 0 || t < g_suppress_until_ms.load(std::memory_order_relaxed);
 }
 
 struct PeInfo {
