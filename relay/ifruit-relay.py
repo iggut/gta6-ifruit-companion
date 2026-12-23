@@ -181,6 +181,26 @@ async def _drain_with_timeout(writer, timeout):
     await _await_with_timeout(writer.drain(), timeout)
 
 
+async def close_writer(writer, timeout=2.0):
+    """Close a stream writer; bound wait_closed and abort a transport that never finishes."""
+    if writer is None:
+        return
+    transport = getattr(writer, "transport", None)
+    try:
+        writer.close()
+    except OSError:
+        pass
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
+    except (OSError, asyncio.TimeoutError):
+        if transport is not None:
+            transport.abort()
+    except asyncio.CancelledError:
+        if transport is not None:
+            transport.abort()
+        raise
+
+
 async def copy(source, destination, src_sock=None, *, read_timeout=None, write_timeout=None):
     while True:
         data = await _await_with_timeout(source.read(65536), read_timeout)
@@ -346,7 +366,7 @@ async def read_http_body(
                 raise BadRequestError("unsupported Transfer-Encoding")
             raise ValueError("unsupported Transfer-Encoding")
         out = bytearray()
-        total_payload = 0
+        total = 0
         while True:
             try:
                 remaining = _remaining_timeout(deadline)
@@ -370,13 +390,19 @@ async def read_http_body(
                 raise ValueError("chunk size line too long")
             if sock is not None:
                 quickack(sock)
+            # Chunk framing, extensions and trailers count toward the same budget.
+            total += len(size_line)
+            if total > max_bytes:
+                if is_client:
+                    raise PayloadTooLargeError("HTTP body too large")
+                raise ValueError("HTTP body too large")
 
             size = _parse_chunk_size(size_line)
             if size is None:
                 if is_client:
                     raise BadRequestError("invalid chunk size")
                 raise ValueError("invalid chunk size")
-            if size > max_bytes or total_payload + size > max_bytes:
+            if size > max_bytes or (size > 0 and total + size + 2 > max_bytes):
                 if is_client:
                     raise PayloadTooLargeError("HTTP body too large")
                 raise ValueError("HTTP body too large")
@@ -397,6 +423,11 @@ async def read_http_body(
                         if is_client:
                             raise BadRequestError("unexpected EOF in chunk trailer")
                         raise asyncio.IncompleteReadError(bytes(out), None)
+                    total += len(trailer)
+                    if total > max_bytes:
+                        if is_client:
+                            raise PayloadTooLargeError("HTTP body too large")
+                        raise ValueError("HTTP body too large")
                     trailer_bytes += len(trailer)
                     if trailer_bytes > MAX_HEADER_BYTES:
                         if is_client:
@@ -421,7 +452,7 @@ async def read_http_body(
                 if is_client:
                     raise BadRequestError("missing CRLF after chunk")
                 raise ValueError("missing CRLF after chunk")
-            total_payload += size
+            total += size + 2
             out.extend(chunk[:-2] if dechunk else chunk)
         return bytes(out)
 
@@ -821,11 +852,7 @@ async def vodka_http_request(port, method, path_and_query, timeout=2.5):
                 raise ValueError("HTTP body too large")
         return code, body
     finally:
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except OSError:
-            pass
+        await close_writer(writer)
 
 
 def build_auth_query(raw_query):
@@ -859,11 +886,7 @@ async def _drain_stream(port, auth_qs):
     except (OSError, asyncio.TimeoutError):
         pass
     finally:
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except OSError:
-            pass
+        await close_writer(writer)
 
 
 async def vodka_visible_frame(port, auth_qs):
@@ -960,11 +983,7 @@ async def handle_http_keepalive(
     async def close_upstream():
         nonlocal source, upstream, upstream_sock
         if upstream is not None:
-            upstream.close()
-            try:
-                await upstream.wait_closed()
-            except OSError:
-                pass
+            await close_writer(upstream)
         source = None
         upstream = None
         upstream_sock = None
@@ -1099,7 +1118,7 @@ async def handle_http_keepalive(
                 await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
                 if upstream_closes:
                     await close_upstream()
-                if client_wants_close:
+                if client_wants_close or status_code in (401, 403):
                     break
             elif has_len or is_chunked:
                 resp_body = await read_http_body(
@@ -1118,7 +1137,8 @@ async def handle_http_keepalive(
                 await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
                 if upstream_closes:
                     await close_upstream()
-                if client_wants_close:
+                # A rejected pairing has no business holding a keep-alive slot.
+                if client_wants_close or status_code in (401, 403):
                     break
             else:
                 # Response length delimited by EOF: stream it through and close both sides cleanly.
@@ -1152,11 +1172,7 @@ async def serve(args):
     async def client(reader, writer):
         nonlocal connections
         if connections >= MAX_CONNECTIONS:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
+            await close_writer(writer)
             return
         connections += 1
         upstream = None
@@ -1243,16 +1259,8 @@ async def serve(args):
                     pass
         finally:
             if upstream is not None:
-                upstream.close()
-                try:
-                    await upstream.wait_closed()
-                except OSError:
-                    pass
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
+                await close_writer(upstream)
+            await close_writer(writer)
             connections -= 1
 
     async with await asyncio.start_server(

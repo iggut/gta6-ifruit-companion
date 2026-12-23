@@ -211,6 +211,55 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             bundled = here.parent / "pengvin" / "ifruit-companion" / "relay" / name
             self.assertEqual((here / name).read_bytes(), bundled.read_bytes())
 
+    async def test_chunk_framing_counts_toward_request_limit(self):
+        # 1-byte payload chunks with long extensions: payload is tiny but wire bytes
+        # exceed the 64 KiB limit, so it must be rejected before buffering it all.
+        ext = b"e" * 60
+        body = b"".join(b"1;x=" + ext + b"\r\nA\r\n" for _ in range(1100)) + b"0\r\n\r\n"
+        self.assertGreater(len(body), relay.MAX_REQUEST_BODY_BYTES)
+        reader = asyncio.StreamReader()
+        reader.feed_data(body)
+        reader.feed_eof()
+        with self.assertRaises(relay.PayloadTooLargeError):
+            await relay.read_http_body(
+                reader, {"transfer-encoding": "chunked"}, None, is_client=True
+            )
+
+    async def test_small_chunked_request_still_reads(self):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"4\r\nWiki\r\n0\r\n\r\n")
+        reader.feed_eof()
+        data = await relay.read_http_body(
+            reader, {"transfer-encoding": "chunked"}, None, is_client=True
+        )
+        self.assertEqual(data, b"4\r\nWiki\r\n0\r\n\r\n")
+
+    async def test_close_writer_aborts_stuck_transport(self):
+        aborted = []
+
+        class StuckWriter:
+            transport = Mock(abort=lambda: aborted.append(True))
+
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                await asyncio.sleep(60)
+
+        start = asyncio.get_running_loop().time()
+        await relay.close_writer(StuckWriter(), timeout=0.05)
+        self.assertEqual(aborted, [True])
+        self.assertLess(asyncio.get_running_loop().time() - start, 1.0)
+
+    async def test_rejected_pairing_closes_keepalive_connection(self):
+        self.replies = [
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+            OK,
+        ]
+        reply = await self.request(STATUS, STATUS)
+        self.assertIn(b"401", reply)
+        self.assertEqual(len(self.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
