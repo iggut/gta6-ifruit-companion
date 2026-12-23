@@ -8,12 +8,12 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 
 [![Release](https://img.shields.io/github/v/release/iggut/gta6-ifruit-companion?label=release&color=34d399&style=flat-square)](https://github.com/iggut/gta6-ifruit-companion/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-38bdf8?style=flat-square)](LICENSE)
-[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.1-4ade80?style=flat-square)](#quickstart--pengvin)
+[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.2-4ade80?style=flat-square)](#quickstart--pengvin)
 [![Vodka](https://img.shields.io/badge/Vodka-VISE%20%2B%20FruitBowl-7dd3fc?style=flat-square)](#quickstart--vodka-fruitbowl--vise)
 [![Android](https://img.shields.io/badge/Android-APK%20v0.3.0--dev%20(~53%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome!-f472b6?style=flat-square)](#help-make-it-better)
 
-[Screenshots](#screenshots) &middot; [Current State](#current-state-v021) &middot; [Help Make It Better](#help-make-it-better) &middot; [Install](#quickstart--pengvin) &middot; [Downloads](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.1)
+[Screenshots](#screenshots) &middot; [Current State](#current-state-v022) &middot; [Help Make It Better](#help-make-it-better) &middot; [Install](#quickstart--pengvin) &middot; [Downloads](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.2)
 
 </div>
 
@@ -56,16 +56,16 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ---
 
-## Current State (`v0.2.1`)
+## Current State (`v0.2.2`)
 
 Everything below is **live-verified in-game** on both PengVIn and Vodka (retail GTA VI `1.0.2.1`, Samsung Galaxy Z Fold7 over Tailscale):
 
 | Component | Status | What's Verified Today |
 |---|---|---|
-| **PengVIn native mod** (`v0.2.1`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `30 FPS` zero-alloc capture, static-frame skip, batched `/api/input/seq`, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
+| **PengVIn native mod** (`v0.2.2`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `30 FPS` zero-alloc capture, static-frame skip, batched `/api/input/seq`, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
 | **Vodka 3P plugin** (`ifruit-thirdperson.asi`) | Working | Original GPL-3.0 Win64 ASI hooking retail `1.0.2.1` `+0x20b9640` & `+0x43f71a0` with byte verification + shared-memory stow latch. Crisp unblurred **3rd-person phone camera** (no extra Luau DOF script needed). |
 | **Vodka streaming & stow** | Working | Raised `LARP_PHONE_FPS` default to `30` (**21.3 FPS** home / **24.4 FPS** deep app, up from 7.7 FPS). Relay-side multi-level stow holds an internal `/stream` open and tracks live `frames` advancing so locking from deep inside apps backs out completely with **zero extra `B` press (zero crouch)**. |
-| **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, and safe Vodka stow. |
+| **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, safe Vodka stow, and hardened closes: bounded 2 s `wait_closed()` + `transport.abort()` (`close_writer()`), keep-alive closed after forwarded `401`/`403`, chunk framing/extensions/trailers counted toward the 64 KiB body limit, and `GET`-only upstream retries (`POST` never replayed). |
 | **Android APK** (`v0.3.0-dev`, `~53 KB`) | Working | Pure Java (no Gradle), full-screen phone view with pull-up control sheet and tap-to-wake standby screen, HTTP/1.1 keep-alive with HTTPS hostname checks, 3-slot `ARGB_8888` ring, fast white-ring home-grid detector with solid-white interior guard (ignores chat bubbles/cards), drag/flick/long-press/two-finger-back gestures, visual overlay, hardened reconnect and auto-stow on screen lock. |
 
 ### Known Limitations & Rough Edges
@@ -87,7 +87,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 - **Windows & iOS Support** — A one-click Windows relay wrapper/tray app, native **iOS / PWA** companion polish, or **zero-config QR code pairing** in the Android app would be huge wins.
 - **Touch UX & Accessibility** — Better contextual controls inside Photos, Camera/Waink, WhatUp, and third-party phone apps.
 
-**Jump in:** [Open an Issue](https://github.com/iggut/gta6-ifruit-companion/issues) &middot; [Submit a Pull Request](https://github.com/iggut/gta6-ifruit-companion/pulls) &middot; [Latest Release (`v0.2.1`)](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.1)
+**Jump in:** [Open an Issue](https://github.com/iggut/gta6-ifruit-companion/issues) &middot; [Submit a Pull Request](https://github.com/iggut/gta6-ifruit-companion/pulls) &middot; [Latest Release (`v0.2.2`)](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.2)
 
 ---
 
@@ -110,7 +110,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 
 | Path | Description |
 |---|---|
-| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.1` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.2` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
 | `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2` (default `LARP_PHONE_FPS=30`), original GPL-3.0 3rd-person plugin (`vodka/ifruit-thirdperson/` → `ifruit-thirdperson.asi`), VISE helper script, and setup notes. |
 | `relay/` | Latest-frame-wins `TCP_NODELAY` host relay (`ifruit-relay.py`) with safe multi-level Vodka stow, systemd user unit template, and installer (`install-relay.sh`). |
 | `android/` | Pure Java Android companion app `v0.3.0-dev` (no Gradle, SDK build-tools 35). |
@@ -188,11 +188,13 @@ python3 relay/ifruit-relay.py --address <YOUR_TAILSCALE_OR_LAN_IP> --port 8768 -
 
 Copy the same `token` and `pin` between PengVIn's `companion.json` and Vodka's `ifruit_companion.json` so your phone stays paired across both ports. See [`relay/README.md`](relay/README.md) for systemd details.
 
+> **Updating the mod does not replace an already-installed host relay.** After updating, re-run `./relay/install-relay.sh --address <YOUR_TAILSCALE_OR_LAN_IP>` from the extracted archive (or copy the new `relay/ifruit-relay.py` over `~/.local/libexec/ifruit-relay.py` and restart `ifruit-companion.service`) to pick up relay fixes such as the v0.2.2 hardening.
+
 ---
 
 ## Quickstart — Android Companion App
 
-1. Download `iFruitCompanion.apk` from [Releases](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.1) (or build from source — see [`android/README.md`](android/README.md)):
+1. Download `iFruitCompanion.apk` from [Releases](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.2) (or build from source — see [`android/README.md`](android/README.md)):
    ```sh
    JAVA_HOME=/path/to/jdk17 ANDROID_HOME=/path/to/android-sdk ./android/build.sh
    adb install -r android/iFruitCompanion.apk

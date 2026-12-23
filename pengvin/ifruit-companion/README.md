@@ -8,8 +8,9 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
-## What's new in v0.2.1
+## What's new in v0.2.2
 
+- **Hardened host relay**: bounded `close_writer()` (2 s `wait_closed()` + `transport.abort()`), keep-alive connections close after a forwarded `401`/`403`, chunk framing/extensions/trailers count toward the 64 KiB body limit, and upstream retries are `GET`-only (`POST` is never replayed).
 - **3rd-person phone camera mode with stow latch** (live toggle in **Pause → Settings → PengVIn → Mods**): keeps the camera in crisp unblurred third person when opening, using, or stowing the phone — disconnecting `/stream` no longer snaps back to 1st person.
 - **RICO key bindings fixed**: `B` = `Esc` (`0x1B`), `X` = `F`, `Y` = `Space`, `LB` = `Q`, `RB` = `E`.
 - **Server-side multi-level stow**: `POST /api/lock` returns `{"ok":true,"stowing":true}` and backs out nested apps guarded by `state >= 0` (ignoring stale `mode=1`) so `Esc` never triggers the Pause menu.
