@@ -13,7 +13,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 [![Android](https://img.shields.io/badge/Android-APK%20v0.3.0--dev%20(~53%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome!-f472b6?style=flat-square)](#help-make-it-better)
 
-[Screenshots](#screenshots) &middot; [Current State](#current-state-v022) &middot; [Help Make It Better](#help-make-it-better) &middot; [Install](#quickstart--pengvin) &middot; [Downloads](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.2)
+[Screenshots](#screenshots) &middot; [Current State](#current-state-v028) &middot; [Help Make It Better](#help-make-it-better) &middot; [Install](#quickstart--pengvin) &middot; [Downloads](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.2.2)
 
 </div>
 
@@ -72,13 +72,13 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ---
 
-## Current State (`v0.2.5`)
+## Current State (`v0.2.8`)
 
 These results cover separate runs on PengVIn and Vodka with retail GTA VI `1.0.2.1` and a Galaxy Z Fold7. The v0.2.8 renderer work applies to PengVIn.
 
 | Component | Status | Features and test results |
 |---|---|---|
-| **PengVIn native mod** (`v0.2.8`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `60 FPS default capture (title redraws ~30 Hz)` zero-alloc capture, static-frame skip, batched `/api/input/seq`, positional touch (`/api/touch`, tap any app icon/row/reply button), phone camera viewfinder streamed to the companion with gyro aiming + on-screen camera bar (`/api/look`, `/api/camera`), Gallery photo browser (tap card: full-screen photo; swipe left/right: next/previous of every photo the phone camera saved), gyro aiming sensitivity ×2 by default with a gear slider on the camera bar (0.5×–5.0×), 3rd-person suppression holds across stream reconnects (4 s viewer grace, `/api/status` reports `viewer`), left-edge back swipe, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
+| **PengVIn native mod** (`v0.2.8`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `60 FPS default capture (title redraws ~30 Hz)` zero-alloc capture, static-frame skip, batched `/api/input/seq`, positional touch (`/api/touch`, tap any app icon/row/reply button), phone camera viewfinder streamed to the companion with gyro aiming + on-screen camera bar (`/api/look`, `/api/camera`), Gallery photo browser (tap card: full-screen photo; swipe left/right: next/previous of every photo the phone camera saved), gyro aiming sensitivity ×2 by default with a gear slider on the camera bar (0.5×–5.0×), 3rd-person suppression holds across stream reconnects (4 s viewer grace, `/api/status` reports `viewer`), left-edge back swipe, Snapmatic heart tap = Like (`F` Post options → Accept → Back; likes toggle; tapping the post opens comments), quick swipes that keep the press and final move across game ticks, optional system `libturbojpeg.so.0` encoder (Rust encoder fallback), camera exit that restores 3rd person and clears a stale cell-camera flag, stow-wake retry (up to 1.1 s, one retry after 1.2 s), **BuckMe / News story / Snapmatic comments pages with the PengVIn 0.3.1 renderer patch** (depth-clipped second pass deferred to the completed page), RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
 | **Vodka 3P plugin** (`ifruit-thirdperson.asi`) | Working | Original GPL-3.0 Win64 ASI hooking retail `1.0.2.1` `+0x20b9640` & `+0x43f71a0` with byte verification + shared-memory stow latch. Crisp unblurred **3rd-person phone camera** (no extra Luau DOF script needed). |
 | **Vodka streaming & stow** | Working | Raised `LARP_PHONE_FPS` default to `30` (**21.3 FPS** home / **24.4 FPS** deep app, up from 7.7 FPS). Relay-side multi-level stow holds an internal `/stream` open and tracks live `frames` advancing so locking from deep inside apps backs out completely with **zero extra `B` press (zero crouch)**. |
 | **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, safe Vodka stow, and hardened closes: bounded 2 s `wait_closed()` + `transport.abort()` (`close_writer()`), keep-alive closed after forwarded `401`/`403`, chunk framing/extensions/trailers counted toward the 64 KiB body limit, and `GET`-only upstream retries (`POST` never replayed). |
@@ -130,7 +130,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 
 | Path | Description |
 |---|---|
-| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.5` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.8` (Rust `cdylib`, Screens ABI `1.4+`, optional system TurboJPEG encoder, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow) plus `pengvin-0.3.1-phone.patch` for the depth-clipped pages. |
 | `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2` (default `LARP_PHONE_FPS=30`), original GPL-3.0 3rd-person plugin (`vodka/ifruit-thirdperson/` → `ifruit-thirdperson.asi`), VISE helper script, and setup notes. |
 | `relay/` | Latest-frame-wins `TCP_NODELAY` host relay (`ifruit-relay.py`) with safe multi-level Vodka stow, systemd user unit template, and installer (`install-relay.sh`). |
 | `android/` | Pure Java Android companion app `v0.3.0-dev` (no Gradle, SDK build-tools 35). |
@@ -144,6 +144,8 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 ## Quickstart — PengVIn
 
 The PengVIn mod captures the native `512×1024` phone render target via the Screens ABI without giving the game network access. It listens only on `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock` (`0600`).
+
+> **BuckMe, News articles and Snapmatic comments on PengVIn 0.3.1** need a one-file renderer patch (`pengvin-0.3.1-phone.patch`, shipped in the archive) so the runtime reads the page after its depth-clipped second pass. Stock 0.3.1 shows only the page chrome / splash. Steps: [`pengvin/ifruit-companion/README.md#pengvin-031-renderer-patch`](pengvin/ifruit-companion/README.md#pengvin-031-renderer-patch).
 
 ### Option A: PengVIn Mod Browser (recommended)
 
