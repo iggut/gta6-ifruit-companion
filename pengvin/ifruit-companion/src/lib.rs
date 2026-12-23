@@ -97,33 +97,50 @@ fn skip_switch(suppress: bool, leaving: bool, first_person: bool) -> bool {
 }
 
 unsafe extern "C" fn before_phone_switch<const LEAVING: bool>(user: usize, regs: *mut Regs) {
-    if regs.is_null() || user == 0 {
-        return;
-    }
-    let this = unsafe { &*(user as *const Companion) };
-    let skip = skip_switch(
-        this.bridge.should_suppress_third_person(mono_ms()),
-        LEAVING,
-        this.bridge.first_person_active.load(Ordering::Relaxed),
-    );
-    // The skippable call ABI requires an explicit zero to proceed.
-    unsafe { (*regs).rax = u64::from(skip) };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if regs.is_null() {
+            return;
+        }
+        // The skippable call ABI requires an explicit zero to proceed.
+        unsafe { (*regs).rax = 0 };
+        if user == 0 {
+            return;
+        }
+        let this = unsafe { &*(user as *const Companion) };
+        let skip = skip_switch(
+            this.bridge.should_suppress_third_person(mono_ms()),
+            LEAVING,
+            this.bridge.first_person_active.load(Ordering::Relaxed),
+        );
+        unsafe { (*regs).rax = u64::from(skip) };
+    }));
 }
 
 thread_local! {
     static ITEM_CAM_COND_PTR: Cell<usize> = const { Cell::new(0) };
 }
 
+enum FrameKind {
+    None,
+    Phone,
+    Camera { rgba: Vec<u8>, side: usize },
+}
+
+enum TakenFrame {
+    Phone,
+    Camera { rgba: Vec<u8>, side: usize },
+}
+
 struct RgbaSlots {
     write_buf: Vec<u8>,
     ready_buf: Vec<u8>,
-    has_frame: bool,
+    pending: FrameKind,
     stopped: bool,
 }
 
-/// Zero-allocation double-buffered RGBA mailbox: `read_screen` always overwrites the write
-/// buffer and swaps it into `ready_buf`, so the encoder always gets the newest frame with no
-/// heap allocation and no stale queue buildup.
+/// Zero-allocation double-buffered RGBA mailbox for phone frames, plus O(1) move slot for raw
+/// camera viewfinder crops. Heavy Gallery compositing and viewfinder scaling run off the title
+/// threads inside `encode_frames`.
 struct LatestRgba {
     state: Mutex<RgbaSlots>,
     notify: Condvar,
@@ -135,14 +152,14 @@ impl LatestRgba {
             state: Mutex::new(RgbaSlots {
                 write_buf: vec![0u8; RGBA_BYTES],
                 ready_buf: vec![0u8; RGBA_BYTES],
-                has_frame: false,
+                pending: FrameKind::None,
                 stopped: false,
             }),
             notify: Condvar::new(),
         }
     }
 
-    fn publish(&self, data: &[u8]) {
+    fn publish_phone(&self, data: &[u8]) {
         if data.len() != RGBA_BYTES {
             return;
         }
@@ -151,30 +168,42 @@ impl LatestRgba {
         let RgbaSlots {
             write_buf,
             ready_buf,
-            has_frame,
+            pending,
             ..
         } = &mut *slots;
         std::mem::swap(write_buf, ready_buf);
-        *has_frame = true;
+        *pending = FrameKind::Phone;
         drop(slots);
         self.notify.notify_one();
     }
 
-    fn take_into(&self, dst: &mut Vec<u8>, timeout: Duration) -> bool {
+    fn publish_camera(&self, rgba: Vec<u8>, side: usize) {
+        if side < 64 || rgba.len() < side * side * 4 {
+            return;
+        }
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !slots.has_frame && !slots.stopped {
+        slots.pending = FrameKind::Camera { rgba, side };
+        drop(slots);
+        self.notify.notify_one();
+    }
+
+    fn take_into(&self, dst: &mut Vec<u8>, timeout: Duration) -> Option<TakenFrame> {
+        let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(slots.pending, FrameKind::None) && !slots.stopped {
             let (guard, _) = self
                 .notify
                 .wait_timeout(slots, timeout)
                 .unwrap_or_else(|e| e.into_inner());
             slots = guard;
         }
-        if !slots.has_frame {
-            return false;
+        match std::mem::replace(&mut slots.pending, FrameKind::None) {
+            FrameKind::None => None,
+            FrameKind::Phone => {
+                std::mem::swap(&mut slots.ready_buf, dst);
+                Some(TakenFrame::Phone)
+            }
+            FrameKind::Camera { rgba, side } => Some(TakenFrame::Camera { rgba, side }),
         }
-        std::mem::swap(&mut slots.ready_buf, dst);
-        slots.has_frame = false;
-        true
     }
 
     fn stop(&self) {
@@ -191,23 +220,17 @@ struct Capture {
 }
 
 unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usize) {
-    if data.is_null() || size != RGBA_BYTES {
-        return;
-    }
-    // The watcher is removed before Capture is dropped. The host lends the pixels for this call.
-    let capture = unsafe { &*(user as *const Capture) };
-    if capture.visible.load(Ordering::Relaxed) {
-        let bytes = unsafe { std::slice::from_raw_parts(data, size) };
-        // The title's Gallery camera card is a placeholder in this build: show the newest
-        // phone photo over it in the streamed frames (and in the game's own picture, painted
-        // from the tick).
-        let mut owned = Vec::new();
-        if gallery::overlay(bytes, &mut owned) && owned.len() == RGBA_BYTES {
-            capture.latest.publish(&owned);
-        } else {
-            capture.latest.publish(bytes);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if user == 0 || data.is_null() || size != RGBA_BYTES {
+            return;
         }
-    }
+        // The watcher is removed before Capture is dropped. The host lends the pixels for this call.
+        let capture = unsafe { &*(user as *const Capture) };
+        if capture.visible.load(Ordering::Relaxed) {
+            let bytes = unsafe { std::slice::from_raw_parts(data, size) };
+            capture.latest.publish_phone(bytes);
+        }
+    }));
 }
 
 struct InputQueue {
@@ -364,7 +387,6 @@ struct CameraFeed {
     pending: Option<(u32, Instant)>,
     last_request: Instant,
     last_frame: Instant,
-    out: Vec<u8>,
 }
 
 impl CameraFeed {
@@ -374,7 +396,6 @@ impl CameraFeed {
             pending: None,
             last_request: Instant::now() - Duration::from_secs(1),
             last_frame: Instant::now(),
-            out: vec![0u8; RGBA_BYTES],
         }
     }
 }
@@ -621,8 +642,7 @@ impl Companion {
             if let Some((_seq, w, h, _crop, rgba)) = gpu.card_grab_take_cropped() {
                 let side = w.min(h) as usize;
                 if side >= 64 && w == h && rgba.len() >= side * side * 4 {
-                    camera::compose_frame(&rgba, side, &mut feed.out);
-                    self.capture.latest.publish(&feed.out);
+                    self.capture.latest.publish_camera(rgba, side);
                     feed.last_frame = Instant::now();
                 }
             }
@@ -889,7 +909,9 @@ impl NativeMod for Companion {
 
     fn tick(&self, _: u32, _: f64, player_ready: bool) {
         if self.bridge.has_viewer() {
-            self.bridge.viewer_last_ms.store(mono_ms(), Ordering::Relaxed);
+            self.bridge
+                .viewer_last_ms
+                .store(mono_ms(), Ordering::Relaxed);
         }
         let sample = if player_ready {
             let natives = self.host.natives();
@@ -1079,7 +1101,11 @@ impl NativeMod for Companion {
 
         let touch_keys = phone_touch::pump(visible && interactive_open && !camera_mode);
         if !touch_keys.is_empty() {
-            let mut pending = self.bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self
+                .bridge
+                .commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if pending.ready {
                 for vk in touch_keys {
                     if pending.queue.len() < server::MAX_QUEUE_LEN {
@@ -1091,6 +1117,15 @@ impl NativeMod for Companion {
             }
         }
 
+        let focused = sample.is_some()
+            && self.host.input().window_focused()
+            && !self.host.input_ext().focus_held();
+        self.bridge.window_focused.store(focused, Ordering::Relaxed);
+        if camera_mode && focused {
+            self.bridge.camera.prewarm(&self.bridge);
+        } else {
+            self.bridge.camera.clear_pending();
+        }
         if let Ok(mut input) = self.input.try_lock() {
             input.tick(
                 Instant::now(),
@@ -1098,9 +1133,7 @@ impl NativeMod for Companion {
                 &self.bridge,
                 visible,
                 interactive_open,
-                sample.is_some()
-                    && self.host.input().window_focused()
-                    && !self.host.input_ext().focus_held(),
+                focused,
             );
         }
     }
@@ -1109,6 +1142,10 @@ impl NativeMod for Companion {
         if let Some((handle, _)) = self.watch.lock().unwrap().take() {
             self.host.screens().unwatch(handle);
         }
+        self.bridge.window_focused.store(false, Ordering::Relaxed);
+        self.bridge.camera_active.store(false, Ordering::Relaxed);
+        self.bridge.camera.shutdown();
+        phone_touch::disarm();
         self.bridge.stopping.store(true, Ordering::Relaxed);
         self.capture.latest.stop();
         if let Some(server) = self.server.lock().unwrap().take() {
@@ -1185,6 +1222,7 @@ impl FrameEncoder {
 
 fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
     let mut rgba = vec![0u8; RGBA_BYTES];
+    let mut gallery_buf = Vec::with_capacity(RGBA_BYTES);
     let mut encoder = FrameEncoder::new();
     host.log(
         LogLevel::Info,
@@ -1197,14 +1235,32 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
     let mut last_push = Instant::now();
 
     while !bridge.stopping.load(Ordering::Relaxed) {
-        let got = latest.take_into(&mut rgba, Duration::from_millis(200));
+        let taken = latest.take_into(&mut rgba, Duration::from_millis(200));
         if bridge.stopping.load(Ordering::Relaxed) {
             break;
         }
         if !bridge.visible.load(Ordering::Relaxed) || !bridge.has_viewer() {
             continue;
         }
-        if got && encoder.encode(bridge, &mut rgba) {
+        gallery::prepare_if_needed();
+        let encoded = match taken {
+            Some(TakenFrame::Phone) => {
+                if gallery::overlay(&rgba, &mut gallery_buf) && gallery_buf.len() == RGBA_BYTES {
+                    encoder.encode(bridge, &mut gallery_buf)
+                } else {
+                    encoder.encode(bridge, &mut rgba)
+                }
+            }
+            Some(TakenFrame::Camera {
+                rgba: cam_rgba,
+                side,
+            }) => {
+                camera::compose_frame(&cam_rgba, side, &mut rgba);
+                encoder.encode(bridge, &mut rgba)
+            }
+            None => false,
+        };
+        if encoded {
             last_push = Instant::now();
         } else if last_push.elapsed() >= KEEPALIVE_INTERVAL {
             bridge.latest.send_if_modified(|frame| frame.is_some());
@@ -1295,10 +1351,13 @@ mod tests {
         let mut f2 = vec![2u8; RGBA_BYTES];
         f1[0] = 0x11;
         f2[0] = 0x22;
-        mailbox.publish(&f1);
-        mailbox.publish(&f2);
+        mailbox.publish_phone(&f1);
+        mailbox.publish_phone(&f2);
         let mut out = vec![0u8; RGBA_BYTES];
-        assert!(mailbox.take_into(&mut out, Duration::from_millis(50)));
+        assert!(matches!(
+            mailbox.take_into(&mut out, Duration::from_millis(50)),
+            Some(TakenFrame::Phone)
+        ));
         assert_eq!(out[0], 0x22);
     }
 }

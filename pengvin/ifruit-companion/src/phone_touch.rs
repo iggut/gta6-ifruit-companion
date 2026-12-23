@@ -31,10 +31,20 @@ static HOST: OnceLock<Host> = OnceLock::new();
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 /// Whether the touch hooks are staged.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Host hook gate: remains 0 until all 6 touch hooks succeed, and returns to 0 on shutdown.
+static HOOK_GATE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the phone touch layer is available on this run.
 pub fn available() -> bool {
     INSTALLED.load(Ordering::Relaxed)
+}
+
+/// Disarms all touch hooks and clears active state on shutdown.
+pub fn disarm() {
+    HOOK_GATE.store(0, Ordering::Release);
+    INSTALLED.store(false, Ordering::Release);
+    set_touch(false);
+    set_out(false);
 }
 
 fn host() -> Option<Host> {
@@ -43,7 +53,11 @@ fn host() -> Option<Host> {
 
 fn now_us() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros() as u64
+        + 1
 }
 
 fn ptr_ok(at: u64) -> bool {
@@ -63,7 +77,11 @@ fn call_rva(rva: usize, args: &[u64]) -> u64 {
     slot[..n].copy_from_slice(&args[..n]);
     // SAFETY: verified before any hook was placed; arguments are passed by pointer for
     // struct/float arguments and as ints otherwise, matching the title's Win64 ABI.
-    unsafe { host.memory().call_win64(base + rva, &slot[..n]).unwrap_or(0) }
+    unsafe {
+        host.memory()
+            .call_win64(base + rva, &slot[..n])
+            .unwrap_or(0)
+    }
 }
 
 /// The title image's base as stored in [`TITLE_BASE`].
@@ -113,7 +131,9 @@ const PAINT_PASS: usize = 0x0530_d5e0;
 /// `(controller, &point)`: selects the item of its list whose centre is nearest to the point (in the phone's
 /// units), and makes the list its screen's. The title's own, for the arrows out of one list into another.
 const SELECT_NEAREST: usize = 0x0232_ed00;
-const SELECT_NEAREST_PROLOGUE: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+const SELECT_NEAREST_PROLOGUE: [u8; 12] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+];
 /// A list in a list: what holds the items of one part of a page.
 const SECTION: u64 = 0x0631_ad00;
 /// `(list widget, item, &slot, &line, &column, &row)`: where an item is in the widget its parent is.
@@ -132,20 +152,30 @@ const SET_ROW: usize = 0x0232_e910;
 const SET_ROW_PROLOGUE: [u8; 9] = [0x39, 0x91, 0xa0, 0x01, 0x00, 0x00, 0x75, 0x01, 0xc3];
 /// `(controller, 1)`: its list is its screen's.
 const SET_ACTIVE: usize = 0x0232_e930;
-const SET_ACTIVE_PROLOGUE: [u8; 15] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8d, 0x81, 0xb1, 0x01, 0x00, 0x00, 0x88, 0x91, 0xb1];
+const SET_ACTIVE_PROLOGUE: [u8; 15] = [
+    0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8d, 0x81, 0xb1, 0x01, 0x00, 0x00, 0x88, 0x91, 0xb1,
+];
 /// `(controller + 0x160)`: no arrow is held in it any more.
 const NO_REPEAT: usize = 0x0230_b090;
-const NO_REPEAT_PROLOGUE: [u8; 14] = [0xc5, 0xf9, 0x76, 0xc0, 0x48, 0xc7, 0x01, 0x00, 0x00, 0x00, 0x00, 0xc7, 0x41, 0x08];
+const NO_REPEAT_PROLOGUE: [u8; 14] = [
+    0xc5, 0xf9, 0x76, 0xc0, 0x48, 0xc7, 0x01, 0x00, 0x00, 0x00, 0x00, 0xc7, 0x41, 0x08,
+];
 /// `(controller's parent, controller)`: of the lists there, this is the one now.
 const TAKE_OVER: usize = 0x0232_e720;
-const TAKE_OVER_PROLOGUE: [u8; 16] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x48];
+const TAKE_OVER_PROLOGUE: [u8; 16] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x48,
+];
 /// `(widget, whether another is selected next)`: shows an item as not selected; nothing if it does not show it.
 /// [`SELECT_NEAREST`] forgets what was selected without this, for the title did it before.
 const UNSELECT: usize = 0x0230_b540;
-const UNSELECT_PROLOGUE: [u8; 15] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8d, 0x7c, 0x24, 0x28, 0x48, 0x89, 0xce];
+const UNSELECT_PROLOGUE: [u8; 15] = [
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8d, 0x7c, 0x24, 0x28, 0x48, 0x89, 0xce,
+];
 /// `(controller)`: its list is left for another: its item is unselected, it is no longer its screen's (`+0x1b1`).
 const LEAVE_LIST: usize = 0x0232_e8a0;
-const LEAVE_LIST_PROLOGUE: [u8; 14] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xc8, 0x66, 0x83, 0x78, 0x68, 0x00, 0x74];
+const LEAVE_LIST_PROLOGUE: [u8; 14] = [
+    0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xc8, 0x66, 0x83, 0x78, 0x68, 0x00, 0x74,
+];
 /// A screen with nothing to select for this long is one for the arrows; sooner it may still be opening.
 const EMPTY_US: u64 = 600_000;
 /// `(widget)`: an item that can be selected.
@@ -163,10 +193,14 @@ const SCROLL_RANGE: usize = 0x058c_8c50;
 const SCROLL_RANGE_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40];
 /// `(scroller, &place, &range)`: scrolls it there, no further than the range; 0 if that is where it is.
 const SCROLL_TO: usize = 0x02a2_8cd0;
-const SCROLL_TO_PROLOGUE: [u8; 12] = [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x98, 0x00, 0x00, 0x00];
+const SCROLL_TO_PROLOGUE: [u8; 12] = [
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x98, 0x00, 0x00, 0x00,
+];
 /// `(scroller, 0)`: after [`SCROLL_TO`], what is in it is placed and painted again.
 const SCROLLED: usize = 0x02a2_a680;
-const SCROLLED_PROLOGUE: [u8; 11] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60];
+const SCROLLED_PROLOGUE: [u8; 11] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60,
+];
 /// What scrolls keeps the item the title last asked it to show until it had to move for it: its path at `+0x1d0`
 /// (`+0x1c0` points there, the length at `+0x290` and `+0x1c8`) and whether to glide there (`+0x4ca`). The first
 /// item of a list just opened is in view, so it is kept, and the next layout goes back to it (`0x145872080`).
@@ -188,7 +222,9 @@ const ITEM_INDEX_PROLOGUE: [u8; 4] = [0x48, 0x83, 0xec, 0x28];
 const SHIFT_ROWS: usize = 0x0631_71c0;
 /// `(the events' queue, &event)`: sends it, from any thread; it is copied. The queue is what [`EVENTS`] holds.
 const SEND: usize = 0x01b1_9f00;
-const SEND_PROLOGUE: [u8; 14] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60, 0x80, 0xb9, 0x10, 0x2b, 0x08, 0x00, 0x01];
+const SEND_PROLOGUE: [u8; 14] = [
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60, 0x80, 0xb9, 0x10, 0x2b, 0x08, 0x00, 0x01,
+];
 /// `()`: the events' queue.
 const EVENTS: usize = 0x0078_7a40;
 const EVENTS_PROLOGUE: [u8; 3] = [0x48, 0x8b, 0x05];
@@ -227,7 +263,9 @@ const PAINTER_CLEAR: usize = 0x0059_8d20;
 const PAINTER_CLEAR_PROLOGUE: [u8; 3] = [0x31, 0xd2, 0xe9];
 /// `(painter, &place, &size, &fill, &border, radius x 4)`.
 const DRAW_ROUNDED: usize = 0x01a3_2c90;
-const DRAW_ROUNDED_PROLOGUE: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+const DRAW_ROUNDED_PROLOGUE: [u8; 12] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+];
 /// The dot's radius, in the app's units, and its colours (the same read either way round): held, let go.
 const DOT: f32 = 34.0;
 /// Put down, the dot grows by this share of its size and is back to it: how long each takes.
@@ -330,7 +368,10 @@ struct View {
 impl View {
     /// A widget's place is in the phone's units, its size in the app's: the place in the app's too.
     fn in_app(&self, [x, y]: [f32; 2]) -> [f32; 2] {
-        [x * self.canvas[0] / self.screen[0], y * self.canvas[1] / self.screen[1]]
+        [
+            x * self.canvas[0] / self.screen[0],
+            y * self.canvas[1] / self.screen[1],
+        ]
     }
 
     /// Where the finger starts.
@@ -339,7 +380,10 @@ impl View {
     }
 
     fn on_screen(&self, [x, y]: [f32; 2]) -> [f32; 2] {
-        [x * self.screen[0] / self.canvas[0], y * self.screen[1] / self.canvas[1]]
+        [
+            x * self.screen[0] / self.canvas[0],
+            y * self.screen[1] / self.canvas[1],
+        ]
     }
 }
 
@@ -485,14 +529,18 @@ pub fn set_touch(on: bool) {
 pub fn cursor() -> bool {
     touch()
         && OUT.load(Ordering::Relaxed)
-        && state().view.is_some_and(|v| v.layer != 0 && now_us().saturating_sub(v.at) < VIEW_LASTS_US)
+        && state()
+            .view
+            .is_some_and(|v| v.layer != 0 && now_us().saturating_sub(v.at) < VIEW_LASTS_US)
 }
 
 /// The finger is put down: let go where it is, it taps; moved, it drags ([`steer`]).
 /// Returns whether the press was armed (false when there is no finger / view yet).
 pub fn press() -> bool {
     let mut st = state();
-    let Some(finger) = st.finger else { return false };
+    let Some(finger) = st.finger else {
+        return false;
+    };
     if !std::mem::replace(&mut st.used, true) {
         return false;
     }
@@ -500,7 +548,13 @@ pub fn press() -> bool {
     st.pressed_at = Some(at);
     let stopped = st.fling.take().is_some_and(|f| stops(f.speed));
     (st.wheel, st.roll) = (0, None);
-    st.press = Some(Press { at, from: finger.at, far: 0.0, stopped, drag: Drag::Unknown });
+    st.press = Some(Press {
+        at,
+        from: finger.at,
+        far: 0.0,
+        stopped,
+        drag: Drag::Unknown,
+    });
     true
 }
 
@@ -516,7 +570,10 @@ fn let_go(st: &mut State, now: u64) {
         Drag::On(scroll) => {
             let [x, y] = scroll.speed.map(|v| v.clamp(-FLING[1], FLING[1]));
             if x.abs().max(y.abs()) > FLING[0] {
-                st.fling = Some(Scroll { speed: [x, y], ..scroll });
+                st.fling = Some(Scroll {
+                    speed: [x, y],
+                    ..scroll
+                });
             }
             st.hover = true;
         }
@@ -550,7 +607,9 @@ pub fn arrows() -> i32 {
 /// Once for each tap: press select now.
 pub fn tapped() -> bool {
     let mut st = state();
-    let Some((since, ready)) = st.tap else { return false };
+    let Some((since, ready)) = st.tap else {
+        return false;
+    };
     if ready {
         // Whatever comes of it is not the finger's selection any more.
         (st.tap, st.picked) = (None, None);
@@ -600,12 +659,19 @@ fn f32_at(at: u64) -> f32 {
 /// The vtable's place in the title, for an object of its.
 fn class(base: usize, at: u64) -> Option<u64> {
     let table = if ptr_ok(at) { u64_at(at) } else { 0 };
-    table.checked_sub(base as u64).filter(|rva| (0x1000..0x0b00_0000).contains(rva))
+    table
+        .checked_sub(base as u64)
+        .filter(|rva| (0x1000..0x0b00_0000).contains(rva))
 }
 
 /// A widget's own place (x, y, width, height), before its scrolling parents move it.
 fn rect(w: u64) -> [f32; 4] {
-    [f32_at(w + 0x120), f32_at(w + 0x124), f32_at(w + 0x118), f32_at(w + 0x11c)]
+    [
+        f32_at(w + 0x120),
+        f32_at(w + 0x124),
+        f32_at(w + 0x118),
+        f32_at(w + 0x11c),
+    ]
 }
 
 fn visible(w: u64) -> bool {
@@ -625,7 +691,11 @@ fn top(base: usize, mut w: u64) -> u64 {
 
 fn holder_widget(node: u64) -> u64 {
     let holder = u64_at(node + 0x30);
-    if ptr_ok(holder) { u64_at(holder + 0x10) } else { 0 }
+    if ptr_ok(holder) {
+        u64_at(holder + 0x10)
+    } else {
+        0
+    }
 }
 
 /// Shown, and all it is in too.
@@ -665,7 +735,12 @@ fn alive(base: usize, controller: u64) -> bool {
 /// What is selected: the last moved to that is still shown, or what is selected in it.
 /// Not one in a part that is folded away: the title leaves those shown, with no size.
 fn selected(base: usize, focus: &[(u64, u64)]) -> Option<u64> {
-    let live: Vec<u64> = focus.iter().rev().filter(|f| alive(base, f.0) && usable(rect(f.1)) && shown(base, f.1)).map(|f| f.1).collect();
+    let live: Vec<u64> = focus
+        .iter()
+        .rev()
+        .filter(|f| alive(base, f.0) && usable(rect(f.1)) && shown(base, f.1))
+        .map(|f| f.1)
+        .collect();
     let mut at = *live.first()?;
     for _ in 0..4 {
         match live.iter().find(|&&w| inside(w, at)) {
@@ -681,7 +756,9 @@ fn neighbours(base: usize, mut w: u64) -> Option<(u64, Vec<[f32; 4]>)> {
     let own = (u64_at(w + 0x70), vec![rect(w)]);
     for _ in 0..4 {
         let list = u64_at(w + 0x70);
-        let (Some(kind), Some(_)) = (class(base, w), class(base, list)) else { break };
+        let (Some(kind), Some(_)) = (class(base, w), class(base, list)) else {
+            break;
+        };
         let place = rect(w);
         let (count, children) = (u32_at(list + 0x16c), u64_at(list + 0x170));
         if usable(place) && (2..=512).contains(&count) && ptr_ok(children) {
@@ -689,7 +766,12 @@ fn neighbours(base: usize, mut w: u64) -> Option<(u64, Vec<[f32; 4]>)> {
             all.extend(
                 (0..u64::from(count))
                     .map(|i| u64_at(children + i * 8))
-                    .filter(|&c| c != w && class(base, c) == Some(kind) && u64_at(c + 0x70) == list && visible(c))
+                    .filter(|&c| {
+                        c != w
+                            && class(base, c) == Some(kind)
+                            && u64_at(c + 0x70) == list
+                            && visible(c)
+                    })
                     .map(rect)
                     .filter(|&r| usable(r)),
             );
@@ -718,16 +800,26 @@ const BEYOND: f32 = 40.0;
 fn way(at: [f32; 2], places: &[[f32; 4]], beyond: bool) -> [i32; 2] {
     let own = centre(places[0]);
     let far = |c: [f32; 2]| (c[0] - at[0]).hypot(c[1] - at[1]);
-    let near = places.iter().map(|&p| centre(p)).fold(own, |best, c| if far(c) < far(best) { c } else { best });
+    let near = places
+        .iter()
+        .map(|&p| centre(p))
+        .fold(own, |best, c| if far(c) < far(best) { c } else { best });
     let [dx, dy] = [near[0] - own[0], near[1] - own[1]];
     if dx.abs().max(dy.abs()) >= 1.0 {
         // Up and down first: sideways from a row's last would go around to the next row.
-        return if dy.abs() >= 1.0 { [0, if dy < 0.0 { -1 } else { 1 }] } else { [if dx < 0.0 { -1 } else { 1 }, 0] };
+        return if dy.abs() >= 1.0 {
+            [0, if dy < 0.0 { -1 } else { 1 }]
+        } else {
+            [if dx < 0.0 { -1 } else { 1 }, 0]
+        };
     }
     // Above the first or below the last: more of the list, or what is next to it. Only the phone knows. Not
     // sideways: that goes around.
     let top = places.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-    let bottom = places.iter().map(|p| p[1] + p[3]).fold(f32::NEG_INFINITY, f32::max);
+    let bottom = places
+        .iter()
+        .map(|p| p[1] + p[3])
+        .fold(f32::NEG_INFINITY, f32::max);
     if !beyond {
         [0, 0]
     } else if at[1] < top - BEYOND {
@@ -749,8 +841,18 @@ pub fn steer((dx, dy): (i32, i32), per_step: i32, pressed: bool) -> Option<[i32;
         let_go(&mut st, now);
     }
     let moves = st.moves;
-    let view = st.view.filter(|v| now.saturating_sub(v.at) < VIEW_LASTS_US)?;
-    let mut finger = st.finger.unwrap_or(Finger { at: view.middle(), held: true, moves, step: None, blocked: None, steps: 0, moved_at: 0 });
+    let view = st
+        .view
+        .filter(|v| now.saturating_sub(v.at) < VIEW_LASTS_US)?;
+    let mut finger = st.finger.unwrap_or(Finger {
+        at: view.middle(),
+        held: true,
+        moves,
+        step: None,
+        blocked: None,
+        steps: 0,
+        moved_at: 0,
+    });
     let scale = STEP_UNITS / per_step.max(1) as f32;
     finger.at = [
         (finger.at[0] + dx as f32 * scale).clamp(0.0, view.canvas[0]),
@@ -765,7 +867,9 @@ pub fn steer((dx, dy): (i32, i32), per_step: i32, pressed: bool) -> Option<[i32;
         }
     }
     if let Some(press) = &mut st.press {
-        press.far = press.far.max((finger.at[0] - press.from[0]).hypot(finger.at[1] - press.from[1]));
+        press.far = press
+            .far
+            .max((finger.at[0] - press.from[0]).hypot(finger.at[1] - press.from[1]));
     }
     let mut press = [0, 0];
     let waits = match finger.step {
@@ -798,7 +902,11 @@ pub fn steer((dx, dy): (i32, i32), per_step: i32, pressed: bool) -> Option<[i32;
         // Each step of the arrows scrolls the list too: there only a tap leads them, and only onto what it is on.
         let fixed = !in_scroller(base, view.widget);
         let on = fixed || (st.tap.is_some() && places.iter().any(|&p| beside(finger.at, p) == 0.0));
-        let way = if on { way(finger.at, &places, fixed) } else { [0, 0] };
+        let way = if on {
+            way(finger.at, &places, fixed)
+        } else {
+            [0, 0]
+        };
         if way != [0, 0] && finger.blocked != Some((moves, way)) {
             press = way;
             finger.step = Some((now, moves, way));
@@ -823,8 +931,18 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
         let_go(&mut st, now);
     }
     let moves = st.moves;
-    let view = st.view.filter(|v| now.saturating_sub(v.at) < VIEW_LASTS_US)?;
-    let mut finger = st.finger.unwrap_or(Finger { at: view.middle(), held: true, moves, step: None, blocked: None, steps: 0, moved_at: 0 });
+    let view = st
+        .view
+        .filter(|v| now.saturating_sub(v.at) < VIEW_LASTS_US)?;
+    let mut finger = st.finger.unwrap_or(Finger {
+        at: view.middle(),
+        held: true,
+        moves,
+        step: None,
+        blocked: None,
+        steps: 0,
+        moved_at: 0,
+    });
     let mut moved = false;
     if let Some(at) = norm {
         let next = [
@@ -843,7 +961,9 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
         }
     }
     if let Some(press) = &mut st.press {
-        press.far = press.far.max((finger.at[0] - press.from[0]).hypot(finger.at[1] - press.from[1]));
+        press.far = press
+            .far
+            .max((finger.at[0] - press.from[0]).hypot(finger.at[1] - press.from[1]));
     }
     let mut press = [0, 0];
     let waits = match finger.step {
@@ -873,7 +993,11 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
         }
         let fixed = !in_scroller(base, view.widget);
         let on = fixed || (st.tap.is_some() && places.iter().any(|&p| beside(finger.at, p) == 0.0));
-        let way = if on { way(finger.at, &places, fixed) } else { [0, 0] };
+        let way = if on {
+            way(finger.at, &places, fixed)
+        } else {
+            [0, 0]
+        };
         if way != [0, 0] && finger.blocked != Some((moves, way)) {
             press = way;
             finger.step = Some((now, moves, way));
@@ -898,26 +1022,31 @@ pub fn lift() {
 
 /// The screens `rcx` are about to be painted, each frame.
 unsafe extern "C" fn before_paint_pass(_: usize, regs: *mut Regs) {
-    if OUT.load(Ordering::Relaxed) && !regs.is_null() {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !INSTALLED.load(Ordering::Relaxed) || !OUT.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
         // SAFETY: the hook's saved Win64 registers.
         look(base_addr(), unsafe { (*regs).rcx });
-    }
+    }));
 }
 
 /// The screens `rcx` are about to be updated (`r8`: what of it), each frame.
 unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
-    if regs.is_null() {
-        return;
-    }
-    // SAFETY: the hook's saved Win64 registers.
-    let regs = unsafe { &*regs };
-    if OUT.load(Ordering::Relaxed) && regs.r8 & 1 != 0 {
-        let base = base_addr();
-        steady(base, regs.rcx);
-        point(base, regs.rcx);
-        roll(base, regs.rcx);
-        refill(base, regs.rcx);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !INSTALLED.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
+        // SAFETY: the hook's saved Win64 registers.
+        let regs = unsafe { &*regs };
+        if OUT.load(Ordering::Relaxed) && regs.r8 & 1 != 0 {
+            let base = base_addr();
+            steady(base, regs.rcx);
+            point(base, regs.rcx);
+            roll(base, regs.rcx);
+            refill(base, regs.rcx);
+        }
+    }));
 }
 
 /// `w` is one of the widgets of `screens`.
@@ -942,14 +1071,27 @@ fn look(base: usize, screens: u64) {
     if let Some(w) = w {
         again(base, screens, w, now);
     }
-    let Some(view) = w.and_then(|w| view_from(base, w, now)).or_else(|| kept(base, screens, now)) else { return };
+    let Some(view) = w
+        .and_then(|w| view_from(base, w, now))
+        .or_else(|| kept(base, screens, now))
+    else {
+        return;
+    };
     let middle = view.middle();
     let mut st = state();
     st.looked = now;
     let moves = st.moves;
     st.view = Some(view);
     if st.finger.is_none() {
-        st.finger = Some(Finger { at: middle, held: false, moves, step: None, blocked: None, steps: 0, moved_at: 0 });
+        st.finger = Some(Finger {
+            at: middle,
+            held: false,
+            moves,
+            step: None,
+            blocked: None,
+            steps: 0,
+            moved_at: 0,
+        });
     }
 }
 
@@ -995,7 +1137,13 @@ fn view_from(base: usize, w: u64, now: u64) -> Option<View> {
 fn kept(base: usize, screens: u64, now: u64) -> Option<View> {
     let last = state().view?;
     let there = last.layer != 0 && on_screens(screens, last.layer) && shown(base, last.layer);
-    there.then_some(View { widget: last.layer, list: 0, scrolled: [0.0; 2], at: now, ..last })
+    there.then_some(View {
+        widget: last.layer,
+        list: 0,
+        scrolled: [0.0; 2],
+        at: now,
+        ..last
+    })
 }
 
 /// The selection of a controller is on the screen, and it has the input.
@@ -1033,19 +1181,32 @@ impl Over {
 fn opened(base: usize, focus: &[(u64, u64)], now: u64) {
     let there: Vec<bool> = focus.iter().map(|&f| present(base, f)).collect();
     let mut st = state();
-    let was_hidden = |st: &State, c: u64, us: u64| st.hidden.iter().any(|h| h.0 == c && now.saturating_sub(h.1) < us);
-    let picked = st.picked.filter(|p| now.saturating_sub(p.2) < FOLLOWS_US).map(|p| p.0);
+    let was_hidden = |st: &State, c: u64, us: u64| {
+        st.hidden
+            .iter()
+            .any(|h| h.0 == c && now.saturating_sub(h.1) < us)
+    };
+    let picked = st
+        .picked
+        .filter(|p| now.saturating_sub(p.2) < FOLLOWS_US)
+        .map(|p| p.0);
     let mut news = Vec::new();
     for (&(controller, _), _) in focus.iter().zip(&there).filter(|t| *t.1) {
         if picked == Some(controller) || !was_hidden(&st, controller, OPENED_US) {
             continue;
         }
         // What was behind one menu is behind the next too, though it was without the input in between.
-        let known = |c: u64| st.over.iter().any(|o| o.below == c && o.above != controller);
+        let known = |c: u64| {
+            st.over
+                .iter()
+                .any(|o| o.below == c && o.above != controller)
+        };
         let behind: Vec<u64> = focus
             .iter()
             .zip(&there)
-            .filter(|&(f, &there)| f.0 != controller && (known(f.0) || there && !was_hidden(&st, f.0, BEHIND_US)))
+            .filter(|&(f, &there)| {
+                f.0 != controller && (known(f.0) || there && !was_hidden(&st, f.0, BEHIND_US))
+            })
             .map(|(f, _)| f.0)
             .collect();
         news.push((controller, behind));
@@ -1053,7 +1214,12 @@ fn opened(base: usize, focus: &[(u64, u64)], now: u64) {
     for (controller, behind) in &news {
         st.hidden.retain(|h| h.0 != *controller);
         st.over.retain(|o| o.above != *controller);
-        st.over.extend(behind.iter().map(|&below| Over { above: *controller, below, opened: now, covered: 0 }));
+        st.over.extend(behind.iter().map(|&below| Over {
+            above: *controller,
+            below,
+            opened: now,
+            covered: 0,
+        }));
     }
     let extra = st.over.len().saturating_sub(32);
     st.over.drain(..extra);
@@ -1070,7 +1236,11 @@ fn opened(base: usize, focus: &[(u64, u64)], now: u64) {
 
 /// Something of `above` is on an item of `below`.
 fn covers(above: &[[f32; 4]], below: &[[f32; 4]]) -> bool {
-    above.iter().any(|&a| below.iter().any(|&b| a[2] * a[3] < b[2] * b[3] && beside(centre(a), b) == 0.0))
+    above.iter().any(|&a| {
+        below
+            .iter()
+            .any(|&b| a[2] * a[3] < b[2] * b[3] && beside(centre(a), b) == 0.0)
+    })
 }
 
 /// Of `lists`, the controllers the finger cannot reach: the title opened another over them, which is still there.
@@ -1088,8 +1258,12 @@ unsafe fn covered(base: usize, lists: &[(u64, u64)]) -> Vec<u64> {
         let Some(b) = list(o.below) else { continue };
         // SAFETY: the caller's.
         let places = |w: u64, not: u64| -> Vec<[f32; 4]> {
-            let items = unsafe { items(base, w) }.into_iter().filter(|&i| !inside(i, not));
-            items.filter_map(|i| unsafe { widget_bounds(base, i) }).collect()
+            let items = unsafe { items(base, w) }
+                .into_iter()
+                .filter(|&i| !inside(i, not));
+            items
+                .filter_map(|i| unsafe { widget_bounds(base, i) })
+                .collect()
         };
         let covers = list(o.above).map(|a| covers(&places(a, b), &places(b, 0)));
         if o.hides(covers, now) && !found.contains(&o.below) {
@@ -1097,7 +1271,10 @@ unsafe fn covered(base: usize, lists: &[(u64, u64)]) -> Vec<u64> {
         }
     }
     for o in &mut state().over {
-        if let Some(seen) = over.iter().find(|s| (s.above, s.below) == (o.above, o.below)) {
+        if let Some(seen) = over
+            .iter()
+            .find(|s| (s.above, s.below) == (o.above, o.below))
+        {
             o.covered = o.covered.max(seen.covered);
         }
     }
@@ -1112,14 +1289,21 @@ fn again(base: usize, screens: u64, w: u64, now: u64) {
     if last.0 != w {
         *last = (w, now, 0);
     }
-    if AGAIN_US.get(last.2).is_none_or(|&us| now.saturating_sub(last.1) < us) {
+    if AGAIN_US
+        .get(last.2)
+        .is_none_or(|&us| now.saturating_sub(last.1) < us)
+    {
         return;
     }
     last.2 += 1;
     drop(last);
     let (mut parts, mut at) = (vec![w], 0);
     while at < parts.len() && parts.len() < 64 {
-        parts.extend(children(base, parts[at]).into_iter().filter(|&c| visible(c)));
+        parts.extend(
+            children(base, parts[at])
+                .into_iter()
+                .filter(|&c| visible(c)),
+        );
         at += 1;
     }
     parts.retain(|&c| on_screens(screens, c) && u32_at(c + 0x148) & DRAWS_NOTHING == 0);
@@ -1130,7 +1314,10 @@ fn again(base: usize, screens: u64, w: u64, now: u64) {
 
 /// How far `at` is from `place`, 0 in it.
 fn beside([x, y]: [f32; 2], [px, py, w, h]: [f32; 4]) -> f32 {
-    (px - x).max(x - px - w).max(0.0).hypot((py - y).max(y - py - h).max(0.0))
+    (px - x)
+        .max(x - px - w)
+        .max(0.0)
+        .hypot((py - y).max(y - py - h).max(0.0))
 }
 
 /// The children of `w`: only what names `w` as its parent. Many widgets hold other things there.
@@ -1139,7 +1326,10 @@ fn children(base: usize, w: u64) -> Vec<u64> {
     if count > 512 || !ptr_ok(at) {
         return Vec::new();
     }
-    (0..count).map(|i| u64_at(at + i * 8)).filter(|&c| class(base, c).is_some() && u64_at(c + 0x70) == w).collect()
+    (0..count)
+        .map(|i| u64_at(at + i * 8))
+        .filter(|&c| class(base, c).is_some() && u64_at(c + 0x70) == w)
+        .collect()
 }
 
 /// The lists that have the input on the screen of `root`: the controllers known, and all that are with them
@@ -1202,11 +1392,19 @@ unsafe fn items(base: usize, w: u64) -> Vec<u64> {
     let selectable = |c: u64| call_rva(SELECTABLE, &[c]) as u8 != 0;
     let mut all = children(base, w);
     if scrolls(base, w) {
-        all = all.into_iter().filter(|&c| visible(c)).flat_map(|c| children(base, c)).collect();
+        all = all
+            .into_iter()
+            .filter(|&c| visible(c))
+            .flat_map(|c| children(base, c))
+            .collect();
     }
     for _ in 0..3 {
         all.retain(|&c| visible(c));
-        let found: Vec<u64> = all.iter().copied().filter(|&c| ptr_ok(u64_at(c + 0x78)) && selectable(c)).collect();
+        let found: Vec<u64> = all
+            .iter()
+            .copied()
+            .filter(|&c| ptr_ok(u64_at(c + 0x78)) && selectable(c))
+            .collect();
         if !found.is_empty() {
             return found;
         }
@@ -1282,7 +1480,9 @@ fn point(base: usize, screens: u64) {
         if !touch() || !(st.hover || st.tap.is_some()) || now.saturating_sub(st.pointed) < VIEW_US {
             return;
         }
-        let (Some(view), Some(finger)) = (st.view, st.finger) else { return };
+        let (Some(view), Some(finger)) = (st.view, st.finger) else {
+            return;
+        };
         // Not which thread it is: the screens' update is a job, on another one each frame.
         if now.saturating_sub(view.at) > VIEW_LASTS_US || !on_screens(screens, view.widget) {
             return;
@@ -1299,7 +1499,8 @@ fn point(base: usize, screens: u64) {
     lists.retain(|l| !covered.contains(&l.0));
     // The title may have moved there last; a tap is for what is in front.
     focus.retain(|f| !covered.contains(&f.0));
-    let now_selected = selected(base, &focus).filter(|&w| shown(base, w) && top(base, w) == view.root);
+    let now_selected =
+        selected(base, &focus).filter(|&w| shown(base, w) && top(base, w) == view.root);
     let (mut count, mut best) = (0, None::<(f32, f32, u64, u64, [f32; 4])>);
     // SAFETY: lists shown now, on the thread of their screens, before their update.
     let found: Vec<(u64, bool, Vec<u64>)> = lists
@@ -1309,7 +1510,11 @@ fn point(base: usize, screens: u64) {
     for &(controller, in_view, ref items) in &found {
         for &w in items.iter().filter(|w| !refused.contains(w)) {
             // Folded away, it has no size. SAFETY: as above, one of its items.
-            let Some(place) = (unsafe { widget_bounds(base, w) }).filter(|p| p[2] > 1.0 && p[3] > 1.0) else { continue };
+            let Some(place) =
+                (unsafe { widget_bounds(base, w) }).filter(|p| p[2] > 1.0 && p[3] > 1.0)
+            else {
+                continue;
+            };
             count += 1;
             let (far, area) = (beside(at, place), place[2] * place[3]);
             if in_view && far <= NEAR && best.is_none_or(|b| (far, area) < (b.0, b.1)) {
@@ -1319,7 +1524,9 @@ fn point(base: usize, screens: u64) {
     }
     let Some((.., controller, item, place)) = best else {
         // SAFETY: a widget shown now, on the thread of its screens.
-        let over = now_selected.and_then(|w| unsafe { widget_bounds(base, w) }).is_some_and(|b| beside(at, b) == 0.0);
+        let over = now_selected
+            .and_then(|w| unsafe { widget_bounds(base, w) })
+            .is_some_and(|b| beside(at, b) == 0.0);
         let mut st = state();
         st.heart = false;
         if count == 0 {
@@ -1362,13 +1569,17 @@ fn point(base: usize, screens: u64) {
             st.asked = None;
             st.refused.push(item);
             drop(st);
-            log_msg(&format!("phone_touch: {item:#x} of {controller:#x} does not take the selection"));
+            log_msg(&format!(
+                "phone_touch: {item:#x} of {controller:#x} does not take the selection"
+            ));
             return;
         }
         st.asked = Some((item, now, asks));
     }
     let middle = centre(place);
-    let left = now_selected.and_then(|w| focus.iter().rev().find(|f| f.1 == w)).map(|f| f.0);
+    let left = now_selected
+        .and_then(|w| focus.iter().rev().find(|f| f.1 == w))
+        .map(|f| f.0);
     // Selected where it is: the title would scroll to it, and the finger be on another then, and so on.
     keep_around(base, item);
     for (other, _, items) in &found {
@@ -1466,7 +1677,9 @@ unsafe fn in_view(base: usize, mut w: u64, at: [f32; 2]) -> bool {
         }
         w = parent;
         // SAFETY: the caller's, for what it is in too.
-        if scrolls(base, w) && unsafe { widget_bounds(base, w) }.is_some_and(|b| beside(at, b) > 0.0) {
+        if scrolls(base, w)
+            && unsafe { widget_bounds(base, w) }.is_some_and(|b| beside(at, b) > 0.0)
+        {
             return false;
         }
     }
@@ -1480,10 +1693,16 @@ fn shift(first: i32, last: i32, total: i32, middle: f32) -> i32 {
     if first < 0 || shown < 2 || total <= shown || !middle.is_finite() {
         return 0;
     }
-    let to = (middle - (shown - 1) as f32 / 2.0).round().clamp(0.0, (total - shown) as f32) as i32;
+    let to = (middle - (shown - 1) as f32 / 2.0)
+        .round()
+        .clamp(0.0, (total - shown) as f32) as i32;
     let by = to - first;
     // Not for every item passed; but to the very ends.
-    if by.abs() >= (shown / 3).max(1) || (by != 0 && (to == 0 || to == total - shown)) { by } else { 0 }
+    if by.abs() >= (shown / 3).max(1) || (by != 0 && (to == 0 || to == total - shown)) {
+        by
+    } else {
+        0
+    }
 }
 
 /// What is in the scroller `w` has widgets where it is scrolled to: those of a long list are moved there. The title
@@ -1499,18 +1718,24 @@ unsafe fn fill(base: usize, w: u64) {
         by: i32,
         round: u8,
     }
-    let Some(list) = children(base, w).into_iter().find(|&c| visible(c)) else { return };
+    let Some(list) = children(base, w).into_iter().find(|&c| visible(c)) else {
+        return;
+    };
     let total = u32_at(list + 0x1e0) as i32;
     if class(base, list) != Some(LONG_LIST) || total <= u32_at(list + 0x16c) as i32 {
         return;
     }
     let all = children(base, list);
-    let (Some(&a), Some(&b)) = (all.first(), all.last()) else { return };
+    let (Some(&a), Some(&b)) = (all.first(), all.last()) else {
+        return;
+    };
     // SAFETY: the caller's; first bytes compared.
     let index = |w: u64| call_rva(ITEM_INDEX, &[w]) as i32;
     let (first, last) = (index(u64_at(a + 0xf8)), index(u64_at(b + 0xf8)));
     let places = [w, a, b].map(|w| unsafe { widget_bounds(base, w) });
-    let [Some(view), Some(a), Some(b)] = places else { return };
+    let [Some(view), Some(a), Some(b)] = places else {
+        return;
+    };
     if last - first + 1 != all.len() as i32 {
         return;
     }
@@ -1520,13 +1745,20 @@ unsafe fn fill(base: usize, w: u64) {
     let by = shift(first, last, total, middle);
     let now = now_us();
     let mut shifted = SHIFTED.lock().unwrap_or_else(PoisonError::into_inner);
-    let waits = shifted.is_some_and(|(l, f, at)| l == list && f == first && now.saturating_sub(at) < SHIFT_WAIT_US);
+    let waits = shifted.is_some_and(|(l, f, at)| {
+        l == list && f == first && now.saturating_sub(at) < SHIFT_WAIT_US
+    });
     if by == 0 || waits {
         return;
     }
     *shifted = Some((list, first, now));
     drop(shifted);
-    let event = ShiftRows { table: base + SHIFT_ROWS, list: u64_at(list + 0x1d0), by, round: 0 };
+    let event = ShiftRows {
+        table: base + SHIFT_ROWS,
+        list: u64_at(list + 0x1d0),
+        by,
+        round: 0,
+    };
     let events = call_rva(EVENTS, &[]);
     if ptr_ok(events) {
         call_rva(SEND, &[events, (&raw const event) as u64]);
@@ -1550,7 +1782,14 @@ unsafe fn title_range(_base: usize, w: u64) -> Option<[f32; 2]> {
 ///
 /// # Safety
 /// As [`items`], for `root` and the widgets in it.
-unsafe fn scroller(base: usize, root: u64, at: [f32; 2], lists: &[(u64, u64)], across: Option<bool>, reach: f32) -> Option<(u64, [f32; 2])> {
+unsafe fn scroller(
+    base: usize,
+    root: u64,
+    at: [f32; 2],
+    lists: &[(u64, u64)],
+    across: Option<bool>,
+    reach: f32,
+) -> Option<(u64, [f32; 2])> {
     let (mut open, mut seen, mut best) = (vec![root], 0, None::<(bool, u64, [f32; 2])>);
     let mut near = None::<(f32, u64, [f32; 2])>;
     let mut covered = false;
@@ -1576,12 +1815,19 @@ unsafe fn scroller(base: usize, root: u64, at: [f32; 2], lists: &[(u64, u64)], a
                 if best.is_none_or(|b| has_list >= b.0) {
                     best = Some((has_list, w, way));
                 }
-            } else if has_list && way[1] != 0.0 && far <= reach && at[1] > place[1] && near.is_none_or(|n| far <= n.0) {
+            } else if has_list
+                && way[1] != 0.0
+                && far <= reach
+                && at[1] > place[1]
+                && near.is_none_or(|n| far <= n.0)
+            {
                 near = Some((far, w, way));
             }
         }
     }
-    best.filter(|b| b.0 || !covered).map(|b| (b.1, b.2)).or(near.map(|n| (n.1, n.2)))
+    best.filter(|b| b.0 || !covered)
+        .map(|b| (b.1, b.2))
+        .or(near.map(|n| (n.1, n.2)))
 }
 
 fn which_way([x, y]: [f32; 2], across: Option<bool>) -> Option<[f32; 2]> {
@@ -1596,10 +1842,22 @@ fn which_way([x, y]: [f32; 2], across: Option<bool>) -> Option<[f32; 2]> {
 ///
 /// # Safety
 /// As [`scroller`].
-unsafe fn scroller_there(base: usize, root: u64, at: [f32; 2], focus: &[(u64, u64)], across: Option<bool>, reach: f32) -> (Vec<(u64, u64)>, Option<(u64, [f32; 2])>) {
+unsafe fn scroller_there(
+    base: usize,
+    root: u64,
+    at: [f32; 2],
+    focus: &[(u64, u64)],
+    across: Option<bool>,
+    reach: f32,
+) -> (Vec<(u64, u64)>, Option<(u64, [f32; 2])>) {
     let mut lists = lists(base, root, focus);
     // SAFETY: the caller's.
-    let (covered, mut found) = unsafe { (covered(base, &lists), scroller(base, root, at, &lists, across, reach)) };
+    let (covered, mut found) = unsafe {
+        (
+            covered(base, &lists),
+            scroller(base, root, at, &lists, across, reach),
+        )
+    };
     if !covered.is_empty() {
         lists.retain(|l| !covered.contains(&l.0));
         found = found.filter(|f| lists.iter().any(|l| inside(l.1, f.0)));
@@ -1627,7 +1885,13 @@ unsafe fn range_kept(base: usize, w: u64) -> Option<[f32; 2]> {
 
 /// The widgets of the list in the scroller `w` were just asked to move on, or it had a range a moment ago.
 fn moving_on(w: u64) -> bool {
-    if w == 0 || SCROLLED_LAST.lock().unwrap_or_else(PoisonError::into_inner).0 != w {
+    if w == 0
+        || SCROLLED_LAST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            != w
+    {
         return false;
     }
     let (last, _, at) = *RANGE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1684,7 +1948,13 @@ unsafe fn forget_shown(w: u64) {
 
 impl Scroll {
     fn start(widget: u64, way: [f32; 2], finger: [f32; 2], at: u64) -> Self {
-        Self { widget, way, speed: [0.0; 2], finger, at }
+        Self {
+            widget,
+            way,
+            speed: [0.0; 2],
+            finger,
+            at,
+        }
     }
 
     /// Called on the UI thread for a visible scroller, including the first drag frame.
@@ -1713,7 +1983,10 @@ impl Scroll {
         let step = self.speed.map(|v| v * FLING_US * (1.0 - slower));
         self.speed = self.speed.map(|v| v * slower);
         self.at = now;
-        (step, self.speed[0].abs().max(self.speed[1].abs()) > FLING[0])
+        (
+            step,
+            self.speed[0].abs().max(self.speed[1].abs()) > FLING[0],
+        )
     }
 }
 
@@ -1727,12 +2000,24 @@ unsafe fn wide(base: usize, view: &View, at: [f32; 2], lists: &[(u64, u64)]) -> 
     let on = |w: &u64| place(*w).is_some_and(|p| beside(at, p) == 0.0);
     // The smallest there, as [`point`] takes.
     let area = |w: u64| place(w).map_or(f32::INFINITY, |p| p[2] * p[3]);
-    let items = lists.iter().flat_map(|l| unsafe { items(base, l.1) }).filter(on);
-    items.min_by(|&a, &b| area(a).total_cmp(&area(b))).filter(|&w| place(w).is_some_and(|p| p[2] >= WIDE * view.screen[0]))
+    let items = lists
+        .iter()
+        .flat_map(|l| unsafe { items(base, l.1) })
+        .filter(on);
+    items
+        .min_by(|&a, &b| area(a).total_cmp(&area(b)))
+        .filter(|&w| place(w).is_some_and(|p| p[2] >= WIDE * view.screen[0]))
 }
 
 /// [`roll`]'s part for the finger: what it drags follows it, and glides on once let go.
-fn drag(base: usize, view: &View, finger: [f32; 2], focus: &[(u64, u64)], press: Option<Press>, fling: Option<Scroll>) {
+fn drag(
+    base: usize,
+    view: &View,
+    finger: [f32; 2],
+    focus: &[(u64, u64)],
+    press: Option<Press>,
+    fling: Option<Scroll>,
+) {
     let now = now_us();
     let there = |w: u64| scrolls(base, w) && shown(base, w) && top(base, w) == view.root;
     let at = view.on_screen(finger);
@@ -1742,17 +2027,26 @@ fn drag(base: usize, view: &View, finger: [f32; 2], focus: &[(u64, u64)], press:
                 let from = view.on_screen(press.from);
                 let across = (at[0] - from[0]).abs() > (at[1] - from[1]).abs();
                 // SAFETY: the phone's widgets shown now, on the thread of their screens, before their update.
-                let (lists, found) = unsafe { scroller_there(base, view.root, from, focus, Some(across), FOOT) };
+                let (lists, found) =
+                    unsafe { scroller_there(base, view.root, from, focus, Some(across), FOOT) };
                 match found {
-                    Some((widget, way)) => Scroll::start(widget, way, from, press.at).apply(base, at, now),
+                    Some((widget, way)) => {
+                        Scroll::start(widget, way, from, press.at).apply(base, at, now)
+                    }
                     // SAFETY: as above.
-                    None if across => unsafe { wide(base, view, from, &lists) }.map_or(Drag::Nothing, Drag::Swipe),
+                    None if across => {
+                        unsafe { wide(base, view, from, &lists) }.map_or(Drag::Nothing, Drag::Swipe)
+                    }
                     None => Drag::Nothing,
                 }
             }
             Drag::Swipe(item) if (finger[0] - press.from[0]).abs() >= SWIPE => {
                 let reach = unsafe { covered(base, &lists(base, view.root, focus)) };
-                let focus: Vec<(u64, u64)> = focus.iter().copied().filter(|f| !reach.contains(&f.0)).collect();
+                let focus: Vec<(u64, u64)> = focus
+                    .iter()
+                    .copied()
+                    .filter(|f| !reach.contains(&f.0))
+                    .collect();
                 let on = selected(base, &focus).filter(|&w| w == item || inside(w, item));
                 let mut st = state();
                 if let Some(w) = on {
@@ -1843,11 +2137,15 @@ fn roll(base: usize, screens: u64) {
     let now = now_us();
     let (view, finger, focus, notches, rolling) = {
         let mut st = state();
-        let press = st.press.filter(|p| p.far > DRAG && !matches!(p.drag, Drag::Nothing | Drag::Swiped));
+        let press = st
+            .press
+            .filter(|p| p.far > DRAG && !matches!(p.drag, Drag::Nothing | Drag::Swiped));
         if st.wheel == 0 && st.roll.is_none() && press.is_none() && st.fling.is_none() {
             return;
         }
-        let (Some(view), Some(finger)) = (st.view, st.finger) else { return };
+        let (Some(view), Some(finger)) = (st.view, st.finger) else {
+            return;
+        };
         if !touch() || now.saturating_sub(view.at) > VIEW_LASTS_US {
             (st.wheel, st.roll, st.fling) = (0, None, None);
             return;
@@ -1869,11 +2167,20 @@ fn roll(base: usize, screens: u64) {
             drop(st);
             return drag(base, &view, finger.at, &focus, press, fling);
         }
-        (view, finger, st.focus.clone(), std::mem::take(&mut st.wheel), st.roll)
+        (
+            view,
+            finger,
+            st.focus.clone(),
+            std::mem::take(&mut st.wheel),
+            st.roll,
+        )
     };
     let at = view.on_screen(finger.at);
     let there = |w: u64| scrolls(base, w) && shown(base, w) && top(base, w) == view.root;
-    let last = SCROLLED_LAST.lock().unwrap_or_else(PoisonError::into_inner).0;
+    let last = SCROLLED_LAST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .0;
     if moving_on(last) && !there(last) && rolling.is_none_or(|r| r.0 == last) {
         // It is back in a frame or two, and catches up.
         state().wheel += notches;
@@ -1882,15 +2189,23 @@ fn roll(base: usize, screens: u64) {
     let mut rolling = rolling.filter(|r| there(r.0));
     if notches != 0 {
         // SAFETY: the phone's widgets shown now, on the thread of their screens, before their update.
-        let (lists, found) = unsafe { scroller_there(base, view.root, at, &focus, None, f32::INFINITY) };
+        let (lists, found) =
+            unsafe { scroller_there(base, view.root, at, &focus, None, f32::INFINITY) };
         let found = found.or_else(|| {
             let way = RANGE.lock().unwrap_or_else(PoisonError::into_inner).1;
-            moving_on(last).then(|| which_way(way, None)).flatten().map(|way| (last, way))
+            moving_on(last)
+                .then(|| which_way(way, None))
+                .flatten()
+                .map(|way| (last, way))
         });
         let Some((w, way)) = found else {
             // SAFETY: as above.
             let places: Vec<[f32; 4]> = unsafe {
-                lists.iter().flat_map(|l| items(base, l.1)).filter_map(|w| widget_bounds(base, w)).collect()
+                lists
+                    .iter()
+                    .flat_map(|l| items(base, l.1))
+                    .filter_map(|w| widget_bounds(base, w))
+                    .collect()
             };
             // SAFETY: as above.
             let on = selected(base, &focus).and_then(|w| unsafe { widget_bounds(base, w) });
@@ -1928,8 +2243,15 @@ fn roll(base: usize, screens: u64) {
 /// selection `on` is not the last of them. From the last, the title's arrows go round to the first.
 fn more(places: &[[f32; 4]], on: Option<[f32; 4]>, high: f32, down: bool) -> bool {
     let off = |p: &[f32; 4]| if down { p[1] + p[3] > high } else { p[1] < 0.0 };
-    let past = |p: &[f32; 4], on: [f32; 4]| if down { p[1] > on[1] + 1.0 } else { p[1] < on[1] - 1.0 };
-    places.is_empty() || (places.iter().any(off) && on.is_none_or(|on| places.iter().any(|p| past(p, on))))
+    let past = |p: &[f32; 4], on: [f32; 4]| {
+        if down {
+            p[1] > on[1] + 1.0
+        } else {
+            p[1] < on[1] - 1.0
+        }
+    };
+    places.is_empty()
+        || (places.iter().any(off) && on.is_none_or(|on| places.iter().any(|p| past(p, on))))
 }
 
 /// The topmost layer of the phone's `root`, or 0.
@@ -1947,7 +2269,11 @@ fn layer(base: usize, root: u64) -> u64 {
 fn colour(held: bool) -> u32 {
     let rest = f32::from_bits(OPACITY.load(Ordering::Relaxed));
     // Pressed it is more solid. Before its colour, as the title's fills have them (0xAARRGGBB).
-    let solid = if held { rest + (1.0 - rest) * 0.6 } else { rest };
+    let solid = if held {
+        rest + (1.0 - rest) * 0.6
+    } else {
+        rest
+    };
     ((solid * 255.0).round() as u32) << 24 | COLOUR.load(Ordering::Relaxed)
 }
 
@@ -1979,9 +2305,18 @@ fn dot(st: &State, now: u64) -> Option<Dot> {
     if !st.used || !touch() || !OUT.load(Ordering::Relaxed) {
         return None;
     }
-    let scale = [view.screen[0] / view.canvas[0], view.screen[1] / view.canvas[1]];
-    let radius = DOT * st.pressed_at.map_or(1.0, |at| pulse(now.saturating_sub(at)));
-    Some(([finger.at[0] * scale[0], finger.at[1] * scale[1]], [radius * scale[0], radius * scale[1]], colour(finger.held)))
+    let scale = [
+        view.screen[0] / view.canvas[0],
+        view.screen[1] / view.canvas[1],
+    ];
+    let radius = DOT
+        * st.pressed_at
+            .map_or(1.0, |at| pulse(now.saturating_sub(at)));
+    Some((
+        [finger.at[0] * scale[0], finger.at[1] * scale[1]],
+        [radius * scale[0], radius * scale[1]],
+        colour(finger.held),
+    ))
 }
 
 #[repr(C, align(16))]
@@ -2011,15 +2346,38 @@ unsafe extern "C" fn before_paint(regs: *mut Regs) {
     unsafe {
         let ready: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(base + PAINTER_READY);
         let clear: unsafe extern "C" fn(u64) = std::mem::transmute(base + PAINTER_CLEAR);
-        type Draw = unsafe extern "C" fn(u64, *const [f32; 2], *const [f32; 2], *const Fill, *const Border, f32, f32, f32, f32);
+        type Draw = unsafe extern "C" fn(
+            u64,
+            *const [f32; 2],
+            *const [f32; 2],
+            *const Fill,
+            *const Border,
+            f32,
+            f32,
+            f32,
+            f32,
+        );
         let draw: Draw = std::mem::transmute(base + DRAW_ROUNDED);
         if ready(painter) != 0 {
             clear(painter);
             if let Some(([x, y], [rx, ry], colour)) = dot {
-                let fill = Fill { colour, texture: std::ptr::null() };
+                let fill = Fill {
+                    colour,
+                    texture: std::ptr::null(),
+                };
                 // Two radii, across and up, for all four corners: each is then an arc in two parts. A radius for
                 // each corner has them in one part each, which is no circle.
-                draw(painter, &[x - rx, y - ry], &[rx * 2.0, ry * 2.0], &fill, &Border([0; 6]), rx, ry, -1.0, -1.0);
+                draw(
+                    painter,
+                    &[x - rx, y - ry],
+                    &[rx * 2.0, ry * 2.0],
+                    &fill,
+                    &Border([0; 6]),
+                    rx,
+                    ry,
+                    -1.0,
+                    -1.0,
+                );
             }
         }
     }
@@ -2043,32 +2401,41 @@ pub fn set_out(out: bool) {
     st.hidden.clear();
     st.over.clear();
     if !out {
-        THEIRS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        THEIRS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         // The layer may be gone when the phone next comes out.
         DOT_LAYER.store(0, Ordering::Relaxed);
     }
 }
 
 unsafe extern "C" fn on_target(_: usize, regs: *mut Regs) {
-    if regs.is_null() {
-        return;
-    }
-    let regs = unsafe { &*regs };
-    if regs.rcx != 0 && ptr_ok(regs.rdx) {
-        focused(regs.rcx, u64_at(regs.rdx));
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !INSTALLED.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
+        let regs = unsafe { &*regs };
+        if regs.rcx != 0 && ptr_ok(regs.rdx) {
+            focused(regs.rcx, u64_at(regs.rdx));
+        }
+    }));
 }
 unsafe extern "C" fn on_widget(_: usize, regs: *mut Regs) {
-    if regs.is_null() {
-        return;
-    }
-    let regs = unsafe { &*regs };
-    focused(regs.rcx.wrapping_sub(0x78), regs.r8);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !INSTALLED.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
+        let regs = unsafe { &*regs };
+        focused(regs.rcx.wrapping_sub(0x78), regs.r8);
+    }));
 }
 
 /// The finger just selected something, and what the title does now may follow from that.
 fn following() -> bool {
-    state().picked.is_some_and(|p| now_us().saturating_sub(p.2) < FOLLOWS_US)
+    state()
+        .picked
+        .is_some_and(|p| now_us().saturating_sub(p.2) < FOLLOWS_US)
 }
 
 /// On the thread of `screens`, before their update: a list the title made anew because of what the finger selected
@@ -2078,9 +2445,16 @@ fn steady(base: usize, screens: u64) {
     if !touch() || !following() || !on_screens(screens, view.widget) {
         return;
     }
-    let theirs = THEIRS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let theirs = THEIRS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     for (w, left) in theirs {
-        let now = if scrolls(base, w) { scrolled_to(w) } else { continue };
+        let now = if scrolls(base, w) {
+            scrolled_to(w)
+        } else {
+            continue;
+        };
         let step = [left[0] - now[0], left[1] - now[1]];
         if step.iter().all(|v| v.abs() < 1.0) || !shown(base, w) || top(base, w) != view.root {
             continue;
@@ -2105,7 +2479,9 @@ fn stays(w: u64) -> bool {
     let follows = following();
     let left = {
         let mut theirs = THEIRS.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(i) = theirs.iter().position(|t| t.0 == w) else { return false };
+        let Some(i) = theirs.iter().position(|t| t.0 == w) else {
+            return false;
+        };
         // Then it is for the title to find the way back; or for [`steady`], which has to know where to.
         match theirs[i].1 {
             left if !anew(now, left) => now,
@@ -2117,37 +2493,47 @@ fn stays(w: u64) -> bool {
 }
 
 unsafe extern "C" fn on_show_item(_: usize, regs: *mut Regs) {
-    static NO_PATH: [u64; 2] = [0; 2];
-    if regs.is_null() {
-        return;
-    }
-    let regs = unsafe { &mut *regs };
-    if ptr_ok(regs.rdx) && u64_at(regs.rdx + 8) != 0 && stays(regs.rcx) {
-        regs.rdx = NO_PATH.as_ptr() as u64;
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        static NO_PATH: [u64; 2] = [0; 2];
+        if !INSTALLED.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
+        let regs = unsafe { &mut *regs };
+        if ptr_ok(regs.rdx) && u64_at(regs.rdx + 8) != 0 && stays(regs.rcx) {
+            regs.rdx = NO_PATH.as_ptr() as u64;
+        }
+    }));
 }
 
 unsafe extern "C" fn on_show_part(_: usize, regs: *mut Regs) {
-    thread_local!(static PART: std::cell::Cell<[f32; 2]> = const { std::cell::Cell::new([0.0; 2]) });
-    if regs.is_null() {
-        return;
-    }
-    let regs = unsafe { &mut *regs };
-    let w = regs.rcx;
-    if !stays(w) {
-        return;
-    }
-    // Where it is already. SAFETY: the title is about to ask the same of it.
-    let Some(range) = (unsafe { title_range(base_addr(), w) }) else { return };
-    let part = [0, 1].map(|i| {
-        let part = f32_at(w + 0x3b0 + 4 * i as u64) / range[i];
-        if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 }
-    });
-    // Read before this thread comes here again.
-    PART.with(|p| {
-        p.set(part);
-        regs.rdx = p.as_ptr() as u64;
-    });
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        thread_local!(static PART: std::cell::Cell<[f32; 2]> = const { std::cell::Cell::new([0.0; 2]) });
+        if !INSTALLED.load(Ordering::Relaxed) || regs.is_null() {
+            return;
+        }
+        let regs = unsafe { &mut *regs };
+        let w = regs.rcx;
+        if !stays(w) {
+            return;
+        }
+        // Where it is already. SAFETY: the title is about to ask the same of it.
+        let Some(range) = (unsafe { title_range(base_addr(), w) }) else {
+            return;
+        };
+        let part = [0, 1].map(|i| {
+            let part = f32_at(w + 0x3b0 + 4 * i as u64) / range[i];
+            if part.is_finite() {
+                part.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        // Read before this thread comes here again.
+        PART.with(|p| {
+            p.set(part);
+            regs.rdx = p.as_ptr() as u64;
+        });
+    }));
 }
 
 /// A controller selects `widget`, or nothing (0).
@@ -2158,8 +2544,14 @@ fn focused(controller: u64, widget: u64) {
     }
     let selecting = SELECTING.load(Ordering::Relaxed);
     let mut st = state();
-    let picked = st.picked.filter(|p| !selecting && now_us().saturating_sub(p.2) < FOLLOWS_US);
-    let before = st.focus.iter().position(|f| f.0 == controller).map(|i| st.focus.remove(i).1);
+    let picked = st
+        .picked
+        .filter(|p| !selecting && now_us().saturating_sub(p.2) < FOLLOWS_US);
+    let before = st
+        .focus
+        .iter()
+        .position(|f| f.0 == controller)
+        .map(|i| st.focus.remove(i).1);
     if widget != 0 {
         // The title does not say again what a page that is still there has selected when it is back.
         st.focus.retain(|f| alive(base, f.0));
@@ -2167,7 +2559,10 @@ fn focused(controller: u64, widget: u64) {
             st.focus.remove(0);
         }
         // A list that follows another does not have the selection: the contacts' letters, with the contacts.
-        let last = st.focus.iter().position(|f| picked.is_some_and(|p| p.0 == f.0 && p.0 != controller));
+        let last = st
+            .focus
+            .iter()
+            .position(|f| picked.is_some_and(|p| p.0 == f.0 && p.0 != controller));
         let at = last.unwrap_or(st.focus.len());
         st.focus.insert(at, (controller, widget));
     }
@@ -2180,14 +2575,20 @@ fn focused(controller: u64, widget: u64) {
             }
         } else {
             // Only what it is in may move, to show it.
-            THEIRS.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| !inside(widget, t.0));
+            THEIRS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|t| !inside(widget, t.0));
         }
     } else if !selecting {
         st.picked = None;
         // A long list's widgets moved on: not a selection of its own.
         if before != Some(widget) && !shifting() {
             // A page opened or the arrows: the title shows what it selected.
-            THEIRS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            THEIRS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
     }
 }
@@ -2239,33 +2640,46 @@ pub(super) unsafe fn install_phone(host: Host) -> bool {
             return false;
         }
     }
+    let set_target_body: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x38];
+    let mut got_target = [0u8; 8];
+    let target_at = FWUI_CTRL_SET_TARGET + FWUI_CTRL_SET_TARGET_PROLOGUE.len();
+    if !host.memory().read(base + target_at, &mut got_target) || got_target != set_target_body {
+        log_msg(&format!(
+            "iFruit Companion: phone touch: title bytes differ at +{target_at:#x}; touch disabled"
+        ));
+        return false;
+    }
     let hooks: [(usize, &[u8], pengvin_mod::hooks::HookCallback); 6] = [
         // Behind its first pushes, as the original does.
-        (
-            FWUI_CTRL_SET_TARGET + FWUI_CTRL_SET_TARGET_PROLOGUE.len(),
-            &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x38],
-            on_target,
-        ),
+        (target_at, &set_target_body, on_target),
         (FOCUS_WIDGET, &FOCUS_WIDGET_PROLOGUE, on_widget),
         (PAINT_PASS, &PAINT_PASS_PROLOGUE, before_paint_pass),
         (SCREENS_UPDATE, &SCREENS_UPDATE_PROLOGUE, before_update),
         (SHOW_ITEM, &SHOW_ITEM_PROLOGUE, on_show_item),
         (SHOW_PART, &SHOW_PART_PROLOGUE, on_show_part),
     ];
+    // Keep the shared hook gate closed until all 6 hooks succeed so a partial stage stays inert.
+    HOOK_GATE.store(0, Ordering::Release);
+    INSTALLED.store(false, Ordering::Release);
+    set_touch(false);
     for (at, prologue, before) in hooks {
         // SAFETY: whole instructions verified above, in the mapped image before the title runs.
         if !unsafe {
             host.hooks()
-                .stage_entry(base + at, prologue, Some(before), None, 0, None)
+                .stage_entry(base + at, prologue, Some(before), None, 0, Some(&HOOK_GATE))
         } {
             log_msg(&format!(
-                "iFruit Companion: phone touch: failed to stage hook at +{at:#x}"
+                "iFruit Companion: phone touch: failed to stage hook at +{at:#x}; leaving all touch hooks disabled"
             ));
+            HOOK_GATE.store(0, Ordering::Release);
+            set_touch(false);
+            INSTALLED.store(false, Ordering::Release);
             return false;
         }
     }
     set_touch(true);
-    INSTALLED.store(true, Ordering::Relaxed);
+    INSTALLED.store(true, Ordering::Release);
+    HOOK_GATE.store(1, Ordering::Release);
     log_msg("iFruit Companion: phone touch hooks staged");
     true
 }
@@ -2281,14 +2695,28 @@ struct Pending {
 
 impl Pending {
     const fn new() -> Self {
-        Self { pos: None, down: false, samples: std::collections::VecDeque::new(), wheel: 0 }
+        Self {
+            pos: None,
+            down: false,
+            samples: std::collections::VecDeque::new(),
+            wheel: 0,
+        }
     }
 
     fn push(&mut self, pos: [f32; 2], down: bool) {
-        let (last, held) = self.samples.back().map_or((self.pos, self.down), |&(p, d)| (Some(p), d));
+        let (last, held) = self
+            .samples
+            .back()
+            .map_or((self.pos, self.down), |&(p, d)| (Some(p), d));
         if held && last != Some(pos) {
             let n = self.samples.len();
-            if n > 0 && (if n == 1 { self.down } else { self.samples[n - 2].1 }) {
+            if n > 0
+                && (if n == 1 {
+                    self.down
+                } else {
+                    self.samples[n - 2].1
+                })
+            {
                 self.samples.pop_back();
             }
             self.samples.push_back((pos, true));
@@ -2329,12 +2757,18 @@ fn log_msg(message: &str) {
 
 /// The companion app's latest finger state: normalized (0..1) position and whether it is down.
 pub fn set_pointer(x: f32, y: f32, down: bool) {
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return;
+    }
     let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
     p.push([x, y], down);
 }
 
 /// Scroll wheel notches, up positive.
 pub fn add_wheel(notches: i32) {
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return;
+    }
     let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
     p.wheel = (p.wheel + notches).clamp(-10, 10);
 }
@@ -2343,6 +2777,9 @@ pub fn add_wheel(notches: i32) {
 /// arrows the touch layer asked for and Accept (Enter) when a tap is ready.
 pub fn pump(visible: bool) -> Vec<u8> {
     let mut keys = Vec::new();
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return keys;
+    }
     if !visible {
         PRESS_PENDING.store(false, Ordering::Relaxed);
         WAS_DOWN.store(false, Ordering::Relaxed);

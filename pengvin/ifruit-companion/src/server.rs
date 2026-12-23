@@ -75,6 +75,14 @@ impl Config {
         }
     }
 
+    #[cfg(test)]
+    pub fn test_config() -> Self {
+        Self {
+            token: "0123456789abcdef".into(),
+            pin: "1234".into(),
+        }
+    }
+
     fn generate() -> Result<Self, String> {
         let mut entropy = [0u8; 10];
         fs::File::open("/dev/urandom")
@@ -110,6 +118,7 @@ struct Request {
     action: Option<String>,
     dx: Option<f32>,
     dy: Option<f32>,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     vk: Option<u32>,
 }
 
@@ -215,9 +224,11 @@ pub struct Bridge {
     config: Config,
     pub commands: Mutex<PendingControls>,
     pub ready: AtomicBool,
+    pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
     pub cell_cam_active: AtomicBool,
     pub camera_active: AtomicBool,
+    pub camera: crate::camera::Controller,
     pub first_person_active: AtomicBool,
     pub stay_third_person: AtomicBool,
     pub third_person_hooked: AtomicBool,
@@ -247,9 +258,11 @@ impl Bridge {
             }),
             latest,
             ready: AtomicBool::new(false),
+            window_focused: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
             cell_cam_active: AtomicBool::new(false),
             camera_active: AtomicBool::new(false),
+            camera: crate::camera::Controller::new(),
             first_person_active: AtomicBool::new(false),
             stay_third_person: AtomicBool::new(true),
             third_person_hooked: AtomicBool::new(false),
@@ -264,6 +277,21 @@ impl Bridge {
             frames: AtomicU64::new(0),
             back_presses: AtomicU64::new(0),
         }
+    }
+
+    pub fn camera_mouse_allowed(&self) -> Result<(), &'static str> {
+        if !self.ready.load(Ordering::Relaxed) {
+            return Err("loading");
+        }
+        let host_focused = crate::host_handle()
+            .is_none_or(|h| h.input().window_focused() && !h.input_ext().focus_held());
+        if !self.window_focused.load(Ordering::Relaxed) || !host_focused {
+            return Err("unfocused");
+        }
+        if !self.camera_active.load(Ordering::Relaxed) {
+            return Err("camera_inactive");
+        }
+        Ok(())
     }
 
     pub fn has_viewer(&self) -> bool {
@@ -495,6 +523,30 @@ async fn resync(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     Json::<Value>(json!({"ok": true})).into_response()
 }
 
+fn camera_error_response(reason: &'static str) -> Response {
+    let status = match reason {
+        "camera_inactive" => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (status, Json(json!({"ok": false, "error": reason}))).into_response()
+}
+
+fn parse_camera_key_action(action: &str, vk: Option<u32>) -> Option<u8> {
+    match action {
+        "selfie" => Some(0x43u8),
+        "light" => Some(0x51),
+        "exit" | "back" => Some(0x1B),
+        #[cfg(debug_assertions)]
+        "key" => vk.and_then(|v| (v > 0 && v < 256).then_some(v as u8)),
+        #[cfg(not(debug_assertions))]
+        "key" => {
+            let _ = vk;
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Gyro aiming: moves the host's camera-look mouse by `dx`,`dy` counts.
 async fn look(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
     if !req.authorized(&bridge.config) {
@@ -514,12 +566,18 @@ async fn look(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> 
         )
             .into_response();
     }
-    crate::camera::look(dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0));
+    if let Err(reason) = bridge.camera.look(
+        &bridge,
+        dx.clamp(-4000.0, 4000.0),
+        dy.clamp(-4000.0, 4000.0),
+    ) {
+        return camera_error_response(reason);
+    }
     Json(json!({"ok": true})).into_response()
 }
 
 /// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
-/// `zoom_in`, `zoom_out`, `exit`, and `key` with `vk` for tests.
+/// `zoom_in`, `zoom_out`, and `exit` (`key` with `vk` is debug-only for tests).
 async fn camera_action(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
     if !req.authorized(&bridge.config) {
         return rejected();
@@ -527,27 +585,26 @@ async fn camera_action(State(bridge): State<Arc<Bridge>>, Query(req): Query<Requ
     let action = req.action.as_deref().unwrap_or_default();
     match action {
         "take" => {
-            crate::camera::click();
+            if let Err(reason) = bridge.camera.click(&bridge) {
+                return camera_error_response(reason);
+            }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         "zoom_in" => {
-            crate::camera::wheel(1);
+            if let Err(reason) = bridge.camera.wheel(&bridge, 1) {
+                return camera_error_response(reason);
+            }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         "zoom_out" => {
-            crate::camera::wheel(-1);
+            if let Err(reason) = bridge.camera.wheel(&bridge, -1) {
+                return camera_error_response(reason);
+            }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         _ => {}
     }
-    let vk = match action {
-        "selfie" => Some(0x43u8),
-        "light" => Some(0x51),
-        "exit" | "back" => Some(0x1B),
-        "key" => req.vk.and_then(|v| (v > 0 && v < 256).then_some(v as u8)),
-        _ => None,
-    };
-    let Some(vk) = vk else {
+    let Some(vk) = parse_camera_key_action(action, req.vk) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"ok": false, "error": "invalid_action"})),
@@ -783,16 +840,32 @@ mod tests {
         let start = Instant::now();
         let mut input = InputQueue::new(start);
         let mut keys = vec![];
-        for (ms, visible) in [(0, true), (100, false), (200, false), (700, false),
-                              (1200, false), (1300, false), (1500, true)] {
+        for (ms, visible) in [
+            (0, true),
+            (100, false),
+            (200, false),
+            (700, false),
+            (1200, false),
+            (1300, false),
+            (1500, true),
+        ] {
             bridge.visible.store(visible, Ordering::Relaxed);
             if ms == 200 || ms == 700 {
                 assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
             }
-            input.tick(start + Duration::from_millis(ms), |vk, down| {
-                if down { keys.push((ms, vk)); }
-                true
-            }, &bridge, visible, visible, true);
+            input.tick(
+                start + Duration::from_millis(ms),
+                |vk, down| {
+                    if down {
+                        keys.push((ms, vk));
+                    }
+                    true
+                },
+                &bridge,
+                visible,
+                visible,
+                true,
+            );
         }
         assert_eq!(keys, [(1200, 0x26)]);
     }
@@ -809,18 +882,29 @@ mod tests {
             for ms in [0, 100, 400, 1200, 1300, 2500, 2600, 3800] {
                 if ms == 400 {
                     match cancel {
-                        "lock" => { bridge.command(Control::Stow); }
+                        "lock" => {
+                            bridge.command(Control::Stow);
+                        }
                         "disconnect" => viewer = None,
                         _ => {}
                     }
                 }
                 let visible = cancel == "visible" && ms == 400;
                 bridge.visible.store(visible, Ordering::Relaxed);
-                input.tick(start + Duration::from_millis(ms), |vk, down| {
-                    assert_eq!(vk, 0x26);
-                    if down { presses += 1; }
-                    true
-                }, &bridge, visible, visible, cancel != "unfocused" || ms != 400);
+                input.tick(
+                    start + Duration::from_millis(ms),
+                    |vk, down| {
+                        assert_eq!(vk, 0x26);
+                        if down {
+                            presses += 1;
+                        }
+                        true
+                    },
+                    &bridge,
+                    visible,
+                    visible,
+                    cancel != "unfocused" || ms != 400,
+                );
             }
             drop(viewer);
             assert_eq!(presses, if cancel == "none" { 2 } else { 1 }, "{cancel}");
@@ -1179,5 +1263,131 @@ mod tests {
                 Control::Button(0x0D, Duration::from_millis(DEFAULT_BUTTON_MS)),
             ]
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn camera_mouse_endpoints_require_ready_focus_and_camera_mode() {
+        let (bridge, _) = paired();
+        bridge.camera.set_unavailable_for_test();
+        let look_q = |b: &Bridge| {
+            Query(
+                serde_json::from_value(json!({
+                    "t": b.config.token,
+                    "pin": b.config.pin,
+                    "dx": 10.0,
+                    "dy": -5.0,
+                }))
+                .unwrap(),
+            )
+        };
+        let action_q = |b: &Bridge, action: &str| {
+            Query(
+                serde_json::from_value(json!({
+                    "t": b.config.token,
+                    "pin": b.config.pin,
+                    "action": action,
+                }))
+                .unwrap(),
+            )
+        };
+
+        // Not ready -> 503
+        bridge.ready.store(false, Ordering::Relaxed);
+        assert_eq!(
+            look(State(Arc::clone(&bridge)), look_q(&bridge))
+                .await
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // Ready but unfocused -> 503
+        bridge.ready.store(true, Ordering::Relaxed);
+        bridge.window_focused.store(false, Ordering::Relaxed);
+        bridge.camera_active.store(true, Ordering::Relaxed);
+        assert_eq!(
+            look(State(Arc::clone(&bridge)), look_q(&bridge))
+                .await
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for action in ["take", "zoom_in", "zoom_out"] {
+            assert_eq!(
+                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
+                    .await
+                    .status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{action}"
+            );
+        }
+
+        // Focused but camera inactive -> 409 Conflict
+        bridge.window_focused.store(true, Ordering::Relaxed);
+        bridge.camera_active.store(false, Ordering::Relaxed);
+        assert_eq!(
+            look(State(Arc::clone(&bridge)), look_q(&bridge))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        for action in ["take", "zoom_in", "zoom_out"] {
+            assert_eq!(
+                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
+                    .await
+                    .status(),
+                StatusCode::CONFLICT,
+                "{action}"
+            );
+        }
+
+        // Ready + focused + camera active, but uinput unavailable -> 503
+        bridge.camera_active.store(true, Ordering::Relaxed);
+        assert_eq!(bridge.camera_mouse_allowed(), Ok(()));
+        assert_eq!(
+            look(State(Arc::clone(&bridge)), look_q(&bridge))
+                .await
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for action in ["take", "zoom_in", "zoom_out"] {
+            assert_eq!(
+                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
+                    .await
+                    .status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{action}"
+            );
+        }
+        bridge.camera.shutdown();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn camera_key_action_is_debug_only() {
+        assert_eq!(parse_camera_key_action("selfie", None), Some(0x43));
+        assert_eq!(parse_camera_key_action("light", None), Some(0x51));
+        assert_eq!(parse_camera_key_action("exit", None), Some(0x1B));
+        assert_eq!(parse_camera_key_action("back", None), Some(0x1B));
+
+        #[cfg(debug_assertions)]
+        assert_eq!(parse_camera_key_action("key", Some(0x41)), Some(0x41));
+        #[cfg(not(debug_assertions))]
+        assert_eq!(parse_camera_key_action("key", Some(0x41)), None);
+
+        let (bridge, _) = paired();
+        let query = Query(
+            serde_json::from_value(json!({
+                "t": bridge.config.token,
+                "pin": bridge.config.pin,
+                "action": "key",
+                "vk": 0x41,
+            }))
+            .unwrap(),
+        );
+        let status = camera_action(State(Arc::clone(&bridge)), query)
+            .await
+            .status();
+        #[cfg(debug_assertions)]
+        assert_eq!(status, StatusCode::OK);
+        #[cfg(not(debug_assertions))]
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

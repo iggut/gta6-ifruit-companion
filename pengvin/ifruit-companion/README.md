@@ -7,6 +7,16 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
+- Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
+
+## What's new in v0.2.9
+
+- **Scoped `/dev/uinput` virtual mouse control:** `/api/look` and `/api/camera` mouse actions (`take`, `zoom_in`, `zoom_out`) now require the title to be ready, the title window to be focused (and focus not held), and the phone camera viewfinder to be active — returning `409 Conflict` (`camera_inactive`) or `503 Service Unavailable` (`loading` / `unfocused` / `uinput_unavailable`) otherwise. State is rechecked immediately before emitting to `/dev/uinput`, and queued events are cleared on focus or camera loss.
+- **Non-blocking camera mouse worker:** moved `/dev/uinput` open (350 ms registration wait) and 70 ms shutter holds onto a single lazily-started `ifruit-uinput` worker thread (always releasing `BTN_LEFT` on focus loss or shutdown).
+- **Release build hardening:** `/api/camera?action=key&vk=...` is now gated behind `#[cfg(debug_assertions)]` (rejected with `400 Bad Request` in release builds).
+- **Hook safety & shutdown:** wrapped `before_phone_switch`, `read_screen`, and all six phone-touch callbacks in `catch_unwind`; added a shared `HOOK_GATE` so a partial touch-hook stage stays completely inert and `shutdown()` disarms touch hooks cleanly; verified the offset target prologue at `FWUI_CTRL_SET_TARGET + len`.
+- **Off-thread Gallery & viewfinder work:** moved Gallery directory scanning, JPEG decoding/resizing, and camera viewfinder frame scaling onto the `ifruit-jpeg` encoder thread; fixed `saves_dir()` to prefer `XDG_DATA_HOME` over `~/.local/share`.
+- **Toolchain & docs:** added `rust-toolchain.toml` (`1.100.1`), fixed the Live Settings table default stream FPS (`30` → `60`), and added `jf-pc-native-controls` attribution below.
 
 ## What's new in v0.2.8
 
@@ -132,14 +142,14 @@ Run the bundled installer script:
 
 Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the `token` and `pin` from `companion.json`.
 
-> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
+> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks. While the in-game phone camera is open and the title window is focused, pairing credentials can also drive the virtual `/dev/uinput` camera mouse (`look`, shutter, zoom).
 
 ## Live Settings (**Pause → Settings → PengVIn → Mods**)
 
 | Setting | Default | Range | Effect |
 |---|---|---|---|
 | Keep 3rd-person camera on phone | `true` | on/off | Suppresses 1st-person zoom when companion is connected |
-| Companion stream FPS | `30` | `10–60` | Screen capture cadence |
+| Companion stream FPS | `60` | `10–60` | Screen capture cadence |
 | Companion JPEG quality | `62` | `35–90` | Quality vs Wi-Fi/Tailscale bandwidth |
 
 ## Supported input endpoints & buttons
@@ -191,3 +201,9 @@ Notes for anyone scripting the title:
   `phone_visible` answers. The first streamed phone frame is black for a moment after opening.
 - The phone opens in 3rd person only while a `/stream` viewer is attached (connect the stream
   before sending `UP`).
+
+## Credits & License
+
+- Licensed under the **GNU General Public License v3.0 or later** (`LICENSE`).
+- Positional phone touch (`src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
+- Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).

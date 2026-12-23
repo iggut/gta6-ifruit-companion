@@ -270,5 +270,6 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone
 ## Credits & License
 
 - Licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)).
+- Positional phone touch (`pengvin/ifruit-companion/src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
 - Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).
 - Vodka integration uses the standalone [FruitBowl](https://github.com/lethaltoast/FruitBowl) plugin and VISE (not redistributed in this repo); `vodka/ifruit-thirdperson/` is 100% original GPL-3.0 code.

@@ -87,15 +87,15 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-fn saves_dir() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var("HOME") {
-        let path = Path::new(&home).join(".local/share/PengVIn/saves");
+fn saves_dir_from(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(data) = xdg_data_home.filter(|s| !s.is_empty()) {
+        let path = Path::new(data).join("PengVIn/saves");
         if path.is_dir() {
             return Some(path);
         }
     }
-    if let Ok(data) = std::env::var("XDG_DATA_HOME") {
-        let path = Path::new(&data).join("PengVIn/saves");
+    if let Some(home) = home.filter(|s| !s.is_empty()) {
+        let path = Path::new(home).join(".local/share/PengVIn/saves");
         if path.is_dir() {
             return Some(path);
         }
@@ -103,17 +103,29 @@ fn saves_dir() -> Option<PathBuf> {
     None
 }
 
+fn saves_dir() -> Option<PathBuf> {
+    let xdg = std::env::var("XDG_DATA_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    saves_dir_from(xdg.as_deref(), home.as_deref())
+}
+
 /// Every phone photo, newest first.
 fn list_photos() -> Vec<Photo> {
-    let Some(saves) = saves_dir() else { return Vec::new() };
+    let Some(saves) = saves_dir() else {
+        return Vec::new();
+    };
     let mut photos = Vec::new();
     for title in fs::read_dir(&saves).into_iter().flatten().flatten() {
         let storage = title.path().join("storage");
-        let Ok(entries) = fs::read_dir(&storage) else { continue };
+        let Ok(entries) = fs::read_dir(&storage) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !(name.starts_with("GA8") && name[3..].bytes().all(|b| b.is_ascii_digit() || b == b'_')) {
+            if !(name.starts_with("GA8")
+                && name[3..].bytes().all(|b| b.is_ascii_digit() || b == b'_'))
+            {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -125,7 +137,10 @@ fn list_photos() -> Vec<Photo> {
                 .ok()
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            photos.push(Photo { path: entry.path(), stamp: (modified, meta.len()) });
+            photos.push(Photo {
+                path: entry.path(),
+                stamp: (modified, meta.len()),
+            });
         }
     }
     // Newest first; the path breaks ties (the record's own name carries its sequence number).
@@ -172,15 +187,19 @@ impl Gallery {
         self.photos.first().map_or((0, 0), |p| p.stamp)
     }
 
-    /// Re-lists the photos at most once a second (a new camera photo shows up on its own).
-    fn refresh(&mut self, now: u64) {
-        if self.checked_ms != 0 && now.saturating_sub(self.checked_ms) < 1000 {
-            return;
-        }
+    /// Checks whether a photo listing refresh is due (at most once a second).
+    fn needs_refresh(&self, now: u64) -> bool {
+        self.checked_ms == 0 || now.saturating_sub(self.checked_ms) >= 1000
+    }
+
+    /// Stores a photo list fetched off-lock.
+    fn apply_photos(&mut self, now: u64, photos: Vec<Photo>) {
         self.checked_ms = now;
-        let photos = list_photos();
         let same = photos.len() == self.photos.len()
-            && photos.iter().zip(&self.photos).all(|(a, b)| a.stamp == b.stamp && a.path == b.path);
+            && photos
+                .iter()
+                .zip(&self.photos)
+                .all(|(a, b)| a.stamp == b.stamp && a.path == b.path);
         if !same {
             self.photos = photos;
             self.decoded = None;
@@ -191,16 +210,12 @@ impl Gallery {
         }
     }
 
-    /// Decodes the photo at `index` if it is not the one decoded already.
-    fn load_photo(&mut self, index: usize) -> bool {
-        let Some(photo) = self.photos.get(index) else { return false };
-        let stamp = photo.stamp;
-        let need = self.decoded.as_ref().is_none_or(|d| d.stamp != stamp);
-        if need {
-            let Some((card, full)) = decode_photo(&self.photos[index].path) else { return false };
-            self.decoded = Some(Decoded { stamp, card, full });
-        }
-        true
+    /// Returns `(path, stamp)` if the photo at the current index needs decoding off-lock.
+    fn decode_request(&self) -> Option<(PathBuf, (u128, u64))> {
+        let index = self.index.min(self.photos.len().checked_sub(1)?);
+        let photo = &self.photos[index];
+        let need = self.decoded.as_ref().is_none_or(|d| d.stamp != photo.stamp);
+        need.then(|| (photo.path.clone(), photo.stamp))
     }
 
     /// The whole 512x1024 full-screen view: dark background, photo centred.
@@ -243,35 +258,95 @@ fn is_placeholder(src: &[u8]) -> bool {
 
 fn points() -> [ScreenPoint; 2] {
     [
-        ScreenPoint { x: 100, y: 200, colour: GREY, tolerance: TOLERANCE },
-        ScreenPoint { x: 400, y: 400, colour: GREY, tolerance: TOLERANCE },
+        ScreenPoint {
+            x: 100,
+            y: 200,
+            colour: GREY,
+            tolerance: TOLERANCE,
+        },
+        ScreenPoint {
+            x: 400,
+            y: 400,
+            colour: GREY,
+            tolerance: TOLERANCE,
+        },
     ]
+}
+
+/// Refreshes the photo list and decodes the selected photo off-lock on the encoder thread.
+fn refresh_and_decode_off_lock(now: u64, mark_seen: bool) {
+    let need_refresh = {
+        let mut g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
+        if mark_seen {
+            g.last_seen_ms = now;
+        }
+        g.needs_refresh(now)
+    };
+    if need_refresh {
+        let photos = list_photos();
+        GALLERY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .apply_photos(now, photos);
+    }
+    let request = {
+        let g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
+        if g.last_seen_ms == 0 || now.saturating_sub(g.last_seen_ms) > SEEN_MS {
+            None
+        } else {
+            g.decode_request()
+        }
+    };
+    if let Some((path, stamp)) = request
+        && let Some((card, full)) = decode_photo(&path)
+    {
+        let mut g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
+        if g.photos
+            .get(g.index.min(g.photos.len().saturating_sub(1)))
+            .is_some_and(|p| p.stamp == stamp)
+        {
+            g.decoded = Some(Decoded { stamp, card, full });
+        }
+    }
+}
+
+/// Ensures the currently selected Gallery photo is decoded on the encoder thread so touch
+/// switches update the in-game paint even when the title screen is static.
+pub fn prepare_if_needed() {
+    let now = now_ms();
+    let active = {
+        let g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
+        g.last_seen_ms != 0 && now.saturating_sub(g.last_seen_ms) <= SEEN_MS
+    };
+    if active {
+        refresh_and_decode_off_lock(now, false);
+    }
 }
 
 /// Composites the gallery's picture over the title's frame `src` into `dst`: the photo card, or
 /// the full-screen photo view. True when the screen is the Gallery placeholder.
+/// Runs on the `ifruit-jpeg` encoder thread (never on a title callback).
 pub fn overlay(src: &[u8], dst: &mut Vec<u8>) -> bool {
     if !is_placeholder(src) {
         return false;
     }
     let now = now_ms();
-    let mut g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
-    g.last_seen_ms = now;
-    g.refresh(now);
+    refresh_and_decode_off_lock(now, true);
+    let g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
     if g.photos.is_empty() {
         return true;
     }
     let index = g.index.min(g.photos.len() - 1);
-    if !g.load_photo(index) {
+    let want_stamp = g.photos[index].stamp;
+    let Some(decoded) = g.decoded.as_ref().filter(|d| d.stamp == want_stamp) else {
         return true;
-    }
+    };
     if g.fullscreen {
         if let Some(frame) = g.fullscreen_frame() {
             dst.clear();
             dst.extend_from_slice(&frame);
         }
     } else {
-        let Some(decoded) = g.decoded.as_ref() else { return true };
         dst.clear();
         dst.extend_from_slice(src);
         let (x0, y0, ..) = RECT;
@@ -301,7 +376,9 @@ pub fn touch(x: f32, y: f32, down: bool) -> bool {
         }
         return true;
     }
-    let Some((sx, sy)) = g.down.take() else { return true };
+    let Some((sx, sy)) = g.down.take() else {
+        return true;
+    };
     let (dx, dy) = (x - sx, y - sy);
     if dx.abs() >= 0.12 && dx.abs() > dy.abs() {
         // Swipe: left goes to the next (older) photo, right to the previous (newer) one.
@@ -332,11 +409,13 @@ pub fn touch(x: f32, y: f32, down: bool) -> bool {
 }
 
 /// Keeps the title's Gallery screen painted with the photo the finger is on (`paint_when` makes
-/// it come and go with the placeholder card).
+/// it come and go with the placeholder card). Non-blocking on the script thread: never performs
+/// filesystem scans or JPEG decoding here.
 pub fn paint_if_needed(host: &Host, handle: u64) {
     let now = now_ms();
-    let mut g = GALLERY.lock().unwrap_or_else(|e| e.into_inner());
-    g.refresh(now);
+    let Ok(mut g) = GALLERY.try_lock() else {
+        return;
+    };
     if g.last_seen_ms == 0 {
         return;
     }
@@ -348,12 +427,13 @@ pub fn paint_if_needed(host: &Host, handle: u64) {
         return;
     }
     let index = g.index.min(g.photos.len() - 1);
+    let want_stamp = g.photos[index].stamp;
     let fullscreen = g.fullscreen;
     let key = (handle, index, fullscreen, g.newest_stamp());
     if g.painted == Some(key) {
         return;
     }
-    if !g.load_photo(index) {
+    if !g.decoded.as_ref().is_some_and(|d| d.stamp == want_stamp) {
         return;
     }
     let (rect, pixels) = if fullscreen {
@@ -362,11 +442,56 @@ pub fn paint_if_needed(host: &Host, handle: u64) {
             g.fullscreen_frame().unwrap_or_default(),
         )
     } else {
-        (RECT, g.decoded.as_ref().map(|d| d.card.clone()).unwrap_or_default())
+        (
+            RECT,
+            g.decoded
+                .as_ref()
+                .map(|d| d.card.clone())
+                .unwrap_or_default(),
+        )
     };
+    drop(g);
     let points = points();
     let (x, y, w, h) = rect;
-    if host.screens().paint_when(handle, 0, (x, y, w, h), &pixels, 0, &points, 2) {
-        g.painted = Some(key);
+    if host
+        .screens()
+        .paint_when(handle, 0, (x, y, w, h), &pixels, 0, &points, 2)
+    {
+        if let Ok(mut g) = GALLERY.try_lock()
+            && g.index.min(g.photos.len().saturating_sub(1)) == index
+            && g.fullscreen == fullscreen
+        {
+            g.painted = Some(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_dir_prefers_xdg_data_home_over_home() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("ifruit-gallery-xdg-{}-{nanos}", std::process::id()));
+        let xdg = base.join("xdg");
+        let home = base.join("home");
+        let xdg_saves = xdg.join("PengVIn/saves");
+        let home_saves = home.join(".local/share/PengVIn/saves");
+        fs::create_dir_all(&xdg_saves).unwrap();
+        fs::create_dir_all(&home_saves).unwrap();
+
+        assert_eq!(saves_dir_from(xdg.to_str(), home.to_str()), Some(xdg_saves));
+        assert_eq!(
+            saves_dir_from(Some(""), home.to_str()),
+            Some(home_saves.clone())
+        );
+        assert_eq!(saves_dir_from(None, home.to_str()), Some(home_saves));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
