@@ -146,6 +146,10 @@ Notes for anyone scripting the title:
   `vehicle veh=true`), and the phone's **Camera app says "Unavailable"** while in a vehicle. Step
   out with `KEY_E` (18) on the uinput keyboard (`INPUT_VEH_EXIT = E` in the RICO binds); the mod's
   injected `/api/input?btn=RB` (E) did not trigger it.
+- **The title ignores injected input right after a load until it has seen a real input event.**
+  The test presses `KEY_W` (17) on the uinput keyboard — forward, the left stick in the RICO binds —
+  once the world is up (and gives the title window focus first: the mod only injects keys while
+  `window_focused`). Without that, `UP` / `/api/input` do nothing and the phone never opens.
 - `game_hooked` becomes true while the save is still loading (the player ped exists before the
   world is interactive): wait for the world context in the title log, and keep pressing `UP` until
   `phone_visible` answers. The first streamed phone frame is black for a moment after opening.

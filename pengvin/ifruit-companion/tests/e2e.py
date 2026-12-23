@@ -87,9 +87,13 @@ def desktop_env():
     if 'HYPRLAND_INSTANCE_SIGNATURE' not in env:
         hypr = os.path.join(env['XDG_RUNTIME_DIR'], 'hypr')
         try:
-            names = sorted(os.listdir(hypr))
+            # A crashed instance leaves its directory (and hyprland.lock) behind; only the live
+            # one has a .socket.sock — take the newest of those.
+            names = [n for n in os.listdir(hypr)
+                     if os.path.exists(os.path.join(hypr, n, '.socket.sock'))]
+            names.sort(key=lambda n: os.path.getmtime(os.path.join(hypr, n, '.socket.sock')))
             if names:
-                env['HYPRLAND_INSTANCE_SIGNATURE'] = names[0]
+                env['HYPRLAND_INSTANCE_SIGNATURE'] = names[-1]
         except OSError:
             pass
     return env
@@ -280,7 +284,7 @@ def uinput_key(code=28, hold=0.08):
     fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
     try:
         fcntl.ioctl(fd, UI_SET_EVBIT, 1)          # EV_KEY
-        for key in (28, 30):                      # KEY_ENTER, KEY_A
+        for key in {28, 30, 17, 18, code}:        # KEY_ENTER, KEY_A, KEY_W, KEY_E
             fcntl.ioctl(fd, UI_SET_KEYBIT, key)
         name = b'iFruit Companion E2E'
         dev = name.ljust(80, b'\0') + struct.pack('<4HI', 3, 0x1234, 0x5678, 1, 0) + b'\0' * (64 * 4 * 4)
@@ -299,6 +303,13 @@ def uinput_key(code=28, hold=0.08):
         except OSError:
             pass
         os.close(fd)
+
+
+def focus_title():
+    """Give the title window keyboard focus (the mod only injects keys while it is focused)."""
+    if title_running():
+        subprocess.run(['hyprctl', 'dispatch', 'focuswindow', 'class:pengvin-title'],
+                       env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def title_log_tail(nbytes=400000):
@@ -503,7 +514,13 @@ def main():
             state = world_state()
         report.check('leave-vehicle', state == 'foot',
                      'character on foot' if state == 'foot' else f'world state {state!r}')
-        time.sleep(0.8)
+
+        # A real movement key ("left stick" in the RICO binds) wakes the title's input handling:
+        # right after the load the title ignores injected keys (/api/input, touch) until it has
+        # seen a real input event, so without this the phone button below does nothing.
+        focus_title()
+        uinput_key(17, 0.35)                      # KEY_W — forward (left stick)
+        time.sleep(0.4)
 
         # 3. Open the phone with UP (a viewer is connected, so 3rd-person suppression is on).
         # game_hooked comes true while the save is still loading (the player ped exists first);
@@ -512,6 +529,7 @@ def main():
         opened = False
         deadline = time.time() + 60.0
         while time.time() < deadline:
+            focus_title()
             api.btn('UP')
             opened = wait_for(api, lambda: api.status().get('phone_visible'), 2.5, interval=0.05) is True
             if opened:
