@@ -72,7 +72,7 @@ _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 # Only expose the companion API, never local pairing/administration routes.
 COMPANION_ROUTES = {
     "GET": {"/api/status", "/stream"},
-    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync"},
+    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera"},
 }
 
 

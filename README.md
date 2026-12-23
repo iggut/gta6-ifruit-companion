@@ -8,7 +8,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 
 [![Release](https://img.shields.io/github/v/release/iggut/gta6-ifruit-companion?label=release&color=34d399&style=flat-square)](https://github.com/iggut/gta6-ifruit-companion/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-38bdf8?style=flat-square)](LICENSE)
-[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.2-4ade80?style=flat-square)](#quickstart--pengvin)
+[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.5-4ade80?style=flat-square)](#quickstart--pengvin)
 [![Vodka](https://img.shields.io/badge/Vodka-VISE%20%2B%20FruitBowl-7dd3fc?style=flat-square)](#quickstart--vodka-fruitbowl--vise)
 [![Android](https://img.shields.io/badge/Android-APK%20v0.3.0--dev%20(~53%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome!-f472b6?style=flat-square)](#help-make-it-better)
@@ -38,6 +38,14 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
       <sub><b>Android Companion App</b> &mdash; Full-screen phone view, pull-up controls, standby wake screen, safe multi-level Stow</sub>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/screenshot-pengvin-gallery-full.jpg" alt="PengVIn Gallery photo browser: full-screen photo view" width="32%" />
+      <img src="docs/images/screenshot-pengvin-gallery-card.jpg" alt="PengVIn Gallery photo card" width="32%" />
+      <img src="docs/images/screenshot-pengvin-snapmatic.jpg" alt="PengVIn Snapmatic feed" width="32%" /><br/>
+      <sub><b>PengVIn Gallery browser &amp; phone apps</b> &mdash; Gallery card shows the newest phone photo; <b>tap</b> it for the full-screen photo (tap again to go back), <b>swipe left / right</b> for the next / previous photo among every photo the phone camera has taken; Snapmatic feed at right</sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -56,19 +64,23 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ---
 
-## Current State (`v0.2.2`)
+## Current State (`v0.2.5`)
 
 Everything below is **live-verified in-game** on both PengVIn and Vodka (retail GTA VI `1.0.2.1`, Samsung Galaxy Z Fold7 over Tailscale):
 
 | Component | Status | What's Verified Today |
 |---|---|---|
-| **PengVIn native mod** (`v0.2.2`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `30 FPS` zero-alloc capture, static-frame skip, batched `/api/input/seq`, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
+| **PengVIn native mod** (`v0.2.5`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `30 FPS` zero-alloc capture, static-frame skip, batched `/api/input/seq`, positional touch (`/api/touch`, tap any app icon/row/reply button), phone camera viewfinder streamed to the companion with gyro aiming + on-screen camera bar (`/api/look`, `/api/camera`), Gallery photo browser (tap card: full-screen photo; swipe left/right: next/previous of every photo the phone camera saved), gyro aiming sensitivity ×2 by default with a gear slider on the camera bar (0.5×–5.0×), 3rd-person suppression holds across stream reconnects (4 s viewer grace, `/api/status` reports `viewer`), left-edge back swipe, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
 | **Vodka 3P plugin** (`ifruit-thirdperson.asi`) | Working | Original GPL-3.0 Win64 ASI hooking retail `1.0.2.1` `+0x20b9640` & `+0x43f71a0` with byte verification + shared-memory stow latch. Crisp unblurred **3rd-person phone camera** (no extra Luau DOF script needed). |
 | **Vodka streaming & stow** | Working | Raised `LARP_PHONE_FPS` default to `30` (**21.3 FPS** home / **24.4 FPS** deep app, up from 7.7 FPS). Relay-side multi-level stow holds an internal `/stream` open and tracks live `frames` advancing so locking from deep inside apps backs out completely with **zero extra `B` press (zero crouch)**. |
 | **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, safe Vodka stow, and hardened closes: bounded 2 s `wait_closed()` + `transport.abort()` (`close_writer()`), keep-alive closed after forwarded `401`/`403`, chunk framing/extensions/trailers counted toward the 64 KiB body limit, and `GET`-only upstream retries (`POST` never replayed). |
 | **Android APK** (`v0.3.0-dev`, `~53 KB`) | Working | Pure Java (no Gradle), full-screen phone view with pull-up control sheet and tap-to-wake standby screen, HTTP/1.1 keep-alive with HTTPS hostname checks, 3-slot `ARGB_8888` ring, fast white-ring home-grid detector with solid-white interior guard (ignores chat bubbles/cards), drag/flick/long-press/two-finger-back gestures, visual overlay, hardened reconnect and auto-stow on screen lock. |
 
 ### Known Limitations & Rough Edges
+
+- **Pages the companion cannot show** (title-side): the News story page, Snapmatic comments and BuckMe's account page draw their content into a surface the PengVIn Screens ABI does not expose — the mod's 512x1024 read shows only the page chrome (Back + scrollbar) or the lavender splash, while the in-game 3D phone shows a different texture. The companion therefore shows a blank page for these. Gallery, Camera, WhatUp, Snapmatic feed, News list, Weather, Properties, Vehicles, Contacts, Settings, Maps and the phone house UI all stream correctly.
+- **Snapmatic hearts**: the touch layer selects the nearest list item and presses Accept, so a button inside a post (the heart / comment bubble) cannot be pressed on its own — tapping it opens the post (comments) instead.
+- **Latency while scrolling** is still higher than it should be: the stream is latest-frame-wins MJPEG over the relay at 30 FPS and every touch is an HTTP round trip; scroll glides come from the mod's widget-layer scrolling rather than the title's own pointer handling.
 
 - **Vodka setup is still multi-step**: requires [FruitBowl](https://github.com/lethaltoast/FruitBowl) v1.1.0 + a patched `vodka-fruitbowl.exe` built with `RUSTFLAGS='-C target-cpu=x86-64-v3'`. (And if `LARP_PHONE_FPS=10` is already set in ViceLauncher's `settings.json` `protonExtraEnv`, change it to `30`.)
 - **WhatUp multi-option replies**: we fixed PengVIn's `X`/`Y`/`LB`/`RB`/`Esc` RICO bindings and white-bubble false matches, but multi-option story chat prompts (e.g. Lucia replies) still need broader testing across missions and saves.
@@ -110,7 +122,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 
 | Path | Description |
 |---|---|
-| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.2` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
+| `pengvin/ifruit-companion/` | Standalone PengVIn native mod `v0.2.5` (Rust `cdylib`, Screens ABI `1.4+`, RICO keys, 3rd-person phone hook + stow latch, server-side multi-level stow). |
 | `vodka/` | Capture-bridge patch vs Vodka/larp `v0.9.0-rc.2` (default `LARP_PHONE_FPS=30`), original GPL-3.0 3rd-person plugin (`vodka/ifruit-thirdperson/` → `ifruit-thirdperson.asi`), VISE helper script, and setup notes. |
 | `relay/` | Latest-frame-wins `TCP_NODELAY` host relay (`ifruit-relay.py`) with safe multi-level Vodka stow, systemd user unit template, and installer (`install-relay.sh`). |
 | `android/` | Pure Java Android companion app `v0.3.0-dev` (no Gradle, SDK build-tools 35). |
@@ -218,6 +230,7 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone
 | `POST /api/lock` | Starts safe multi-level stow (`{"ok":true,"stowing":true}` via PengVIn `v0.2.1+` or the `v0.2.1+` host relay). |
 | `POST /api/input?btn=<B>&ms=<ms>&replace=<0\|1>` | Presses a button: `A B X Y UP DOWN LEFT RIGHT LB RB`. |
 | `POST /api/input/seq?keys=<B1,B2,...>&ms=<ms>&replace=<0\|1>` | Queues up to 16 button presses atomically (`replace=1` cancels stale queued buttons). |
+| `POST /api/touch?x=<0..1>&y=<0..1>&down=<0\|1>` | Positional touch: moves the phone's widget focus to the widget under the normalized point and taps (`down=0` releases); the Android app uses it when `/api/status` reports `touch:true`. |
 | `POST /api/resync` | Resets/resyncs the current frame stream. |
 | `GET /stream` | Multipart MJPEG stream of the `512×1024` phone render target. |
 

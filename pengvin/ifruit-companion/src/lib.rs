@@ -1,3 +1,6 @@
+mod camera;
+mod gallery;
+mod phone_touch;
 mod server;
 
 use std::cell::Cell;
@@ -19,6 +22,13 @@ use server::{Bridge, Control, RunningServer};
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
 const RGBA_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
+
+/// The host, installed once at init: the HTTP handlers need it (camera keys) off the script thread.
+static HOST_HANDLE: OnceLock<Host> = OnceLock::new();
+
+pub(crate) fn host_handle() -> Option<Host> {
+    HOST_HANDLE.get().copied()
+}
 const WAIT_AFTER_PRESS: Duration = Duration::from_millis(25);
 const WAIT_AFTER_SAME_KEY: Duration = Duration::from_millis(45);
 const WAKE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -79,6 +89,21 @@ const ITEM_CAM_COND_FIELDS_OFF: usize = 0x14;
 
 static PHONE_CAM_SUPPRESSED: AtomicU32 = AtomicU32::new(0);
 static ITEM_CAM_SUPPRESSED: AtomicU32 = AtomicU32::new(0);
+/// The phone's own call of the view switch (+0x1bbd909 into first person, +0x1bbd87e out of
+/// it): plays the switch's fade effect with no view change of our own to explain it. While the
+/// companion keeps the view in third person, skip the call so the screen does not fade to black.
+unsafe extern "C" fn before_phone_switch(user: usize, regs: *mut Regs) {
+    if regs.is_null() || user == 0 {
+        return;
+    }
+    let this = unsafe { &*(user as *const Companion) };
+    let suppress = this.bridge.should_suppress_third_person(mono_ms());
+    if suppress {
+        unsafe {
+            (*regs).rax = 1;
+        }
+    }
+}
 
 thread_local! {
     static ITEM_CAM_COND_PTR: Cell<usize> = const { Cell::new(0) };
@@ -168,7 +193,15 @@ unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usi
     let capture = unsafe { &*(user as *const Capture) };
     if capture.visible.load(Ordering::Relaxed) {
         let bytes = unsafe { std::slice::from_raw_parts(data, size) };
-        capture.latest.publish(bytes);
+        // The title's Gallery camera card is a placeholder in this build: show the newest
+        // phone photo over it in the streamed frames (and in the game's own picture, painted
+        // from the tick).
+        let mut owned = Vec::new();
+        if gallery::overlay(bytes, &mut owned) {
+            capture.latest.publish(&owned);
+        } else {
+            capture.latest.publish(bytes);
+        }
     }
 }
 
@@ -286,11 +319,33 @@ impl InputQueue {
 
 type PhoneSample = (bool, i32, i32, bool, bool);
 
+/// The phone camera viewfinder's frame grab (read from the game's presented frame).
+struct CameraFeed {
+    seq: u32,
+    pending: Option<(u32, Instant)>,
+    last_request: Instant,
+    last_frame: Instant,
+    out: Vec<u8>,
+}
+
+impl CameraFeed {
+    fn new() -> Self {
+        Self {
+            seq: 0,
+            pending: None,
+            last_request: Instant::now() - Duration::from_secs(1),
+            last_frame: Instant::now(),
+            out: vec![0u8; RGBA_BYTES],
+        }
+    }
+}
+
 struct Companion {
     host: Host,
     bridge: Arc<Bridge>,
     capture: Capture,
     watch: Mutex<Option<(u64, u32)>>,
+    camera_feed: Mutex<CameraFeed>,
     input: Mutex<InputQueue>,
     phone_active: u64,
     phone_state: u64,
@@ -428,9 +483,11 @@ unsafe extern "C" fn after_item_cam_cond(user: usize, regs: *mut Regs) {
             return;
         }
         let this = unsafe { &*(user as *const Companion) };
-        if !this.bridge.should_suppress_third_person(mono_ms())
-            || !this.bridge.visible.load(Ordering::Relaxed)
-        {
+        // Suppress the handheld item-interaction camera from the moment the phone opens.
+        // Waiting for the script tick to publish `visible` lets the camera director start
+        // the close-up camera for a frame first, which plays its black switch fade and
+        // leaves the 3rd-person view briefly off.
+        if !this.bridge.should_suppress_third_person(mono_ms()) {
             return;
         }
         let mut b = [0u8; 8];
@@ -451,7 +508,8 @@ unsafe extern "C" fn after_item_cam_cond(user: usize, regs: *mut Regs) {
             this.host.log(
                 LogLevel::Info,
                 &format!(
-                    "iFruit item cam cond true while phone visible: hash={target_hash:#010x} include_phone={} check_state={} check_51f_20={} check_task_14b={}",
+                    "iFruit item cam cond true (visible={}): hash={target_hash:#010x} include_phone={} check_state={} check_51f_20={} check_task_14b={}",
+                    this.bridge.visible.load(Ordering::Relaxed),
                     flags[0], flags[1], flags[2], flags[3]
                 ),
             );
@@ -510,6 +568,51 @@ unsafe extern "C" fn on_jpeg_quality(user: usize, _: ConfigId, value: i64) {
     }));
 }
 
+impl Companion {
+    /// While the phone camera's viewfinder is up, the title does not draw the phone screen:
+    /// read the centre square of the game's presented frame and stream it instead.
+    fn pump_camera(&self, camera_mode: bool) {
+        let mut feed = self.camera_feed.lock().unwrap_or_else(|e| e.into_inner());
+        if !camera_mode || !self.bridge.has_viewer() {
+            feed.pending = None;
+            return;
+        }
+        let gpu = self.host.gpu_ext();
+        if gpu.card_grab_has_ready() {
+            if let Some((_seq, w, h, _crop, rgba)) = gpu.card_grab_take_cropped() {
+                let side = w.min(h) as usize;
+                if side >= 64 && w == h && rgba.len() >= side * side * 4 {
+                    camera::compose_frame(&rgba, side, &mut feed.out);
+                    self.capture.latest.publish(&feed.out);
+                    feed.last_frame = Instant::now();
+                }
+            }
+            feed.pending = None;
+        }
+        if let Some((_, at)) = feed.pending {
+            if at.elapsed() < Duration::from_millis(400) {
+                return;
+            }
+            feed.pending = None;
+        }
+        let now = Instant::now();
+        if feed.last_request.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        if let Some((fw, fh)) = gpu.card_grab_last_extent() {
+            let side = fw.min(fh);
+            if side < 64 {
+                return;
+            }
+            let rect = [(fw - side) / 2, (fh - side) / 2, side, side];
+            feed.seq = feed.seq.wrapping_add(1);
+            gpu.card_grab_request_cropped(feed.seq, Some(rect));
+            feed.pending = Some((feed.seq, now));
+            feed.last_request = now;
+        }
+    }
+}
+
 impl NativeMod for Companion {
     fn init(host: Host) -> Result<Self, String> {
         let config_path = Path::new(host.data_dir()).join("companion.json");
@@ -563,6 +666,7 @@ impl NativeMod for Companion {
             },
             bridge,
             watch: Mutex::new(None),
+            camera_feed: Mutex::new(CameraFeed::new()),
             input: Mutex::new(InputQueue::new(Instant::now())),
             phone_active,
             phone_state,
@@ -696,10 +800,58 @@ impl NativeMod for Companion {
         self.bridge
             .third_person_hooked
             .store(hooked_view && hooked_item, Ordering::Relaxed);
+
+        // The phone's 1P view switch only plays the switch's fade effect; skip that call while
+        // staying in third person so the phone opens without the black fade flash.
+        let base = self.host.title_base();
+        let hooked_fade_in = unsafe {
+            self.host.hooks().stage_call(
+                base + 0x1bb_d909,
+                base + 0x420_f3e0,
+                Some(before_phone_switch),
+                None,
+                user,
+                None,
+                true,
+            )
+        };
+        let hooked_fade_out = unsafe {
+            self.host.hooks().stage_call(
+                base + 0x1bb_d87e,
+                base + 0x420_f460,
+                Some(before_phone_switch),
+                None,
+                user,
+                None,
+                true,
+            )
+        };
+        if !(hooked_fade_in && hooked_fade_out) {
+            self.host.log(
+                LogLevel::Warn,
+                &format!(
+                    "iFruit Companion: phone switch fade hook failed (in={hooked_fade_in}, out={hooked_fade_out})"
+                ),
+            );
+        }
+
+        // Real positional touch for the phone apps (fwuiWidget focus), ported from
+        // jf-pc-native-controls. Optional: everything else works without it.
+        let _ = HOST_HANDLE.set(self.host);
+        let touch_hooked = unsafe { phone_touch::install_phone(self.host) };
+        if !touch_hooked {
+            self.host.log(
+                LogLevel::Warn,
+                "iFruit Companion: phone touch hooks unavailable; companion app falls back to gesture input",
+            );
+        }
         Ok(())
     }
 
     fn tick(&self, _: u32, _: f64, player_ready: bool) {
+        if self.bridge.has_viewer() {
+            self.bridge.viewer_last_ms.store(mono_ms(), Ordering::Relaxed);
+        }
         let sample = if player_ready {
             let natives = self.host.natives();
             // The host calls tick on the script thread. PengVIn ped handles occupy two cells.
@@ -743,6 +895,16 @@ impl NativeMod for Companion {
             state_sample.is_some_and(|(_, state, _, _, _)| is_phone_interactive(state));
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);
+        // The phone camera's viewfinder (Camera app, selfie prompts) is not drawn on the phone
+        // screen; the title switches the whole view to the square viewfinder and reports phone
+        // state 13 (rear camera) or 14 (selfie) — cell_cam is not raised in this build. Stream
+        // the game frame instead.
+        let camera_mode = visible
+            && state_sample
+                .is_some_and(|(_, state, _, cell_cam, _)| cell_cam || state == 13 || state == 14);
+        self.bridge
+            .camera_active
+            .store(camera_mode, Ordering::Relaxed);
         self.bridge
             .cell_cam_active
             .store(cell_cam, Ordering::Relaxed);
@@ -838,7 +1000,7 @@ impl NativeMod for Companion {
         let target_fps = self.bridge.stream_fps.load(Ordering::Relaxed).clamp(10, 60);
         let target_every_ms = (1000 / target_fps).max(16);
         let mut watch = self.watch.lock().unwrap();
-        let watching = visible && self.bridge.has_viewer();
+        let watching = visible && self.bridge.has_viewer() && !camera_mode;
         if watching {
             let needs_restart = match *watch {
                 Some((_, current_ms)) => current_ms != target_every_ms,
@@ -870,7 +1032,25 @@ impl NativeMod for Companion {
             // A later subscriber must see a fresh capture, not an old menu.
             self.bridge.latest.send_replace(None);
         }
+        if let Some((handle, _)) = *watch {
+            gallery::paint_if_needed(&self.host, handle);
+        }
         drop(watch);
+        self.pump_camera(camera_mode);
+
+        let touch_keys = phone_touch::pump(visible && interactive_open && !camera_mode);
+        if !touch_keys.is_empty() {
+            let mut pending = self.bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.ready {
+                for vk in touch_keys {
+                    if pending.queue.len() < server::MAX_QUEUE_LEN {
+                        pending
+                            .queue
+                            .push_back(Control::Button(vk, Duration::from_millis(55)));
+                    }
+                }
+            }
+        }
 
         if let Ok(mut input) = self.input.try_lock() {
             input.tick(

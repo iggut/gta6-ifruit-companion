@@ -26,7 +26,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
 
-pub const VERSION: &str = "0.2.2";
+pub const VERSION: &str = "0.2.5";
 pub const MAX_QUEUE_LEN: usize = 32;
 pub const MAX_SEQ_KEYS: usize = 16;
 pub const DEFAULT_BUTTON_MS: u64 = 55;
@@ -103,6 +103,14 @@ struct Request {
     keys: Option<String>,
     ms: Option<u64>,
     replace: Option<u8>,
+    x: Option<f32>,
+    y: Option<f32>,
+    down: Option<u8>,
+    wheel: Option<i32>,
+    action: Option<String>,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    vk: Option<u32>,
 }
 
 impl Request {
@@ -209,12 +217,15 @@ pub struct Bridge {
     pub ready: AtomicBool,
     pub visible: Arc<AtomicBool>,
     pub cell_cam_active: AtomicBool,
+    pub camera_active: AtomicBool,
     pub first_person_active: AtomicBool,
     pub stay_third_person: AtomicBool,
     pub third_person_hooked: AtomicBool,
     pub stow_active: AtomicBool,
     pub suppress_latch: AtomicBool,
     pub suppress_until_ms: AtomicU64,
+    /// When a /stream viewer last was attached (covers stream reconnect gaps).
+    pub viewer_last_ms: AtomicU64,
     pub phone_interaction_hash: AtomicU32,
     pub stream_fps: AtomicU32,
     pub jpeg_quality: AtomicU8,
@@ -237,11 +248,13 @@ impl Bridge {
             ready: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
             cell_cam_active: AtomicBool::new(false),
+            camera_active: AtomicBool::new(false),
             first_person_active: AtomicBool::new(false),
             stay_third_person: AtomicBool::new(true),
             third_person_hooked: AtomicBool::new(false),
             stow_active: AtomicBool::new(false),
             suppress_latch: AtomicBool::new(false),
+            viewer_last_ms: AtomicU64::new(0),
             suppress_until_ms: AtomicU64::new(0),
             phone_interaction_hash: AtomicU32::new(0),
             stream_fps: AtomicU32::new(30),
@@ -261,7 +274,12 @@ impl Bridge {
         {
             return false;
         }
+        let viewer_seen = self.viewer_last_ms.load(Ordering::Relaxed);
         self.has_viewer()
+            // A stream that is reconnecting drops its receiver for a moment; keep the
+            // 3rd-person presentation across that gap instead of slipping into the title's
+            // own phone close-up (state -1).
+            || (viewer_seen != 0 && now_ms.saturating_sub(viewer_seen) < 4000)
             || (self.suppress_latch.load(Ordering::Relaxed) && self.visible.load(Ordering::Relaxed))
             || now_ms < self.suppress_until_ms.load(Ordering::Relaxed)
     }
@@ -361,10 +379,11 @@ async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     }
     let visible = bridge.visible.load(Ordering::Relaxed);
     let cell_cam = bridge.cell_cam_active.load(Ordering::Relaxed);
+    let camera = bridge.camera_active.load(Ordering::Relaxed);
     let frames = bridge.frames.load(Ordering::Relaxed);
     let mode = if !visible {
         "hidden"
-    } else if cell_cam {
+    } else if camera || cell_cam {
         "camera"
     } else {
         "phone"
@@ -372,6 +391,9 @@ async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     Json(json!({
         "version": VERSION,
         "batch_input": true,
+        "touch": crate::phone_touch::available(),
+        "camera": camera,
+        "viewer": bridge.has_viewer(),
         "unlocked": true,
         "phone_visible": visible,
         "game_hooked": bridge.ready.load(Ordering::Relaxed),
@@ -470,6 +492,106 @@ async fn resync(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
     Json::<Value>(json!({"ok": true})).into_response()
 }
 
+/// Gyro aiming: moves the host's camera-look mouse by `dx`,`dy` counts.
+async fn look(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
+    if !req.authorized(&bridge.config) {
+        return rejected();
+    }
+    let (Some(dx), Some(dy)) = (req.dx, req.dy) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "missing_delta"})),
+        )
+            .into_response();
+    };
+    if !dx.is_finite() || !dy.is_finite() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_delta"})),
+        )
+            .into_response();
+    }
+    crate::camera::look(dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0));
+    Json(json!({"ok": true})).into_response()
+}
+
+/// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
+/// `zoom_in`, `zoom_out`, `exit`, and `key` with `vk` for tests.
+async fn camera_action(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
+    if !req.authorized(&bridge.config) {
+        return rejected();
+    }
+    let action = req.action.as_deref().unwrap_or_default();
+    match action {
+        "take" => {
+            crate::camera::click();
+            return Json(json!({"ok": true, "action": action})).into_response();
+        }
+        "zoom_in" => {
+            crate::camera::wheel(1);
+            return Json(json!({"ok": true, "action": action})).into_response();
+        }
+        "zoom_out" => {
+            crate::camera::wheel(-1);
+            return Json(json!({"ok": true, "action": action})).into_response();
+        }
+        _ => {}
+    }
+    let vk = match action {
+        "selfie" => Some(0x43u8),
+        "light" => Some(0x51),
+        "exit" | "back" => Some(0x1B),
+        "key" => req.vk.and_then(|v| (v > 0 && v < 256).then_some(v as u8)),
+        _ => None,
+    };
+    let Some(vk) = vk else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_action"})),
+        )
+            .into_response();
+    };
+    bridge.enqueue(&[Control::Button(vk, Duration::from_millis(55))], false)
+}
+
+/// Positional touch for the phone UI. `x`,`y` are normalized (0..1) across the streamed
+/// 512x1024 phone screen; `down` is 1 while the finger is held; `wheel` adds scroll notches.
+async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
+    if !req.authorized(&bridge.config) {
+        return rejected();
+    }
+    if bridge.camera_active.load(Ordering::Relaxed) {
+        // The camera viewfinder is not the phone's widget tree.
+        return Json(json!({"ok": true, "camera": true})).into_response();
+    }
+    if let (Some(x), Some(y)) = (req.x, req.y) {
+        if !x.is_finite() || !y.is_finite() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "invalid_point"})),
+            )
+                .into_response();
+        }
+        let down = req.down.unwrap_or(0) != 0;
+        // While the Gallery app is up its photo browser (tap: full screen, swipe: next photo)
+        // takes the finger itself: the title's Gallery screen has no widgets for that.
+        if crate::gallery::touch(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down) {
+            return Json(json!({"ok": true, "gallery": true})).into_response();
+        }
+        crate::phone_touch::set_pointer(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down);
+    } else if req.down.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "missing_point"})),
+        )
+            .into_response();
+    }
+    if let Some(wheel) = req.wheel {
+        crate::phone_touch::add_wheel(wheel.clamp(-10, 10));
+    }
+    Json(json!({"ok": true, "touch": crate::phone_touch::available()})).into_response()
+}
+
 pub struct RunningServer {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
@@ -505,6 +627,9 @@ impl RunningServer {
             .route("/api/status", get(status))
             .route("/api/input", post(input))
             .route("/api/input/seq", post(input_seq))
+            .route("/api/touch", post(touch))
+            .route("/api/look", post(look))
+            .route("/api/camera", post(camera_action))
             .route("/api/unlock", post(unlock))
             .route("/api/lock", post(lock))
             .route("/api/resync", post(resync))

@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -32,6 +33,8 @@ public final class CompanionClient {
         public boolean phoneVisible;
         public boolean gameHooked;
         public boolean batchInput;
+        public boolean touch;
+        public boolean camera;
         public boolean thirdPersonPhone;
         public boolean firstPerson;
         public int streamFps;
@@ -92,6 +95,8 @@ public final class CompanionClient {
         s.phoneVisible = o.optBoolean("phone_visible", false);
         s.gameHooked = o.optBoolean("game_hooked", false);
         s.batchInput = o.optBoolean("batch_input", false);
+        s.touch = o.optBoolean("touch", false);
+        s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
         s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
         s.firstPerson = o.optBoolean("first_person", false);
         s.streamFps = o.optInt("stream_fps", 0);
@@ -133,6 +138,23 @@ public final class CompanionClient {
         }
         String extra = "keys=" + enc(joined.toString()) + "&ms=" + ms + (replace ? "&replace=1" : "");
         return execute(CONTROL_CONN, q(base, "/api/input/seq", token, pin, extra), "POST", true);
+    }
+
+    /** Positional touch for the PengVIn phone touch layer. x,y are normalized 0..1 on the 512x1024 screen. */
+    public static String touch(String base, String token, String pin, float x, float y, boolean down) throws Exception {
+        String extra = String.format(Locale.US, "x=%.4f&y=%.4f&down=%d", x, y, down ? 1 : 0);
+        return execute(CONTROL_CONN, q(base, "/api/touch", token, pin, extra), "POST", false);
+    }
+
+    /** Gyro aiming in the phone camera: moves the host look mouse by dx,dy counts. */
+    public static String look(String base, String token, String pin, float dx, float dy) throws Exception {
+        String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy);
+        return execute(CONTROL_CONN, q(base, "/api/look", token, pin, extra), "POST", false);
+    }
+
+    /** Phone camera button: take, selfie, light, zoom_in, zoom_out, exit. */
+    public static String cameraAction(String base, String token, String pin, String action) throws Exception {
+        return execute(CONTROL_CONN, q(base, "/api/camera", token, pin, "action=" + enc(action)), "POST", false);
     }
 
     public static String streamUrl(String base, String token, String pin) {

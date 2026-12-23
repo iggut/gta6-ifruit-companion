@@ -8,6 +8,39 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
+## What's new in v0.2.5
+
+- **Gallery photo browser**: the title's Gallery app has one placeholder card, so the mod now
+  browses every photo the phone camera has taken (the `GA8…` records beside the save, newest
+  first): **tap the card** to open the photo full screen (tap again to go back) and **swipe left /
+  right** for the next / previous photo. The Gallery screen's touches go to that browser instead
+  of the widget touch layer; the in-game 3D phone and the companion stream both show the photo
+  you are on. New photos appear on their own.
+- **Gyro aiming sensitivity**: default is now **×2** the old 1:1 mapping, and a gear button
+  (**⚙ 2.0×**) on the camera bar opens a slider (0.50×–5.00×, saved in the app's preferences).
+- **No more slip into the title's own phone close-up**: opening the phone is kept in 3rd person
+  for 4 s after the last `/stream` viewer was seen, so a stream reconnecting (or an idle/closed
+  stream) no longer turns the open into the title's first-person phone view (`state -1`), which
+  used to lose the companion's touch layer and stream.
+- **Back swipe note**: the left-edge swipe sends one Back (Esc) in the phone's touch mode.
+- **E2E test**: stepping out of the vehicle the save starts in uses **Triangle** (RICO binds
+  `PAD_TRIANGLE = E`, pressed as `KEY_E` on a uinput keyboard) — the phone Camera app is
+  "Unavailable" while seated in a vehicle. `--no-device`, `--no-launch`, `--keep-open` and
+  `--frames DIR` unchanged.
+
+## What's new in v0.2.4
+
+- **Phone camera viewfinder on the companion**: opening the Camera app or a selfie reply switches the game to its square viewfinder instead of drawing the phone screen. The mod now streams the centre square of the game frame (top half of the 512×1024 stream) while the phone state is 13 (rear camera) or 14 (selfie), reports `"camera": true` / `"mode": "camera"` in `/api/status`, and stops sending phone touches. The Android app shows its own camera bar — **Photo**, **Selfie**, **Light**, **Gyro on/off**, **Exit** — and aims by phone gyro: rotation deltas go to `POST /api/look?dx=&dy=` and drive a uinput virtual mouse on the host (the title's camera look). `POST /api/camera?action=` handles `take`, `zoom_in`, `zoom_out`, `selfie`, `light`, `exit`.
+- **Back swipe fixed**: in touch mode a left-edge swipe is recognised again (sent as one `Esc`; on Android gesture navigation the system's own back gesture is used without double-firing), and the two-finger tap is measured from the second finger so it no longer depends on how the gesture starts.
+- **Gallery photo card**: the title's Gallery app draws its card with a blank grey placeholder even though the phone camera's `GA8…` photo records exist. The mod paints the newest photo over that box while the placeholder is on screen (both the in-game phone picture and the streamed frames).
+- New relay allow-list entries: `/api/look`, `/api/camera`. Re-run `install-relay.sh` (or copy `relay/ifruit-relay.py` to `~/.local/libexec/`) and restart `ifruit-companion.service` when updating the mod.
+
+## What's new in v0.2.3
+
+- **No first-person flash when opening or stowing the phone**: the phone's own call of the title's view-switch fade is skipped while the companion keeps the camera in third person — the screen no longer dips to black as the phone comes out.
+- **Real positional touch** (`POST /api/touch?x=&y=&down=1|0`): the Android app sends the finger's normalized position on the 512×1024 phone screen. The mod moves the phone's own widget focus to whatever is under the finger and taps it, so app icons, list rows and WhatUp reply buttons (e.g. **Check In**) can be tapped directly; press-and-drag scrolls lists. `/api/status` now reports `"touch": true`; the relay forwards `/api/touch`.
+- `/api/touch` requires the updated Android app (the app falls back to the old d-pad gesture path on Vodka or builds without the touch layer).
+
 ## What's new in v0.2.2
 
 - **Hardened host relay**: bounded `close_writer()` (2 s `wait_closed()` + `transport.abort()`), keep-alive connections close after a forwarded `401`/`403`, chunk framing/extensions/trailers count toward the 64 KiB body limit, and upstream retries are `GET`-only (`POST` is never replayed).
@@ -74,4 +107,40 @@ Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the 
 
 - `POST /api/input?btn=<B>&ms=<ms>&replace=<0|1>`
 - `POST /api/input/seq?keys=<B1,B2,...>&ms=<ms>&replace=<0|1>` (max 16 keys)
+- `POST /api/touch?x=<0..1>&y=<0..1>&down=<0|1>` (presence of the positional touch layer on PengVIn)
+- `POST /api/look?dx=<counts>&dy=<counts>` (gyro aiming while the camera viewfinder is up)
+- `POST /api/camera?action=<take|zoom_in|zoom_out|selfie|light|exit>` (camera bar buttons)
 - Valid buttons: `A`, `B`, `X`, `Y`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `LB`, `RB`.
+- Other endpoints: `GET /api/status` (fields include `viewer`: a `/stream` reader is attached), `GET /stream` (multipart MJPEG), `POST /api/unlock`, `POST /api/lock`, `POST /api/resync`.
+
+## Automated end-to-end test
+
+`tests/e2e.py` runs the whole check by itself: it launches the title when none is running, presses
+Enter at the title screen's PLAYER prompt until the game loads into the world, then drives the phone
+through the API and checks status + streamed frames.
+
+```sh
+python3 tests/e2e.py                # leaves the phone stowed at the end; frames in $TMPDIR/ifruit-e2e-frames
+python3 tests/e2e.py --keep-open    # leave the phone open
+python3 tests/e2e.py --no-device    # skip the adb left-edge back swipe check
+```
+
+Steps: title loads (`game_hooked`), `/api/status` fields, the character steps out of the vehicle the
+save starts in, `UP` opens the phone with a 512×1024 frame, Camera app (icon tap → `camera: true`,
+viewfinder frame, selfie, exit), Gallery app card shows the newest photo, the Fold7 left-edge swipe
+sends one Back, and `/api/lock` stows the phone. 12 checks, exit code 0 when all pass.
+
+Notes for anyone scripting the title:
+
+- Press **Enter/A** at the title screen with a real key event: a virtual keyboard on `/dev/uinput`
+  (`KEY_ENTER` = 28, also `KEY_A`). `wtype -k Return` arrives at the title as `VK 0x1b` (Esc/Back),
+  which backs out instead of loading the game.
+- The save loads with the character in a vehicle (Rico's input context turns to
+  `vehicle veh=true`), and the phone's **Camera app says "Unavailable"** while in a vehicle. Step
+  out with `KEY_E` (18) on the uinput keyboard (`INPUT_VEH_EXIT = E` in the RICO binds); the mod's
+  injected `/api/input?btn=RB` (E) did not trigger it.
+- `game_hooked` becomes true while the save is still loading (the player ped exists before the
+  world is interactive): wait for the world context in the title log, and keep pressing `UP` until
+  `phone_visible` answers. The first streamed phone frame is black for a moment after opening.
+- The phone opens in 3rd person only while a `/stream` viewer is attached (connect the stream
+  before sending `UP`).

@@ -1,10 +1,16 @@
 package com.gta6.ifruit;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,13 +25,16 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -57,6 +66,60 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private VelocityTracker velocity;
     private float density, firstX, firstY, secondX, secondY, handleY;
     private boolean edgeBack, multiTouch;
+    private boolean rawTouch, rawDown, rawMulti, rawMultiMoved;
+    private boolean rawEdge, rawEdgeBack;
+    private float rawX, rawY, rawStartX, rawStartY;
+    private long rawDownAt, rawMultiAt, lastRawMoveAt;
+    private Runnable pendingRawUp;
+    private static final float EDGE_BACK_DP = 24f;
+    private static final float EDGE_BACK_TRAVEL_DP = 30f;
+    private static final float EDGE_BACK_SLOP_DP = 26f;
+
+    // Phone camera viewfinder: the mod streams the game frame's centre square and the app
+    // draws its own buttons; gyro aiming sends rotation deltas to /api/look.
+    private LinearLayout cameraBar;
+    private Button camGyro, camGyroGear;
+    private boolean cameraMode, gyroOn = true, gyroListening, haveOrientation;
+    private SensorManager sensors;
+    private Sensor rotationSensor;
+    private float[] rotationMatrix;
+    private float lastYaw, lastPitch, gyroDx, gyroDy;
+    private long lastGyroSend;
+    private static final float GYRO_PX_PER_RAD = 900f;
+    /** Gyro aiming speed against the 1:1 base mapping; the gear on the Gyro button sets it. */
+    private static final float GYRO_GAIN_DEFAULT = 2.0f;
+    private static final String PREF_GYRO_GAIN = "gyro_gain";
+    private float gyroGain = GYRO_GAIN_DEFAULT;
+    private SharedPreferences prefs;
+    private final SensorEventListener rotationListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent ev) {
+            if (!cameraMode || !gyroOn) return;
+            float[] v = ev.values;
+            if (v == null || v.length < 3) return;
+            if (rotationMatrix == null) rotationMatrix = new float[9];
+            SensorManager.getRotationMatrixFromVector(rotationMatrix, v);
+            // The user looks through the phone: the view direction is the screen's back,
+            // i.e. the device's -Z axis in world coordinates.
+            float fx = -rotationMatrix[2], fy = -rotationMatrix[5], fz = -rotationMatrix[8];
+            float yaw = (float) Math.atan2(fy, fx);
+            float pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, fz)));
+            if (!haveOrientation) {
+                lastYaw = yaw; lastPitch = pitch; haveOrientation = true;
+                return;
+            }
+            float dyaw = yaw - lastYaw;
+            if (dyaw > Math.PI) dyaw -= (float)(2 * Math.PI);
+            else if (dyaw < -Math.PI) dyaw += (float)(2 * Math.PI);
+            float dpitch = pitch - lastPitch;
+            lastYaw = yaw; lastPitch = pitch;
+            if (Math.abs(dyaw) > 0.7f || Math.abs(dpitch) > 0.7f) return;
+            gyroDx += -dyaw * GYRO_PX_PER_RAD * gyroGain;
+            gyroDy += -dpitch * GYRO_PX_PER_RAD * gyroGain;
+            long t = now();
+            if (t - lastGyroSend >= 33) flushGyro(t);
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
 
     private static final class Frame {
         final MjpegStream owner;
@@ -76,6 +139,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         setContentView(R.layout.activity_main);
+        prefs = getSharedPreferences("ifruit", MODE_PRIVATE);
+        gyroGain = prefs.getFloat(PREF_GYRO_GAIN, GYRO_GAIN_DEFAULT);
         screen = findViewById(R.id.stream);
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
@@ -133,6 +198,24 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (connect.isEnabled()) pair();
             return true;
         });
+        cameraBar = findViewById(R.id.cameraBar);
+        camGyro = findViewById(R.id.camGyro);
+        camGyroGear = findViewById(R.id.camGyroGear);
+        updateGyroGear();
+        camGyroGear.setOnClickListener(v -> {
+            feedback(HapticFeedbackConstants.CLOCK_TICK);
+            showGyroGainDialog();
+        });
+        findViewById(R.id.camPhoto).setOnClickListener(v -> cameraAction("take"));
+        findViewById(R.id.camSelfie).setOnClickListener(v -> cameraAction("selfie"));
+        findViewById(R.id.camLight).setOnClickListener(v -> cameraAction("light"));
+        findViewById(R.id.camExit).setOnClickListener(v -> cameraAction("exit"));
+        camGyro.setOnClickListener(v -> {
+            gyroOn = !gyroOn;
+            camGyro.setText(gyroOn ? "Gyro on" : "Gyro off");
+            if (!gyroOn) { gyroDx = gyroDy = 0f; haveOrientation = false; }
+            feedback(HapticFeedbackConstants.CLOCK_TICK);
+        });
         sizePanels();
         if (saved == null) applyExtras(getIntent());
         if (!Config.configured(this)) showSetup();
@@ -184,6 +267,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onPause() {
         resumed = false;
+        stopGyro();
         pairingAttempt++;
         connect.setEnabled(true);
         endSession(true);
@@ -330,6 +414,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void endSession(boolean stow) {
         closeControls();
         cancelGesture();
+        releaseRaw();
+        cameraMode = false;
+        if (cameraBar != null) cameraBar.setVisibility(View.GONE);
+        stopGyro();
         main.removeCallbacks(pollRunnable);
         main.removeCallbacks(watchdog);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -375,6 +463,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (session != current) return;
                     current.status = s;
+                    applyCameraMode(s.camera);
                     if (wasLive && !s.phoneVisible && (s.batchInput || !current.live(now()))) {
                         sleepPhone(false); // closed from the game, leave it closed
                         return;
@@ -449,7 +538,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         displayed = next;
         if (standby.getVisibility() == View.VISIBLE) {
             standby.setVisibility(View.GONE);
-            handle.setVisibility(View.VISIBLE);
+            if (!cameraMode) handle.setVisibility(View.VISIBLE);
         }
     }
 
@@ -507,11 +596,134 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         edgeBack = multiTouch = false;
     }
 
+    private static float gyroGainFor(int progress) {
+        return 0.5f + progress * 0.05f;
+    }
+
+    private void updateGyroGear() {
+        if (camGyroGear == null) return;
+        camGyroGear.setText(String.format(Locale.US, "\u2699 %.1f\u00d7", gyroGain));
+        camGyroGear.setContentDescription(String.format(Locale.US, "Gyro sensitivity %.2f times", gyroGain));
+    }
+
+    /** The gear on the Gyro button: a slider for how fast gyro motion turns the camera. */
+    private void showGyroGainDialog() {
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        TextView value = new TextView(this);
+        value.setTextColor(0xFFEDEBF8);
+        value.setTextSize(16);
+        value.setText(String.format(Locale.US, "Sensitivity: %.2f\u00d7", gyroGain));
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(90); // 0.50x .. 5.00x in 0.05 steps
+        slider.setProgress(Math.max(0, Math.min(90, Math.round((gyroGain - 0.5f) / 0.05f))));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                value.setText(String.format(Locale.US, "Sensitivity: %.2f\u00d7", gyroGainFor(progress)));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        box.addView(value);
+        box.addView(slider);
+        new AlertDialog.Builder(this)
+                .setTitle("Gyro aiming")
+                .setView(box)
+                .setPositiveButton("OK", (d, w) -> {
+                    gyroGain = gyroGainFor(slider.getProgress());
+                    prefs.edit().putFloat(PREF_GYRO_GAIN, gyroGain).apply();
+                    updateGyroGear();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void applyCameraMode(boolean on) {
+        if (cameraMode == on) return;
+        cameraMode = on;
+        if (cameraBar == null) return;
+        cameraBar.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) {
+            handle.setVisibility(View.GONE);
+            cancelGesture();
+            releaseRaw();
+            startGyro();
+        } else {
+            stopGyro();
+            if (canTouch()) handle.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void startGyro() {
+        if (sensors == null) sensors = getSystemService(SensorManager.class);
+        if (rotationSensor == null && sensors != null) {
+            rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (rotationSensor == null) rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        }
+        if (!gyroListening && sensors != null && rotationSensor != null) {
+            sensors.registerListener(rotationListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 20_000);
+            gyroListening = true;
+        }
+        haveOrientation = false;
+        gyroDx = gyroDy = 0f;
+        lastGyroSend = now();
+    }
+
+    private void stopGyro() {
+        if (gyroListening && sensors != null) {
+            sensors.unregisterListener(rotationListener);
+            gyroListening = false;
+        }
+        haveOrientation = false;
+        gyroDx = gyroDy = 0f;
+    }
+
+    private void flushGyro(long t) {
+        lastGyroSend = t;
+        float dx = gyroDx, dy = gyroDy;
+        gyroDx = gyroDy = 0f;
+        if (!cameraMode || !gyroOn || (Math.abs(dx) < 0.05f && Math.abs(dy) < 0.05f)) return;
+        PhoneSession current = session;
+        if (current == null) return;
+        long queuedAt = t;
+        commands.execute(() -> {
+            try { current.look(dx, dy, queuedAt); } catch (Exception ignored) {}
+        });
+    }
+
+    private void cameraAction(String action) {
+        if (!canTouch()) return;
+        feedback(HapticFeedbackConstants.CLOCK_TICK);
+        PhoneSession current = session;
+        long queuedAt = now();
+        commands.execute(() -> {
+            try { current.cameraAction(action, queuedAt); }
+            catch (Exception e) { main.post(() -> commandFailed(current, e)); }
+        });
+    }
+
+    private boolean rawTouchMode() {
+        PhoneSession current = session;
+        return current != null && current.status != null && current.status.touch;
+    }
+
+    /** True while the stream view is shown and interactive. */
     private boolean onStreamTouch(MotionEvent event) {
         int action = event.getActionMasked();
         float x = event.getX(), y = event.getY();
+        if (cameraMode) {
+            // The camera viewfinder is not the phone's touch screen; its buttons are views.
+            cancelGesture();
+            return true;
+        }
         if (!canTouch() || controls.getVisibility() == View.VISIBLE || now() < navigatingUntil) {
             cancelGesture();
+            return true;
+        }
+        if (rawTouchMode()) {
+            onRawTouch(event);
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
@@ -576,6 +788,209 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         }
         return false;
+    }
+
+    // ---- Positional touch (PengVIn phone touch layer) ----
+
+    private void onRawTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        float x = event.getX(), y = event.getY();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                cancelGesture();
+                if (!screen.contains(x, y)) return;
+                if (pendingRawUp != null) {
+                    main.removeCallbacks(pendingRawUp);
+                    Runnable pending = pendingRawUp;
+                    pendingRawUp = null;
+                    pending.run();
+                }
+                rawStartX = x;
+                rawStartY = y;
+                rawX = x;
+                rawY = y;
+                rawDown = false;
+                rawEdge = false;
+                rawEdgeBack = false;
+                rawMulti = false;
+                rawMultiMoved = false;
+                rawDownAt = now();
+                lastRawMoveAt = rawDownAt;
+                if (x - screen.leftEdge() < EDGE_BACK_DP * density) {
+                    // Starts in the back strip: hold it until it is a swipe or a tap.
+                    rawEdge = true;
+                } else {
+                    beginRawTouch(x, y);
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (event.getPointerCount() == 2) {
+                    rawMulti = true;
+                    rawMultiMoved = false;
+                    rawMultiAt = now();
+                    secondX = event.getX(1);
+                    secondY = event.getY(1);
+                    rawEdge = false;
+                    rawEdgeBack = false;
+                    // Lift the phone finger so a two-finger gesture does not leave it pressed.
+                    if (rawDown) {
+                        rawDown = false;
+                        sendRawTouch(rawX, rawY, false);
+                    }
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (rawMulti) {
+                    float slop = TouchController.TWO_FINGER_SLOP_DP * density;
+                    if (event.getPointerCount() >= 2 && (Math.hypot(x - rawStartX, y - rawStartY) > slop
+                            || Math.hypot(event.getX(1) - secondX, event.getY(1) - secondY) > slop))
+                        rawMultiMoved = true;
+                    return;
+                }
+                if (rawEdge) {
+                    float dx = x - rawStartX, dy = y - rawStartY;
+                    if (dx >= EDGE_BACK_TRAVEL_DP * density
+                            && Math.abs(dy) <= EDGE_BACK_SLOP_DP * density) {
+                        // Back once the finger lifts: if Android's own back gesture takes
+                        // this edge swipe the touch is cancelled before that and
+                        // onBackPressed() sends the one Back instead (no double Back).
+                        if (!rawEdgeBack) {
+                            rawEdgeBack = true;
+                            overlay.showBadge("Back");
+                            feedback(HapticFeedbackConstants.LONG_PRESS);
+                        }
+                        return;
+                    }
+                    if (Math.abs(dy) > EDGE_BACK_SLOP_DP * density) {
+                        // Not a back swipe: it is a touch that began at the edge; replay it from there.
+                        float sx = rawStartX, sy = rawStartY;
+                        rawEdge = false;
+                        rawEdgeBack = false;
+                        rawDown = true;
+                        rawX = x;
+                        rawY = y;
+                        rawDownAt = now() - 1;
+                        lastRawMoveAt = now();
+                        overlay.showTap(sx, sy);
+                        feedback(HapticFeedbackConstants.CLOCK_TICK);
+                        sendRawTouch(sx, sy, true);
+                        sendRawTouch(x, y, true);
+                    }
+                    return;
+                }
+                rawX = x;
+                rawY = y;
+                long t = now();
+                if (t - lastRawMoveAt >= 28) {
+                    lastRawMoveAt = t;
+                    sendRawTouch(x, y, true);
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (rawMulti) {
+                    long dt = now() - rawMultiAt;
+                    rawMulti = false;
+                    if (!rawMultiMoved && dt < 420) onBack(x, y);
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+                if (rawMulti) {
+                    rawMulti = false;
+                    return;
+                }
+                if (rawEdge) {
+                    rawEdge = false;
+                    if (rawEdgeBack) {
+                        rawEdgeBack = false;
+                        onBack(x, y);
+                        return;
+                    }
+                    // A tap in the back strip: press where it started, then lift.
+                    final float fx = rawStartX, fy = rawStartY;
+                    rawX = fx;
+                    rawY = fy;
+                    overlay.showTap(fx, fy);
+                    feedback(HapticFeedbackConstants.CLOCK_TICK);
+                    sendRawTouch(fx, fy, true);
+                    pendingRawUp = () -> {
+                        pendingRawUp = null;
+                        sendRawTouch(fx, fy, false);
+                    };
+                    main.postDelayed(pendingRawUp, 30);
+                    return;
+                }
+                if (!rawDown) return;
+                rawDown = false;
+                rawX = x;
+                rawY = y;
+                long held = now() - rawDownAt;
+                if (held < 28) {
+                    final float fx = x, fy = y;
+                    pendingRawUp = () -> {
+                        pendingRawUp = null;
+                        sendRawTouch(fx, fy, false);
+                    };
+                    main.postDelayed(pendingRawUp, 28 - held);
+                } else {
+                    sendRawTouch(x, y, false);
+                }
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                rawEdge = false;
+                rawEdgeBack = false;
+                if (rawDown) {
+                    rawDown = false;
+                    sendRawTouch(rawX, rawY, false);
+                }
+                rawMulti = false;
+                break;
+        }
+    }
+
+    /** Sends the touch down at (x, y): the phone sees a press starting there. */
+    private void beginRawTouch(float x, float y) {
+        rawDown = true;
+        rawEdge = false;
+        rawX = x;
+        rawY = y;
+        rawDownAt = now();
+        lastRawMoveAt = rawDownAt;
+        overlay.showTap(x, y);
+        feedback(HapticFeedbackConstants.CLOCK_TICK);
+        sendRawTouch(x, y, true);
+    }
+
+    private void sendRawTouch(float x, float y, boolean down) {
+        if (!canTouch()) return;
+        float sx = screen.screenX(x), sy = screen.screenY(y);
+        if (Float.isNaN(sx) || Float.isNaN(sy)) return;
+        float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
+        float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
+        PhoneSession current = session;
+        long queuedAt = now();
+        commands.execute(() -> {
+            try { current.touch(nx, ny, down, queuedAt); }
+            catch (Exception e) { main.post(() -> rawTouchFailed(current, e)); }
+        });
+    }
+
+    private void releaseRaw() {
+        if (pendingRawUp != null) {
+            main.removeCallbacks(pendingRawUp);
+            pendingRawUp = null;
+        }
+        if (rawDown) {
+            rawDown = false;
+            sendRawTouch(rawX, rawY, false);
+        }
+        rawEdge = false;
+        rawEdgeBack = false;
+        rawMulti = false;
+    }
+
+    private void rawTouchFailed(PhoneSession current, Exception error) {
+        if (current != session) return;
+        if (!canTouch()) showStandby(errorMessage(error));
     }
 
     @Override public void onTap(float x, float y) {

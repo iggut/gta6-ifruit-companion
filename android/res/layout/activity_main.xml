@@ -68,6 +68,25 @@
         </ScrollView>
     </FrameLayout>
 
+    <!-- Shown while the phone camera viewfinder is streamed: the app's own camera buttons. -->
+    <LinearLayout android:id="@+id/cameraBar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal"
+        android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingBottom="18dp"
+        android:visibility="gone" android:clickable="true" android:focusable="true">
+        <LinearLayout style="@style/Row">
+            <Button android:id="@+id/camPhoto" style="@style/Primary" android:text="◉ Photo"
+                android:textSize="17sp"/>
+            <Button android:id="@+id/camSelfie" style="@style/Action" android:text="Selfie"/>
+            <Button android:id="@+id/camLight" style="@style/Action" android:text="Light"/>
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <Button android:id="@+id/camGyro" style="@style/Action" android:text="Gyro on"/>
+            <Button android:id="@+id/camGyroGear" style="@style/Action" android:text="\u2699 2.0\u00d7"
+                android:contentDescription="Gyro sensitivity" android:tooltipText="Gyro sensitivity"/>
+            <Button android:id="@+id/camExit" style="@style/Action" android:text="Exit"/>
+        </LinearLayout>
+    </LinearLayout>
+
     <ScrollView android:id="@+id/setup" style="@style/Full" android:visibility="gone"
         android:background="#12111E" android:fillViewport="true" android:clickable="true">
         <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content">

@@ -65,6 +65,29 @@ final class PhoneSession {
         }
     }
 
+    /** One positional touch sample; stale samples are dropped so the finger never lags behind. */
+    void touch(float x, float y, boolean down, long queuedAt) throws Exception {
+        long now = SystemClock.elapsedRealtime();
+        if (!live(now) || now - queuedAt > 350) return;
+        check(CompanionClient.touch(base, token, pin, x, y, down));
+    }
+
+    /** One gyro look step while the phone camera is up; stale steps are dropped. */
+    void look(float dx, float dy, long queuedAt) throws Exception {
+        long now = SystemClock.elapsedRealtime();
+        if (!live(now) || now - queuedAt > 600) return;
+        CompanionClient.Status s = status;
+        if (s != null && !s.camera) return;
+        check(CompanionClient.look(base, token, pin, dx, dy));
+    }
+
+    /** One phone camera button press. */
+    void cameraAction(String action, long queuedAt) throws Exception {
+        long now = SystemClock.elapsedRealtime();
+        if (!live(now) || now - queuedAt > 1200) return;
+        check(CompanionClient.cameraAction(base, token, pin, action));
+    }
+
     void stow() throws Exception {
         CompanionClient.Status s = status;
         if (s == null && lastFrame == 0) return;
