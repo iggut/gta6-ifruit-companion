@@ -346,6 +346,7 @@ impl View {
 /// The finger put down, until it is let go.
 #[derive(Clone, Copy)]
 struct Press {
+    at: u64,
     /// Where, and how far from there it went at most (the app's units).
     from: [f32; 2],
     far: f32,
@@ -495,10 +496,11 @@ pub fn press() -> bool {
     if !std::mem::replace(&mut st.used, true) {
         return false;
     }
-    st.pressed_at = Some(now_us());
+    let at = now_us();
+    st.pressed_at = Some(at);
     let stopped = st.fling.take().is_some_and(|f| stops(f.speed));
     (st.wheel, st.roll) = (0, None);
-    st.press = Some(Press { from: finger.at, far: 0.0, stopped, drag: Drag::Unknown });
+    st.press = Some(Press { at, from: finger.at, far: 0.0, stopped, drag: Drag::Unknown });
     true
 }
 
@@ -1227,7 +1229,7 @@ fn nested(base: usize, w: u64, item: u64) -> bool {
 /// As [`items`], for a controller with the input and one of its items.
 ///
 /// Not `taking` over: only within its list, as the arrows do. False: not found there.
-unsafe fn select(base: usize, controller: u64, item: u64, taking: bool) -> bool {
+unsafe fn select(_base: usize, controller: u64, item: u64, taking: bool) -> bool {
     let list = call_rva(LIST_WIDGET, &[u64_at(item + 0x70)]);
     if list == 0 {
         return false;
@@ -1535,7 +1537,7 @@ unsafe fn fill(base: usize, w: u64) {
 ///
 /// # Safety
 /// As [`items`].
-unsafe fn title_range(base: usize, w: u64) -> Option<[f32; 2]> {
+unsafe fn title_range(_base: usize, w: u64) -> Option<[f32; 2]> {
     let mut range = [0.0f32; 2];
     let known = call_rva(SCROLL_RANGE, &[w, (&raw mut range) as u64]) as u8 != 0;
     (known && range.iter().all(|r| r.is_finite())).then_some(range)
@@ -1639,7 +1641,7 @@ fn moving_on(w: u64) -> bool {
 unsafe fn scroll(base: usize, w: u64, step: [f32; 2]) -> Option<bool> {
     // SAFETY: the caller's. As its own function for this does ([`SCROLL_BY`]), but for the one thing that asks
     // first: whether the pad's stick may.
-    let range = range_kept(base, w)?;
+    let range = unsafe { range_kept(base, w) }?;
     let place = [f32_at(w + 0x3b0) + step[0], f32_at(w + 0x3b4) + step[1]];
     let went = place.iter().all(|p| p.is_finite())
         && call_rva(
@@ -1649,7 +1651,7 @@ unsafe fn scroll(base: usize, w: u64, step: [f32; 2]) -> Option<bool> {
             != 0;
     if went {
         keep(w);
-        forget_shown(w);
+        unsafe { forget_shown(w) };
         call_rva(SCROLLED, &[w, 0]);
         *SCROLLED_LAST.lock().unwrap_or_else(PoisonError::into_inner) = (w, now_us());
         // One of its own under way would go on from where it was.
@@ -1681,6 +1683,20 @@ unsafe fn forget_shown(w: u64) {
 }
 
 impl Scroll {
+    fn start(widget: u64, way: [f32; 2], finger: [f32; 2], at: u64) -> Self {
+        Self { widget, way, speed: [0.0; 2], finger, at }
+    }
+
+    /// Called on the UI thread for a visible scroller, including the first drag frame.
+    fn apply(mut self, base: usize, at: [f32; 2], now: u64) -> Drag {
+        let step = self.follow(at, now);
+        // SAFETY: drag has resolved the visible widget on this screen.
+        if step != [0.0, 0.0] && unsafe { scroll(base, self.widget, step) } != Some(true) {
+            self.speed = [0.0; 2];
+        }
+        Drag::On(self)
+    }
+
     /// The finger is at `to` now: how far to scroll.
     fn follow(&mut self, to: [f32; 2], now: u64) -> [f32; 2] {
         let us = now.saturating_sub(self.at).max(1) as f32;
@@ -1727,9 +1743,8 @@ fn drag(base: usize, view: &View, finger: [f32; 2], focus: &[(u64, u64)], press:
                 let across = (at[0] - from[0]).abs() > (at[1] - from[1]).abs();
                 // SAFETY: the phone's widgets shown now, on the thread of their screens, before their update.
                 let (lists, found) = unsafe { scroller_there(base, view.root, from, focus, Some(across), FOOT) };
-                // From here on: what it moved so far is not made up for.
                 match found {
-                    Some((widget, way)) => Drag::On(Scroll { widget, way, speed: [0.0; 2], finger: at, at: now }),
+                    Some((widget, way)) => Scroll::start(widget, way, from, press.at).apply(base, at, now),
                     // SAFETY: as above.
                     None if across => unsafe { wide(base, view, from, &lists) }.map_or(Drag::Nothing, Drag::Swipe),
                     None => Drag::Nothing,
@@ -1757,15 +1772,7 @@ fn drag(base: usize, view: &View, finger: [f32; 2], focus: &[(u64, u64)], press:
                 }
             }
             Drag::Swipe(item) => Drag::Swipe(item),
-            Drag::On(mut scroll) if there(scroll.widget) => {
-                let step = scroll.follow(at, now);
-                // SAFETY: as above, it scrolls and is shown.
-                if step != [0.0, 0.0] && unsafe { self::scroll(base, scroll.widget, step) } != Some(true) {
-                    // At its end it does not glide.
-                    scroll.speed = [0.0; 2];
-                }
-                Drag::On(scroll)
-            }
+            Drag::On(scroll) if there(scroll.widget) => scroll.apply(base, at, now),
             // It follows again once it is back.
             Drag::On(scroll) if moving_on(scroll.widget) => Drag::On(scroll),
             _ => Drag::Nothing,
@@ -2027,6 +2034,8 @@ pub fn set_out(out: bool) {
     // Opening it selected something before this was known.
     (st.finger, st.view, st.drawn, st.pressed_at) = (None, None, None, None);
     st.used = false;
+    st.heart = false;
+    st.like = None;
     (st.hover, st.tap, st.asked, st.lead, st.empty) = (false, None, None, false, None);
     (st.wheel, st.arrows, st.roll, st.press, st.fling) = (0, 0, None, None, None);
     st.refused.clear();
@@ -2261,14 +2270,54 @@ pub(super) unsafe fn install_phone(host: Host) -> bool {
     true
 }
 
-/// A pending touch from the companion app: normalized position, held, wheel notches.
+/// Preserve press and release edges across game ticks. Only the latest move
+/// in a drag is useful. A release may carry the final (or only) displacement.
 struct Pending {
     pos: Option<[f32; 2]>,
     down: bool,
+    samples: std::collections::VecDeque<([f32; 2], bool)>,
     wheel: i32,
 }
 
-static PENDING: Mutex<Pending> = Mutex::new(Pending { pos: None, down: false, wheel: 0 });
+impl Pending {
+    const fn new() -> Self {
+        Self { pos: None, down: false, samples: std::collections::VecDeque::new(), wheel: 0 }
+    }
+
+    fn push(&mut self, pos: [f32; 2], down: bool) {
+        let (last, held) = self.samples.back().map_or((self.pos, self.down), |&(p, d)| (Some(p), d));
+        if held && last != Some(pos) {
+            let n = self.samples.len();
+            if n > 0 && (if n == 1 { self.down } else { self.samples[n - 2].1 }) {
+                self.samples.pop_back();
+            }
+            self.samples.push_back((pos, true));
+        }
+        if down != held {
+            self.samples.push_back((pos, down));
+        }
+        // Bound overload and discard old gestures without stranding a held finger.
+        if self.samples.len() > 12 {
+            self.samples.clear();
+            if self.down {
+                self.samples.push_back((self.pos.unwrap_or(pos), false));
+            }
+            if down {
+                self.samples.push_back((pos, true));
+            }
+        }
+    }
+
+    fn sample(&mut self) -> (Option<[f32; 2]>, bool) {
+        if let Some((pos, down)) = self.samples.pop_front() {
+            self.pos = Some(pos);
+            self.down = down;
+        }
+        (self.pos, self.down)
+    }
+}
+
+static PENDING: Mutex<Pending> = Mutex::new(Pending::new());
 static WAS_DOWN: AtomicBool = AtomicBool::new(false);
 static PRESS_PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -2281,8 +2330,7 @@ fn log_msg(message: &str) {
 /// The companion app's latest finger state: normalized (0..1) position and whether it is down.
 pub fn set_pointer(x: f32, y: f32, down: bool) {
     let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    p.pos = Some([x, y]);
-    p.down = down;
+    p.push([x, y], down);
 }
 
 /// Scroll wheel notches, up positive.
@@ -2301,15 +2349,14 @@ pub fn pump(visible: bool) -> Vec<u8> {
         set_out(false);
         lift();
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-        p.pos = None;
-        p.down = false;
-        p.wheel = 0;
+        *p = Pending::new();
         return keys;
     }
     set_out(true);
     let (pos, down, wheel) = {
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-        (p.pos, p.down, std::mem::take(&mut p.wheel))
+        let (pos, down) = p.sample();
+        (pos, down, std::mem::take(&mut p.wheel))
     };
     if wheel != 0 {
         self::wheel(wheel);
@@ -2360,4 +2407,42 @@ pub fn pump(visible: bool) -> Vec<u8> {
         keys.push(if arrows > 0 { 0x26 } else { 0x28 });
     }
     keys
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+
+    #[test]
+    fn short_flick_keeps_down_and_final_motion_before_lift() {
+        let mut p = Pending::new();
+        p.push([0.3, 0.9], true);
+        p.push([0.3, 0.8], true);
+        p.push([0.3, 0.7], true);
+        p.push([0.3, 0.5], false);
+        assert_eq!(p.sample(), (Some([0.3, 0.9]), true));
+        assert_eq!(p.sample(), (Some([0.3, 0.5]), true));
+        assert_eq!(p.sample(), (Some([0.3, 0.5]), false));
+    }
+
+    #[test]
+    fn fast_taps_stay_separate_and_no_move_is_invented() {
+        let mut p = Pending::new();
+        for x in [0.4, 0.6] {
+            p.push([x, 0.2], true);
+            p.push([x, 0.2], false);
+        }
+        for x in [0.4, 0.6] {
+            assert_eq!(p.sample(), (Some([x, 0.2]), true));
+            assert_eq!(p.sample(), (Some([x, 0.2]), false));
+        }
+    }
+
+    #[test]
+    fn first_drag_step_includes_motion_past_threshold() {
+        let mut scroll = Scroll::start(1, [0., 1.], [80., 320.], 20000);
+        assert_eq!(scroll.follow([75., 240.], 50000), [0., 80.]);
+        assert_eq!(scroll.follow([75., 220.], 80000), [0., 20.]);
+        assert!(scroll.speed[1] > 0.);
+    }
 }

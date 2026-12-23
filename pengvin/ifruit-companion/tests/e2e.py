@@ -35,12 +35,29 @@ import sys
 import threading
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 DEFAULT_CFG = os.path.expanduser('~/.local/share/PengVIn/mods/.pengvin/data/ifruit-companion/companion.json')
 PENGVIN = os.path.expanduser('~/.local/share/PengVIn/current/pengvin')
-BASE_CANDIDATES = ['http://127.0.0.1:8768', 'http://100.78.13.86:8768']
+def relay_urls():
+    override = os.environ.get('IFRUIT_RELAY_URL')
+    if override:
+        return [override.rstrip('/')]
+    urls = ['http://127.0.0.1:8768']
+    if shutil.which('tailscale'):
+        try:
+            addr = subprocess.check_output(['tailscale', 'ip', '-4'], stderr=subprocess.DEVNULL,
+                                           text=True, timeout=3).strip()
+            if re.fullmatch(r'(?:[0-9]{1,3}\.){3}[0-9]{1,3}', addr):
+                urls.append(f'http://{addr}:8768')
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return urls
+
+
+BASE_CANDIDATES = relay_urls()
 
 # Camera button positions on the 512x1024 phone screen (normalized).
 CAMERA_ICON = (93 / 512, 493 / 1024)
@@ -214,7 +231,7 @@ class Stream:
                     self.connected = True
                 buf = b''
                 while not self.stopped:
-                    chunk = resp.read(8192)
+                    chunk = resp.read1(65536)
                     if not chunk:
                         break
                     buf += chunk
@@ -297,6 +314,9 @@ def uinput_key(code=28, hold=0.08):
         os.write(fd, dev)
         fcntl.ioctl(fd, UI_DEV_CREATE)
         time.sleep(0.4)
+        active = subprocess.check_output(['hyprctl', 'activewindow', '-j'], env=ENV, timeout=5)
+        if json.loads(active or '{}').get('class') != 'pengvin-title':
+            raise CheckFailed('title lost keyboard focus')
         os.write(fd, struct.pack('qqHHi', 0, 0, 1, code, 1))
         os.write(fd, struct.pack('qqHHi', 0, 0, 0, 0, 0))       # SYN_REPORT
         time.sleep(hold)
@@ -314,8 +334,11 @@ def uinput_key(code=28, hold=0.08):
 def focus_title():
     """Give the title window keyboard focus (the mod only injects keys while it is focused)."""
     if title_running():
-        subprocess.run(['hyprctl', 'dispatch', 'focuswindow', 'class:pengvin-title'],
-                       env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        result = subprocess.run(['hyprctl', 'dispatch', 'focuswindow', 'class:pengvin-title'],
+                                env=ENV, capture_output=True)
+        if result.returncode:
+            subprocess.run(['hyprctl', 'dispatch', 'hl.dsp.focus({window="class:pengvin-title"})'],
+                           env=ENV, capture_output=True)
 
 
 def title_log_tail(nbytes=400000):
@@ -410,10 +433,8 @@ def wait_hooked(api, timeout=300):
             except (OSError, CheckFailed):
                 pass
             # The title screen's PLAYER prompt waits for Enter/A to load into the game.
-            if time.time() - started > 5 and time.time() - last_press > 4:
-                if title_running():
-                    subprocess.run(['hyprctl', 'dispatch', 'focuswindow', 'class:pengvin-title'],
-                                   env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if time.time() - started > 5 and time.time() - last_press > 4 and title_running():
+                focus_title()
                 press_enter(presses)
                 presses += 1
                 last_press = time.time()
@@ -431,6 +452,91 @@ def adb_device():
         return False
 
 
+def view_bounds(xml, name):
+    try:
+        nodes = ET.fromstring(xml).iter('node')
+    except ET.ParseError:
+        return None
+    for node in nodes:
+        if node.get('resource-id') == 'com.gta6.ifruit:id/' + name:
+            bounds = tuple(map(int, re.findall(r'-?\d+', node.get('bounds', ''))))
+            if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                return bounds
+    return None
+
+
+def live_bounds(xml):
+    if 'resource-id="com.gta6.ifruit:id/handle"' in xml:
+        return view_bounds(xml, 'stream')
+    return None
+
+
+def swipe_path(bounds):
+    left, top, right, bottom = bounds
+    width = min(right - left, (bottom - top) / 2)
+    x, y = (left + right) // 2, (top + bottom) // 2
+    return round(x - width * .475), y, x, y
+
+
+def adb_shell(*args):
+    return subprocess.run(['adb', 'shell', *map(str, args)], capture_output=True,
+                          text=True, timeout=20, check=True).stdout
+
+
+def app_focused():
+    windows = adb_shell('dumpsys', 'window')
+    return bool(re.search(r'mCurrentFocus=Window\{[^}\n]* com\.gta6\.ifruit/', windows))
+
+
+def reopen(api):
+    # Stow reports hidden at the start of the animation. The game ignores
+    # the first Up during that transition. Unlock is conditional on hidden.
+    for _ in range(3):
+        api.post('/api/unlock')
+        if wait_for(api, lambda: api.status().get('mode') == 'phone', 1.6):
+            return True
+    return False
+
+
+def check_swipe(api):
+    focus_title()
+    api.post('/api/lock')
+    if not wait_for(api, lambda: api.status().get('phone_visible') is False, 7):
+        return False, 'could not stow before swipe check'
+    adb_shell('input', 'keyevent', '224')
+    adb_shell('wm', 'dismiss-keyguard')
+    adb_shell('am', 'start', '-W', '--display', '0', '-n', 'com.gta6.ifruit/.MainActivity')
+    if not wait_for(api, app_focused, 5, .4):
+        return False, 'companion has no focused window on the device'
+    time.sleep(.8)
+    if not reopen(api):
+        return False, 'could not open phone'
+    woke = False
+    for _ in range(3):
+        time.sleep(.6)
+        xml = adb_shell('uiautomator dump /data/local/tmp/ifruit-check.xml >/dev/null && '
+                        'cat /data/local/tmp/ifruit-check.xml && rm /data/local/tmp/ifruit-check.xml')
+        bounds = live_bounds(xml)
+        if bounds:
+            break
+        standby = view_bounds(xml, 'standby')
+        if standby and not woke and app_focused():
+            _, _, x, y = swipe_path(standby)
+            adb_shell('input', '-d', 0, 'tap', x, y)
+            woke = True
+    if not bounds:
+        return False, 'the active display does not show the live stream'
+    before = api.status()
+    if before.get('mode') != 'phone' or not app_focused():
+        return False, 'lost focus or phone view before swipe'
+    path = swipe_path(bounds)
+    adb_shell('input', '-d', 0, 'swipe', *path, 200)
+    hidden = wait_for(api, lambda: api.status().get('phone_visible') is False, 4)
+    after = api.status()
+    count = after['back_presses'] - before['back_presses'] if 'back_presses' in before else None
+    return bool(hidden and count in (None, 1)), f'swipe {path}, Back presses {count}, mode {after.get("mode")}'
+
+
 def frame_pixels(jpeg):
     try:
         from io import BytesIO
@@ -444,11 +550,20 @@ def frame_pixels(jpeg):
         return None
 
 
+def gallery_photo(panel):
+    # The opening animation contains a near-white frame. A single pixel
+    # different from the grey placeholder cannot establish a photo is visible.
+    beside = panel.getpixel((256, 620))
+    low, high = panel.crop((64, 164, 444, 445)).convert('L').getextrema()
+    return all(abs(c - 250) <= 15 for c in beside) and high - low > 20
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--keep-open', action='store_true', help='leave the phone open at the end')
     parser.add_argument('--no-launch', action='store_true', help='do not start the title if it is not running')
     parser.add_argument('--no-device', action='store_true', help='skip the adb back-swipe check')
+    parser.add_argument('--pages', action='store_true', help='verify depth-clipped pages on patched PengVIn')
     parser.add_argument('--frames', default=os.path.join(os.environ.get('TMPDIR', '/tmp'), 'ifruit-e2e-frames'),
                         help='directory for evidence frames')
     args = parser.parse_args()
@@ -465,7 +580,8 @@ def main():
     stream = None
     try:
         # 1. Title -> in game.
-        if not title_running():
+        launched = not title_running()
+        if launched:
             if args.no_launch:
                 report.check('title-running', False, 'no pengvin-title window (and --no-launch)')
             launch_title()
@@ -525,7 +641,7 @@ def main():
         settle = time.time() + 40.0
         while time.time() < settle:
             state = world_state()
-            if state == 'vehicle':
+            if state == 'vehicle' or (state == 'foot' and not launched):
                 break
             time.sleep(0.5)
         if state == 'vehicle':
@@ -606,11 +722,19 @@ def main():
         report.check('camera-exit', exited,
                      'phone stowed and camera false after exit')
 
+        if not st.get('first_person'):
+            time.sleep(.7)
+            report.check('camera-third-person', api.status().get('first_person') is False,
+                         'third person restored after camera exit')
+
         # 5. Gallery app: reopen the phone and tap the Gallery icon (retrying from home if needed).
         # After leaving the Camera app the phone may reopen into the camera viewfinder again;
         # leave it again so the next open lands on the home screen.
+        try:
+            import PIL
+        except ImportError:
+            report.check('gallery-photo', False, 'Pillow is required for image checks')
         gallery_ok = False
-        gallery_detail = ''
         gallery_frame = None
         for _ in range(6):
             st = api.status()
@@ -627,28 +751,21 @@ def main():
                 wait_drawn(4.0)
                 time.sleep(0.5)
             api.tap(*GALLERY_ICON)
-            time.sleep(2.0)
-            frame = wait_drawn(3.0) or wait_frame(0.3)
-            gallery_frame = frame
-            img = frame_pixels(frame) if frame else None
-            if img is None:
-                report.record('gallery-photo', True, 'frame saved; pixel check skipped (no PIL)', skipped=True)
-                gallery_ok = True
-                break
-            panel = img.convert('RGB')
-            px = panel.getpixel((100, 200))
-            beside = panel.getpixel((256, 620))
-            card_white = all(abs(beside[i] - 250) <= 15 for i in range(3))
-            painted = max(abs(px[i] - PLACEHOLDER_GREY[i]) for i in range(3)) > 20
-            gallery_detail = f'card pixel {px} (placeholder {PLACEHOLDER_GREY}), beside {beside}'
-            if card_white and painted:
-                gallery_ok = True
+            time.sleep(1)
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                gallery_frame = stream.wait_frame(stream.seq, 1.5)
+                img = frame_pixels(gallery_frame) if gallery_frame else None
+                if img is not None and gallery_photo(img):
+                    gallery_ok = True
+                    break
+            if gallery_ok:
                 break
             # Not the Gallery screen: one Back, then try again (B from home just stows; the next
             # attempt reopens the phone).
             api.btn('B')
             time.sleep(1.2)
-        report.check('gallery-photo', gallery_ok, gallery_detail or 'gallery card shows the photo')
+        report.check('gallery-photo', gallery_ok, 'photo detail inside card' if gallery_ok else 'missing photo or Pillow')
         save('04_gallery.jpg', gallery_frame or b'')
 
         # 5b. Snapmatic: tap the heart of the first post. The game has no focused widget for the
@@ -690,63 +807,67 @@ def main():
         report.check('snapmatic-like', heart_ok, heart_detail)
         save('05_snapmatic_like.jpg', heart_frame or b'')
 
+        if args.pages:
+            def page(name, kind):
+                # A toolbar alone is not a page. Check the header shape and
+                # contrast inside the body across multiple fresh frames.
+                checks = []
+                # BuckMe animates its card in after the header appears.
+                # Wait for the body, then require three complete frames in a row.
+                time.sleep(1)
+                deadline = time.monotonic() + 7
+                floor = 40000 if kind == 'buckme' else 2000
+                while time.monotonic() < deadline and len(checks) < 3:
+                    jpeg = stream.wait_frame(stream.seq, 2)
+                    img = frame_pixels(jpeg) if jpeg else None
+                    if not img:
+                        report.check(name, False, 'fresh frame and Pillow required')
+                    gray = img.convert('L')
+                    title = sum(gray.crop((155, 0, 365, 75)).histogram()[:130])
+                    body = sum(gray.crop((20, 100, 490, 490)).histogram()[:130])
+                    if kind == 'comments':
+                        arrow = sum(gray.crop((0, 0, 100, 75)).histogram()[:130])
+                        header = 90 < arrow < 220 and 950 < title < 1300
+                    else:
+                        r, g, b = img.getpixel((30, 40))
+                        purple = b > g + 40 and b > r + 20
+                        red = r > b + 50 and r > g + 50
+                        header = title < 100 and (purple if kind == 'buckme' else red)
+                    if not checks and not (header and body > floor):
+                        continue
+                    checks.append((header, body))
+                save(name + '.jpg', jpeg)
+                report.check(name, len(checks) == 3 and all(header and body > floor for header, body in checks),
+                             f'header and body dark pixels {checks}')
+
+            api.tap(218 / 512, 321 / 1024)
+            page('06_snapmatic_comments', 'comments')
+            api.btn('B')
+            time.sleep(1)
+            api.btn('B')
+            time.sleep(1)
+            api.tap(204 / 512, 493 / 1024)
+            page('07_buckme', 'buckme')
+            api.btn('B')
+            time.sleep(1)
+            api.tap(204 / 512, 606 / 1024)
+            time.sleep(1.2)
+            api.tap(200 / 512, 344 / 1024)
+            page('08_news_story', 'story')
+
         # 6. Back to home, then the left-edge swipe (Fold7 app) should send one Back and stow.
         if not args.no_device and adb_device():
-            # The steps before leave the phone on the Snapmatic feed (or a gallery screen); Back
-            # goes up one page and Back from home stows, so press Back until the phone is stowed
-            # and reopen it onto home below.
-            for _ in range(5):
-                if not api.status().get('phone_visible'):
-                    break
-                api.btn('B')
-                time.sleep(1.1)
-            # The Fold7 app handles the swipe: wake the device (the screen locks itself after a
-            # while, and `am start` alone does not wake it), then bring the app up and let the
-            # app connect to the stream before swiping.
-            subprocess.run(['adb', 'shell', 'input', 'keyevent', '224'],   # KEYCODE_WAKEUP
-                           capture_output=True, timeout=15)
-            time.sleep(0.8)
-            subprocess.run(['adb', 'shell', 'wm', 'dismiss-keyguard'], capture_output=True, timeout=15)
-            time.sleep(0.8)
-            subprocess.run(['adb', 'shell', 'am', 'start', '-n', 'com.gta6.ifruit/.MainActivity'],
-                           capture_output=True, timeout=15)
-            time.sleep(3.0)
-            before = api.status()
-            if not before.get('phone_visible'):
-                focus_title()
-                api.btn('UP')
-                wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
-            time.sleep(2.0)       # frames flow again: the app's session goes live by itself
-            before = api.status()
             try:
-                subprocess.run(['adb', 'shell', 'uiautomator', 'dump', '/sdcard/ui.xml'],
-                               capture_output=True, timeout=20)
-                resp = subprocess.run(['adb', 'shell', 'cat', '/sdcard/ui.xml'],
-                                      capture_output=True, text=True, timeout=15).stdout
-            except Exception:
-                resp = ''
-            if 'reconnect' in resp.lower():
-                # Standby screen: tap it to connect (the phone is already open and live).
-                subprocess.run(['adb', 'shell', 'input', 'tap', '540', '1500'], capture_output=True, timeout=15)
-                time.sleep(3.0)
-                before = api.status()
-            if before.get('camera'):
-                api.post('/api/camera', action='exit')
-                time.sleep(1.5)
-                before = api.status()
-            subprocess.run(['adb', 'shell', 'input', 'swipe', '12', '1300', '520', '1310', '200'],
-                           capture_output=True, timeout=15)
-            stowed = wait_for(api, lambda: api.status().get('phone_visible') is False, 3.0) is True
-            after = api.status()
-            report.check('back-swipe', before.get('phone_visible') is True and stowed,
-                         f"left-edge swipe on the device sent one Back (before: visible={before.get('phone_visible')} "
-                         f"mode={before.get('mode')} camera={before.get('camera')}; after: visible={after.get('phone_visible')} "
-                         f"mode={after.get('mode')})")
-            api.btn('UP')
-            wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
+                passed, detail = check_swipe(api)
+            except subprocess.SubprocessError as exc:
+                passed, detail = False, f'ADB failed ({type(exc).__name__})'
+            report.check('back-swipe', passed, detail)
+            report.check('phone-reopen', reopen(api),
+                         'phone reopened after swipe')
             time.sleep(1.0)
         else:
-            report.record('back-swipe', True, 'no adb device attached', skipped=True)
+            reason = 'disabled by --no-device' if args.no_device else 'no adb device attached'
+            report.record('back-swipe', True, reason, skipped=True)
 
         # 7. Stow.
         if not args.keep_open:

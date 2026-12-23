@@ -8,7 +8,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 
 [![Release](https://img.shields.io/github/v/release/iggut/gta6-ifruit-companion?label=release&color=34d399&style=flat-square)](https://github.com/iggut/gta6-ifruit-companion/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-38bdf8?style=flat-square)](LICENSE)
-[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.6-4ade80?style=flat-square)](#quickstart--pengvin)
+[![PengVIn](https://img.shields.io/badge/PengVIn-native%20mod%20v0.2.8-4ade80?style=flat-square)](#quickstart--pengvin)
 [![Vodka](https://img.shields.io/badge/Vodka-VISE%20%2B%20FruitBowl-7dd3fc?style=flat-square)](#quickstart--vodka-fruitbowl--vise)
 [![Android](https://img.shields.io/badge/Android-APK%20v0.3.0--dev%20(~53%20KB)-a7f3d0?style=flat-square)](#quickstart--android-companion-app)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome!-f472b6?style=flat-square)](#help-make-it-better)
@@ -25,7 +25,7 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
   <tr>
     <td width="50%" align="center">
       <img src="docs/images/screenshot-pengvin-3p.png" alt="PengVIn 3rd-person phone camera" width="100%" /><br/>
-      <sub><b>PengVIn (Linux)</b> &mdash; Unblurred 3rd-person camera, 30 FPS native Screens ABI, clean 302 ms stow</sub>
+      <sub><b>PengVIn (Linux)</b> &mdash; Unblurred 3rd-person camera, 60 FPS capture cap via Screens ABI, clean 302 ms stow</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/images/screenshot-vodka-3p.png" alt="Vodka 3rd-person phone camera and live Photos stream" width="100%" /><br/>
@@ -44,6 +44,14 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
       <img src="docs/images/screenshot-pengvin-gallery-card.jpg" alt="PengVIn Gallery photo card" width="32%" />
       <img src="docs/images/screenshot-pengvin-snapmatic.jpg" alt="PengVIn Snapmatic feed" width="32%" /><br/>
       <sub><b>PengVIn Gallery browser &amp; phone apps</b> &mdash; Gallery card shows the newest phone photo; <b>tap</b> it for the full-screen photo (tap again to go back), <b>swipe left / right</b> for the next / previous photo among every photo the phone camera has taken; Snapmatic feed at right</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/screenshot-pengvin-snapmatic-comments.jpg" alt="Snapmatic comments page with comment cards" width="32%" />
+      <img src="docs/images/screenshot-pengvin-buckme.jpg" alt="BuckMe account page with balance and savings goal" width="32%" />
+      <img src="docs/images/screenshot-pengvin-news-story.jpg" alt="News article page with headline, photo and body" width="32%" /><br/>
+      <sub><b>Depth-clipped pages now stream too</b> (with the PengVIn renderer patch) &mdash; Snapmatic comments, BuckMe account and News story pages draw a second pass with depth/stencil bound; the patched runtime defers capture until the page is complete</sub>
     </td>
   </tr>
 </table>
@@ -66,11 +74,11 @@ Both ports stream native `512×1024` phone frames as MJPEG and accept controller
 
 ## Current State (`v0.2.5`)
 
-Everything below is **live-verified in-game** on both PengVIn and Vodka (retail GTA VI `1.0.2.1`, Samsung Galaxy Z Fold7 over Tailscale):
+These results cover separate runs on PengVIn and Vodka with retail GTA VI `1.0.2.1` and a Galaxy Z Fold7. The v0.2.8 renderer work applies to PengVIn.
 
-| Component | Status | What's Verified Today |
+| Component | Status | Features and test results |
 |---|---|---|
-| **PengVIn native mod** (`v0.2.6`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `60 FPS default capture (title redraws ~30 Hz)` zero-alloc capture, static-frame skip, batched `/api/input/seq`, positional touch (`/api/touch`, tap any app icon/row/reply button), phone camera viewfinder streamed to the companion with gyro aiming + on-screen camera bar (`/api/look`, `/api/camera`), Gallery photo browser (tap card: full-screen photo; swipe left/right: next/previous of every photo the phone camera saved), gyro aiming sensitivity ×2 by default with a gear slider on the camera bar (0.5×–5.0×), 3rd-person suppression holds across stream reconnects (4 s viewer grace, `/api/status` reports `viewer`), left-edge back swipe, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
+| **PengVIn native mod** (`v0.2.8`) | Working | Crisp unblurred **3rd-person phone camera** (toggled live in Pause → Settings → PengVIn → Mods), `60 FPS default capture (title redraws ~30 Hz)` zero-alloc capture, static-frame skip, batched `/api/input/seq`, positional touch (`/api/touch`, tap any app icon/row/reply button), phone camera viewfinder streamed to the companion with gyro aiming + on-screen camera bar (`/api/look`, `/api/camera`), Gallery photo browser (tap card: full-screen photo; swipe left/right: next/previous of every photo the phone camera saved), gyro aiming sensitivity ×2 by default with a gear slider on the camera bar (0.5×–5.0×), 3rd-person suppression holds across stream reconnects (4 s viewer grace, `/api/status` reports `viewer`), left-edge back swipe, RICO key bindings (`B`=`Esc`, `X`=`F`, `Y`=`Space`, `LB`=`Q`, `RB`=`E`), server-side multi-level stow guarded by `state >= 0` (`302 ms` home / `1.06 s` deep, zero 1P snap, zero Pause menu). |
 | **Vodka 3P plugin** (`ifruit-thirdperson.asi`) | Working | Original GPL-3.0 Win64 ASI hooking retail `1.0.2.1` `+0x20b9640` & `+0x43f71a0` with byte verification + shared-memory stow latch. Crisp unblurred **3rd-person phone camera** (no extra Luau DOF script needed). |
 | **Vodka streaming & stow** | Working | Raised `LARP_PHONE_FPS` default to `30` (**21.3 FPS** home / **24.4 FPS** deep app, up from 7.7 FPS). Relay-side multi-level stow holds an internal `/stream` open and tracks live `frames` advancing so locking from deep inside apps backs out completely with **zero extra `B` press (zero crouch)**. |
 | **Host relay** (`ifruit-relay.py`) | Working | `TCP_NODELAY` + `TCP_QUICKACK`, single-slot **latest-frame-wins** MJPEG pump (drops stale intermediate frames on large Gallery photos), persistent keep-alive Vodka forwarding, safe Vodka stow, and hardened closes: bounded 2 s `wait_closed()` + `transport.abort()` (`close_writer()`), keep-alive closed after forwarded `401`/`403`, chunk framing/extensions/trailers counted toward the 64 KiB body limit, and `GET`-only upstream retries (`POST` never replayed). |
@@ -78,9 +86,9 @@ Everything below is **live-verified in-game** on both PengVIn and Vodka (retail 
 
 ### Known Limitations & Rough Edges
 
-- **Pages the companion cannot show** (title-side): the News story page, Snapmatic comments and BuckMe's account page draw their content into a surface the PengVIn Screens ABI does not expose — the mod's 512x1024 read shows only the page chrome (Back + scrollbar) or the lavender splash, while the in-game 3D phone shows a different texture. The companion therefore shows a blank page for these. Gallery, Camera, WhatUp, Snapmatic feed, News list, Weather, Properties, Vehicles, Contacts, Settings, Maps and the phone house UI all stream correctly.
-- **Snapmatic hearts**: the touch layer selects the nearest list item and presses Accept, so a button inside a post (the heart / comment bubble) cannot be pressed on its own — tapping it opens the post (comments) instead.
-- **Latency while scrolling** is still higher than it should be: the stream is latest-frame-wins MJPEG over the relay at 30 FPS and every touch is an HTTP round trip; scroll glides come from the mod's widget-layer scrolling rather than the title's own pointer handling.
+- **BuckMe, News articles and Snapmatic comments** need the [PengVIn 0.3.1 renderer patch](pengvin/ifruit-companion/README.md#pengvin-031-renderer-patch). Stock 0.3.1 reads the background before the title draws the clipped page. The mod alone cannot change this.
+- **Snapmatic** supports a direct heart tap to toggle Like. Tapping the post opens comments.
+- **Scrolling** follows the game’s actual redraw rate. The 60 FPS setting limits capture frequency. The game, device, network and JPEG encoder all affect the delay you feel.
 
 - **Vodka setup is still multi-step**: requires [FruitBowl](https://github.com/lethaltoast/FruitBowl) v1.1.0 + a patched `vodka-fruitbowl.exe` built with `RUSTFLAGS='-C target-cpu=x86-64-v3'`. (And if `LARP_PHONE_FPS=10` is already set in ViceLauncher's `settings.json` `protonExtraEnv`, change it to `30`.)
 - **WhatUp multi-option replies**: we fixed PengVIn's `X`/`Y`/`LB`/`RB`/`Esc` RICO bindings and white-bubble false matches, but multi-option story chat prompts (e.g. Lucia replies) still need broader testing across missions and saves.
@@ -105,7 +113,7 @@ This is an open community project (`GPL-3.0-or-later`) and **I'd genuinely love 
 
 ## Key Features
 
-- **Live `512×1024` MJPEG stream** (`30 FPS` on PengVIn, `21–24 FPS` on Vodka) with latest-frame-wins relay, persistent HTTP/1.1 keep-alive, HTTPS hostname checks, and a 3-slot `ARGB_8888` bitmap ring.
+- **Live `512×1024` MJPEG stream** (`60 FPS` capture cap on PengVIn, `21–24 FPS` on Vodka) with latest-frame-wins relay, persistent HTTP/1.1 keep-alive, HTTPS hostname checks, and a 3-slot `ARGB_8888` bitmap ring.
 - **3rd-person phone camera on both PengVIn & Vodka** — character holds the phone naturally in hand with crisp unblurred world view; Camera/Waink viewfinder switches normally. Stow latch prevents snapping to 1st person on stream disconnect.
 - **Safe multi-level Stow & Lock** — locking your phone or tapping **Stow** inside nested apps exits completely without opening PengVIn's Pause menu or crouching in Vodka.
 - **Pro touch & swipe controls (Android)**
@@ -251,7 +259,7 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://<pc-ip>:8765` (standalone
 | Crash ~50–70 s in (`0x887A0005`) | Vodka | `vodka-fruitbowl.exe` built without `RUSTFLAGS='-C target-cpu=x86-64-v3'`. |
 | `D3D12CreateDevice failed 0x80070057` | Vodka | `WINEDLLOVERRIDES` dropped `d3d12`/`dxgi` — prepend `xinput1_4=n,b;` to the full list. |
 | Slow ~7–8 FPS Photos on Vodka | Vodka | `LARP_PHONE_FPS=10` in ViceLauncher `settings.json` `protonExtraEnv` overrides `run-vicelauncher.cmd` — change it to `30`. |
-| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Android | Debug keystore differs from installed APK. Run `adb uninstall com.gta6.ifruit` first. |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Android | Use the original signing keystore with `KEYSTORE=/path/to/debug.keystore ./android/build.sh` and install with `adb install -r` to preserve pairing. |
 
 </details>
 

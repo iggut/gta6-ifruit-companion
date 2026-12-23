@@ -26,7 +26,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
 
-pub const VERSION: &str = "0.2.7";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_QUEUE_LEN: usize = 32;
 pub const MAX_SEQ_KEYS: usize = 16;
 pub const DEFAULT_BUTTON_MS: u64 = 55;
@@ -231,6 +231,7 @@ pub struct Bridge {
     pub jpeg_quality: AtomicU8,
     pub stopping: AtomicBool,
     frames: AtomicU64,
+    pub back_presses: AtomicU64,
     pub latest: watch::Sender<Option<Bytes>>,
 }
 
@@ -261,6 +262,7 @@ impl Bridge {
             jpeg_quality: AtomicU8::new(62),
             stopping: AtomicBool::new(false),
             frames: AtomicU64::new(0),
+            back_presses: AtomicU64::new(0),
         }
     }
 
@@ -404,6 +406,7 @@ async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
         "mode": mode,
         "width": if frames > 0 { WIDTH } else { 0 },
         "height": if frames > 0 { HEIGHT } else { 0 },
+        "back_presses": bridge.back_presses.load(Ordering::Relaxed),
         "frames": frames
     }))
     .into_response()
@@ -775,6 +778,56 @@ mod tests {
     }
 
     #[test]
+    fn immediate_reopen_waits_for_stow_animation_without_replaying_up() {
+        let (bridge, _) = paired();
+        let start = Instant::now();
+        let mut input = InputQueue::new(start);
+        let mut keys = vec![];
+        for (ms, visible) in [(0, true), (100, false), (200, false), (700, false),
+                              (1200, false), (1300, false), (1500, true)] {
+            bridge.visible.store(visible, Ordering::Relaxed);
+            if ms == 200 || ms == 700 {
+                assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+            }
+            input.tick(start + Duration::from_millis(ms), |vk, down| {
+                if down { keys.push((ms, vk)); }
+                true
+            }, &bridge, visible, visible, true);
+        }
+        assert_eq!(keys, [(1200, 0x26)]);
+    }
+
+    #[test]
+    fn ignored_wake_retries_once_only_while_still_requested() {
+        for cancel in ["none", "lock", "disconnect", "visible", "unfocused"] {
+            let (bridge, _) = paired();
+            let start = Instant::now();
+            let mut input = InputQueue::new(start);
+            let mut viewer = Some(bridge.latest.subscribe());
+            let mut presses = 0;
+            bridge.command(Control::Open);
+            for ms in [0, 100, 400, 1200, 1300, 2500, 2600, 3800] {
+                if ms == 400 {
+                    match cancel {
+                        "lock" => { bridge.command(Control::Stow); }
+                        "disconnect" => viewer = None,
+                        _ => {}
+                    }
+                }
+                let visible = cancel == "visible" && ms == 400;
+                bridge.visible.store(visible, Ordering::Relaxed);
+                input.tick(start + Duration::from_millis(ms), |vk, down| {
+                    assert_eq!(vk, 0x26);
+                    if down { presses += 1; }
+                    true
+                }, &bridge, visible, visible, cancel != "unfocused" || ms != 400);
+            }
+            drop(viewer);
+            assert_eq!(presses, if cancel == "none" { 2 } else { 1 }, "{cancel}");
+        }
+    }
+
+    #[test]
     fn failed_wake_cannot_stow_a_future_phone_session() {
         let (bridge, _) = paired();
         let start = Instant::now();
@@ -873,6 +926,14 @@ mod tests {
         let mut edges = Vec::new();
         inputs.tick(
             start + Duration::from_millis(400),
+            |_, _| panic!("legacy wake raced stow animation"),
+            &bridge,
+            false,
+            false,
+            true,
+        );
+        inputs.tick(
+            start + Duration::from_millis(1400),
             |vk, down| {
                 edges.push((vk, down));
                 true

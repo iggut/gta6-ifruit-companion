@@ -23,7 +23,10 @@ public class SessionTest {
         if (session.needsWake(game,12000)) throw new AssertionError("never toggle to recover video");
         if (session.live(12000)) throw new AssertionError("no input on frozen screen");
         if (!session.live(4700)) throw new AssertionError("fresh input");
+        if (session.acceptTouch(true, 4000, 4700)) throw new AssertionError("late movement");
+        if (!session.acceptTouch(false, 4000, 4700)) throw new AssertionError("lost finger lift");
         session.active = false;
+        if (session.acceptTouch(false, 4700, 4701)) throw new AssertionError("old session lift");
         if (session.live(4701)) throw new AssertionError("discard old session");
         System.out.println("Session tests passed");
     }

@@ -1,0 +1,44 @@
+diff --git i/crates/pengvin-gpu/src/d3d12x/list.rs w/crates/pengvin-gpu/src/d3d12x/list.rs
+index 7e54422..35e99d9 100644
+--- i/crates/pengvin-gpu/src/d3d12x/list.rs
++++ w/crates/pengvin-gpu/src/d3d12x/list.rs
+@@ -4622,10 +4622,11 @@ fn bound_attachment(handle: u64, depth: bool) -> Option<BoundAttachment> {
+ /// `crate::screens`), its reads and paints are recorded now, over what the title drew. Only a single-sampled
+ /// target of one layer is a screen: the copies take one layer of one sample.
+ fn screen_finished(l: &mut CommandList) {
+-    if !crate::screens::any() || l.cmd == 0 || l.rtv_count != 1 || l.dsv.is_some() {
++    if !crate::screens::any() || l.cmd == 0 || l.rtv_count != 1 {
+         return;
+     }
+     let Some(att) = l.rtvs[0] else { return };
++    if l.dsv.is_some() && (att.width, att.height) != (512, 1024) { return; }
+     let (Some(native), true) = (att.native, matches!(att.dxgi_format, 27..=29)) else { return };
+     if att.view == VK_NULL_HANDLE || native.samples != 1 || att.layer_count != 1 {
+         return;
+@@ -4659,9 +4660,25 @@ fn screen_id(va: u64, mip: u32, layer: u32) -> u64 {
+     (z ^ (z >> 31)).max(1)
+ }
+ 
++fn continues_phone_target(current: Option<BoundAttachment>, handles: *const u64) -> bool {
++    let Some(att) = current else { return false };
++    (att.width, att.height) == (512, 1024) && crate::screens::watched(att.width, att.height)
++        && bound_attachment(unsafe { *handles }, false).is_some_and(|next| {
++            att.va == next.va && att.mip == next.mip && att.first_layer == next.first_layer
++        })
++}
++
+ extern "win64" fn targets(this: This, count: u32, rtv_handles: *const u64, single_range: u32, dsv_handle: *const u64) {
+     let l = list(this);
+-    screen_finished(l);
++    // The phone can keep its colour attachment and bind depth/stencil to
++    // clip a second UI pass. Reading between those passes yields a splash
++    // screen and uses up the watcher's read interval for the complete page.
++    let continuing = crate::screens::any() && count == 1 && !rtv_handles.is_null()
++        && !dsv_handle.is_null() && l.rtv_count == 1
++        && continues_phone_target(l.rtvs[0], rtv_handles);
++    if !continuing {
++        screen_finished(l);
++    }
+     l.pause_rendering_keep_clears();
+     l.rtvs = [None; 8];
+     let n = (count as usize).min(8);

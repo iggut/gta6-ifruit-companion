@@ -70,9 +70,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private final Object moveLock = new Object();
     private float pendingMoveX, pendingMoveY;
     private boolean moveQueued;
+    private long moveGeneration, pendingMoveAt;
     private boolean rawEdge, rawEdgeBack;
     private float rawX, rawY, rawStartX, rawStartY;
-    private long rawDownAt, rawMultiAt, lastRawMoveAt;
+    private long rawDownAt, rawMultiAt;
     private Runnable pendingRawUp;
     private static final float EDGE_BACK_DP = 24f;
     private static final float EDGE_BACK_TRAVEL_DP = 30f;
@@ -417,7 +418,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void endSession(boolean stow) {
         closeControls();
         cancelGesture();
-        releaseRaw();
         cameraMode = false;
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
         stopGyro();
@@ -592,6 +592,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void cancelGesture() {
+        releaseRaw();
         main.removeCallbacks(longPress);
         if (touch != null) touch.onCancel();
         if (velocity != null) velocity.recycle();
@@ -651,7 +652,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (on) {
             handle.setVisibility(View.GONE);
             cancelGesture();
-            releaseRaw();
             startGyro();
         } else {
             stopGyro();
@@ -802,12 +802,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             case MotionEvent.ACTION_DOWN:
                 cancelGesture();
                 if (!screen.contains(x, y)) return;
-                if (pendingRawUp != null) {
-                    main.removeCallbacks(pendingRawUp);
-                    Runnable pending = pendingRawUp;
-                    pendingRawUp = null;
-                    pending.run();
-                }
                 rawStartX = x;
                 rawStartY = y;
                 rawX = x;
@@ -818,7 +812,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawMulti = false;
                 rawMultiMoved = false;
                 rawDownAt = now();
-                lastRawMoveAt = rawDownAt;
                 if (x - screen.leftEdge() < EDGE_BACK_DP * density) {
                     // Starts in the back strip: hold it until it is a swipe or a tap.
                     rawEdge = true;
@@ -873,7 +866,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         rawX = x;
                         rawY = y;
                         rawDownAt = now() - 1;
-                        lastRawMoveAt = now();
                         overlay.showTap(sx, sy);
                         feedback(HapticFeedbackConstants.CLOCK_TICK);
                         sendRawTouch(sx, sy, true);
@@ -881,13 +873,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     }
                     return;
                 }
+                if (!rawDown) return;
                 rawX = x;
                 rawY = y;
-                long t = now();
-                if (t - lastRawMoveAt >= 16) {
-                    lastRawMoveAt = t;
-                    sendRawMove(x, y);
-                }
+                sendRawMove(x, y);
                 break;
             case MotionEvent.ACTION_POINTER_UP:
                 if (rawMulti) {
@@ -903,7 +892,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 }
                 if (rawEdge) {
                     rawEdge = false;
-                    if (rawEdgeBack) {
+                    if (rawEdgeBack || (x - rawStartX >= EDGE_BACK_TRAVEL_DP * density
+                            && Math.abs(y - rawStartY) <= EDGE_BACK_SLOP_DP * density)) {
                         rawEdgeBack = false;
                         onBack(x, y);
                         return;
@@ -957,7 +947,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         rawX = x;
         rawY = y;
         rawDownAt = now();
-        lastRawMoveAt = rawDownAt;
         overlay.showTap(x, y);
         feedback(HapticFeedbackConstants.CLOCK_TICK);
         sendRawTouch(x, y, true);
@@ -970,22 +959,26 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (Float.isNaN(sx) || Float.isNaN(sy)) return;
         final float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
         final float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
+        PhoneSession current = session;
         synchronized (moveLock) {
+            pendingMoveAt = now();
             pendingMoveX = nx;
             pendingMoveY = ny;
             if (moveQueued) return;
             moveQueued = true;
+            long generation = moveGeneration;
             commands.execute(() -> {
                 float mx, my;
+                long queuedAt;
                 synchronized (moveLock) {
+                    if (generation != moveGeneration) return;
+                    queuedAt = pendingMoveAt;
                     mx = pendingMoveX;
                     my = pendingMoveY;
                     moveQueued = false;
                 }
-                PhoneSession current = session;
-                if (current == null) return;
                 try {
-                    current.touch(mx, my, true, now());
+                    current.touch(mx, my, true, queuedAt);
                 } catch (Exception e) {
                     main.post(() -> rawTouchFailed(current, e));
                 }
@@ -994,6 +987,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void sendRawTouch(float x, float y, boolean down) {
+        // A lift contains the final position. Do not let an earlier queued
+        // move consume a sample belonging to the following gesture.
+        synchronized (moveLock) {
+            moveGeneration++;
+            moveQueued = false;
+        }
         if (!canTouch()) return;
         float sx = screen.screenX(x), sy = screen.screenY(y);
         if (Float.isNaN(sx) || Float.isNaN(sy)) return;
@@ -1010,7 +1009,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void releaseRaw() {
         if (pendingRawUp != null) {
             main.removeCallbacks(pendingRawUp);
-            pendingRawUp = null;
+            pendingRawUp.run();
         }
         if (rawDown) {
             rawDown = false;

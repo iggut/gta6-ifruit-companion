@@ -8,6 +8,28 @@ Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired An
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
 - The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
 
+## What's new in v0.2.8
+
+- Quick swipes preserve the initial press and final movement between game ticks. Lists respond on the first drag step. Closing the phone cancels pending Snapmatic actions.
+- The encoder reads RGBA directly through the optional system library `libturbojpeg.so.0`. The Rust JPEG encoder remains available automatically. Check the mod log for the chosen backend.
+- Camera exit can return from a real first-person view even when the state already reports stowed. The mod ignores a stale cell camera flag after exit. A wake during stow waits for the hand animation to finish (up to 1.1 s). If the game ignores the wake, the mod retries once after 1.2 s while the viewer is still connected and the phone remained hidden.
+- The companion APK coalesces movements within one gesture and sends the lift even when a move was delayed. The Android app version remains `0.3.0-dev`.
+
+## PengVIn 0.3.1 renderer patch
+
+BuckMe, News stories and Snapmatic comments draw a second pass with depth/stencil bound. Stock PengVIn skips that pass. The included [patch](pengvin-0.3.1-phone.patch) defers capture until the completed page when the same watched 512×1024 colour target continues with depth/stencil. It preserves the original capture interval and uses the existing Screens ABI.
+
+Use a separate PengVIn checkout at `2aba0df3a036603e61fdfbdd8408781f5c2bd4c9`. Run these commands from that checkout with the path to the extracted mod package.
+
+```sh
+patch=/path/to/ifruit-companion/pengvin-0.3.1-phone.patch
+git apply --check "$patch" && git apply "$patch"
+cargo build --locked --profile quick -p pengvin
+target/quick/pengvin run
+```
+
+Keep the stock installation for rollback. Updating PengVIn may switch back to an unpatched runtime. No patched runtime is included in the mod archive.
+
 ## What's new in v0.2.7
 
 - **Snapmatic: tap the heart to like a post.** The heart is not a focusable widget in the game
@@ -138,6 +160,7 @@ through the API and checks status + streamed frames.
 
 ```sh
 python3 tests/e2e.py                # leaves the phone stowed at the end; frames in $TMPDIR/ifruit-e2e-frames
+python3 tests/e2e.py --pages        # also check all three depth-clipped pages (Pillow required)
 python3 tests/e2e.py --keep-open    # leave the phone open
 python3 tests/e2e.py --no-device    # skip the adb left-edge back swipe check
 ```
@@ -146,7 +169,9 @@ Steps: title loads (`game_hooked`), `/api/status` fields, the character steps ou
 save starts in, `UP` opens the phone with a 512×1024 frame, Camera app (icon tap → `camera: true`,
 viewfinder frame, selfie, exit), Gallery app card shows the newest photo, Snapmatic heart tap likes
 the first post (Post options → Like → Back; heart dark pixels double), the Fold7 left-edge swipe
-sends one Back, and `/api/lock` stows the phone. 13 checks, exit code 0 when all pass.
+sends one Back, and `/api/lock` stows the phone. The phone must be unlocked and paired. The harness checks the foreground window and live screen bounds before injecting a swipe. ADB input targets the built-in display. The harness uses the local relay or this PC’s Tailscale address. Set `IFRUIT_RELAY_URL` to override the base URL.
+
+The check drives a live game, takes a photo, and toggles a Snapmatic Like. It leaves the game running. Exit code 0 means every executed check passed. Review skipped checks separately.
 
 Notes for anyone scripting the title:
 

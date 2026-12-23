@@ -65,10 +65,14 @@ final class PhoneSession {
         }
     }
 
-    /** One positional touch sample; stale samples are dropped so the finger never lags behind. */
+    // A delayed lift must still finish the current drag. Never cross a session boundary.
+    boolean acceptTouch(boolean down, long queuedAt, long now) {
+        return live(now) && (!down || now - queuedAt <= 350);
+    }
+
     void touch(float x, float y, boolean down, long queuedAt) throws Exception {
         long now = SystemClock.elapsedRealtime();
-        if (!live(now) || now - queuedAt > 350) return;
+        if (!acceptTouch(down, queuedAt, now)) return;
         check(CompanionClient.touch(base, token, pin, x, y, down));
     }
 

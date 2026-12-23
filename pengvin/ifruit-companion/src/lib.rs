@@ -1,5 +1,6 @@
 mod camera;
 mod gallery;
+mod jpeg;
 mod phone_touch;
 mod server;
 
@@ -89,20 +90,24 @@ const ITEM_CAM_COND_FIELDS_OFF: usize = 0x14;
 
 static PHONE_CAM_SUPPRESSED: AtomicU32 = AtomicU32::new(0);
 static ITEM_CAM_SUPPRESSED: AtomicU32 = AtomicU32::new(0);
-/// The phone's own call of the view switch (+0x1bbd909 into first person, +0x1bbd87e out of
-/// it): plays the switch's fade effect with no view change of our own to explain it. While the
-/// companion keeps the view in third person, skip the call so the screen does not fade to black.
-unsafe extern "C" fn before_phone_switch(user: usize, regs: *mut Regs) {
+// Skip the cosmetic fade in third person. Never block the matching exit
+// when the camera really entered first person, even if state is already -1.
+fn skip_switch(suppress: bool, leaving: bool, first_person: bool) -> bool {
+    suppress && !(leaving && first_person)
+}
+
+unsafe extern "C" fn before_phone_switch<const LEAVING: bool>(user: usize, regs: *mut Regs) {
     if regs.is_null() || user == 0 {
         return;
     }
     let this = unsafe { &*(user as *const Companion) };
-    let suppress = this.bridge.should_suppress_third_person(mono_ms());
-    if suppress {
-        unsafe {
-            (*regs).rax = 1;
-        }
-    }
+    let skip = skip_switch(
+        this.bridge.should_suppress_third_person(mono_ms()),
+        LEAVING,
+        this.bridge.first_person_active.load(Ordering::Relaxed),
+    );
+    // The skippable call ABI requires an explicit zero to proceed.
+    unsafe { (*regs).rax = u64::from(skip) };
 }
 
 thread_local! {
@@ -197,7 +202,7 @@ unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usi
         // phone photo over it in the streamed frames (and in the game's own picture, painted
         // from the tick).
         let mut owned = Vec::new();
-        if gallery::overlay(bytes, &mut owned) {
+        if gallery::overlay(bytes, &mut owned) && owned.len() == RGBA_BYTES {
             capture.latest.publish(&owned);
         } else {
             capture.latest.publish(bytes);
@@ -212,6 +217,9 @@ struct InputQueue {
     next_key: Instant,
     stow_remaining: u8,
     next_stow_at: Instant,
+    was_visible: bool,
+    reopen_at: Instant,
+    wake_retry: bool,
 }
 
 impl InputQueue {
@@ -223,6 +231,9 @@ impl InputQueue {
             next_key: now,
             stow_remaining: 0,
             next_stow_at: now,
+            was_visible: false,
+            reopen_at: now,
+            wake_retry: false,
         }
     }
 
@@ -235,6 +246,13 @@ impl InputQueue {
         interactive_open: bool,
         ready: bool,
     ) {
+        // The game reports hidden before the hand has put the phone away.
+        // An early Up can leave the UI open with state -1, so hold only a
+        // new wake through that animation. A lock can still cancel it.
+        if self.was_visible && !visible {
+            self.reopen_at = now + Duration::from_millis(1100);
+        }
+        self.was_visible = visible;
         // Read the front, inject and consume under one lock so a simultaneous
         // replace/lock cannot release a stale command or discard a fresh one.
         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
@@ -245,7 +263,15 @@ impl InputQueue {
             ..
         } = &mut *pending;
         let wake_expired = opening_until.is_some_and(|end| now >= end);
+        // Camera exit can swallow the next Up even after the hand is down.
+        // Retry a still-unanswered conditional wake once. A lock, a visible
+        // frame, lost focus or a disconnected viewer cancels the retry.
+        if !ready || visible || !bridge.has_viewer() || !queue.is_empty() {
+            self.wake_retry = false;
+        }
+        let retry = wake_expired && self.wake_retry;
         if wake_expired {
+            self.wake_retry = false;
             queue.retain(|c| *c != Control::Stow);
         }
         if !ready || interactive_open || wake_expired {
@@ -279,9 +305,15 @@ impl InputQueue {
         if now < self.next_key {
             return;
         }
+        if retry {
+            queue.push_back(Control::Open);
+        }
         let Some(control) = queue.front().copied() else {
             return;
         };
+        if control == Control::Open && now < self.reopen_at && !visible {
+            return;
+        }
         if control == Control::Stow {
             if !interactive_open {
                 return;
@@ -300,10 +332,17 @@ impl InputQueue {
             return;
         }
         if !inject(key, true) {
-            return; // The host queue was full. Retry on the next game tick.
+            if retry {
+                queue.pop_front();
+            }
+            return;
+        }
+        if matches!(control, Control::Button(0x1b, _)) {
+            bridge.back_presses.fetch_add(1, Ordering::Relaxed);
         }
         self.held = Some((key, now + duration, control == Control::Open));
         if control == Control::Open {
+            self.wake_retry = !retry && bridge.has_viewer();
             *opening_until = Some(now + WAKE_TIMEOUT);
         } else if control == Control::Stow {
             self.stow_remaining -= 1;
@@ -654,7 +693,7 @@ impl NativeMod for Companion {
             .spawn({
                 let bridge = Arc::clone(&bridge);
                 let latest = Arc::clone(&latest);
-                move || encode_frames(&bridge, &latest)
+                move || encode_frames(host, &bridge, &latest)
             })
             .map_err(|error| error.to_string())?;
 
@@ -808,7 +847,7 @@ impl NativeMod for Companion {
             self.host.hooks().stage_call(
                 base + 0x1bb_d909,
                 base + 0x420_f3e0,
-                Some(before_phone_switch),
+                Some(before_phone_switch::<false>),
                 None,
                 user,
                 None,
@@ -819,7 +858,7 @@ impl NativeMod for Companion {
             self.host.hooks().stage_call(
                 base + 0x1bb_d87e,
                 base + 0x420_f460,
-                Some(before_phone_switch),
+                Some(before_phone_switch::<true>),
                 None,
                 user,
                 None,
@@ -899,7 +938,7 @@ impl NativeMod for Companion {
         // screen; the title switches the whole view to the square viewfinder and reports phone
         // state 13 (rear camera) or 14 (selfie) — cell_cam is not raised in this build. Stream
         // the game frame instead.
-        let camera_mode = visible
+        let camera_mode = interactive_open
             && state_sample
                 .is_some_and(|(_, state, _, cell_cam, _)| cell_cam || state == 13 || state == 14);
         self.bridge
@@ -907,7 +946,7 @@ impl NativeMod for Companion {
             .store(camera_mode, Ordering::Relaxed);
         self.bridge
             .cell_cam_active
-            .store(cell_cam, Ordering::Relaxed);
+            .store(interactive_open && cell_cam, Ordering::Relaxed);
         self.bridge
             .first_person_active
             .store(fp_cam, Ordering::Relaxed);
@@ -1087,6 +1126,7 @@ impl NativeMod for Companion {
 }
 
 struct FrameEncoder {
+    turbo: Option<jpeg::Turbo>,
     previous: Vec<u8>,
     previous_quality: u8,
     rgb: Vec<u8>,
@@ -1096,11 +1136,29 @@ struct FrameEncoder {
 impl FrameEncoder {
     fn new() -> Self {
         Self {
+            turbo: jpeg::Turbo::new(),
             previous: vec![0; RGBA_BYTES],
             previous_quality: 0,
             rgb: Vec::with_capacity((WIDTH * HEIGHT * 3) as usize),
             jpeg: Vec::with_capacity(48 * 1024),
         }
+    }
+
+    fn compress(&mut self, rgba: &[u8], quality: u8) -> Option<&[u8]> {
+        if let Some(turbo) = &mut self.turbo
+            && let Some(bytes) = turbo.encode(rgba, quality)
+        {
+            return Some(bytes);
+        }
+        self.rgb.clear();
+        for pixel in rgba.as_chunks::<4>().0 {
+            self.rgb.extend_from_slice(&pixel[..3]);
+        }
+        self.jpeg.clear();
+        JpegEncoder::new_with_quality(&mut self.jpeg, quality)
+            .encode(&self.rgb, WIDTH, HEIGHT, ExtendedColorType::Rgb8)
+            .ok()?;
+        Some(&self.jpeg)
     }
 
     fn encode(&mut self, bridge: &Bridge, rgba: &mut Vec<u8>) -> bool {
@@ -1113,16 +1171,10 @@ impl FrameEncoder {
         {
             return false;
         }
-        self.rgb.clear();
-        for pixel in rgba.as_chunks::<4>().0 {
-            self.rgb.extend_from_slice(&pixel[..3]);
-        }
-        self.jpeg.clear();
-        if JpegEncoder::new_with_quality(&mut self.jpeg, quality)
-            .encode(&self.rgb, WIDTH, HEIGHT, ExtendedColorType::Rgb8)
-            .is_err()
-            || !bridge.publish(&self.jpeg)
-        {
+        let Some(bytes) = self.compress(rgba, quality) else {
+            return false;
+        };
+        if !bridge.publish(bytes) {
             return false;
         }
         std::mem::swap(&mut self.previous, rgba);
@@ -1131,9 +1183,17 @@ impl FrameEncoder {
     }
 }
 
-fn encode_frames(bridge: &Bridge, latest: &LatestRgba) {
+fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
     let mut rgba = vec![0u8; RGBA_BYTES];
     let mut encoder = FrameEncoder::new();
+    host.log(
+        LogLevel::Info,
+        if encoder.turbo.is_some() {
+            "iFruit JPEG encoder: TurboJPEG"
+        } else {
+            "iFruit JPEG encoder: image"
+        },
+    );
     let mut last_push = Instant::now();
 
     while !bridge.stopping.load(Ordering::Relaxed) {
@@ -1194,6 +1254,14 @@ mod tests {
         assert!(is_phone_cam_condition(0xabcd_1234, 0, 0, 0xabcd_1234));
         assert!(!is_phone_cam_condition(0x1111_2222, 0, 0, 0xabcd_1234));
         assert!(!is_phone_cam_condition(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn real_first_person_exit_is_never_suppressed() {
+        assert!(!skip_switch(true, true, true));
+        assert!(skip_switch(true, false, true));
+        assert!(skip_switch(true, true, false));
+        assert!(!skip_switch(false, false, false));
     }
 
     #[test]
