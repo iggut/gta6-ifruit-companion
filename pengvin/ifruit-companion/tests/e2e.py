@@ -700,10 +700,24 @@ def main():
                     break
                 api.btn('B')
                 time.sleep(1.1)
-            # The Fold7 app handles the swipe: bring it up and let it connect first.
+            # The Fold7 app handles the swipe: wake the device (the screen locks itself after a
+            # while, and `am start` alone does not wake it), then bring the app up and let the
+            # app connect to the stream before swiping.
+            subprocess.run(['adb', 'shell', 'input', 'keyevent', '224'],   # KEYCODE_WAKEUP
+                           capture_output=True, timeout=15)
+            time.sleep(0.8)
+            subprocess.run(['adb', 'shell', 'wm', 'dismiss-keyguard'], capture_output=True, timeout=15)
+            time.sleep(0.8)
             subprocess.run(['adb', 'shell', 'am', 'start', '-n', 'com.gta6.ifruit/.MainActivity'],
                            capture_output=True, timeout=15)
-            time.sleep(2.5)
+            time.sleep(3.0)
+            before = api.status()
+            if not before.get('phone_visible'):
+                focus_title()
+                api.btn('UP')
+                wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
+            time.sleep(2.0)       # frames flow again: the app's session goes live by itself
+            before = api.status()
             try:
                 subprocess.run(['adb', 'shell', 'uiautomator', 'dump', '/sdcard/ui.xml'],
                                capture_output=True, timeout=20)
@@ -712,21 +726,22 @@ def main():
             except Exception:
                 resp = ''
             if 'reconnect' in resp.lower():
-                # Standby screen: tap it to connect.
+                # Standby screen: tap it to connect (the phone is already open and live).
                 subprocess.run(['adb', 'shell', 'input', 'tap', '540', '1500'], capture_output=True, timeout=15)
                 time.sleep(3.0)
-            before = api.status()
-            if not before.get('phone_visible'):
-                focus_title()
-                api.btn('UP')
-                wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
-                time.sleep(1.0)
+                before = api.status()
+            if before.get('camera'):
+                api.post('/api/camera', action='exit')
+                time.sleep(1.5)
                 before = api.status()
             subprocess.run(['adb', 'shell', 'input', 'swipe', '12', '1300', '520', '1310', '200'],
                            capture_output=True, timeout=15)
             stowed = wait_for(api, lambda: api.status().get('phone_visible') is False, 3.0) is True
+            after = api.status()
             report.check('back-swipe', before.get('phone_visible') is True and stowed,
-                         'left-edge swipe on the device sent one Back (home -> stowed)')
+                         f"left-edge swipe on the device sent one Back (before: visible={before.get('phone_visible')} "
+                         f"mode={before.get('mode')} camera={before.get('camera')}; after: visible={after.get('phone_visible')} "
+                         f"mode={after.get('mode')})")
             api.btn('UP')
             wait_for(api, lambda: api.status().get('phone_visible'), 4.0)
             time.sleep(1.0)
