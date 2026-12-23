@@ -67,6 +67,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private float density, firstX, firstY, secondX, secondY, handleY;
     private boolean edgeBack, multiTouch;
     private boolean rawTouch, rawDown, rawMulti, rawMultiMoved;
+    private final Object moveLock = new Object();
+    private float pendingMoveX, pendingMoveY;
+    private boolean moveQueued;
     private boolean rawEdge, rawEdgeBack;
     private float rawX, rawY, rawStartX, rawStartY;
     private long rawDownAt, rawMultiAt, lastRawMoveAt;
@@ -881,9 +884,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawX = x;
                 rawY = y;
                 long t = now();
-                if (t - lastRawMoveAt >= 28) {
+                if (t - lastRawMoveAt >= 16) {
                     lastRawMoveAt = t;
-                    sendRawTouch(x, y, true);
+                    sendRawMove(x, y);
                 }
                 break;
             case MotionEvent.ACTION_POINTER_UP:
@@ -958,6 +961,36 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         overlay.showTap(x, y);
         feedback(HapticFeedbackConstants.CLOCK_TICK);
         sendRawTouch(x, y, true);
+    }
+
+    /** Sends a finger move: coalesced, so only the newest position waits while one is in flight. */
+    private void sendRawMove(float x, float y) {
+        if (!canTouch()) return;
+        float sx = screen.screenX(x), sy = screen.screenY(y);
+        if (Float.isNaN(sx) || Float.isNaN(sy)) return;
+        final float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
+        final float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
+        synchronized (moveLock) {
+            pendingMoveX = nx;
+            pendingMoveY = ny;
+            if (moveQueued) return;
+            moveQueued = true;
+            commands.execute(() -> {
+                float mx, my;
+                synchronized (moveLock) {
+                    mx = pendingMoveX;
+                    my = pendingMoveY;
+                    moveQueued = false;
+                }
+                PhoneSession current = session;
+                if (current == null) return;
+                try {
+                    current.touch(mx, my, true, now());
+                } catch (Exception e) {
+                    main.post(() -> rawTouchFailed(current, e));
+                }
+            });
+        }
     }
 
     private void sendRawTouch(float x, float y, boolean down) {
