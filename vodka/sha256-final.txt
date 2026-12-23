@@ -1,6 +1,8 @@
 # Historical vodka-fruitbowl.exe (2026-12-22, before the viewfinder change)
 e7b0d1bc76c8bea3db57995c44b09ac9aa069e40b596f8b12f8d34a32cc38e31  app/vodka-fruitbowl.exe
+# Standalone build (2026-12-23)
+0e3b523845769459191f62bf4124d1534df425ecaa3d5de2a2de600523649037  app/vodka-ifruit.exe
 # Current repository files
-00adc09e06c473fda172103494a0a808d8c9394b4a417881da4ca9e16d0efed6  vodka/vodka-phone-companion.patch
-7209b26c943d50877ea8a15312b02be7da68363c88851eac40b2242ce93c87e9  vodka/launch/Play-Vodka.sh
-198495a1d1d6c6e771bb3eb7e88646a965366c0d5f01a7f2ae3b524cc5743939  vodka/launch/run-vicelauncher.cmd
+d5ec8f902a39d274fc2f9f87de1038f70bac1c053b449ee95b4cbca7f7966247  vodka/vodka-phone-companion.patch
+a3a1689627747acd3bf1a011f60a653119f421026c0c2fea7f4a982479dd2549  vodka/launch/Play-Vodka.sh
+8b11d28367916aeedf40b06e4ab2f36bca4af013f043090a9fc040a43522984e  vodka/launch/run-vicelauncher.cmd

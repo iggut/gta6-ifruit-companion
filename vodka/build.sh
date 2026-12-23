@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build the standalone companion into the supported Vodka source release.
+set -euo pipefail
+
+if (( $# < 1 || $# > 2 )); then
+    echo "Usage: $0 <Vodka v0.9.0-rc.2 checkout> [cargo target directory]" >&2
+    exit 2
+fi
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+source_dir=$(cd -- "$1" && pwd -P)
+target_dir=${2:-"$source_dir/target-ifruit"}
+mkdir -p -- "$target_dir"
+target_dir=$(cd -- "$target_dir" && pwd -P)
+base=$(git -C "$source_dir" rev-parse HEAD)
+if [[ $base != 1066fa2b1815* ]]; then
+    echo "Build from Vodka v0.9.0-rc.2 (1066fa2b1815)." >&2
+    exit 1
+fi
+patch="$repo/vodka/vodka-phone-companion.patch"
+if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
+    git -C "$source_dir" apply --check "$patch"
+    git -C "$source_dir" apply "$patch"
+fi
+stage="$source_dir/crates/larp-hle/src/ifruit"
+mkdir -p -- "$stage"
+for file in camera.rs host.rs runtime.rs view.rs; do
+    install -m644 "$repo/vodka/standalone/$file" "$stage/$file"
+done
+for file in server.rs input_queue.rs phone_touch.rs; do
+    install -m644 "$repo/pengvin/ifruit-companion/src/$file" "$stage/$file"
+done
+cd -- "$source_dir"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64-v3"
+export CARGO_TARGET_DIR="$target_dir"
+cargo xwin build --release --locked --target x86_64-pc-windows-msvc --bin vodka
+printf '%s\n' "$target_dir/x86_64-pc-windows-msvc/release/vodka.exe"

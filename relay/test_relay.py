@@ -113,6 +113,16 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"503", await self.request(LOCK))
         self.assertIsNone(self.stow.get("task"))
 
+    async def test_standalone_vodka_owns_stow(self):
+        self.replies = [
+            relay.json_keepalive_response({"phone_visible": True, "batch_input": True}),
+            OK,
+        ]
+        self.assertEqual(await self.request(LOCK), OK)
+        self.assertIn(b"GET /api/status?", self.calls[0])
+        self.assertIn(b"POST /api/lock?", self.calls[1])
+        self.assertIsNone(self.stow.get("task"))
+
     async def test_stow_can_parse_chunked_status(self):
         status = b'{"phone_visible":true,"frames":44}'
         self.replies = [chunked(status)]
@@ -122,6 +132,14 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.replies = [OK, OK]
         await self.request(STATUS, b"GET /local/settings HTTP/1.1\r\n\r\n")
         self.assertEqual(self.calls, [STATUS])
+
+    async def test_forward_fruitbowl_aim_without_replaying(self):
+        aim = b"POST /api/aim?t=example&rx=.5&ry=0 HTTP/1.1\r\n\r\n"
+        self.replies = [OK, None, OK]
+        reply = await self.request(STATUS, aim)
+        self.assertIn(b"503", reply)
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn(aim.split(b"\r\n")[0], self.calls[1])
 
     async def test_invalid_input_cannot_interrupt_stow(self):
         self.stow["task"] = asyncio.create_task(asyncio.Event().wait())

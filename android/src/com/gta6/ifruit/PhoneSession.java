@@ -12,8 +12,11 @@ final class PhoneSession {
     volatile long lastFrame;
     volatile CompanionClient.Status status;
     boolean wakeSent;
+    private volatile long fruitBowlRetryAt;
+    private boolean fruitBowlAimActive; // command executor only
     private long stillSince;
     private int lastCounter = -1;
+    private boolean fruitBowlFramesAdvancing;
 
     PhoneSession(String base, String token, String pin) {
         this.base = base;
@@ -28,16 +31,33 @@ final class PhoneSession {
         return active && lastFrame != 0 && now - lastFrame < 1800;
     }
 
+    // FruitBowl can replay the last JPEG after the phone has been stowed.
+    // Require a moving publisher counter before displaying the first frame.
+    boolean acceptsFrame() {
+        CompanionClient.Status s = status;
+        return s != null && (s.batchInput || lastFrame != 0
+                || (s.unlocked && s.phoneVisible && fruitBowlFramesAdvancing));
+    }
+
     // Called on the UI thread. A video timeout after the first frame is never a wake command.
     boolean needsWake(CompanionClient.Status s, long now) {
-        if (!active || wakeSent || lastFrame != 0 || s.stowing) return false;
-        if (s.batchInput) return s.gameHooked && !s.phoneVisible;
-        if (!s.unlocked || !s.phoneVisible) return true;
-        // FruitBowl can leave phone_visible true across a previous stow.
-        if (s.frames != lastCounter) {
+        if (!active || lastFrame != 0 || s.stowing || !s.gameHooked) return false;
+        if (!s.batchInput && s.frames != lastCounter) {
+            fruitBowlFramesAdvancing = lastCounter >= 0 && s.frames > lastCounter;
             lastCounter = s.frames;
             stillSince = now;
         }
+        if (!s.unlocked || !s.phoneVisible) fruitBowlFramesAdvancing = false;
+        if (wakeSent) {
+            // FruitBowl can acknowledge Unlock before Story Mode accepts input and then
+            // report locked again. A fresh locked status permits another Unlock, never Up.
+            if (s.batchInput || s.unlocked || s.phoneVisible
+                    || fruitBowlRetryAt == 0 || now < fruitBowlRetryAt) return false;
+            fruitBowlRetryAt = 0;
+            return true;
+        }
+        if (s.batchInput) return !s.phoneVisible;
+        if (!s.unlocked || !s.phoneVisible) return true;
         return now - stillSince >= 1500;
     }
 
@@ -46,9 +66,14 @@ final class PhoneSession {
         // PengVIn's unlock is conditional. Already-unlocked FruitBowl requires one Up.
         if (s.batchInput || !s.unlocked) {
             check(CompanionClient.unlock(base, token, pin));
+            if (!s.batchInput) fruitBowlUnlockAcknowledged(SystemClock.elapsedRealtime());
         } else {
             check(CompanionClient.input(base, token, pin, "UP", 65));
         }
+    }
+
+    void fruitBowlUnlockAcknowledged(long now) {
+        fruitBowlRetryAt = now + 2500;
     }
 
     void input(List<String> keys, long queuedAt) throws Exception {
@@ -81,15 +106,34 @@ final class PhoneSession {
         long now = SystemClock.elapsedRealtime();
         if (!live(now) || now - queuedAt > 600) return;
         CompanionClient.Status s = status;
-        if (s != null && !s.camera) return;
-        check(CompanionClient.look(base, token, pin, dx, dy));
+        if (s == null || !s.camera || !s.phoneVisible) return;
+        if (s.batchInput) {
+            check(CompanionClient.look(base, token, pin, dx, dy));
+        } else {
+            fruitBowlAimActive = true; // The position may have arrived even if its reply is lost.
+            check(CompanionClient.fruitBowlAim(base, token, pin, dx, dy));
+        }
+    }
+
+    void stopLook() {
+        if (!fruitBowlAimActive) return;
+        fruitBowlAimActive = false;
+        try { CompanionClient.fruitBowlAim(base, token, pin, 0, 0); }
+        catch (Exception ignored) {}
     }
 
     /** One phone camera button press. */
     void cameraAction(String action, long queuedAt) throws Exception {
         long now = SystemClock.elapsedRealtime();
         if (!live(now) || now - queuedAt > 1200) return;
-        check(CompanionClient.cameraAction(base, token, pin, action));
+        CompanionClient.Status s = status;
+        if (s == null || !s.camera || !s.phoneVisible) return;
+        if (s.batchInput) {
+            check(CompanionClient.cameraAction(base, token, pin, action));
+        } else {
+            stopLook();
+            check(CompanionClient.fruitBowlCameraAction(base, token, pin, action));
+        }
     }
 
     void stow() throws Exception {

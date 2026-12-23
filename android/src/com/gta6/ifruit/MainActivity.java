@@ -89,6 +89,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private float[] rotationMatrix;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend;
+    private Runnable idleLook;
     private static final float GYRO_PX_PER_RAD = 900f;
     /** Gyro aiming speed against the 1:1 base mapping; the gear on the Gyro button sets it. */
     private static final float GYRO_GAIN_DEFAULT = 2.0f;
@@ -217,7 +218,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         camGyro.setOnClickListener(v -> {
             gyroOn = !gyroOn;
             camGyro.setText(gyroOn ? "Gyro on" : "Gyro off");
-            if (!gyroOn) { gyroDx = gyroDy = 0f; haveOrientation = false; }
+            if (!gyroOn) {
+                gyroDx = gyroDy = 0f;
+                haveOrientation = false;
+                stopLook();
+            }
             feedback(HapticFeedbackConstants.CLOCK_TICK);
         });
         sizePanels();
@@ -489,7 +494,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     }
                     if (current.lastFrame == 0) {
                         if (s.stowing) showStandby("Putting phone away…");
-                        else if (s.batchInput && !s.gameHooked) showStandby("Waiting for the game…");
+                        else if (!s.gameHooked) showStandby("Waiting for the game…");
                         else showStandby(now() - openedAt > 3500 ? "Tap to reconnect" : "Waking up…");
                     }
                     updateStats();
@@ -530,7 +535,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             pending = null;
         }
         if (next == null) return;
-        if (next.owner != stream || session == null) {
+        if (next.owner != stream || session == null || !session.acceptsFrame()) {
             next.release();
             return;
         }
@@ -681,6 +686,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         haveOrientation = false;
         gyroDx = gyroDy = 0f;
+        stopLook();
+    }
+
+    private void stopLook() {
+        if (idleLook != null) main.removeCallbacks(idleLook);
+        idleLook = null;
+        PhoneSession current = session;
+        if (current != null) commands.execute(current::stopLook);
     }
 
     private void flushGyro(long t) {
@@ -694,6 +707,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         commands.execute(() -> {
             try { current.look(dx, dy, queuedAt); } catch (Exception ignored) {}
         });
+        if (current.status != null && !current.status.batchInput) {
+            if (idleLook != null) main.removeCallbacks(idleLook);
+            idleLook = () -> commands.execute(current::stopLook);
+            main.postDelayed(idleLook, 75);
+        }
     }
 
     private void cameraAction(String action) {

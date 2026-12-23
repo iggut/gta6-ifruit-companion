@@ -1,14 +1,24 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{ErrorKind, Write};
+#[cfg(windows)]
+use std::net::{Ipv4Addr, TcpListener as Listener};
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use tokio::net::TcpListener as AsyncListener;
+#[cfg(unix)]
+use tokio::net::UnixListener as AsyncListener;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -60,10 +70,11 @@ impl Config {
                 }
                 let json = serde_json::to_string_pretty(&config)
                     .map_err(|e| format!("serialize companion config: {e}"))?;
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
+                let mut options = OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                options.mode(0o600);
+                let mut file = options
                     .open(path)
                     .map_err(|e| format!("create {}: {e}", path.display()))?;
                 file.write_all(json.as_bytes())
@@ -85,9 +96,23 @@ impl Config {
 
     fn generate() -> Result<Self, String> {
         let mut entropy = [0u8; 10];
+        #[cfg(unix)]
         fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut entropy))
             .map_err(|e| format!("read /dev/urandom: {e}"))?;
+        #[cfg(windows)]
+        {
+            #[link(name = "bcrypt")]
+            unsafe extern "system" {
+                fn BCryptGenRandom(algorithm: usize, bytes: *mut u8, len: u32, flags: u32) -> i32;
+            }
+            // BCRYPT_USE_SYSTEM_PREFERRED_RNG accepts a null algorithm handle.
+            let status =
+                unsafe { BCryptGenRandom(0, entropy.as_mut_ptr(), entropy.len() as u32, 2) };
+            if status < 0 {
+                return Err(format!("companion system randomness failed: {status:#x}"));
+            }
+        }
         let token = entropy[..8]
             .iter()
             .fold(String::with_capacity(16), |mut out, byte| {
@@ -283,8 +308,11 @@ impl Bridge {
         if !self.ready.load(Ordering::Relaxed) {
             return Err("loading");
         }
+        #[cfg(unix)]
         let host_focused = crate::host_handle()
             .is_none_or(|h| h.input().window_focused() && !h.input_ext().focus_held());
+        #[cfg(windows)]
+        let host_focused = crate::ifruit::focused();
         if !self.window_focused.load(Ordering::Relaxed) || !host_focused {
             return Err("unfocused");
         }
@@ -334,7 +362,7 @@ impl Bridge {
         })
     }
 
-    fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
+    pub(crate) fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         let loaded = self.ready.load(Ordering::Relaxed);
         if !loaded || !pending.ready {
@@ -635,6 +663,7 @@ async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
         let down = req.down.unwrap_or(0) != 0;
         // While the Gallery app is up its photo browser (tap: full screen, swipe: next photo)
         // takes the finger itself: the title's Gallery screen has no widgets for that.
+        #[cfg(unix)]
         if crate::gallery::touch(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down) {
             return Json(json!({"ok": true, "gallery": true})).into_response();
         }
@@ -655,10 +684,11 @@ async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
 pub struct RunningServer {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
 }
 
 impl RunningServer {
+    #[cfg(unix)]
     pub fn start(bridge: Arc<Bridge>) -> Result<Self, String> {
         let socket =
             PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime directory")?)
@@ -674,10 +704,24 @@ impl RunningServer {
         {
             fs::remove_file(&socket).map_err(|e| format!("remove stale iFruit socket: {e}"))?;
         }
-        let listener =
-            UnixListener::bind(&socket).map_err(|e| format!("listen for iFruit: {e}"))?;
+        let listener = Listener::bind(&socket).map_err(|e| format!("listen for iFruit: {e}"))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
+        Self::spawn(bridge, listener, Some(socket))
+    }
+
+    #[cfg(windows)]
+    pub fn start(bridge: Arc<Bridge>, port: u16) -> Result<Self, String> {
+        let listener = Listener::bind((Ipv4Addr::LOCALHOST, port))
+            .map_err(|e| format!("bind companion loopback port {port}: {e}"))?;
+        Self::spawn(bridge, listener, None)
+    }
+
+    fn spawn(
+        bridge: Arc<Bridge>,
+        listener: Listener,
+        socket: Option<PathBuf>,
+    ) -> Result<Self, String> {
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
@@ -700,7 +744,7 @@ impl RunningServer {
             .name("ifruit-http".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let Ok(listener) = tokio::net::UnixListener::from_std(listener) else {
+                    let Ok(listener) = AsyncListener::from_std(listener) else {
                         return;
                     };
                     tokio::pin!(done);
@@ -708,6 +752,8 @@ impl RunningServer {
                         tokio::select! {
                             result = listener.accept() => {
                                 let Ok((stream, _)) = result else { break };
+                                #[cfg(windows)]
+                                let _ = stream.set_nodelay(true);
                                 let service = TowerToHyperService::new(app.clone());
                                 tokio::spawn(async move {
                                     let _ = http1::Builder::new()
@@ -737,11 +783,13 @@ impl Drop for RunningServer {
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }
-        let _ = fs::remove_file(&self.socket);
+        if let Some(socket) = &self.socket {
+            let _ = fs::remove_file(socket);
+        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::InputQueue;
@@ -814,6 +862,41 @@ mod tests {
                 (400, 0x1b, false)
             ]
         );
+        assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn stow_resumes_after_returning_from_camera_to_the_phone() {
+        let (bridge, _) = paired();
+        let start = Instant::now();
+        let mut input = InputQueue::new(start);
+        let mut presses = Vec::new();
+        bridge.visible.store(true, Ordering::Relaxed);
+        bridge.command(Control::Stow);
+        for (ms, visible, interactive) in [
+            (0, true, true),
+            (75, true, false),
+            (400, true, false),
+            (650, true, true),
+            (750, false, false),
+            (1200, false, false),
+        ] {
+            bridge.visible.store(visible, Ordering::Relaxed);
+            input.tick(
+                start + Duration::from_millis(ms),
+                |key, down| {
+                    if down {
+                        presses.push((ms, key));
+                    }
+                    true
+                },
+                &bridge,
+                visible,
+                interactive,
+                true,
+            );
+        }
+        assert_eq!(presses, [(0, 0x1b), (650, 0x1b)]);
         assert!(!bridge.stow_active.load(Ordering::Relaxed));
     }
 

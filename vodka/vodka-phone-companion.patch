@@ -1,3 +1,609 @@
+diff --git i/Cargo.lock w/Cargo.lock
+index c59eb28..86eb3ed 100644
+--- i/Cargo.lock
++++ w/Cargo.lock
+@@ -95,6 +95,76 @@ version = "0.7.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+ 
++[[package]]
++name = "async-trait"
++version = "0.1.92"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
++[[package]]
++name = "atomic-waker"
++version = "1.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
++
++[[package]]
++name = "axum"
++version = "0.7.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
++dependencies = [
++ "async-trait",
++ "axum-core",
++ "bytes",
++ "futures-util",
++ "http",
++ "http-body",
++ "http-body-util",
++ "hyper",
++ "hyper-util",
++ "itoa",
++ "matchit",
++ "memchr",
++ "mime",
++ "percent-encoding",
++ "pin-project-lite",
++ "rustversion",
++ "serde",
++ "serde_json",
++ "serde_path_to_error",
++ "serde_urlencoded",
++ "sync_wrapper",
++ "tokio",
++ "tower",
++ "tower-layer",
++ "tower-service",
++]
++
++[[package]]
++name = "axum-core"
++version = "0.4.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09f2bd6146b97ae3359fa0cc6d6b376d9539582c7b4220f041a33ec24c226199"
++dependencies = [
++ "async-trait",
++ "bytes",
++ "futures-util",
++ "http",
++ "http-body",
++ "http-body-util",
++ "mime",
++ "pin-project-lite",
++ "rustversion",
++ "sync_wrapper",
++ "tower-layer",
++ "tower-service",
++]
++
+ [[package]]
+ name = "blake3"
+ version = "1.8.7"
+@@ -108,6 +178,12 @@ dependencies = [
+  "cpufeatures",
+ ]
+ 
++[[package]]
++name = "bytes"
++version = "1.12.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
++
+ [[package]]
+ name = "cc"
+ version = "1.11.3"
+@@ -197,6 +273,45 @@ version = "0.1.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+ 
++[[package]]
++name = "form_urlencoded"
++version = "1.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
++dependencies = [
++ "percent-encoding",
++]
++
++[[package]]
++name = "futures-core"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
++
++[[package]]
++name = "futures-sink"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
++
++[[package]]
++name = "futures-task"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
++
++[[package]]
++name = "futures-util"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
++dependencies = [
++ "futures-core",
++ "futures-task",
++ "pin-project-lite",
++ "slab",
++]
++
+ [[package]]
+ name = "generator"
+ version = "0.8.11"
+@@ -208,7 +323,7 @@ dependencies = [
+  "libc",
+  "log",
+  "rustversion",
+- "windows-link",
++ "windows-link 0.2.1",
+  "windows-result",
+ ]
+ 
+@@ -218,6 +333,85 @@ version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+ 
++[[package]]
++name = "http"
++version = "1.6.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
++dependencies = [
++ "bytes",
++ "itoa",
++]
++
++[[package]]
++name = "http-body"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
++dependencies = [
++ "bytes",
++ "http",
++]
++
++[[package]]
++name = "http-body-util"
++version = "0.1.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
++dependencies = [
++ "bytes",
++ "futures-core",
++ "http",
++ "http-body",
++ "pin-project-lite",
++]
++
++[[package]]
++name = "httparse"
++version = "1.10.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
++
++[[package]]
++name = "httpdate"
++version = "1.0.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
++
++[[package]]
++name = "hyper"
++version = "1.13.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
++dependencies = [
++ "atomic-waker",
++ "bytes",
++ "futures-core",
++ "http",
++ "http-body",
++ "httparse",
++ "httpdate",
++ "itoa",
++ "pin-project-lite",
++ "smallvec",
++ "tokio",
++]
++
++[[package]]
++name = "hyper-util"
++version = "0.1.22"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
++dependencies = [
++ "bytes",
++ "http",
++ "http-body",
++ "hyper",
++ "pin-project-lite",
++ "tokio",
++ "tower-service",
++]
++
+ [[package]]
+ name = "iced-x86"
+ version = "1.22.0"
+@@ -324,7 +518,10 @@ dependencies = [
+ name = "larp-hle"
+ version = "0.1.0"
+ dependencies = [
++ "axum",
+  "blake3",
++ "hyper",
++ "hyper-util",
+  "larp-core",
+  "larp-deflate",
+  "larp-formats",
+@@ -336,6 +533,11 @@ dependencies = [
+  "larp-pe",
+  "larp-tracy",
+  "opus-pure",
++ "serde",
++ "serde_json",
++ "subtle",
++ "tokio",
++ "tokio-stream",
+  "tracing",
+  "windows",
+  "windows-sys",
+@@ -467,6 +669,12 @@ dependencies = [
+  "regex-automata",
+ ]
+ 
++[[package]]
++name = "matchit"
++version = "0.7.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
++
+ [[package]]
+ name = "memchr"
+ version = "2.8.3"
+@@ -482,6 +690,12 @@ dependencies = [
+  "libmimalloc-sys",
+ ]
+ 
++[[package]]
++name = "mime"
++version = "0.3.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
++
+ [[package]]
+ name = "miniz_oxide"
+ version = "0.8.9"
+@@ -491,6 +705,17 @@ dependencies = [
+  "adler2",
+ ]
+ 
++[[package]]
++name = "mio"
++version = "1.2.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
++dependencies = [
++ "libc",
++ "wasi",
++ "windows-sys",
++]
++
+ [[package]]
+ name = "nu-ansi-term"
+ version = "0.50.3"
+@@ -536,6 +761,12 @@ dependencies = [
+  "ttf-parser",
+ ]
+ 
++[[package]]
++name = "percent-encoding"
++version = "2.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
++
+ [[package]]
+ name = "pin-project-lite"
+ version = "0.2.18"
+@@ -583,6 +814,12 @@ version = "1.0.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+ 
++[[package]]
++name = "ryu"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
++
+ [[package]]
+ name = "same-file"
+ version = "1.0.6"
+@@ -641,6 +878,29 @@ dependencies = [
+  "zmij",
+ ]
+ 
++[[package]]
++name = "serde_path_to_error"
++version = "0.1.20"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
++dependencies = [
++ "itoa",
++ "serde",
++ "serde_core",
++]
++
++[[package]]
++name = "serde_urlencoded"
++version = "0.7.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
++dependencies = [
++ "form_urlencoded",
++ "itoa",
++ "ryu",
++ "serde",
++]
++
+ [[package]]
+ name = "sharded-slab"
+ version = "0.1.7"
+@@ -656,18 +916,40 @@ version = "2.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+ 
++[[package]]
++name = "slab"
++version = "0.4.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
++
+ [[package]]
+ name = "smallvec"
+ version = "1.16.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+ 
++[[package]]
++name = "socket2"
++version = "0.6.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
++dependencies = [
++ "libc",
++ "windows-sys",
++]
++
+ [[package]]
+ name = "strsim"
+ version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+ 
++[[package]]
++name = "subtle"
++version = "2.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
++
+ [[package]]
+ name = "syn"
+ version = "2.0.119"
+@@ -690,6 +972,12 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "sync_wrapper"
++version = "1.0.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
++
+ [[package]]
+ name = "thiserror"
+ version = "2.0.21"
+@@ -719,6 +1007,83 @@ dependencies = [
+  "cfg-if",
+ ]
+ 
++[[package]]
++name = "tokio"
++version = "1.55.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
++dependencies = [
++ "libc",
++ "mio",
++ "pin-project-lite",
++ "socket2",
++ "tokio-macros",
++ "windows-link 0.101.0",
++]
++
++[[package]]
++name = "tokio-macros"
++version = "2.7.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
++[[package]]
++name = "tokio-stream"
++version = "0.1.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
++dependencies = [
++ "futures-core",
++ "pin-project-lite",
++ "tokio",
++ "tokio-util",
++]
++
++[[package]]
++name = "tokio-util"
++version = "0.7.20"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
++dependencies = [
++ "bytes",
++ "futures-core",
++ "futures-sink",
++ "pin-project-lite",
++ "tokio",
++]
++
++[[package]]
++name = "tower"
++version = "0.5.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
++dependencies = [
++ "futures-core",
++ "futures-util",
++ "pin-project-lite",
++ "sync_wrapper",
++ "tokio",
++ "tower-layer",
++ "tower-service",
++]
++
++[[package]]
++name = "tower-layer"
++version = "0.3.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
++
++[[package]]
++name = "tower-service"
++version = "0.3.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
++
+ [[package]]
+ name = "tracing"
+ version = "0.1.44"
+@@ -835,6 +1200,12 @@ dependencies = [
+  "winapi-util",
+ ]
+ 
++[[package]]
++name = "wasi"
++version = "0.11.1+wasi-snapshot-preview1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
++
+ [[package]]
+ name = "winapi-util"
+ version = "0.1.11"
+@@ -873,7 +1244,7 @@ checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
+ dependencies = [
+  "windows-implement",
+  "windows-interface",
+- "windows-link",
++ "windows-link 0.2.1",
+  "windows-result",
+  "windows-strings",
+ ]
+@@ -885,7 +1256,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
+ dependencies = [
+  "windows-core",
+- "windows-link",
++ "windows-link 0.2.1",
+  "windows-threading",
+ ]
+ 
+@@ -917,6 +1288,12 @@ version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+ 
++[[package]]
++name = "windows-link"
++version = "0.101.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
++
+ [[package]]
+ name = "windows-numerics"
+ version = "0.3.1"
+@@ -924,7 +1301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
+ dependencies = [
+  "windows-core",
+- "windows-link",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+@@ -933,7 +1310,7 @@ version = "0.4.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
+ dependencies = [
+- "windows-link",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+@@ -942,7 +1319,7 @@ version = "0.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
+ dependencies = [
+- "windows-link",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+@@ -951,7 +1328,7 @@ version = "0.61.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+ dependencies = [
+- "windows-link",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+@@ -960,7 +1337,7 @@ version = "0.53.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4945f9f551b88e0d65f3db0bc25c33b8acea4d9e41163edf90dcd0b19f9069f3"
+ dependencies = [
+- "windows-link",
++ "windows-link 0.2.1",
+  "windows_aarch64_gnullvm",
+  "windows_aarch64_msvc",
+  "windows_i686_gnu",
+@@ -977,7 +1354,7 @@ version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
+ dependencies = [
+- "windows-link",
++ "windows-link 0.2.1",
+ ]
+ 
+ [[package]]
+diff --git i/apps/larp/src/run.rs w/apps/larp/src/run.rs
+index dc62f14..f7108c0 100644
+--- i/apps/larp/src/run.rs
++++ w/apps/larp/src/run.rs
+@@ -353,6 +353,7 @@ pub fn run(
+     larp_hle::mouselook::install_for(&hash, image.base());
+     larp_hle::vehicle::install_for(&hash, image.base());
+     larp_hle::native_actions::install_for(&hash, image.base());
++    let _ifruit = larp_hle::ifruit::start(&hash, image.base()).map_err(anyhow::Error::msg)?;
+     crate::hooks::render_phases(&hash, image.base());
+     crate::hooks::render_phases_create(&hash, image.base());
+     crate::hooks::reflex(&hash, image.base());
 diff --git i/crates/larp-gpu/src/draw.rs w/crates/larp-gpu/src/draw.rs
 index e1ed28e..a83617a 100644
 --- i/crates/larp-gpu/src/draw.rs
@@ -56,10 +662,10 @@ index c5c81a4..13b1325 100644
 +pub mod phone_companion;
 diff --git i/crates/larp-gpu/src/phone_companion.rs w/crates/larp-gpu/src/phone_companion.rs
 new file mode 100644
-index 0000000..f4db405
+index 0000000..a9d3745
 --- /dev/null
 +++ w/crates/larp-gpu/src/phone_companion.rs
-@@ -0,0 +1,1407 @@
+@@ -0,0 +1,1326 @@
 +//! Phone Companion: 1:1 D3D12 render-target capture and fast baseline JPEG
 +//! frame publisher for streaming the in-game phone screen to a physical phone.
 +//!
@@ -199,13 +805,16 @@ index 0000000..f4db405
 +/// Fast check called on every `OMSetRenderTargets` and `present`.
 +#[inline]
 +pub fn is_capturing() -> bool {
-+    if UNLOCKED.load(Ordering::Relaxed) && ACTIVE_CLIENTS.load(Ordering::Relaxed) > 0 {
++    UNLOCKED.load(Ordering::Relaxed) && ACTIVE_CLIENTS.load(Ordering::Relaxed) > 0
++}
++
++/// True only while the relevant surface is actively being drawn.
++pub fn interactive() -> bool {
++    if VIEWFINDER.load(Ordering::Relaxed) {
 +        return true;
 +    }
-+    if let Some(hdr) = shm_header() {
-+        return hdr.asi_clients.load(Ordering::Relaxed) > 0;
-+    }
-+    false
++    let last = LAST_PORTRAIT_DRAW_MS.load(Ordering::Relaxed);
++    last != 0 && mono_ms().saturating_sub(last) < 140
 +}
 +
 +pub fn is_unlocked() -> bool {
@@ -299,115 +908,6 @@ index 0000000..f4db405
 +    })
 +}
 +
-+// ============================================================================
-+// Shared-Memory Frame Bridge (`Local\iFruitCompanionFrame`) for standalone ASI
-+// ============================================================================
-+
-+const SHM_MAGIC: u32 = 0x4946_5231; // "IFR1"
-+const SHM_TOTAL_BYTES: usize = 2 * 1024 * 1024;
-+const SHM_DATA_OFFSET: usize = 64;
-+const SHM_MAX_JPEG: usize = SHM_TOTAL_BYTES - SHM_DATA_OFFSET;
-+
-+#[repr(C)]
-+struct SharedFrameHeader {
-+    magic: AtomicU32,
-+    _pad0: u32,
-+    seq: AtomicU64,
-+    // Written by standalone ifruit-companion.asi:
-+    asi_clients: AtomicU32,
-+    asi_unlocked: AtomicU32,
-+    asi_viewfinder: AtomicU32,
-+    // Written by larp-gpu:
-+    phone_visible: AtomicU32,
-+    width: AtomicU32,
-+    height: AtomicU32,
-+    jpeg_len: AtomicU32,
-+    _pad1: u32,
-+}
-+
-+#[link(name = "kernel32")]
-+unsafe extern "system" {
-+    fn CreateFileMappingA(
-+        hfile: isize,
-+        attrs: *const std::ffi::c_void,
-+        protect: u32,
-+        max_high: u32,
-+        max_low: u32,
-+        name: *const u8,
-+    ) -> isize;
-+    fn MapViewOfFile(
-+        hmap: isize,
-+        access: u32,
-+        off_high: u32,
-+        off_low: u32,
-+        bytes: usize,
-+    ) -> *mut std::ffi::c_void;
-+}
-+
-+static SHM_BASE: OnceLock<usize> = OnceLock::new();
-+
-+fn shm_base() -> usize {
-+    *SHM_BASE.get_or_init(|| unsafe {
-+        const INVALID_HANDLE_VALUE: isize = -1;
-+        const PAGE_READWRITE: u32 = 0x04;
-+        const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
-+        let name = b"Local\\iFruitCompanionFrame\0";
-+        let hmap = CreateFileMappingA(
-+            INVALID_HANDLE_VALUE,
-+            std::ptr::null(),
-+            PAGE_READWRITE,
-+            0,
-+            SHM_TOTAL_BYTES as u32,
-+            name.as_ptr(),
-+        );
-+        if hmap == 0 {
-+            tracing::warn!("iFruit companion: CreateFileMappingA failed");
-+            return 0;
-+        }
-+        let view = MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, SHM_TOTAL_BYTES);
-+        if view.is_null() {
-+            tracing::warn!("iFruit companion: MapViewOfFile failed");
-+            return 0;
-+        }
-+        let hdr = &*(view as *const SharedFrameHeader);
-+        hdr.magic.store(SHM_MAGIC, Ordering::Release);
-+        let seen_magic = hdr.magic.load(Ordering::Relaxed);
-+        tracing::info!(view = format!("{view:p}"), magic = format!("{seen_magic:08x}"), "iFruit companion: shared frame bridge mapped");
-+        view as usize
-+    })
-+}
-+
-+#[inline]
-+fn shm_header() -> Option<&'static SharedFrameHeader> {
-+    let base = shm_base();
-+    if base == 0 {
-+        None
-+    } else {
-+        Some(unsafe { &*(base as *const SharedFrameHeader) })
-+    }
-+}
-+
-+fn shm_publish_jpeg(jpeg: &[u8]) {
-+    let base = shm_base();
-+    if base == 0 || jpeg.is_empty() || jpeg.len() > SHM_MAX_JPEG {
-+        return;
-+    }
-+    unsafe {
-+        let hdr = &*(base as *const SharedFrameHeader);
-+        let cur = hdr.seq.load(Ordering::Relaxed);
-+        let odd = (cur & !1).wrapping_add(1);
-+        hdr.seq.store(odd, Ordering::Release);
-+        let dst = (base + SHM_DATA_OFFSET) as *mut u8;
-+        std::ptr::copy_nonoverlapping(jpeg.as_ptr(), dst, jpeg.len());
-+        hdr.jpeg_len.store(jpeg.len() as u32, Ordering::Relaxed);
-+        hdr.width.store(LAST_W.load(Ordering::Relaxed), Ordering::Relaxed);
-+        hdr.height.store(LAST_H.load(Ordering::Relaxed), Ordering::Relaxed);
-+        hdr.phone_visible
-+            .store(u32::from(PHONE_VISIBLE.load(Ordering::Relaxed)), Ordering::Relaxed);
-+        hdr.seq.store(odd.wrapping_add(1), Ordering::Release);
-+    }
-+}
-+
 +pub fn publish_jpeg(jpeg: Vec<u8>) {
 +    {
 +        static PUBLISHED: AtomicBool = AtomicBool::new(false);
@@ -415,7 +915,6 @@ index 0000000..f4db405
 +            tracing::info!(len = jpeg.len(), "iFruit companion: first JPEG published");
 +        }
 +    }
-+    shm_publish_jpeg(&jpeg);
 +    let bus = frame_bus();
 +    let mut guard = bus.state.lock().unwrap_or_else(|e| e.into_inner());
 +    guard.0 = guard.0.wrapping_add(1);
@@ -609,16 +1108,43 @@ index 0000000..f4db405
 +/// Minimum interval between captured phone frames, set by LARP_PHONE_FPS (1-60, default 30).
 +/// The companion stream pushes every captured JPEG, so this is the stream's frame rate cap;
 +/// the host relay drops stale frames so higher FPS lowers end-to-end latency without backlog.
-+fn capture_interval_ms() -> u128 {
-+    static INTERVAL: OnceLock<u128> = OnceLock::new();
-+    *INTERVAL.get_or_init(|| {
-+        let fps = std::env::var("LARP_PHONE_FPS")
-+            .ok()
-+            .and_then(|v| v.trim().parse::<u32>().ok())
-+            .unwrap_or(30)
-+            .clamp(1, 60);
-+        (1000 / fps) as u128
++pub fn fps_limit() -> u32 {
++    static FPS: OnceLock<u32> = OnceLock::new();
++    *FPS.get_or_init(|| {
++        std::env::var("LARP_PHONE_FPS").ok()
++            .and_then(|value| value.parse::<u32>().ok())
++            .unwrap_or(60).clamp(1, 60)
 +    })
++}
++
++fn capture_interval_ms() -> u128 {
++    u128::from(1000 / fps_limit())
++}
++
++struct EncodeJob {
++    data: Vec<u8>,
++    pitch: usize,
++    crop: (u32, u32, u32, u32),
++    format: PixelFormat,
++    scale: u32,
++}
++
++static ENCODER: Mutex<Option<EncodeJob>> = Mutex::new(None);
++static ENCODER_WAKE: Condvar = Condvar::new();
++
++pub fn start_encoder() -> std::io::Result<()> {
++    std::thread::Builder::new().name("ifruit-jpeg".into()).spawn(|| loop {
++        let mut pending = ENCODER.lock().unwrap_or_else(|e| e.into_inner());
++        while pending.is_none() {
++            pending = ENCODER_WAKE.wait(pending).unwrap_or_else(|e| e.into_inner());
++        }
++        let job = pending.take().unwrap();
++        drop(pending);
++        if is_capturing() {
++            let (x, y, w, h) = job.crop;
++            publish_jpeg(encode_jpeg_scaled(&job.data, job.pitch, x, y, w, h, job.format, job.scale));
++        }
++    }).map(|_| ())
 +}
 +
 +fn ensure_readback_buffer<'a>(
@@ -691,7 +1217,6 @@ index 0000000..f4db405
 +            tracing::info!(
 +                capturing = cap_now,
 +                candidates = queued,
-+                asi_clients = shm_header().map(|h| h.asi_clients.load(Ordering::Relaxed)).unwrap_or(0),
 +                direct_unlocked = UNLOCKED.load(Ordering::Relaxed),
 +                active_clients = ACTIVE_CLIENTS.load(Ordering::Relaxed),
 +                "iFruit companion: capture state"
@@ -722,8 +1247,15 @@ index 0000000..f4db405
 +                let ch = ch.min(prev.height.saturating_sub(cy));
 +                if cw >= 16 && ch >= 16 {
 +                    let step = prev.scale_div.max(1);
-+                    let jpeg = encode_jpeg_scaled(rows, pitch, cx, cy, cw, ch, prev.format, step);
-+                    publish_jpeg(jpeg);
++                    let job = EncodeJob {
++                        data: rows.to_vec(),
++                        pitch,
++                        crop: (cx, cy, cw, ch),
++                        format: prev.format,
++                        scale: step,
++                    };
++                    *ENCODER.lock().unwrap_or_else(|e| e.into_inner()) = Some(job);
++                    ENCODER_WAKE.notify_one();
 +                }
 +                prev.buffer.Unmap(0, None);
 +            }
@@ -758,14 +1290,7 @@ index 0000000..f4db405
 +            tracing::info!("iFruit companion: portrait RT matched");
 +        }
 +    }
-+    let asi_vf = shm_header()
-+        .map(|h| h.asi_viewfinder.load(Ordering::Relaxed) != 0)
-+        .unwrap_or(false);
-+    let mut capture_viewfinder = asi_vf;
-+    if let Some(hdr) = shm_header() {
-+        hdr.phone_visible
-+            .store(u32::from(portrait_rt.is_some() || asi_vf), Ordering::Relaxed);
-+    }
++    let mut capture_viewfinder = false;
 +    if portrait_rt.is_some() {
 +        LAST_PORTRAIT_DRAW_MS.store(now_ms, Ordering::Relaxed);
 +        PHONE_VISIBLE.store(true, Ordering::Relaxed);
@@ -805,8 +1330,7 @@ index 0000000..f4db405
 +        };
 +        let in_back_grace = grace_until > 0 && now_ms < grace_until;
 +
-+        if asi_vf || VIEWFINDER.load(Ordering::Relaxed) {
-+            // FruitBowl can request the viewfinder independently of the native toggle.
++        if VIEWFINDER.load(Ordering::Relaxed) {
 +            capture_viewfinder = true;
 +            PHONE_VISIBLE.store(true, Ordering::Relaxed);
 +        } else if seen
@@ -972,7 +1496,8 @@ index 0000000..f4db405
 +        }
 +        if capture_viewfinder {
 +            // Full-frame live Camera Viewfinder preview (2x downscaled for crisp low-latency 30fps)
-+            let div = if bw >= 1280 { 2 } else { 1 };
++            let minimum_divisor = if bw >= 1280 { 2 } else { 1 };
++            let div = minimum_divisor.max(bw.div_ceil(1920)).max(bh.div_ceil(1080));
 +            if !DIAG_VF_ACTIVE_LOGGED.swap(true, Ordering::Relaxed) {
 +                tracing::info!(
 +                    width = bw,
@@ -1467,23 +1992,118 @@ index 0000000..f4db405
 +/// Suppress unused warning for monotonic counter if needed later.
 +#[allow(dead_code)]
 +static _RESERVED: AtomicU64 = AtomicU64::new(0);
-diff --git i/crates/larp-hle/src/modules/gameinput/sdl.rs w/crates/larp-hle/src/modules/gameinput/sdl.rs
-index 9fe2b15..3a532da 100644
---- i/crates/larp-hle/src/modules/gameinput/sdl.rs
-+++ w/crates/larp-hle/src/modules/gameinput/sdl.rs
-@@ -569,6 +569,15 @@ impl Thread<'_> {
-             };
-             let raw = Raw::read(&self.api, pad.gamepad);
-             if raw != pad.raw {
-+                if pad.name.contains("iFruit Companion") {
-+                    tracing::info!(
-+                        slot,
-+                        buttons = format!("{:08x}", raw.buttons),
-+                        axes = ?raw.axes,
-+                        down = format!("{:08x}", raw.down()),
-+                        "host pads: virtual pad changed"
-+                    );
-+                }
-                 pad.raw = raw;
-                 self.changes[slot] = self.changes[slot].wrapping_add(1);
-                 changed[slot] = Some(Snapshot {
+diff --git i/crates/larp-hle/Cargo.toml w/crates/larp-hle/Cargo.toml
+index d7d54c8..eed3e5f 100644
+--- i/crates/larp-hle/Cargo.toml
++++ w/crates/larp-hle/Cargo.toml
+@@ -8,6 +8,14 @@ license.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
++hyper = { version = "1", features = ["http1", "server"] }
++hyper-util = { version = "0.1", features = ["tokio", "service"] }
++serde = { version = "1", features = ["derive"] }
++serde_json = "1"
++subtle = "2"
++tokio = { version = "1", features = ["net", "rt", "sync", "macros"] }
++tokio-stream = { version = "0.1", features = ["sync"] }
+ larp-core.workspace = true
+ larp-gpu.workspace = true
+ larp-loader.workspace = true
+diff --git i/crates/larp-hle/src/lib.rs w/crates/larp-hle/src/lib.rs
+index 528c71e..35d0b3d 100644
+--- i/crates/larp-hle/src/lib.rs
++++ w/crates/larp-hle/src/lib.rs
+@@ -119,3 +119,28 @@ impl ImportResolver for HleResolver {
+         }
+     }
+ }
++
++#[path = "ifruit/camera.rs"]
++mod camera;
++#[path = "ifruit/runtime.rs"]
++pub mod ifruit;
++#[path = "ifruit/host.rs"]
++mod ifruit_host;
++#[path = "ifruit/view.rs"]
++mod ifruit_view;
++#[path = "ifruit/input_queue.rs"]
++mod input_queue;
++#[path = "ifruit/phone_touch.rs"]
++mod phone_touch;
++#[path = "ifruit/server.rs"]
++mod server;
++
++const WIDTH: u32 = 512;
++const HEIGHT: u32 = 1024;
++
++fn mono_ms() -> u64 {
++    use std::sync::OnceLock;
++    use std::time::Instant;
++    static START: OnceLock<Instant> = OnceLock::new();
++    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
++}
+diff --git i/crates/larp-hle/src/modules/gameinput.rs w/crates/larp-hle/src/modules/gameinput.rs
+index 200f04f..62bfbcf 100644
+--- i/crates/larp-hle/src/modules/gameinput.rs
++++ w/crates/larp-hle/src/modules/gameinput.rs
+@@ -2287,6 +2287,33 @@ impl Hub {
+             larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
+             pad
+         });
++        let companion = crate::ifruit::poll(focused && !mnk::menu_open(), crate::mouselook::pad_gameplay());
++        let pad = if companion.key != 0 || companion.aim != [0.0; 2] {
++            let mut pad = pad.unwrap_or_default();
++            pad.buttons |= match companion.key {
++                0x26 => UP,
++                0x28 => DOWN,
++                0x25 => LEFT,
++                0x27 => RIGHT,
++                0x0d => A,
++                0x1b => B,
++                b'F' => X,
++                0x20 => Y,
++                b'Q' => LEFT_SHOULDER,
++                b'E' => RIGHT_SHOULDER,
++                b'C' => RIGHT_STICK,
++                _ => 0,
++            };
++            if companion.key == crate::camera::SHUTTER {
++                pad.right_trigger = 1.0;
++            }
++            if companion.aim != [0.0; 2] {
++                [pad.right_x, pad.right_y] = companion.aim;
++            }
++            Some(pad)
++        } else {
++            pad
++        };
+         let events = state.poll(&self.devices, pad, pad_pressed, keys);
+         drop(state);
+         if was_open != mnk::menu_open() {
+diff --git i/crates/larp-hle/src/mouselook.rs w/crates/larp-hle/src/mouselook.rs
+index c1dfb78..e95bebc 100644
+--- i/crates/larp-hle/src/mouselook.rs
++++ w/crates/larp-hle/src/mouselook.rs
+@@ -930,6 +930,20 @@ unsafe fn hud_table(base: usize) -> Option<(u64, usize)> {
+     }
+ }
+ 
++/// Whether the title's HUD component with `hash` is shown by the HUD manager.
++pub(crate) fn hud_component_visible(hash: u32) -> bool {
++    let base = BASE.load(Ordering::Acquire);
++    if base == 0 {
++        return false;
++    }
++    // SAFETY: `BASE` is set only for the image of [`BUILD`].
++    unsafe {
++        hud_table(base)
++            .and_then(|(entries, count)| hud_comp_visible(base, entries, count, hash))
++            .unwrap_or(false)
++    }
++}
++
+ /// The weapon / equipment / radio wheel shows (and no pause or shop menu).
+ pub fn radial_wheel_active() -> bool {
+     let base = BASE.load(Ordering::Acquire);

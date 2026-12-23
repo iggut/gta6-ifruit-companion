@@ -103,6 +103,9 @@ public final class CompanionClient {
         s.version = o.optString("version", "");
         s.app = o.optString("app", "");
         s.mode = o.optString("mode", "");
+        if (!s.batchInput && s.phoneVisible && s.unlocked) {
+            s.camera |= "camera".equals(s.app) || "waink".equals(s.app) || "waink".equals(s.mode);
+        }
         s.width = o.optInt("width", 0);
         s.height = o.optInt("height", 0);
         s.frames = o.optInt("frames", 0);
@@ -150,6 +153,26 @@ public final class CompanionClient {
     public static String look(String base, String token, String pin, float dx, float dy) throws Exception {
         String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy);
         return execute(CONTROL_CONN, q(base, "/api/look", token, pin, extra), "POST", false);
+    }
+
+    /** FruitBowl takes a virtual right-stick position, with positive Y pointing up. */
+    static String fruitBowlAim(String base, String token, String pin, float dx, float dy) throws Exception {
+        float rx = Math.max(-1f, Math.min(1f, dx / 12f));
+        float ry = dy == 0f ? 0f : Math.max(-1f, Math.min(1f, -dy / 12f));
+        String extra = String.format(Locale.US, "rx=%.3f&ry=%.3f", rx, ry);
+        return execute(CONTROL_CONN, q(base, "/api/aim", token, pin, extra), "POST", false);
+    }
+
+    static String fruitBowlCameraAction(String base, String token, String pin, String action) throws Exception {
+        switch (action) {
+            case "take": return input(base, token, pin, "X", 150);
+            case "selfie": return input(base, token, pin, "R3", 110);
+            case "light": return input(base, token, pin, "LB", 110);
+            case "zoom_in": return input(base, token, pin, "UP", 140);
+            case "zoom_out": return input(base, token, pin, "DOWN", 140);
+            case "exit": return input(base, token, pin, "B", 60);
+            default: throw new IllegalArgumentException("Unknown camera action");
+        }
     }
 
     /** Phone camera button: take, selfie, light, zoom_in, zoom_out, exit. */

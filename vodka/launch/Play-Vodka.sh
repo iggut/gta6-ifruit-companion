@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Linux / Proton / ViceLauncher reference wrapper for Vodka.
 # Shared Vodka entry for the desktop, Steam, and shortcuts.
-# Launches the FruitBowl runtime (patched vodka + VISE/iFruit Companion bridge)
-# by default; pass --stock (or --vanilla) for the unmodded runtime.
+# Launches the standalone iFruit runtime by default. Use --stock or --vanilla
+# for the original Vodka executable.
 set -euo pipefail
 
 # Steam runs shortcuts inside its runtime. Start Proton on the host so its own
@@ -49,11 +49,11 @@ fail() {
 # The former Games-drive shortcut forwarded this switch. The current title
 # already opens fullscreen under Hyprland and the Steam gaming session.
 if [[ ${1:-} == --fullscreen ]]; then shift; fi
-fruitbowl=1
-if [[ ${1:-} == --fruitbowl ]]; then
+ifruit=1
+if [[ ${1:-} == --ifruit ]]; then
     shift
 elif [[ ${1:-} == --stock || ${1:-} == --vanilla ]]; then
-    fruitbowl=0
+    ifruit=0
     shift
 fi
 if (( $# )); then fail "Use --stock for the unmodded runtime or ViceLauncher for port options."; fi
@@ -67,34 +67,33 @@ if (( $# )); then fail "Use --stock for the unmodded runtime or ViceLauncher for
 # Keep repeated shortcut clicks from starting simultaneous runs.
 exec 9>"${XDG_RUNTIME_DIR:?}/gta-vi-vodka.lock"
 flock --nonblock 9 || fail "Vodka is already launching or running."
-if pgrep -u "$UID" -ix 'pengvin|larp\.exe|vodka(-fruitbowl)?\.exe|victory(-amd)?\.exe' >/dev/null ||
-   pgrep -u "$UID" -if '[\\/](vodka(-fruitbowl)?|larp|victory(-amd)?)\.exe run .*--execute' >/dev/null; then
+# The PengVIn launcher window can stay open while Vodka runs. Only its
+# title processes can use the shared save directory.
+while IFS= read -r pid; do
+    if ! mapfile -d '' -t process_args 2>/dev/null <"/proc/$pid/cmdline"; then continue; fi
+    (( ${#process_args[@]} )) || continue
+    if (( ${#process_args[@]} == 2 )) && [[ ${process_args[1]} == gui ]]; then continue; fi
+    fail "Close the running GTA VI port before launching Vodka."
+done < <(pgrep -u "$UID" -ix pengvin)
+if pgrep -u "$UID" -ix 'larp\.exe|vodka(-ifruit|-fruitbowl)?\.exe|victory(-amd)?\.exe' >/dev/null ||
+   pgrep -u "$UID" -if '[\\/](vodka(-ifruit|-fruitbowl)?|larp|victory(-amd)?)\.exe run .*--execute' >/dev/null; then
     fail "Close the running GTA VI port before launching Vodka."
 fi
 
 # This entry also runs in Steam sessions where AppImage FUSE mounting can fail.
 export APPIMAGE_EXTRACT_AND_RUN=1
 unset LARP_MODS_DIR LARP_NO_MODS
-export VODKA_FRUITBOWL=$fruitbowl
-if (( fruitbowl )); then
-    [[ -f "$port_dir/app/vodka-fruitbowl.exe" &&
-       -f "$port_dir/app/plugins/ifruit-companion.asi" &&
-       -f "$port_dir/app/vise_core.dll" ]] || fail "The FruitBowl runtime is incomplete."
-    # VISE is an xinput1_4.dll proxy and Wine only loads it with a native
-    # override. ViceLauncher takes WINEDLLOVERRIDES from settings.json
-    # (protonExtraEnv) and its cached prefix marker, which both carry the list
-    # below. Keep this export as the fallback for an older/unseeded cache: the
-    # ViceLauncher --run path only applies cached overrides for an unchanged
-    # prefix signature and never records a fresh dump itself.
-    overrides=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["overrides"])' \
-        "$port_dir/compatdata/.vicelauncher-prefix.json" 2>/dev/null) ||
-        fail "Run a normal Vodka launch once so ViceLauncher prepares its prefix."
-    [[ -n "$overrides" ]] || fail "The Vodka prefix has no cached DLL overrides."
-    case ";$overrides;" in
-        *";xinput1_4="*) ;;
-        *) overrides="xinput1_4=n,b;$overrides" ;;
-    esac
-    export WINEDLLOVERRIDES="$overrides"
+export VODKA_IFRUIT=$ifruit
+if (( ifruit )) && [[ ! -f "$port_dir/app/vodka-ifruit.exe" ]]; then
+    fail "The standalone iFruit executable is missing. Build it using vodka/README.md or launch with --stock."
+fi
+# ViceLauncher's CLI only applies saved Proton overrides for a matching prefix
+# signature. Preserve the working prefix's DXGI/D3D overrides on a cache miss.
+prefix_marker="$port_dir/compatdata/.vicelauncher-prefix.json"
+if [[ -f "$prefix_marker" ]]; then
+    overrides=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("overrides") or "")' \
+        "$prefix_marker" 2>/dev/null) || overrides=""
+    if [[ -n "$overrides" ]]; then export WINEDLLOVERRIDES="$overrides"; fi
 fi
 map_helper="$HOME/.local/share/vice-map-overlay/gamescope-map"
 if [[ -x "$map_helper" && -n ${DISPLAY:-} ]] &&

@@ -328,13 +328,14 @@ async def read_http_head(
     return raw, start_line, headers
 
 
-def parse_request_target(start_line):
+def parse_request_target(start_line, *, is_vodka=False):
     parts = start_line.split(" ")
     if len(parts) != 3 or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
         raise BadRequestError("malformed HTTP request line")
     method = parts[0]
     path, _, query = parts[1].partition("?")
-    if path not in COMPANION_ROUTES.get(method, ()):
+    fruitbowl_aim = is_vodka and method == "POST" and path == "/api/aim"
+    if path not in COMPANION_ROUTES.get(method, ()) and not fruitbowl_aim:
         raise BadRequestError("unknown companion route")
     return method, path, query
 
@@ -889,22 +890,30 @@ async def _drain_stream(port, auth_qs):
         await close_writer(writer)
 
 
-async def vodka_visible_frame(port, auth_qs):
-    """Check pairing with the game and get the visible frame counter."""
+async def vodka_status(port, auth_qs):
+    """Check pairing and read the backend's current capabilities and phone state."""
     code, body = await vodka_http_request(port, "GET", f"/api/status?{auth_qs}")
     if code in (401, 403):
         raise UnauthorizedError()
     if code != 200:
         raise ConnectionError("Vodka status unavailable")
     status = json.loads(body)
-    if not isinstance(status, dict) or "phone_visible" not in status:
+    if not isinstance(status, dict) or not isinstance(status.get("phone_visible"), bool):
         raise ValueError("invalid Vodka status")
+    return status
+
+
+def visible_frame(status):
     if not status["phone_visible"]:
         return None
     frame = status.get("frames")
     if not isinstance(frame, int) or frame < 0:
         raise ValueError("invalid Vodka frame counter")
     return frame
+
+
+async def vodka_visible_frame(port, auth_qs):
+    return visible_frame(await vodka_status(port, auth_qs))
 
 
 async def vodka_stow_all(port, auth_qs, baseline):
@@ -1042,7 +1051,7 @@ async def handle_http_keepalive(
 
             raw_req, start_line, req_headers = req
             client_wants_close = _client_wants_close(start_line, req_headers)
-            method, path, query = parse_request_target(start_line)
+            method, path, query = parse_request_target(start_line, is_vodka=is_vodka)
 
             if path == "/stream":
                 await ensure_upstream()
@@ -1058,21 +1067,23 @@ async def handle_http_keepalive(
                     raise UnauthorizedError()
                 # Validate with the live game *before* acknowledging or touching
                 # an existing stow. Two rapid lock events share the same task.
-                baseline = await vodka_visible_frame(vodka_port, auth_qs)
-                task = stow_state.get("task")
-                if baseline is not None and (task is None or task.done()):
-                    stow_state["task"] = asyncio.create_task(
-                        vodka_stow_all(vodka_port, auth_qs, baseline)
-                    )
-                if on_response_start is not None:
-                    on_response_start()
-                writer.write(json_keepalive_response(
-                    {"ok": True, "stowing": True}, close=client_wants_close,
-                ))
-                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
-                if client_wants_close:
-                    break
-                continue
+                status = await vodka_status(vodka_port, auth_qs)
+                if status.get("batch_input") is not True:
+                    baseline = visible_frame(status)
+                    task = stow_state.get("task")
+                    if baseline is not None and (task is None or task.done()):
+                        stow_state["task"] = asyncio.create_task(
+                            vodka_stow_all(vodka_port, auth_qs, baseline)
+                        )
+                    if on_response_start is not None:
+                        on_response_start()
+                    writer.write(json_keepalive_response(
+                        {"ok": True, "stowing": True}, close=client_wants_close,
+                    ))
+                    await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                    if client_wants_close:
+                        break
+                    continue
 
             # Only status polling is safe to replay after a lost response.
             # The upstream may already have accepted a tap or a whole sequence.

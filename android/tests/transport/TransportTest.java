@@ -25,14 +25,51 @@ public final class TransportTest {
         return new ByteArrayInputStream(s.getBytes(US_ASCII));
     }
 
-    private static void request(Socket client) throws IOException {
+    private static String readRequest(Socket client) throws IOException {
         client.setSoTimeout(2000);
         InputStream in = client.getInputStream();
         String first = HttpWire.readLineAscii(in);
-        assert first != null && first.startsWith("POST /api/input?");
         String line;
         while ((line = HttpWire.readLineAscii(in)) != null && !line.isEmpty()) {}
         assert line != null;
+        return first;
+    }
+
+    private static void request(Socket client) throws IOException {
+        String first = readRequest(client);
+        assert first != null && first.startsWith("POST /api/input?");
+    }
+
+    private static void fruitBowlCamera() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<Void> camera = new FutureTask<>(() -> {
+                try (Socket client = server.accept()) {
+                    for (String expected : new String[] {
+                            "/api/aim?t=token&rx=1.000&ry=-0.500",
+                            "/api/aim?t=token&rx=0.000&ry=0.000",
+                            "/api/input?t=token&btn=X&ms=150",
+                            "/api/input?t=token&btn=R3&ms=110",
+                            "/api/input?t=token&btn=LB&ms=110",
+                            "/api/input?t=token&btn=B&ms=60"
+                    }) {
+                        String first = readRequest(client);
+                        assert ("POST " + expected + " HTTP/1.1").equals(first);
+                        client.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
+                }
+                return null;
+            });
+            new Thread(camera).start();
+            CompanionClient.fruitBowlAim(url, "token", "", 30, 6);
+            CompanionClient.fruitBowlAim(url, "token", "", 0, 0);
+            for (String action : new String[] {"take", "selfie", "light", "exit"}) {
+                CompanionClient.fruitBowlCameraAction(url, "token", "", action);
+            }
+            camera.get(2, TimeUnit.SECONDS);
+        } finally {
+            CompanionClient.closeAll();
+        }
     }
 
     // Prime keep-alive, then lose a reply after processing the tap, or return an HTTP error.
@@ -160,6 +197,7 @@ public final class TransportTest {
         noReplay("HTTP/1.1 409 Conflict\r\nContent-Length: 10\r\n\r\ntoken-body");
         cancelBlockedInput();
         tlsHostname();
+        fruitBowlCamera();
         multipart();
         assert body(CHUNKED + "2;ext=1\r\n{}\r\n0\r\nTrailer: ok\r\n\r\n").equals("{}");
         reject(() -> body("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000)));

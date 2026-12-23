@@ -22,6 +22,8 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+#[cfg(windows)]
+use crate::ifruit_host as pengvin_mod;
 use pengvin_mod::Host;
 use pengvin_mod::hooks::Regs;
 
@@ -1039,6 +1041,10 @@ unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
         }
         // SAFETY: the hook's saved Win64 registers.
         let regs = unsafe { &*regs };
+        #[cfg(windows)]
+        if regs.r8 & 1 != 0 {
+            crate::ifruit::pump_touch();
+        }
         if OUT.load(Ordering::Relaxed) && regs.r8 & 1 != 0 {
             let base = base_addr();
             steady(base, regs.rcx);
@@ -2595,7 +2601,7 @@ fn focused(controller: u64, widget: u64) {
 
 /// Verifies the title's phone UI functions and stages the touch hooks.
 /// Returns whether the hooks are in.
-pub(super) unsafe fn install_phone(host: Host) -> bool {
+pub(crate) unsafe fn install_phone(host: Host) -> bool {
     let _ = HOST.set(host);
     let base = host.title_base();
     if base == 0 {
