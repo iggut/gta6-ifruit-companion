@@ -12,14 +12,16 @@
 
 ## Current build
 
-| Component | Supported version | What to install |
-| --- | --- | --- |
-| Android | App **0.3.1** (code 6), Android 10 or later | Build the APK for the current display, pairing and gesture fixes. |
-| PengVIn | Mod **0.3.0**, Screens ABI 1.4+ | Build the native Linux library from this checkout for the latest input and WebSocket fixes. |
-| Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1** | Build the standalone Windows executable for the current wake behavior. |
-| Host relay | Python 3 on the desktop | Install the matching relay whenever you update the desktop integration. |
+Download [v0.3.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.3.1) and choose one desktop integration. Both desktop packages include the same relay.
 
-The [mod catalog](catalog.json) points to a tagged release. Downloaded assets can predate fixes on `main`. For the complete set of changes described here, build the app and desktop components from the same checkout. See the [review and verification notes](docs/companion-review.md).
+| Component | Supported version | Download |
+| --- | --- | --- |
+| Android | App **0.3.1** (code 6), Android 10 or later | [Signed APK](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/iFruitCompanion.apk) |
+| PengVIn | Mod **0.3.1**, Linux x86-64, Screens ABI 1.4+ | [Prebuilt mod](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-pengvin-linux-x86_64.tar.gz) |
+| Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1** | [Standalone source kit](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-vodka-standalone.zip) |
+| Host relay | Python 3 on the desktop | [Relay and Linux installer](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-relay.zip) |
+
+Verify your downloads with [SHA256SUMS.txt](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/SHA256SUMS.txt). The [mod catalog](catalog.json) pins the PengVIn archive by size and SHA-256. See the [review and verification notes](docs/companion-review.md).
 
 The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.com/lethaltoast/FruitBowl). See [credits and licensing](#credits--license).
 
@@ -65,7 +67,7 @@ The relay tries PengVIn’s private Unix socket first and falls back to Vodka. R
 
 ## Installation
 
-Choose **one desktop integration**, start the relay, then pair a client. Run shell commands from the repository root.
+Choose **one desktop integration**, start the relay, then pair a client. Run shell commands from the repository root or the extracted package directory. If you already run the relay, rerun its installer to update it.
 
 ### PengVIn
 
@@ -121,7 +123,7 @@ If you change `LARP_PHONE_PORT`, set `--vodka-port` to match. To share a pairing
 
 ### Android
 
-Build with JDK 17, Android SDK platform 35 and build-tools 35.0.0. Set `ANDROID_HOME` if the SDK lives outside `~/Android/sdk`. For updates, sign with the same keystore as the installed APK.
+Install the signed APK above, or build from source with JDK 17, Android SDK platform 35 and build-tools 35.0.0. Set `ANDROID_HOME` if the SDK lives outside `~/Android/sdk`. For updates, sign with the same keystore as the installed APK.
 
 ```sh
 ./android/build.sh

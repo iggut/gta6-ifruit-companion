@@ -9,7 +9,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
 cd -- "$repo"
-for file in LICENSE README.md relay/ifruit-relay.py relay/README.md vodka/README.md vodka/NOTES.md \
+for file in LICENSE README.md relay/ifruit-relay.py relay/README.md relay/ifruit-companion.service.example vodka/README.md vodka/NOTES.md \
     vodka/vodka-phone-{companion,input}.patch vodka/launch/run-vicelauncher.cmd vodka/standalone/*.rs \
     pengvin/ifruit-companion/src/{server,input_queue,phone_touch,ws}.rs; do
     install -Dm644 "$file" "$stage/$file"

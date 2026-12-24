@@ -1,19 +1,25 @@
 # iFruit Companion
 
-Streams GTA VI's native `512×1024` in-game iFruit phone screen to the paired Android companion app with low latency, keeps the game in **3rd-person camera** while the companion is active (the character still holds and looks at the phone in hand), and forwards touch/swipe controls back into the game.
+Streams the title’s native `512×1024` in-game iFruit phone screen to the paired Android companion app with low latency, keeps the game in **3rd-person camera** while the companion is active (the character still holds and looks at the phone in hand), and forwards touch/swipe controls back into the game.
 
 ## Requirements
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
 - The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
-- The Android companion APK (`iFruitCompanion.apk` v0.2.1+).
+- The Android companion APK (`iFruitCompanion.apk` v0.3.1).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
+
+## What's new in v0.3.1
+
+- Interrupted drags release their input when a client disconnects. A failed wake no longer closes a later phone session.
+- The relay and companion handle stalled connections and WebSocket reconnects more reliably. Rerun the bundled relay installer when upgrading.
+- Android keeps the native display proportions and ignores touches in the decorative margins.
 
 ## What's new in v0.3.0
 
 - **Zero-dependency RFC 6455 WebSocket (`/api/ws`):** fire-and-forget `touch`, `look`, `camera`, `input`, `seq`, `config`, `unlock`, `lock`, `resync` and `ping`→`pong` messages plus instant server-pushed `status` snapshots — no HTTP round-trip per finger move or gyro sample. Browser handshakes must match `Origin`/`Host` (native clients without an `Origin` header pass), RSV bits are rejected, control frames are capped at 125 bytes and frame decoding reuses one buffer.
 - **Live FPS and JPEG quality config (`/api/config`, or `config` over WebSocket):** `fps` `10–60` and `quality` `35–90` update capture pacing and quantization tables without restarting the game, on both PengVIn and the Vodka standalone runtime. Status now reports `ws`, `config`, `header_auth`, `stream_fps` and `jpeg_quality`.
-- **Header authentication:** requests accept `Authorization: Bearer <token>` or `X-iFruit-Token` + `X-iFruit-Pin` alongside the legacy `?t=<token>&pin=<pin>` query parameters. The Android app and relay now use headers by default.
+- **Header authentication:** requests accept `Authorization: Bearer <token>:<pin>` or `X-iFruit-Token` + `X-iFruit-Pin` alongside the legacy `?t=<token>&pin=<pin>` query parameters. The Android app and relay now use headers by default.
 - **Lower input latency (shared `phone_touch.rs`):** positional touch, swipes, scrolling and action draining now run directly inside the title's UI update hook (`before_update`) for PengVIn — matching Vodka — instead of waiting on a script-thread round-trip; taps, Snapmatic likes, sideways swipes and arrow fallbacks drain on the same tick, and quick flicks keep their initial velocity.
 - **Faster phone camera and encoding:** `frame_interval_ms()` paces capture from the live FPS setting (8 ms window at 60 FPS) for both the phone screen and the camera viewfinder (previously a fixed 20 FPS camera cap); viewfinder composition uses fixed-point bilinear scaling with only the dark panel filled; TurboJPEG uses `4:2:0` + `FASTDCT`.
 - **Maintainability:** `ws.rs` is shared between the PengVIn mod and the Vodka standalone runtime; the Vodka renderer module moved out of `vodka-phone-companion.patch` into `vodka/standalone/phone_companion.rs` (the patch is now minimal upstream wiring); `scripts/check.sh [--vodka <path>]` and `scripts/sync-relay.sh` check the whole tree (relay sync, `cargo fmt`, PengVIn tests with `-D warnings`, relay tests, Android JVM tests, optional Vodka patch + `cargo xwin check`).
@@ -153,7 +159,7 @@ Run the bundled installer script:
 
 Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the `token` and `pin` from `companion.json`.
 
-> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks. While the in-game phone camera is open and the title window is focused, pairing credentials can also drive the virtual `/dev/uinput` camera mouse (`look`, shutter, zoom).
+> Security note: The app sends the token and PIN in headers. HTTP is unencrypted, and legacy query strings can also expose credentials in logs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks. While the in-game phone camera is open and the title window is focused, pairing credentials can also drive the virtual `/dev/uinput` camera mouse (`look`, shutter, zoom).
 
 ## Live Settings (**Pause → Settings → PengVIn → Mods**)
 
