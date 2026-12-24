@@ -21,10 +21,16 @@ if [[ $base != 1066fa2b1815* ]]; then
     echo "Build from Vodka v0.9.0-rc.2 (1066fa2b1815)." >&2
     exit 1
 fi
-patch="$repo/vodka/vodka-phone-companion.patch"
-if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$source_dir" apply --check "$patch"
-    git -C "$source_dir" apply "$patch"
+# Keep the input patch separate so an existing companion checkout can upgrade.
+patches=()
+for patch in "$repo"/vodka/vodka-phone-{companion,input}.patch; do
+    if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
+        patches+=("$patch")
+    fi
+done
+if (( ${#patches[@]} )); then
+    git -C "$source_dir" apply --check "${patches[@]}"
+    git -C "$source_dir" apply "${patches[@]}"
 fi
 install -m644 "$repo/vodka/standalone/phone_companion.rs" "$source_dir/crates/larp-gpu/src/phone_companion.rs"
 stage="$source_dir/crates/larp-hle/src/ifruit"

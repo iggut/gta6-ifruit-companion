@@ -101,10 +101,18 @@ Both games ran separately in a headless Gamescope session with disposable saves.
 
 ## Vodka wake during loading
 
-The player object can exist while the loading screen still owns D-pad Up. [Vodka’s adapter](../vodka/standalone/runtime.rs) now uses [continuous world rendering and input checks](../vodka/standalone/wake.rs) before advertising `game_hooked` for a hidden phone. Normal gameplay needs two stable seconds. The spawn camera can persist until the first player input, so the scripted camera path uses a twelve-second settling window. These windows are heuristics. A long cutscene can still ignore a gamepad command.
+The initial fix used two seconds of normal gameplay or twelve seconds under a scripted camera. A long scene could outlast either delay. A diagnostic build showed that the opening sequence and the idle spawn can both report gameplay, a rendered world and the same camera type. The active D-pad Up mapping changed from `INPUT_SCRIPT_PAD_UP` to `INPUT_PHONE` at the handoff.
+
+The [input patch](../vodka/vodka-phone-input.patch) now samples enabled mappings under the existing game input lock. [Wake readiness](../vodka/standalone/wake.rs) rejects script ownership even when both bindings appear, missing data, chords and other buttons. The tests replay 100,000 script-owned updates and then grant phone control on the next sample. The [queue test](../pengvin/ifruit-companion/src/server.rs) covers a cut while Up is queued or held, including ten simulated minutes without a replay.
 
 An early unlock returns HTTP 503 with `loading` and leaves the queue empty. The Android app waits for a fresh ready status before trying again. A visible phone stays controllable, including in its own camera view. The shared queue retains its focus, viewer and stow protections.
 
-On the installed standalone build, the live relay rejected unlock during loading and again in the pause menu. The first unlock sent at readiness opened the phone without any movement key. The client decoded eight 512×1024 JPEGs, stowed, reopened, decoded eight more and stowed again. After pause and resume it decoded six more frames and stowed successfully. The test used an isolated Proton prefix. All 50 shared save files matched their original hashes.
+During the earlier timed-build verification, the live relay rejected unlock during loading and again in the pause menu. The first unlock sent at readiness opened the phone without any movement key. The client decoded eight 512×1024 JPEGs, stowed, reopened, decoded eight more and stowed again. After pause and resume it decoded six more frames and stowed successfully. The test used an isolated Proton prefix. All 50 shared save files matched their original hashes.
 
 The [Android emulator fixture](../android/tests/emulator.py) also interrupted a wake between the status response and the command. The signed APK waited through loading, handled the 503 and issued exactly one more unlock when the fixture reported ready.
+
+### Verification with the control mapping
+
+A standalone Windows release ran under Proton with a cloned prefix and disposable saves. With the viewer connected, unlock returned HTTP 503 during the opening cinematic. The first request after readiness opened the phone without a movement key. The client decoded ten 512×1024 JPEGs, stowed, reopened and decoded ten more. A separate pause rejected wake, and resume produced another ten frames before stow.
+
+A second check used the story introduction in the disposable profile. Status stayed unready through loading and the longer cinematic. Two wake requests during that sequence, thirteen seconds apart, both returned `503 loading`. The test stopped during the introduction. The return to phone control was verified on the saved-game sequence. All 50 shared save files matched their pre-test hashes.

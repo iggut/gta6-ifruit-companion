@@ -36,7 +36,7 @@ Run `python3 -m unittest discover -s relay -v` in the repository root to test th
 
 ## Share one pairing between PengVIn and Vodka
 
-Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Authorization: Bearer <token>` or `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters:
+Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Authorization: Bearer <token>:<pin>` or `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters:
 
 - **PengVIn:** `<mods-dir>/.pengvin/data/ifruit-companion/companion.json`
   ```json
@@ -45,10 +45,10 @@ Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Au
     "pin": "<same-pin>"
   }
   ```
-- **Vodka:** `<prefix>/AppData/Local/larp/ifruit_companion.json` (set `"port_http": 8769` to match `--vodka-port`).
+- **Vodka:** `<prefix>/AppData/Local/larp/ifruit_companion.json` (`LARP_PHONE_PORT` defaults to 8769 and must match `--vodka-port`).
 
 Copy the `token` and `pin` from whichever one you want as the source of truth into the other, then pair your Android APK once to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768`.
 
-> Security note: The pairing token and PIN travel in plain HTTP URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
+> Security note: HTTP is unencrypted. The current Android app uses authentication headers by default. Browser and legacy requests can expose credentials in URLs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
 >
 > Tip: Keep `companion.json` and `ifruit_companion.json` private (`chmod 600` on Linux). Prefer a Tailscale address if your Wi-Fi router blocks peer-to-peer LAN TCP connections.

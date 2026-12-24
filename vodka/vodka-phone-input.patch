@@ -1,0 +1,94 @@
+diff --git a/crates/larp-hle/src/native_actions.rs b/crates/larp-hle/src/native_actions.rs
+index 8925259..42b09f4 100644
+--- a/crates/larp-hle/src/native_actions.rs
++++ b/crates/larp-hle/src/native_actions.rs
+@@ -38,4 +38,5 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
++use crate::ifruit::{WAKE, wake::{DPAD_UP, UpBindings}};
+ use crate::modules::gameinput::mnk;
+ use crate::vehicle::Seat;
+@@ -677,7 +678,9 @@ pub(crate) fn aircraft_yaw_bound() -> bool {
+ /// title starts running.
+ pub fn install_for(blake3_hex: &str, base: usize) {
+-    let Some(cfg) = mnk::native_action_settings() else {
++    let settings = mnk::native_action_settings();
++    if settings.is_none() && std::env::var_os("LARP_IFRUIT").is_none_or(|v| v != "1") {
+         return;
+-    };
++    }
++    let cfg = settings.unwrap_or_default();
+     if !blake3_hex.eq_ignore_ascii_case(BUILD) {
+         tracing::info!("native actions: off (no hooks for this build)");
+@@ -735,5 +738,17 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
+     }
+     let _ = std::panic::catch_unwind(|| {
+-        let cfg = mnk::native_action_settings().unwrap_or_default();
++        let Some(cfg) = mnk::native_action_settings() else {
++            // Controller-only runs need a read-only sample, never KBM subscriptions or patches.
++            // SAFETY: same checked image, control lock and title thread as the full scan below.
++            unsafe {
++                let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK_FN);
++                let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK_FN);
++                lock(base + SYSTEM_LOCK);
++                let scan = scan_minigame_active(base as u64, &[], &[]);
++                unlock(base + SYSTEM_LOCK);
++                WAKE.publish(scan.up);
++            }
++            return;
++        };
+         let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+         let world = crate::vehicle::in_world();
+@@ -767,4 +782,5 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
+             let changed = update_control_indices(base as u64, &mut st, layout_seat);
+             let scan = scan_minigame_active(base as u64, &st.minigame_ctls, &st.camera_look_ctls);
++            WAKE.publish(scan.up);
+             let (context, matched_ctl) = scan.stick;
+             let previous = trigger_context();
+@@ -1109,4 +1125,5 @@ unsafe fn read_layout(base: u64, count: usize, cptr: u64, st: &EngineState, cand
+
+ struct MinigameScan {
++    up: UpBindings,
+     stick: (StickContext, Option<u16>),
+     trigger_pair: bool,
+@@ -1115,5 +1132,5 @@ struct MinigameScan {
+
+ impl MinigameScan {
+-    const IDLE: Self = Self { stick: (StickContext::Idle, None), trigger_pair: false, drill_marker: false };
++    const IDLE: Self = Self { up: UpBindings::EMPTY, stick: (StickContext::Idle, None), trigger_pair: false, drill_marker: false };
+
+     fn triggers(&self, on_foot: bool, overlay_paused: bool, previous: TriggerContext) -> TriggerContext {
+@@ -1183,4 +1200,5 @@ unsafe fn scan_minigame_active_in_map(
+         return MinigameScan::IDLE;
+     }
++    let mut up = UpBindings::EMPTY;
+     let mut script_lt = false;
+     let mut script_rt = false;
+@@ -1200,5 +1218,5 @@ unsafe fn scan_minigame_active_in_map(
+             let key = unsafe { (rec as *const u32).read_unaligned() };
+             let trigger_source = match key {
+-                LEFT_TRIGGER | RIGHT_TRIGGER | LEFT_X | LEFT_Y => true,
++                DPAD_UP | LEFT_TRIGGER | RIGHT_TRIGGER | LEFT_X | LEFT_Y => true,
+                 RIGHT_X | RIGHT_Y if scan_sticks => false,
+                 _ => continue,
+@@ -1223,4 +1241,14 @@ unsafe fn scan_minigame_active_in_map(
+                         continue;
+                     }
++                    if key == DPAD_UP {
++                        if controls_ptr != 0 && usize::from(ctl) < controls_count {
++                            let hash = unsafe { control_hash(controls_ptr, usize::from(ctl)) };
++                            let base = BASE.load(Ordering::Acquire) as u64;
++                            if let Some(buttons) = unsafe { active_pad_sources(base, m, true) } {
++                                up.observe(hash, buttons);
++                            }
++                        }
++                        continue;
++                    }
+                     // A marker can follow both triggers, including on the left stick.
+                     if trigger_source {
+@@ -1263,4 +1291,4 @@ unsafe fn scan_minigame_active_in_map(
+         (StickContext::Idle, None)
+     };
+-    MinigameScan { stick, trigger_pair: script_lt && script_rt, drill_marker }
++    MinigameScan { up, stick, trigger_pair: script_lt && script_rt, drill_marker }
+ }

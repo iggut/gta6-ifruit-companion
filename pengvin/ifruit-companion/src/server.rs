@@ -1401,6 +1401,49 @@ mod tests {
     }
 
     #[test]
+    fn cutscene_cancels_queued_and_held_wakes_without_replaying_up() {
+        for injected in [false, true] {
+            let (bridge, _) = paired();
+            let _viewer = bridge.latest.subscribe();
+            let start = Instant::now();
+            let mut input = InputQueue::new(start);
+            let mut edges = Vec::new();
+            assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+            for (ms, ready) in [
+                (0, injected),
+                (10, false),
+                (12_001, false),
+                (600_000, false),
+                (600_001, true),
+            ] {
+                bridge.ready.store(ready, Ordering::Relaxed);
+                input.tick(
+                    start + Duration::from_millis(ms),
+                    |key, down| {
+                        edges.push((ms, key, down));
+                        true
+                    },
+                    &bridge,
+                    false,
+                    false,
+                    ready,
+                );
+                if !ready {
+                    assert_eq!(
+                        bridge.command(Control::Open).status(),
+                        StatusCode::SERVICE_UNAVAILABLE
+                    );
+                }
+            }
+            if injected {
+                assert_eq!(edges, [(0, 0x26, true), (10, 0x26, false)]);
+            } else {
+                assert!(edges.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn unlock_when_already_visible_does_not_reopen_after_stow() {
         let (bridge, _) = paired();
         bridge.visible.store(true, Ordering::Relaxed);

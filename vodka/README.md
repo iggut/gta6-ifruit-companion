@@ -6,13 +6,21 @@ The [phone-capture bridge](standalone/phone_companion.rs) is adapted from [Fruit
 
 ## Build and install
 
-1. Check out Vodka `v0.9.0-rc.2` (`1066fa2b1815`) in a dedicated checkout. Run `./vodka/build.sh /path/to/vodka` from this repository with Rust and `cargo-xwin` installed. The script applies the patch, stages the shared PengVIn sources and builds with the x86-64-v3 profile.
+1. Check out Vodka `v0.9.0-rc.2` (`1066fa2b1815`) in a dedicated checkout. Run `./vodka/build.sh /path/to/vodka` from this repository with Rust and `cargo-xwin` installed. The script applies both patches, stages the shared PengVIn sources and builds with the x86-64-v3 profile.
 2. Copy the output to `app/vodka-ifruit.exe` next to the original Vodka executable. Use [run-vicelauncher.cmd](launch/run-vicelauncher.cmd) as the launcher batch file. Set `VODKA_IFRUIT=0` to select the original executable. The [Linux example](launch/Play-Vodka.sh) shows the equivalent Steam/ViceLauncher wrapper.
 3. When upgrading an older iFruit install, move FruitBowl's `plugins/ifruit-companion.asi` and the separate `plugins/ifruit-thirdperson.asi` out of the active app directory before launching the integrated executable. Move the old FruitBowl Lua script and assets too if you are retiring that mod. Other installed mods can keep their existing configuration.
 4. Start the shared relay with `./relay/install-relay.sh --address <your PC private address>`. The standalone executable listens on `127.0.0.1:8769`. On Windows, run `python relay/ifruit-relay.py --address <your PC private address>`.
 5. Use the existing token/PIN from `%LOCALAPPDATA%\larp\ifruit_companion.json`, or find the generated pairing values there after the first run. Pair the same Android app to the relay on port 8768. To switch between Vodka and PengVIn, use matching token/PIN values on the two hosts.
 
-During a loading transition, Android displays “Waiting for the game…” while the phone is hidden. Vodka requires two seconds of continuous world rendering and stable gameplay input. A scripted camera can stay active until the player moves, so Vodka allows a wake after twelve stable seconds in that camera. Menus, pipeline input holds and interruptions in gameplay reset the wait. An early `POST /api/unlock` returns HTTP 503 with `error: "loading"` and queues no button press. Wait for `game_hooked` before waking. A visible phone remains available for touch and stow.
+## Waking during a cutscene
+
+Leave the companion open on **Waiting for the game…**. A player and a rendered world can appear while the script still owns D-pad Up. The [input patch](vodka-phone-input.patch) samples the current mapping during the title’s input update, with the control-system lock held. It also supports controller-only sessions without subscribing keyboard actions.
+
+For a hidden phone, [wake readiness](standalone/wake.rs) requires an active, enabled standalone Up binding for `INPUT_PHONE`. A simultaneous `INPUT_SCRIPT_PAD_UP` takes priority. A menu, a pipeline input hold, missing world rendering or an unavailable control table blocks wake. An interrupted sample has to be refreshed. The camera type and elapsed scene time do not determine readiness. This lets a stationary character use the phone while the spawn camera is still running.
+
+An early `POST /api/unlock` returns HTTP 503 with `error: "loading"`. Wait for `game_hooked` before requesting wake again. Touch and stow remain available when the phone is already visible. The ordinary button hold and stow animation protections still apply.
+
+## Streaming and camera
 
 The renderer tries to capture up to 60 FPS. Set `LARP_PHONE_FPS` to 1–60 to tune the cap. Check ViceLauncher's `protonExtraEnv` for overrides from older installs. `LARP_PHONE_PORT` changes the loopback port. Update the relay's `--vodka-port` to match.
 
@@ -24,4 +32,4 @@ Opening the Camera app switches the stream to the live viewfinder from the prese
 
 Use `./vodka/build.sh --check /path/to/vodka` (or `./scripts/check.sh --vodka /path/to/vodka` from the repository root) for fast verification without a full LTO link.
 
-Run `./vodka/package.sh` to stage the standalone source kit. The kit includes the patch, build script, `phone_companion.rs`, and shared sources. The separately built executable stays local to the Vodka installation.
+Run `./vodka/package.sh` to stage the standalone source kit. The kit includes both patches, build script, `phone_companion.rs`, and shared sources. The separately built executable stays local to the Vodka installation.

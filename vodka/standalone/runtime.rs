@@ -13,7 +13,9 @@ use crate::input_queue::InputQueue;
 use crate::server::{self, Bridge, RunningServer};
 
 #[path = "wake.rs"]
-mod wake;
+pub(crate) mod wake;
+
+pub(crate) static WAKE: wake::WakeGate = wake::WakeGate::new();
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
 
@@ -126,7 +128,6 @@ pub(crate) struct Input {
 
 struct Controls {
     queue: InputQueue,
-    wake: wake::WakeGate,
     key: u8,
 }
 
@@ -168,19 +169,11 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     } else if visible && bridge.has_viewer() {
         bridge.suppress_latch.store(true, Relaxed);
     }
-    let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
-        queue: InputQueue::new(now),
-        wake: wake::WakeGate::default(),
-        key: 0,
-    })).lock().unwrap_or_else(|error| error.into_inner());
-    let Controls { queue, key, wake } = &mut *controls;
-    let ready = wake.ready(
-        now,
+    let ready = WAKE.ready(
         visible,
         gameplay,
         larp_gpu::pipeline::holding_input(),
-        gameplay && crate::vehicle::is_cinematic_camera_active(),
-        larp_gpu::world_drawn_for(),
+        larp_gpu::world_drawn_for().is_some(),
     );
     let focused = input_focused && ready && !bridge.stopping.load(Relaxed);
     let interactive = visible && capture::interactive();
@@ -192,6 +185,11 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     bridge.cell_cam_active.store(camera, Relaxed);
     crate::phone_touch::set_active(touch_active && focused);
 
+    let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
+        queue: InputQueue::new(now),
+        key: 0,
+    })).lock().unwrap_or_else(|error| error.into_inner());
+    let Controls { queue, key } = &mut *controls;
     queue.tick(now, |code, down| {
         *key = if down { code } else { 0 };
         if down {

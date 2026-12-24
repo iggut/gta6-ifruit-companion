@@ -45,6 +45,8 @@ KEYSTORE=/path/to/existing/debug.keystore PYTHON=/path/to/python3 ./scripts/chec
 
 This rebuilds the APK. Use a Python installation with Pillow, Node.js 18+, Rust with Clippy and rustfmt, a JDK and the Android SDK with command-line tools, platform-tools, Emulator and `system-images;android-36;default;x86_64`. The test starts a temporary AVD and checks its identity before installing anything. Set `IFRUIT_EMULATOR_PORT` if port 5576 is occupied. The MJPEG fixture uses repository screenshots and loopback requests. Append `--vodka /path/to/disposable-checkout` for the optional Windows cross-check, which stages files in that checkout.
 
+Set `IFRUIT_SCREENSHOTS` to a directory to save PNG captures of the test app’s setup, tall home screen, control sheet, wide layout and waiting state. Only the temporary emulator and dummy pairing are used.
+
 ## Install and prefill via ADB
 
 ```sh

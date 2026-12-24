@@ -76,10 +76,6 @@ fi
 
 if [[ -n "$vodka_src" ]]; then
     echo "==> Checking Vodka patch and cross-compile ($vodka_src)"
-    patch="$repo/vodka/vodka-phone-companion.patch"
-    if ! git -C "$vodka_src" apply --reverse --check "$patch" 2>/dev/null; then
-        git -C "$vodka_src" apply --check "$patch"
-    fi
     "$repo/vodka/build.sh" --check "$vodka_src"
 fi
 

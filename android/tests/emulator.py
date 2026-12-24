@@ -140,6 +140,15 @@ def screenshot():
     return Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB')
 
 
+def capture(name):
+    """Opt-in README captures, always from this test's disposable AVD and fake pairing."""
+    output = os.getenv('IFRUIT_SCREENSHOTS')
+    if output:
+        folder = Path(output)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'android-{name}.png').write_bytes(adb('exec-out', 'screencap', '-p'))
+
+
 def test_app(f):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm size 1080x2520')
@@ -160,6 +169,7 @@ def test_app(f):
     proposal = views()
     assert proposal['hostInput'].get('text') == address, proposal['hostInput'].get('text')
     assert 'connectBtn' in proposal and not f.polls and not f.bad_auth, 'unconfirmed pairing'
+    capture('setup')
     tap(proposal['connectBtn'])
     wait_for(lambda: len(f.polls) >= 3)
     assert 'handle' in views()
@@ -169,6 +179,7 @@ def test_app(f):
     time.sleep(.6)
     home = screenshot()
     assert home.size == (1080, 2520)
+    capture('home')
     f.image = LIGHT
     wait_for(lambda: screenshot().getpixel((540, 220))[0] > 200)
     light = screenshot()
@@ -186,6 +197,7 @@ def test_app(f):
     assert all(float(e[1]['x']) == float(e[1]['y']) == .5 for e in f.events)
     shell('input tap 540 2460')
     assert 'Touch the screen directly' in views()['gestureHint'].get('text')
+    capture('controls')
     f.touch = False
     time.sleep(.8)
     assert 'Hold for X' in views()['gestureHint'].get('text')
@@ -243,6 +255,7 @@ def test_app(f):
     time.sleep(1.2)
     assert screenshot().size == (1650, 1800)
     f.events.clear()
+    capture('wide')
     shell('input tap 120 900')
     shell('input tap 825 900')
     wait_for(lambda: len(f.events) >= 2)
@@ -263,6 +276,7 @@ def test_app(f):
     shell(*launch)
     wait_for(lambda: len(f.polls) >= 3)
     assert not f.events, 'wake sent during loading'
+    capture('waiting')
     f.interrupt_wake = True
     f.ready = True
     wait_for(lambda: not f.ready)

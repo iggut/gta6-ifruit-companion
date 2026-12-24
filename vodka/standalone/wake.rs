@@ -1,52 +1,56 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Vodka can create the local player while the loading screen still owns Up.
-use std::time::{Duration, Instant};
+//! Ownership of D-pad Up is sampled under the title's control-system lock.
+//! Both the opening sequence and the idle spawn use a scripted camera.
+use std::sync::atomic::{AtomicBool, Ordering};
 
-const SETTLE: Duration = Duration::from_secs(2);
-// The scripted spawn camera can stay up until the first player input.
-// Give the entry sequence more time, without making movement a prerequisite.
-const SCRIPTED_SETTLE: Duration = Duration::from_secs(12);
-const POLL_GAP: Duration = Duration::from_millis(500);
+pub(crate) const DPAD_UP: u32 = 0x3000;
+// Retail 1.0.2.1 control names, hashed with the title's joaat.
+const INPUT_PHONE: u32 = 0x4cf8_71d0;
+const INPUT_SCRIPT_PAD_UP: u32 = 0x0dc1_5add;
 
-#[derive(Default)]
-pub(crate) struct WakeGate {
-    run: Option<Run>,
+#[derive(Clone, Copy)]
+pub(crate) struct UpBindings {
+    phone: bool,
+    script: bool,
 }
 
-struct Run {
-    since: Instant,
-    last: Instant,
-    cinematic: bool,
+impl UpBindings {
+    pub(crate) const EMPTY: Self = Self {
+        phone: false,
+        script: false,
+    };
+
+    // The native scan has already checked mapping activation, control index
+    // and the enabled bit. A chord containing Up is not a single Up press.
+    pub(crate) fn observe(&mut self, action: u32, single_buttons: u16) {
+        if single_buttons & 1 != 0 {
+            self.phone |= action == INPUT_PHONE;
+            self.script |= action == INPUT_SCRIPT_PAD_UP;
+        }
+    }
 }
+
+pub(crate) struct WakeGate(AtomicBool);
 
 impl WakeGate {
-    pub(crate) fn ready(
-        &mut self,
-        now: Instant,
-        visible: bool,
-        gameplay: bool,
-        holding_input: bool,
-        cinematic: bool,
-        world: Option<Duration>,
-    ) -> bool {
-        // Keep a visible phone usable even if its camera takes over the scene.
-        let Some(age) = world.filter(|_| gameplay && !holding_input) else {
-            self.run = None;
+    pub(crate) const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    // Publish a complete sample, including empty/invalid tables, on every
+    // title input update. Never carry the last good binding through a cut.
+    pub(crate) fn publish(&self, bindings: UpBindings) {
+        self.0
+            .store(bindings.phone && !bindings.script, Ordering::Release);
+    }
+
+    pub(crate) fn ready(&self, visible: bool, gameplay: bool, held: bool, world: bool) -> bool {
+        if !gameplay || held || !world {
+            // Polling can resume before the title updates the bindings.
+            self.0.store(false, Ordering::Release);
             return visible;
-        };
-        let run = self.run.get_or_insert(Run {
-            since: now,
-            last: now,
-            cinematic,
-        });
-        if run.cinematic != cinematic || now.duration_since(run.last) > POLL_GAP {
-            run.since = now;
-            run.cinematic = cinematic;
         }
-        run.last = now;
-        // A brief loading screen can reset the renderer between input polls.
-        let settle = if cinematic { SCRIPTED_SETTLE } else { SETTLE };
-        visible || (age >= settle && now.duration_since(run.since) >= settle)
+        visible || self.0.load(Ordering::Acquire)
     }
 }
 
@@ -54,106 +58,86 @@ impl WakeGate {
 mod tests {
     use super::*;
 
-    fn normal(gate: &mut WakeGate, now: Instant) -> bool {
-        gate.ready(
-            now,
-            false,
-            true,
-            false,
-            false,
-            Some(Duration::from_secs(30)),
-        )
+    fn sample(actions: &[(u32, u16)]) -> UpBindings {
+        let mut up = UpBindings::EMPTY;
+        for &(hash, mask) in actions {
+            up.observe(hash, mask);
+        }
+        up
+    }
+
+    fn can_wake(gate: &WakeGate) -> bool {
+        gate.ready(false, true, false, true)
     }
 
     #[test]
-    fn local_player_alone_does_not_allow_a_wake() {
-        let mut gate = WakeGate::default();
-        let start = Instant::now();
-        for ms in (0..10000).step_by(100) {
-            assert!(!gate.ready(
-                start + Duration::from_millis(ms),
-                false,
-                true,
-                false,
-                false,
-                None
-            ));
+    fn scripted_up_never_becomes_a_wake_by_waiting() {
+        let gate = WakeGate::new();
+        assert!(!can_wake(&gate));
+        // Replay the live title's script-only D-pad mapping for a long scene.
+        for _ in 0..100_000 {
+            gate.publish(sample(&[(0x0dc1_5add, 1)]));
+            assert!(!can_wake(&gate));
         }
-        for ms in (0..=2000).step_by(100) {
-            let now = start + Duration::from_millis(10000 + ms);
-            assert_eq!(normal(&mut gate, now), ms == 2000);
-        }
+        // Same camera, different owner. No delay or movement required.
+        gate.publish(sample(&[(0x4cf8_71d0, 1)]));
+        assert!(can_wake(&gate));
     }
 
     #[test]
-    fn transition_between_polls_restarts_world_settling() {
-        let mut gate = WakeGate::default();
-        let start = Instant::now();
-        for ms in (0..=2000).step_by(100) {
-            normal(&mut gate, start + Duration::from_millis(ms));
-        }
-        assert!(normal(&mut gate, start + Duration::from_millis(2100)));
-        for ms in (0..=2000).step_by(100) {
-            let age = Duration::from_millis(ms);
-            let now = start + Duration::from_millis(2200) + age;
-            assert_eq!(
-                gate.ready(now, false, true, false, false, Some(age)),
-                ms == 2000
-            );
+    fn cut_or_missing_table_revokes_an_earlier_sample_immediately() {
+        let gate = WakeGate::new();
+        for next in [UpBindings::EMPTY, sample(&[(INPUT_SCRIPT_PAD_UP, 1)])] {
+            gate.publish(sample(&[(INPUT_PHONE, 1)]));
+            assert!(can_wake(&gate));
+            gate.publish(next);
+            assert!(!can_wake(&gate));
         }
     }
 
     #[test]
-    fn pause_pipeline_hold_and_cinematic_each_interrupt_gameplay() {
-        for (gameplay, held, cinematic) in [
-            (false, false, false),
-            (true, true, false),
-            (true, false, true),
+    fn script_ownership_wins_regardless_of_scan_order() {
+        let gate = WakeGate::new();
+        let phone = (INPUT_PHONE, 1);
+        let script = (INPUT_SCRIPT_PAD_UP, 1);
+        for actions in [[phone, script], [script, phone]] {
+            gate.publish(sample(&actions));
+            assert!(!can_wake(&gate));
+        }
+    }
+
+    #[test]
+    fn only_a_single_button_phone_mapping_for_up_qualifies() {
+        assert_eq!(DPAD_UP, 0x3000);
+        let gate = WakeGate::new();
+        for mapping in [(INPUT_PHONE, 0), (INPUT_PHONE, 2), (0, 1)] {
+            gate.publish(sample(&[mapping]));
+            assert!(!can_wake(&gate));
+        }
+        gate.publish(sample(&[(INPUT_PHONE, 3), (INPUT_SCRIPT_PAD_UP, 2)]));
+        assert!(can_wake(&gate));
+    }
+
+    #[test]
+    fn menus_pipeline_holds_and_missing_world_block_even_with_phone_mapping() {
+        let gate = WakeGate::new();
+        for (gameplay, held, world) in [
+            (false, false, true),
+            (true, true, true),
+            (true, false, false),
         ] {
-            let mut gate = WakeGate::default();
-            let start = Instant::now();
-            for ms in (0..=2000).step_by(100) {
-                normal(&mut gate, start + Duration::from_millis(ms));
-            }
-            let now = start + Duration::from_millis(2100);
-            assert!(!gate.ready(now, false, gameplay, held, cinematic, Some(SETTLE)));
-            for ms in (100..=2100).step_by(100) {
-                assert_eq!(
-                    normal(&mut gate, now + Duration::from_millis(ms)),
-                    ms == 2100
-                );
-            }
+            gate.publish(sample(&[(INPUT_PHONE, 1)]));
+            assert!(!gate.ready(false, gameplay, held, world));
+            assert!(!can_wake(&gate), "stale phone mapping after interruption");
+            gate.publish(sample(&[(INPUT_PHONE, 1)]));
+            assert!(can_wake(&gate));
         }
     }
 
     #[test]
-    fn scripted_spawn_can_wake_without_a_movement_key() {
-        let start = Instant::now();
-        let mut gate = WakeGate::default();
-        for ms in (0..=12000).step_by(100) {
-            let age = Duration::from_millis(ms);
-            assert_eq!(
-                gate.ready(start + age, false, true, false, true, Some(age)),
-                ms == 12000
-            );
-        }
-        let now = start + Duration::from_millis(12100);
-        assert!(!gate.ready(now, false, true, false, true, Some(Duration::ZERO)));
-    }
-
-    #[test]
-    fn stalled_polling_cannot_count_as_continuous_gameplay() {
-        let mut gate = WakeGate::default();
-        let start = Instant::now();
-        assert!(!normal(&mut gate, start));
-        assert!(!normal(&mut gate, start + Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn visible_phone_remains_controllable_without_arming_a_hidden_wake() {
-        let mut gate = WakeGate::default();
-        let now = Instant::now();
-        assert!(gate.ready(now, true, false, true, true, None));
-        assert!(!normal(&mut gate, now + Duration::from_millis(100)));
+    fn visible_phone_can_still_stow_without_a_wake_binding() {
+        let gate = WakeGate::new();
+        assert!(gate.ready(true, false, true, false));
+        assert!(!can_wake(&gate));
     }
 }
