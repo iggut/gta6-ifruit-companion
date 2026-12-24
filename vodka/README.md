@@ -2,6 +2,8 @@
 
 Standalone Vodka serves the same Android companion protocol as PengVIn. The executable owns the phone render capture, positional touch, input queue, third-person hooks and loopback HTTP server. It supports the retail Series X 1.0.2.1 title on Vodka `v0.9.0-rc.2`.
 
+The [phone-capture bridge](standalone/phone_companion.rs) is adapted from [FruitBowl’s original Vodka capture bridge](https://github.com/lethaltoast/FruitBowl/blob/1214a97505f573a2695a882b3e421761baaaf127/FruitBowl/vodka-bridge/phone_companion.rs) by [lethaltoast](https://github.com/lethaltoast). Legacy Vodka releases also used FruitBowl’s iFruit Companion ASI.
+
 ## Build and install
 
 1. Check out Vodka `v0.9.0-rc.2` (`1066fa2b1815`) in a dedicated checkout. Run `./vodka/build.sh /path/to/vodka` from this repository with Rust and `cargo-xwin` installed. The script applies the patch, stages the shared PengVIn sources and builds with the x86-64-v3 profile.

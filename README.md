@@ -17,6 +17,8 @@ Use a real **Android phone** as GTA VI's live in-game **iFruit phone** on both *
 
 </div>
 
+**Vodka upstream credit:** The Vodka phone-capture bridge is adapted from [FruitBowl’s iFruit Companion](https://github.com/lethaltoast/FruitBowl) by [lethaltoast](https://github.com/lethaltoast). See [Credits & License](#credits--license) for the original source.
+
 ---
 
 ## Screenshots
@@ -262,7 +264,8 @@ Base URL: `http://<pc-ip>:8768` (via relay) or `http://127.0.0.1:8769` on the Vo
 
 ## Credits & License
 
-- Licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)).
+- The Vodka phone-capture bridge in [`vodka/standalone/phone_companion.rs`](vodka/standalone/phone_companion.rs) is adapted from [FruitBowl’s original capture bridge](https://github.com/lethaltoast/FruitBowl/blob/1214a97505f573a2695a882b3e421761baaaf127/FruitBowl/vodka-bridge/phone_companion.rs) by [lethaltoast](https://github.com/lethaltoast). Earlier Vodka releases also used FruitBowl’s iFruit Companion ASI with VISE. FruitBowl credits [hadobedo’s FruitBasket](https://github.com/hadobedo/FruitBasket) as the original PS5 project it ported.
+- This repository’s original code is licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)). FruitBowl’s source repository does not publish a license for its capture bridge.
 - Positional phone touch (`pengvin/ifruit-companion/src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
 - Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).
-- The published legacy Vodka release used [FruitBowl](https://github.com/lethaltoast/FruitBowl) and VISE. The original third-person ASI source is in `vodka/ifruit-thirdperson/`.
+- The legacy third-person ASI source is in `vodka/ifruit-thirdperson/`.

@@ -1,6 +1,9 @@
 //! Phone Companion: 1:1 D3D12 render-target capture and fast baseline JPEG
 //! frame publisher for streaming the in-game phone screen to a physical phone.
 //!
+//! Adapted from lethaltoast's FruitBowl iFruit Companion Vodka capture bridge.
+//! Original source: <https://github.com/lethaltoast/FruitBowl/blob/1214a97505f573a2695a882b3e421761baaaf127/FruitBowl/vodka-bridge/phone_companion.rs>.
+//!
 //! Zero-overhead when idle: a single `AtomicBool` check gates render-target
 //! observation in `draw.rs` and GPU readback in `host.rs`.
 
