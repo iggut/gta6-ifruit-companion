@@ -50,8 +50,25 @@ public final class Config {
 
     public static final class Parsed {
         public String host = "";
+        public String code = "";
         public String token = "";
         public String pin = "";
+    }
+
+    // A QR proposal is an exact local endpoint. Never resolve DNS, accept a redirect
+    // or allow a nested pairing URL to change where the ticket is redeemed.
+    private static boolean privateEndpoint(URI uri) {
+        String ip = uri.getHost();
+        if (ip == null || uri.getPort() < 1 || uri.getPort() > 65535
+                || !uri.toString().equals("http://" + ip + ":" + uri.getPort())) return false;
+        String[] parts = ip.split("[.]", -1);
+        if (parts.length != 4) return false;
+        for (String part : parts)
+            if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255) return false;
+        int first = Integer.parseInt(parts[0]), second = Integer.parseInt(parts[1]);
+        return first == 10 || ip.equals("127.0.0.1") || (first == 192 && second == 168)
+                || (first == 172 && second >= 16 && second <= 31)
+                || (first == 100 && second >= 64 && second <= 127);
     }
 
     public static Parsed parseInput(String raw, String token, String pin) {
@@ -62,17 +79,31 @@ public final class Config {
             if (s.regionMatches(true, 0, "ifruit://", 0, 9)) {
                 URI pairUri = new URI(s);
                 if (!"pair".equalsIgnoreCase(pairUri.getAuthority())) return result;
-                String targetHost = null;
+                String targetHost = null, code = null;
                 String t = token == null ? "" : token.trim();
                 String p = pin == null ? "" : pin.trim();
                 if (pairUri.getRawQuery() != null) {
                     for (String part : pairUri.getRawQuery().split("&")) {
-                        if (part.startsWith("host=")) targetHost = URLDecoder.decode(part.substring(5), "UTF-8");
+                        if (part.startsWith("host=")) {
+                            if (targetHost != null) return result;
+                            targetHost = URLDecoder.decode(part.substring(5), "UTF-8");
+                        }
+                        if (part.startsWith("code=")) {
+                            if (code != null) return result;
+                            code = part.substring(5);
+                        }
                         if (part.startsWith("t=")) t = URLDecoder.decode(part.substring(2), "UTF-8");
                         if (part.startsWith("pin=")) p = URLDecoder.decode(part.substring(4), "UTF-8");
                     }
                 }
                 if (targetHost == null || targetHost.trim().regionMatches(true, 0, "ifruit:", 0, 7)) {
+                    return result;
+                }
+                if (code != null) {
+                    if (!code.matches("[0-9a-f]{32}") || !privateEndpoint(new URI(targetHost))
+                            || !t.isEmpty() || !p.isEmpty()) return result;
+                    result.code = code;
+                    result.host = targetHost;
                     return result;
                 }
                 return parseInput(targetHost, t, p);

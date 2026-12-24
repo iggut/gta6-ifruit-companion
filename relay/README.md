@@ -1,5 +1,15 @@
 # Shared Host Relay (`ifruit-relay.py`)
 
+## Automatic setup in v0.4.0
+
+The game starts the embedded Go relay automatically. Scan the QR at [desktop setup](http://127.0.0.1:18767/), install the local APK if needed and return to the page to pair. A short-lived code is consumed only after confirmation. One code pairs one client. The managed process stops with the game.
+
+For a standalone native build run `go build -o ifruit-relay .` in `pengvin/ifruit-companion/native`. Pass `--config` with the game’s pairing file and either `--socket` for PengVIn or `--vodka-port 8769` for Vodka. Use `--address` to select a private IPv4 address. For a managed-by-you installation, set `IFRUIT_AUTO_RELAY=0` on the game.
+
+## Optional Python compatibility service
+
+The following instructions apply to the separate Python relay. Its older QR format embeds persistent credentials. Keep the terminal output private.
+
 The relay gives the Android companion app **one stable HTTP endpoint** (default port `8768`) whether you launch **PengVIn** or **Vodka**.
 
 ## Why use the relay?

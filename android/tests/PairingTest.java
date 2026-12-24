@@ -10,6 +10,15 @@ public class PairingTest {
         require(pair.host.equals("http://pc.local:8768") && pair.token.equals("frag+tok") && pair.pin.equals("4321"));
         pair = Config.parseInput("ifruit://pair?host=http%3A%2F%2F100.64.0.9%3A8768&t=qr%2Btok&pin=9876", "", "");
         require(pair.host.equals("http://100.64.0.9:8768") && pair.token.equals("qr+tok") && pair.pin.equals("9876"));
+        String ticket = "0123456789abcdef0123456789abcdef";
+        String link = "ifruit://pair?host=http%3A%2F%2F192.168.1.3%3A8768&code=";
+        pair = Config.parseInput(link + ticket, "", "");
+        require(pair.code.equals(ticket) && pair.token.isEmpty() && pair.pin.isEmpty());
+        for (String bad : new String[]{link, link + "1234", link + ticket + "&pin=0001",
+                link + ticket + "&code=" + ticket, link.replace("192.168.1.3","example.org") + ticket,
+                link.replace("192.168.1.3","8.8.8.8") + ticket, link + ticket + "%0a"}) {
+            require(Config.parseInput(bad, "", "").host.isEmpty());
+        }
         for (String s : new String[]{
                 "", "http://", "https://u@host", "ftp://pc", "http://pc:65536", "example.com\r\nx",
                 "ifruit://pair?t=abc&pin=1234",

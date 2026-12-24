@@ -139,6 +139,17 @@ public final class CompanionClient {
         return s;
     }
 
+    static JSONObject redeem(String base, String code) throws Exception {
+        if (!code.matches("[0-9a-f]{32}")) throw new IOException("Invalid pairing code");
+        KeepAliveConn exchange = new KeepAliveConn();
+        try {
+            String reply = exchange.request(base + "/pair", "POST", "Pair " + code);
+            return new JSONObject(reply);
+        } finally {
+            exchange.close();
+        }
+    }
+
     Status status() throws Exception {
         String body = execute(STATUS_CONN, url("/api/status", null), "GET", true);
         JSONObject o;

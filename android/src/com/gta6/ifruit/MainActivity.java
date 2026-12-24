@@ -62,6 +62,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private Button connect;
     private boolean resumed, editing, sleeping, hapticsEnabled;
     private int pairingAttempt;
+    private String pairingCode = "";
     private PhoneSession session;
     private volatile MjpegStream stream;
     private volatile WsClient wsClient;
@@ -222,6 +223,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         btnFps.setOnClickListener(v -> cycleFps());
         btnQuality.setOnClickListener(v -> cycleQuality());
         connect.setOnClickListener(v -> pair());
+        findViewById(R.id.manualSetup).setOnClickListener(v -> showSetup());
         pin.setOnEditorActionListener((v, action, ev) -> {
             if (connect.isEnabled()) pair();
             return true;
@@ -269,6 +271,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!editing) return null;
         Config.Parsed draft = new Config.Parsed();
         draft.host = host.getText().toString();
+        draft.code = pairingCode;
         draft.token = token.getText().toString();
         draft.pin = pin.getText().toString();
         return draft;
@@ -317,7 +320,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         token.setText(proposal.token);
         pin.setText(proposal.pin);
         legacy.setChecked(false);
-        setupMsg.setText("Review pairing details and tap Save and connect.");
+        setTicket(proposal.code);
+        setupMsg.setText(pairingCode.isEmpty() ? "Review pairing details and tap Save and connect."
+                : "Check the address on your PC, then confirm this one-time pairing.");
         setupMsg.setVisibility(View.VISIBLE);
     }
 
@@ -384,7 +389,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
 
+    private void setTicket(String code) {
+        pairingCode = code;
+        boolean manual = code.isEmpty();
+        host.setEnabled(manual);
+        int manualVisibility = manual ? View.VISIBLE : View.GONE;
+        findViewById(R.id.manualHint).setVisibility(manualVisibility);
+        findViewById(R.id.portHint).setVisibility(manualVisibility);
+        findViewById(R.id.credentials).setVisibility(manualVisibility);
+        legacy.setVisibility(manualVisibility);
+        findViewById(R.id.manualSetup).setVisibility(manual ? View.GONE : View.VISIBLE);
+        connect.setText(manual ? "Save and connect" : "Pair this phone");
+    }
+
     private void showSetup() {
+        setTicket("");
         pairingAttempt++;
         legacy.setChecked(Config.legacyQuery(this));
         editing = true;
@@ -407,7 +426,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         Config.Parsed p = Config.parseInput(host.getText().toString(), token.getText().toString(),
                 pin.getText().toString());
         setupMsg.setVisibility(View.VISIBLE);
-        if (p.host.isEmpty() || p.token.isEmpty() || p.pin.isEmpty()) {
+        String code = pairingCode;
+        if (p.host.isEmpty() || (code.isEmpty() && (p.token.isEmpty() || p.pin.isEmpty()))) {
             setupMsg.setText("Enter a valid address, token and PIN.");
             return;
         }
@@ -423,6 +443,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // A previous session may still be completing stow and closing its sockets.
         commands.execute(() -> {
             try {
+                if (!code.isEmpty()) {
+                    org.json.JSONObject reply = CompanionClient.redeem(p.host, code);
+                    p.token = reply.getString("token");
+                    p.pin = reply.getString("pin");
+                    int port = reply.getInt("port");
+                    if (port < 1 || port > 65535 || p.token.length() < 16 || p.pin.isEmpty())
+                        throw new java.io.IOException("Invalid pairing reply");
+                    // Only the port may differ when an existing relay serves the game.
+                    p.host = p.host.substring(0, p.host.lastIndexOf(':') + 1) + port;
+                }
                 new CompanionClient(p.host, p.token, p.pin, legacyQuery).status();
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
@@ -436,7 +466,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing) return;
                     connect.setEnabled(true);
-                    setupMsg.setText(errorMessage(e));
+                    setupMsg.setText(code.isEmpty() ? errorMessage(e)
+                            : "Pairing failed. Check the network and request a new QR on your PC.");
                 });
             }
         });

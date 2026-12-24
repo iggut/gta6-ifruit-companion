@@ -38,7 +38,9 @@ mkdir -p -- "$stage"
 for file in camera.rs host.rs runtime.rs view.rs wake.rs; do
     install -m644 "$repo/vodka/standalone/$file" "$stage/$file"
 done
-for file in server.rs input_queue.rs phone_touch.rs ws.rs; do
+(cd "$repo/pengvin/ifruit-companion/native" &&
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage/ifruit-relay.exe" .)
+for file in managed.rs server.rs input_queue.rs phone_touch.rs ws.rs; do
     install -m644 "$repo/pengvin/ifruit-companion/src/$file" "$stage/$file"
 done
 cd -- "$source_dir"

@@ -36,6 +36,9 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{HEIGHT, WIDTH};
 
+#[cfg(windows)]
+pub const VERSION: &str = "0.4.0";
+#[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_QUEUE_LEN: usize = 32;
 pub const MAX_SEQ_KEYS: usize = 16;

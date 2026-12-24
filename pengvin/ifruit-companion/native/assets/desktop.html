@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iFruit · Connect a phone</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 0 100%,#153942,transparent 60%),#090d17;color:#f4f7ff;font:16px/1.5 system-ui;min-height:100svh;display:grid;place-items:center}
+main{display:flex;align-items:center;gap:44px;padding:42px;background:#111927;border:1px solid #2a374b;border-radius:32px;max-width:850px;margin:18px}
+section{flex:1}img{width:min(340px,74vw);border-radius:20px;image-rendering:pixelated;background:white}h1{font-size:clamp(34px,5vw,54px);line-height:1.04;letter-spacing:-.055em;margin:.45em 0}
+p{color:#b6c4d6}b{color:#74eadc}small{color:#ffac98;font-weight:700;letter-spacing:.12em}button{font:inherit;color:#101925;background:#77e9db;border:0;border-radius:30px;padding:10px 20px;cursor:pointer;font-weight:650}code{user-select:all}
+@media(max-width:740px){main{flex-direction:column;gap:16px;padding:24px}h1{font-size:34px}}
+</style>
+<main><section><small>iFruit &nbsp; / &nbsp; COMPANION 0.4</small>
+<h1>Connect your phone</h1>
+<p>Scan with your camera on the same trusted network. Install the app if needed, then return to that page and tap <b>Open &amp; pair</b>.</p>
+<code>PUBLIC_ADDRESS</code>
+<p><select aria-label="Private network" id="network" hidden style="font:inherit;padding:6px;border-radius:8px"></select></p>
+<p id="status" role="status">Preparing a private code…</p>
+<button id="new">New pairing code</button></section>
+<img id="qr" alt="Single-use pairing QR" hidden></main>
+<script>
+const qr=document.querySelector('#qr'),info=document.querySelector('#status');
+let active=false;
+const network=document.querySelector('#network');
+fetch('/interfaces').then(r=>r.json()).then(ips=>{
+ if(!ips||ips.length<2)return;
+ for(const ip of ips)network.add(new Option(ip,ip,false,ip==='PUBLIC_ADDRESS'.split(':')[0]));
+ network.hidden=false;
+});
+network.onchange=async()=>{
+ active=false;qr.hidden=true;network.disabled=true;
+ info.textContent='Switching networks. Use the new setup page to pair.';
+ try{
+ const r=await fetch('/interface?address='+encodeURIComponent(network.value),{method:'POST',headers:{'X-iFruit-Setup':'1'}});
+ if(!r.ok)info.textContent='Could not change networks. Reopen setup.';
+ }catch{/* The helper closes all sockets when changing interfaces. */}
+};
+async function issue(){
+ active=false;qr.hidden=true;
+ try{
+ const res=await fetch('/qr',{method:'POST',headers:{'X-iFruit-Setup':'1'}});
+ if(!res.ok)throw Error();
+ URL.revokeObjectURL(qr.src);qr.src=URL.createObjectURL(await res.blob());
+ qr.hidden=false;active=true;await check();
+ }catch{info.textContent='Start the game and open the setup page again.'}
+}
+async function check(){
+ if(!active)return;
+ try{
+ const state=await (await fetch('/state')).json();
+ if(!state.seconds||state.paired){
+ qr.hidden=true;active=false;
+ info.textContent=state.paired?'Code accepted. Finish connecting on your phone.':'Code expired. Create a new one.';
+ }else info.textContent='Expires in '+Math.floor(state.seconds/60)+':'+String(state.seconds%60).padStart(2,'0')+' · Single use';
+ }catch{qr.hidden=true;active=false;info.textContent='Relay disconnected. Reopen setup after the game starts.'}
+}
+document.querySelector('#new').onclick=issue;issue();setInterval(check,1500);
+</script></html>

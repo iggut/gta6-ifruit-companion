@@ -37,6 +37,22 @@ for file in ifruit-relay.py install-relay.sh; do
     fi
 done
 
+echo "==> Checking native relay, web client and bundled APK"
+"$python" - <<'PYTHON'
+from pathlib import Path
+import runpy
+web = runpy.run_path('relay/ifruit-relay.py')['WEB_COMPANION_HTML']
+if Path('pengvin/ifruit-companion/native/assets/web.html').read_bytes() != web:
+    raise SystemExit('Bundled web client is stale. Run ./scripts/sync-relay.sh.')
+PYTHON
+(
+    cd pengvin/ifruit-companion/native
+    (cd assets && sha256sum -c apk.sha256)
+    test -z "$(gofmt -l .)"
+    go vet ./...
+    go test -race -timeout 45s ./...
+)
+"$python" scripts/test-native.py
 echo "==> Checking PengVIn formatting"
 cargo fmt --manifest-path pengvin/ifruit-companion/Cargo.toml -p pengvin-ifruit-companion --check
 

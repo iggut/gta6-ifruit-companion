@@ -10,18 +10,24 @@
 
 </div>
 
-## Current build
+## v0.4.0 · Scan once to get started
 
-Download [v0.3.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.3.1) and choose one desktop integration. Both desktop packages include the same relay.
+**This checkout contains v0.4.0.** The [published releases](https://github.com/iggut/gta6-ifruit-companion/releases) and [launcher catalog](catalog.json) have their own version numbers. Check the package version before following these steps. Older packages need the [manual relay](#optional-manual-relay).
 
-| Component | Supported version | Download |
-| --- | --- | --- |
-| Android | App **0.3.1** (code 6), Android 10 or later | [Signed APK](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/iFruitCompanion.apk) |
-| PengVIn | Mod **0.3.1**, Linux x86-64, Screens ABI 1.4+ | [Prebuilt mod](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-pengvin-linux-x86_64.tar.gz) |
-| Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1** | [Standalone source kit](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-vodka-standalone.zip) |
-| Host relay | Python 3 on the desktop | [Relay and Linux installer](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/ifruit-companion-relay.zip) |
+1. Install and enable the **0.4.0** PengVIn mod or build the **0.4.0** Vodka standalone integration. Start the game.
+2. On the PC, use the setup page that opens on first launch. You can also open [http://127.0.0.1:18767](http://127.0.0.1:18767/) while the game is running. Confirm that the displayed address is on your trusted LAN or Tailscale network.
+3. Scan the QR with your phone’s camera. If needed, tap **Download Android APK**. The signed app comes directly from your PC, even offline. Android may ask you to allow installs from your browser and confirm installation.
+4. Return to the same browser tab, tap **Open & pair**, check the PC address and tap **Pair this phone**. If the app was already installed, go straight to this step. To skip the APK, tap **Use the web companion** instead.
+5. Bring the game back into focus. On later launches open the paired app. The relay starts with the game and stops when it exits.
 
-Verify your downloads with [SHA256SUMS.txt](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.3.1/SHA256SUMS.txt). The [mod catalog](catalog.json) pins the PengVIn archive by size and SHA-256. See the [review and verification notes](docs/companion-review.md).
+Each QR lasts five minutes and can be redeemed once. **New pairing code** revokes the previous code. Scanning and downloading do not consume it. Use a new QR for each phone or browser. HTTP is unencrypted, so keep the setup page private and use a network you trust. The app keeps the previous pairing until the new connection succeeds.
+
+| Component | Requirements |
+| --- | --- |
+| Android | App **0.4.0**, version code **7**, Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
+| PengVIn | Linux x86-64, Screens and programs ABI 1.4+, mod network permission |
+| Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1**, Windows x64 or Proton |
+| Managed relay | Embedded in each desktop build. No Python, system service or separate installer needed for normal use |
 
 The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.com/lethaltoast/FruitBowl). See [credits and licensing](#credits--license).
 
@@ -29,7 +35,7 @@ The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.co
 
 <table>
 <tr>
-<td width="33%"><img src="docs/images/android-setup.png" alt="Android setup with a local test address and masked credentials" /></td>
+<td width="33%"><img src="docs/images/android-setup.png" alt="Android asking for confirmation of the desktop address from the QR code" /></td>
 <td width="33%"><img src="docs/images/android-home.png" alt="The iFruit home screen centered between cyan and coral ribbons" /></td>
 <td width="33%"><img src="docs/images/android-controls.png" alt="Control sheet with game buttons, Stow and stream presets" /></td>
 </tr>
@@ -40,7 +46,7 @@ The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.co
 </tr>
 </table>
 
-These are captures of the signed Android 0.3.1 app on an Android 16 emulator. The test server uses dummy credentials and recorded in-game JPEGs. The loopback address shown in Setup belongs to the test.
+These are captures of the bundled Android 0.4.0 app on an Android 16 emulator. The test server uses dummy credentials and recorded in-game JPEGs. The loopback address shown in Setup belongs to the test.
 
 <table>
 <tr>
@@ -63,15 +69,15 @@ Android or browser ── HTTP + WebSocket ──► PC relay :8768
                                               └─► Vodka 127.0.0.1:8769
 ```
 
-The relay tries PengVIn’s private Unix socket first and falls back to Vodka. Run one game at a time. You can keep one pairing across both ports.
+PengVIn starts the native helper through its network-enabled programs API. The title stays isolated and sends frames through a private Unix socket. Vodka starts a Windows helper that connects to its loopback server. The game owns the helper’s input pipe and restarts it after failure. Run one game at a time. To share a pairing between ports, use matching credentials as described below.
 
 ## Installation
 
-Choose **one desktop integration**, start the relay, then pair a client. Run shell commands from the repository root or the extracted package directory. If you already run the relay, rerun its installer to update it.
+Choose one integration. Prebuilt packages already include the native helper, QR encoder, web client and signed APK. Source builds require Go 1.23+ in addition to Rust. The first build fetches the pinned Go dependency.
 
 ### PengVIn
 
-For the published build, add [this repository](https://github.com/iggut/gta6-ifruit-companion) under **PengVIn Launcher → Mods → Browse → Sources**, install **iFruit Companion**, and enable it. Alternatively, extract the release archive `ifruit-companion-pengvin-linux-x86_64.tar.gz` into your mods directory.
+In **Mods → Browse**, search for **iFruit Companion**. Check the listed version, install, enable and start the game. No custom source URL is required for a version in the community catalog. For manual installation, extract the matching Linux x86-64 tarball into the mods directory. Replace the packaged `mod.toml` too, since it declares `network = true` for the helper.
 
 For the current source build, set `MODS` to the mods directory used by your launcher and close the game first.
 
@@ -103,7 +109,17 @@ Use a dedicated Vodka checkout at `1066fa2b1815` with Rust and `cargo-xwin`. The
 
 The [Vodka guide](vodka/README.md) covers launcher options, frame rate and building a standalone source kit. The kit contains source and build scripts. Supply your own compatible game and runtime.
 
-### Host relay
+### Network and relay lifecycle
+
+The helper selects a private IPv4 address, preferring a recognized running relay or the default LAN route. Choose another private interface in the desktop dropdown when multiple adapters are available. Changing it restarts the helper and invalidates pending codes. To pin an interface at launch, set `IFRUIT_ADDRESS` to a private LAN or Tailscale IPv4 address. The helper refuses wildcard and public addresses. Restrict firewall access to trusted devices.
+
+The desktop page on port **18767** is loopback-only. It generates a random 128-bit code and places it in the phone URL fragment. Only the code is passed to the app, along with the address. The relay exchanges it for the token and PIN in a single POST response. Treat the QR like a password until it expires. Open the desktop URL at any time while the game is running to pair another device. Set `IFRUIT_NO_BROWSER=1` to suppress automatic browser launch.
+
+If a matching standalone relay already serves port **8768**, the game leaves it running. Setup uses another available private port and Android saves the regular relay port. If your firewall blocks the additional port, use manual pairing or stop your standalone service before starting the game. A different service on the requested port is never replaced.
+
+### Optional manual relay
+
+Set `IFRUIT_AUTO_RELAY=0` before launch when managing the relay yourself. The following commands are for the optional Python compatibility service. Its terminal QR links contain reusable credentials and differ from the managed one-time QR.
 
 Replace the example IP with the desktop’s Tailscale or trusted LAN address. Keep this address reachable from the phone.
 
@@ -130,13 +146,13 @@ Install the signed APK above, or build from source with JDK 17, Android SDK plat
 adb install -r android/iFruitCompanion.apk
 ```
 
-Open **Setup**, enter the relay URL (for example `http://192.168.1.20:8768`), the token and the four-digit PIN. Check the host and tap **Save and connect**. Pairing links and ADB extras prefill this form. A failed connection preserves the last working pairing.
+For manual pairing, open **Setup**, enter the relay URL (for example `http://192.168.1.20:8768`), the token and the four-digit PIN. Check the host and tap **Save and connect**. Pairing links and ADB extras prefill this form. A failed connection preserves the last working pairing.
 
 The app sends credentials in headers by default. **Legacy FruitBowl only** enables query authentication for older servers and disables WebSocket. HTTP traffic is unencrypted. Keep the relay on a trusted private network and keep secrets out of screenshots and logs. See the [Android guide](android/README.md).
 
 ### Browser
 
-Open the relay URL in a mobile browser and enter the same pairing details. The relay serves the web interface even before a game starts. The optional `--show-qr` flag prints pairing links in the terminal. Treat QR codes as credentials. Browser image and WebSocket requests can include credentials in URLs.
+Choose **Use the web companion** on the scanned page or enter your credentials at the relay URL. The web companion stores credentials in this browser. Browser image and WebSocket requests can include credentials in URLs. Use a private device and keep logs private.
 
 ## Wake during cutscenes
 
@@ -173,6 +189,9 @@ On tall displays the ribbons fill the unused rows. On unfolded displays the extr
 
 | Symptom | Check |
 | --- | --- |
+| No QR appears | Open the desktop setup URL while the game runs. Check the mod version, network permission, available private IPv4 address, and whether another process occupies port 18767. |
+| Code expired or used | Press **New pairing code**, rescan, and select either the app or browser. Each code pairs one client. |
+| Android opened the app without pairing | Return to the original browser tab after installation and tap **Open & pair**. |
 | The browser opens but status is offline | Start one supported game, enable its integration and confirm its socket or loopback port. |
 | The phone cannot reach the relay | Check the desktop’s private address, port 8768 and firewall. A phone’s own loopback address only works with explicit forwarding. |
 | HTTP 401 | Check both credentials against the running port. Keep leading zeroes in the PIN. |
@@ -191,6 +210,8 @@ Use the desktop relay as the base URL. Authenticate with `Authorization: Bearer 
 
 | Request | Purpose |
 | --- | --- |
+| `GET /setup` and `GET /iFruitCompanion.apk` | Mobile setup and signed APK. The native relay checks the embedded APK against its pinned SHA-256. |
+| `POST /pair` | Redeem a code with `Authorization: Pair <code>`. The reply provides token, PIN and connection port. |
 | `GET /api/status` | Read `game_hooked`, `phone_visible`, `stowing`, `frames`, `camera`, `touch`, `ws`, stream settings and capabilities. |
 | `GET /stream` | Receive multipart MJPEG. Keep a viewer connected while using the phone. |
 | `GET /api/ws` | Upgrade to WebSocket for pushed status, command errors, input, configuration and ping/pong. |
@@ -213,10 +234,15 @@ Run these from the repository root. The default checks include relay copy consis
 ```sh
 ./scripts/check.sh
 ./scripts/check.sh --vodka /path/to/disposable-vodka-checkout
-IFRUIT_SCREENSHOTS=/tmp/ifruit-screens ./scripts/check.sh --emulator
+./scripts/check.sh --emulator
+IFRUIT_TEST_BUNDLED_APK=1 IFRUIT_SCREENSHOTS=/tmp/ifruit-screens ./scripts/check.sh --emulator
 ```
 
-The optional Vodka check stages the patch and cross-compiles with `cargo-xwin`. The emulator option rebuilds the APK and installs it on a temporary Android 16 device. Set `KEYSTORE` for an existing signing key. The [Android test guide](android/README.md#tests) lists the required SDK packages. Captures use the test pairing.
+The native checks use Go with the race detector. Emulator tests require `zbarimg` to decode a real QR. They run through a loopback instance of the native relay and verify that displaying the link alone does not redeem it.
+
+Run `./scripts/package.sh` to build the PengVIn archive, Vodka source kit, standalone Linux and Windows helpers, signed APK and checksums under `dist/v0.4.0/`. Packaging verifies the APK signature, version, alignment and digest. An Android development build never replaces the pinned APK automatically. For a new release, rebuild with the original signing key, replace the APK in `pengvin/ifruit-companion/native/assets/`, update `apk.sha256` and rebuild both desktop packages.
+
+The optional Vodka check stages the patch and cross-compiles with `cargo-xwin`. The emulator option rebuilds the APK and installs it on a temporary Android 16 device. With `IFRUIT_TEST_BUNDLED_APK=1`, it installs the signed APK downloaded from the QR setup page instead. Both runs check the downloaded bytes and use Android’s browser intent to open the pairing link. Set `KEYSTORE` for an existing signing key. The [Android test guide](android/README.md#tests) lists the required SDK packages. Captures use the test pairing.
 
 For live testing, use a disposable save copy. Connect during loading, watch readiness, request wake at its first eligible transition and decode the stream. Stow, reopen and repeat through pause and resume. Verify that losing focus, disconnecting or stowing does not inject an extra Up.
 
@@ -227,13 +253,17 @@ For live testing, use a disposable save copy. Connect during loading, watch read
 | [android](android/) | Java app, layouts, build script, JVM and emulator tests |
 | [pengvin/ifruit-companion](pengvin/ifruit-companion/) | Native mod, shared server, WebSocket handling, touch and input queue |
 | [vodka](vodka/) | Standalone adapter, capture bridge, patch, build scripts and launcher examples |
-| [relay](relay/) | Desktop relay, web client, installer and tests |
+| [Native relay](pengvin/ifruit-companion/native/) | Go helper, desktop QR, mobile setup and bundled APK |
+| [relay](relay/) | Optional Python relay, web client, installer and tests |
 | [scripts](scripts/) | Unified checks and relay copy synchronization |
 
 ## Credits & License
 
+- QR encoding uses [go-qrcode](https://github.com/skip2/go-qrcode) by Tom Harwood under the [MIT license](pengvin/ifruit-companion/native/LICENSE.go-qrcode).
+
 - The Vodka phone-capture bridge in [`vodka/standalone/phone_companion.rs`](vodka/standalone/phone_companion.rs) is adapted from [FruitBowl’s original capture bridge](https://github.com/lethaltoast/FruitBowl/blob/1214a97505f573a2695a882b3e421761baaaf127/FruitBowl/vodka-bridge/phone_companion.rs) by [lethaltoast](https://github.com/lethaltoast). Earlier Vodka releases also used FruitBowl’s iFruit Companion ASI with VISE. FruitBowl credits [hadobedo’s FruitBasket](https://github.com/hadobedo/FruitBasket) as the original PS5 project it ported.
 - This repository’s original code is licensed under the **GNU General Public License v3.0 or later** ([`LICENSE`](LICENSE)). FruitBowl’s source repository does not publish a license for its capture bridge.
 - Positional phone touch (`pengvin/ifruit-companion/src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
+- The native helper uses [go-qrcode](https://github.com/skip2/go-qrcode) by Tom Harwood ([MIT license](pengvin/ifruit-companion/native/LICENSE.go-qrcode)).
 - Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).
 - The legacy third-person ASI source is in `vodka/ifruit-thirdperson/`.

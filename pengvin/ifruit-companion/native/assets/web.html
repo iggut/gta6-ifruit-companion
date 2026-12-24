@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#070711">
+<title>iFruit Companion</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
+#notice{position:fixed;top:8%;left:50%;transform:translateX(-50%);background:#251c38;color:white;padding:12px 18px;border-radius:14px;z-index:50;pointer-events:none}
+#app{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+#screen{max-width:100%;max-height:100%;aspect-ratio:1/2;object-fit:contain;display:block;pointer-events:auto}
+#standby,#sheet-bg,#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#standby{background:radial-gradient(circle at 30% 15%,#3b2869,#12111e 55%,#070711);gap:10px;text-align:center;padding:24px}
+#standby h1{margin:0;font-size:32px;letter-spacing:-0.04em}
+#standby p{margin:0;color:#bab8ce;font-size:15px}
+.hidden{display:none!important}
+#handle{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:150px;height:40px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;z-index:20}
+#handle::after{content:"";width:108px;height:5px;border-radius:3px;background:rgba(255,255,255,.55)}
+#sheet-bg{background:rgba(5,5,16,.55);justify-content:flex-end;z-index:30}
+#sheet{width:min(520px,calc(100% - 20px));margin:10px;padding:14px;border-radius:22px;background:#171625;border:1px solid rgba(255,255,255,.12)}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center}
+.row.top{margin-top:0;justify-content:space-between;padding:0 4px 6px}
+.stats{color:#bab8ce;font-size:13px}
+button{flex:1;min-height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.1);color:#f8f6ff;font-size:15px;font-weight:500;cursor:pointer}
+button:active{transform:scale(.97);background:rgba(255,255,255,.18)}
+button.primary{background:#c6b6ff;color:#23173b;font-weight:700}
+button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px}
+#cam-bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(16px + env(safe-area-inset-bottom));z-index:25;max-width:520px;margin:0 auto}
+#setup{background:#12111e;padding:24px;z-index:40}
+#setup form{width:min(420px,100%);display:flex;flex-direction:column;gap:10px}
+#setup h2{margin:0 0 4px;font-size:26px}
+input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#1c1a2c;color:#fff;padding:0 14px;font-size:15px}
+.msg{color:#ffb8ac;font-size:13px;min-height:18px}
+</style>
+</head>
+<body>
+<div id="notice" role="status" class="hidden"></div>
+<div id="app">
+  <img id="screen" alt="iFruit live screen" draggable="false">
+</div>
+<div id="standby">
+  <h1>iFruit</h1>
+  <p id="status-text">Tap to wake</p>
+  <button id="standby-setup" style="flex:0;padding:0 20px;background:transparent;color:#e2e0ff">Setup</button>
+</div>
+<div id="handle" class="hidden" aria-label="Controls"></div>
+<div id="cam-bar" class="hidden">
+  <div class="row">
+    <button class="primary" data-cam="take">&#9673; Photo</button>
+    <button data-cam="selfie">Selfie</button>
+    <button data-cam="light">Light</button>
+  </div>
+  <div class="row">
+    <button data-cam="zoom_out">&minus;</button>
+    <button data-cam="zoom_in">+</button>
+    <button id="btn-gyro">Gyro off</button>
+    <button data-cam="exit">Exit</button>
+  </div>
+</div>
+<div id="sheet-bg" class="hidden">
+  <div id="sheet">
+    <div class="row top"><strong>iFruit</strong><span class="stats" id="stats"></span><button class="close" id="close-sheet">&times;</button></div>
+    <div class="row">
+      <button data-btn="B">Back</button><button data-btn="A">Select</button><button data-btn="X">X</button><button data-btn="Y">Y</button>
+    </div>
+    <div class="row">
+      <button data-btn="LB">LB</button><button data-btn="RB">RB</button><button id="btn-setup">Setup</button><button class="primary" id="btn-stow">Stow</button>
+    </div>
+    <div class="row">
+      <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button>
+    </div>
+  </div>
+</div>
+<div id="setup" class="hidden">
+  <form id="setup-form">
+    <h2>iFruit Companion</h2>
+    <p class="stats" style="margin:0 0 8px">Enter your pairing token and PIN (or scan the relay QR code).</p>
+    <input id="in-token" placeholder="Token" autocomplete="off" required>
+    <input id="in-pin" placeholder="PIN" inputmode="numeric" autocomplete="off">
+    <div class="msg" id="setup-msg"></div>
+    <button class="primary" type="submit">Save and connect</button>
+  </form>
+</div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const screen = $('screen'), standby = $('standby'), statusText = $('status-text');
+  const handle = $('handle'), camBar = $('cam-bar'), sheetBg = $('sheet-bg'), setup = $('setup');
+  const stats = $('stats'), btnFps = $('btn-fps'), btnQual = $('btn-qual'), btnGyro = $('btn-gyro');
+  const FPS_STEPS = [60, 30, 15], QUAL_STEPS = [[45,'Low 45'],[62,'Bal 62'],[82,'High 82']];
+  let creds = {t: localStorage.getItem('ifruit_t') || '', pin: localStorage.getItem('ifruit_pin') || ''};
+  if (location.hash.length > 1) {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (p.get('t')) {
+      creds = {t: p.get('t'), pin: p.get('pin') || ''};
+      localStorage.setItem('ifruit_t', creds.t);
+      localStorage.setItem('ifruit_pin', creds.pin);
+    }
+    history.replaceState(null, '', '/');
+  }
+  let ws = null, wsTimer = null, pollTimer = null, pollGeneration = 0;
+  let streamLive = false, streaming = false, retryTimer = null, retryDelay = 350;
+  let noticeTimer;
+  function declined(reason) {
+    const messages = new Map([
+      ['busy', 'Input queue full'], ['unfocused', 'Bring the game into focus'],
+      ['loading', 'Game still loading'], ['camera_inactive', 'Open the phone camera first'],
+      ['uinput_unavailable', 'Camera input unavailable on the PC']
+    ]);
+    const notice = $('notice');
+    notice.textContent = messages.get(reason) || 'Game declined the command';
+    notice.classList.remove('hidden');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice.classList.add('hidden'), 3000);
+  }
+  let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+  let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
+  let edgeBack = false, edgeBackReady = false, edgeStart = null, multiTouch = false, multiMoved = false, multiStartAt = 0, multiAnchors = null;
+  let rafId = 0, pendingTouch = null, pendingLookDx = 0, pendingLookDy = 0, hasPendingLook = false;
+  const qs = () => `t=${encodeURIComponent(creds.t)}&pin=${encodeURIComponent(creds.pin)}`;
+  const authHeaders = () => ({'Authorization': `Bearer ${creds.t}:${creds.pin}`});
+  const send = obj => {
+    if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+    return false;
+  };
+  const api = (path, extra='', headers=authHeaders()) => fetch(extra ? `${path}?${extra}` : path,
+    {method:'POST', headers, signal:AbortSignal.timeout?.(3000)}).catch(()=>{});
+  let httpContact = false, sendingTouch = false;
+  const touchQueue = [];
+  async function drainTouches() {
+    if (sendingTouch) return;
+    sendingTouch = true;
+    try {
+      while (touchQueue.length) {
+        const {extra, headers} = touchQueue.shift();
+        await api('/api/touch', extra, headers);
+      }
+    } finally { sendingTouch = false; }
+  }
+  const sendOrHttp = (obj, path, extra='') => {
+    if (obj.t !== 'touch' || obj.down === undefined) {
+      if (!send(obj)) api(path, extra);
+      return;
+    }
+    // A release must never overtake its press, even when the socket opens mid-drag.
+    if (!httpContact && send(obj)) return;
+    const move = httpContact && !!obj.down;
+    httpContact = !!obj.down;
+    if (touchQueue.at(-1)?.move) touchQueue.pop();
+    touchQueue.push({move, extra, headers:authHeaders()});
+    drainTouches();
+  };
+  const scheduleFlush = () => {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (hasPendingLook) {
+        const dx = pendingLookDx, dy = pendingLookDy;
+        pendingLookDx = 0; pendingLookDy = 0; hasPendingLook = false;
+        if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+          sendOrHttp({t:'look', dx, dy}, '/api/look', `dx=${dx.toFixed(2)}&dy=${dy.toFixed(2)}`);
+        }
+      }
+      if (pendingTouch) {
+        const pt = pendingTouch; pendingTouch = null;
+        sendOrHttp({t:'touch', x:pt[0], y:pt[1], down:1}, '/api/touch', `x=${pt[0].toFixed(4)}&y=${pt[1].toFixed(4)}&down=1`);
+      }
+    });
+  };
+  function ensureStream() {
+    if (!creds.t || streaming || retryTimer !== null) return;
+    streaming = true;
+    const owner = creds;
+    screen.onload = () => {
+      if (owner !== creds) return;
+      retryDelay = 350;
+      if (!streamLive) {
+        streamLive = true;
+        renderStatus();
+      }
+    };
+    screen.onerror = () => {
+      if (owner !== creds || retryTimer !== null) return;
+      cancelTouches();
+      streaming = streamLive = false;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (owner === creds) ensureStream();
+      }, retryDelay);
+      retryDelay = Math.min(5000, retryDelay * 2);
+      renderStatus();
+    };
+    screen.src = `/stream?${qs()}&r=${Date.now()}`;
+  }
+  function changePairing(t, pin) {
+    cancelTouches();
+    stopPoll();
+    clearTimeout(wsTimer);
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    retryDelay = 350;
+    streaming = streamLive = false;
+    st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+    renderStatus();
+    creds = {t, pin};
+    localStorage.setItem('ifruit_t', t);
+    localStorage.setItem('ifruit_pin', pin);
+    $('setup-msg').textContent = '';
+    setup.classList.add('hidden');
+    connect();
+  }
+  function updateConfigUI() {
+    const f = st.stream_fps || 60, q = st.jpeg_quality || 62;
+    btnFps.textContent = `${f} FPS`;
+    const ql = QUAL_STEPS.find(x => Math.abs(x[0]-q) < 10) || [q, `Q ${q}`];
+    btnQual.textContent = ql[1];
+    stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
+  }
+  function applyStatus(s) {
+    if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
+    st = s;
+    renderStatus();
+    updateConfigUI();
+  }
+  function renderStatus() {
+    const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
+    standby.classList.toggle('hidden', vis);
+    camBar.classList.toggle('hidden', !(vis && cam));
+    handle.classList.toggle('hidden', !(vis && !cam));
+    screen.classList.toggle('hidden', !vis);
+    if (!vis) {
+      statusText.textContent = st.phone_visible ? 'Reconnecting video…' :
+        st.stowing ? 'Putting phone away…' : (!st.game_hooked ? 'Waiting for the game…' : 'Tap to wake');
+      sheetBg.classList.add('hidden');
+    }
+  }
+  function stopPoll() {
+    ++pollGeneration;
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  function schedulePoll() {
+    // Keep the scheduled tick (including its in-flight fetch) across socket retries.
+    if (pollTimer !== null || !creds.t || ws?.readyState === 1) return;
+    const generation = pollGeneration;
+    pollTimer = setTimeout(async () => {
+      try {
+        const r = await fetch('/api/status', {headers:authHeaders(), signal:AbortSignal.timeout?.(5000)});
+        const data = r.ok ? await r.json() : null;
+        if (generation !== pollGeneration) return;
+        if (data) applyStatus(data);
+        else if (r.status === 503) applyStatus({phone_visible:false, game_hooked:false, stream_fps:st.stream_fps, jpeg_quality:st.jpeg_quality});
+      } catch {}
+      if (generation === pollGeneration) {
+        pollTimer = null;
+        schedulePoll();
+      }
+    }, 1500);
+  }
+  function connect() {
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    setup.classList.add('hidden');
+    ensureStream();
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = null;
+      ws.close();
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const retry = () => {
+      schedulePoll();
+      clearTimeout(wsTimer);
+      wsTimer = setTimeout(connect, 1000);
+    };
+    try { ws = new WebSocket(`${proto}//${location.host}/api/ws?${qs()}`); }
+    catch { ws = null; retry(); return; }
+    ws.onopen = () => { stopPoll(); ensureStream(); };
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.t === 'status') applyStatus(msg);
+        else if (msg.t === 'error') declined(msg.error);
+      } catch {}
+    };
+    ws.onclose = () => {
+      if (!httpContact) {
+        // The server cancels this socket's contact on disconnect.
+        pointerDown = false;
+        cancelTouches();
+      }
+      retry();
+    };
+    schedulePoll();
+  }
+  function norm(ev) {
+    const r = screen.getBoundingClientRect();
+    return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))];
+  }
+  const activeTouches = new Map();
+  function releaseAt([x,y], cancel = false) {
+    pointerDown = false;
+    pendingTouch = null;
+    const msg = {t:'touch', x, y, down:0};
+    if (cancel) msg.cancel = 1;
+    sendOrHttp(msg, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0` + (cancel ? '&cancel=1' : ''));
+  }
+  function releasePrimary() {
+    if (pointerDown && activeTouches.size) {
+      const [clientX,clientY] = activeTouches.values().next().value;
+      releaseAt(norm({clientX,clientY}), true);
+    }
+  }
+  function cancelTouches() {
+    releasePrimary();
+    activeTouches.clear();
+    edgeBack = edgeBackReady = multiTouch = multiMoved = pointerDown = false;
+    edgeStart = multiAnchors = pendingTouch = lastAim = lastOri = null;
+    lastSpan = pendingLookDx = pendingLookDy = 0;
+    hasPendingLook = false;
+  }
+  window.addEventListener('blur', cancelTouches);
+  screen.addEventListener('pointerdown', ev => {
+    screen.setPointerCapture(ev.pointerId);
+    activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (st.camera) {
+      if (activeTouches.size === 1) lastAim = [ev.clientX, ev.clientY];
+      if (activeTouches.size === 2) {
+        const [a, b] = [...activeTouches.values()];
+        lastSpan = Math.hypot(a[0]-b[0], a[1]-b[1]);
+        lastAim = null;
+      }
+      return;
+    }
+    if (activeTouches.size === 2) {
+      multiTouch = true;
+      multiMoved = false;
+      multiStartAt = performance.now();
+      multiAnchors = [...activeTouches.values()].map(p => p.slice());
+      edgeBack = edgeBackReady = false;
+      releasePrimary();
+      return;
+    }
+    const r = screen.getBoundingClientRect();
+    if (ev.clientX - r.left < 24) {
+      edgeBack = true;
+      edgeBackReady = false;
+      edgeStart = [ev.clientX, ev.clientY];
+      return;
+    }
+    pointerDown = true;
+    const [x, y] = norm(ev);
+    sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
+  });
+  screen.addEventListener('pointermove', ev => {
+    if (!activeTouches.has(ev.pointerId)) return;
+    activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (st.camera) {
+      if (activeTouches.size === 2) {
+        const [a, b] = [...activeTouches.values()];
+        const span = Math.hypot(a[0]-b[0], a[1]-b[1]);
+        if (lastSpan && Math.abs(span - lastSpan) >= 28) {
+          const act = span > lastSpan ? 'zoom_in' : 'zoom_out';
+          sendOrHttp({t:'camera', action:act}, '/api/camera', `action=${act}`);
+          lastSpan = span;
+        }
+      } else if (lastAim) {
+        pendingLookDx += (ev.clientX - lastAim[0]) * 1.8;
+        pendingLookDy += (ev.clientY - lastAim[1]) * 1.8;
+        hasPendingLook = true;
+        lastAim = [ev.clientX, ev.clientY];
+        scheduleFlush();
+      }
+      return;
+    }
+    if (multiTouch && multiAnchors && activeTouches.size >= 2) {
+      const pts = [...activeTouches.values()];
+      if (Math.hypot(pts[0][0]-multiAnchors[0][0], pts[0][1]-multiAnchors[0][1]) > 18 ||
+          Math.hypot(pts[1][0]-multiAnchors[1][0], pts[1][1]-multiAnchors[1][1]) > 18) {
+        multiMoved = true;
+      }
+      return;
+    }
+    if (edgeBack && edgeStart) {
+      const dx = ev.clientX - edgeStart[0], dy = ev.clientY - edgeStart[1];
+      if (dx >= 32 && Math.abs(dy) <= 26) { edgeBackReady = true; return; }
+      if (Math.abs(dy) > 26) {
+        edgeBack = edgeBackReady = false;
+        pointerDown = true;
+        pendingTouch = norm(ev);
+        scheduleFlush();
+      }
+      return;
+    }
+    if (!pointerDown) return;
+    pendingTouch = norm(ev);
+    scheduleFlush();
+  });
+  const endPointer = ev => {
+    if (!activeTouches.has(ev.pointerId)) return;
+    const wasMulti = multiTouch;
+    activeTouches.delete(ev.pointerId);
+    if (activeTouches.size < 2) lastSpan = 0;
+    if (st.camera) {
+      if (activeTouches.size === 1) {
+        const [rem] = [...activeTouches.values()];
+        lastAim = rem.slice();
+      } else if (activeTouches.size === 0) {
+        lastAim = null;
+      }
+      return;
+    }
+    if (wasMulti) {
+      if (activeTouches.size < 2) {
+        multiTouch = false;
+        const dt = performance.now() - multiStartAt;
+        if (!multiMoved && dt < 400) sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
+        multiAnchors = null;
+      }
+      return;
+    }
+    if (edgeBack) {
+      const doBack = edgeBackReady || (edgeStart && ev.clientX - edgeStart[0] >= 32 && Math.abs(ev.clientY - edgeStart[1]) <= 26);
+      edgeBack = edgeBackReady = false;
+      const sx = edgeStart; edgeStart = null;
+      if (doBack) {
+        sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
+      } else if (sx) {
+        const r = screen.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (sx[0] - r.left) / r.width));
+        const y = Math.max(0, Math.min(1, (sx[1] - r.top) / r.height));
+        sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
+        sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
+      }
+      return;
+    }
+    if (!pointerDown) return;
+    releaseAt(norm(ev));
+  };
+  screen.addEventListener('pointerup', endPointer);
+  screen.addEventListener('pointercancel', ev => {
+    if (activeTouches.has(ev.pointerId)) cancelTouches();
+  });
+  screen.addEventListener('wheel', ev => {
+    if (st.camera) {
+      const act = ev.deltaY < 0 ? 'zoom_in' : 'zoom_out';
+      sendOrHttp({t:'camera', action:act}, '/api/camera', `action=${act}`);
+      return;
+    }
+    const w = ev.deltaY < 0 ? 1 : -1;
+    sendOrHttp({t:'touch', wheel:w}, '/api/touch', `wheel=${w}`);
+  }, {passive:true});
+  standby.addEventListener('click', () => {
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    if (st.phone_visible || st.stowing) return;
+    sendOrHttp({t:'unlock'}, '/api/unlock');
+    statusText.textContent = 'Waking up…';
+  });
+  $('standby-setup').addEventListener('click', ev => { ev.stopPropagation(); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
+  handle.addEventListener('click', () => { updateConfigUI(); sheetBg.classList.remove('hidden'); });
+  sheetBg.addEventListener('click', ev => { if (ev.target === sheetBg) sheetBg.classList.add('hidden'); });
+  $('close-sheet').addEventListener('click', () => sheetBg.classList.add('hidden'));
+  $('btn-setup').addEventListener('click', () => { sheetBg.classList.add('hidden'); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
+  $('btn-stow').addEventListener('click', () => { sheetBg.classList.add('hidden'); sendOrHttp({t:'lock'}, '/api/lock'); });
+  document.querySelectorAll('[data-btn]').forEach(b => b.addEventListener('click', () => {
+    sheetBg.classList.add('hidden');
+    sendOrHttp({t:'input', btn:b.dataset.btn}, '/api/input', `btn=${encodeURIComponent(b.dataset.btn)}&ms=55`);
+  }));
+  document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
+    sendOrHttp({t:'camera', action:b.dataset.cam}, '/api/camera', `action=${encodeURIComponent(b.dataset.cam)}`);
+  }));
+  btnFps.addEventListener('click', () => {
+    const next = FPS_STEPS[(FPS_STEPS.indexOf(st.stream_fps || 60) + 1) % FPS_STEPS.length];
+    sendOrHttp({t:'config', fps:next}, '/api/config', `fps=${next}`);
+  });
+  btnQual.addEventListener('click', () => {
+    const cur = QUAL_STEPS.findIndex(x => Math.abs(x[0] - (st.jpeg_quality || 62)) < 10);
+    const next = QUAL_STEPS[(cur + 1) % QUAL_STEPS.length][0];
+    sendOrHttp({t:'config', quality:next}, '/api/config', `quality=${next}`);
+  });
+  btnGyro.addEventListener('click', async () => {
+    if (!gyroOn && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return; } catch { return; }
+    }
+    gyroOn = !gyroOn; lastOri = null;
+    btnGyro.textContent = gyroOn ? 'Gyro on' : 'Gyro off';
+  });
+  window.addEventListener('deviceorientation', ev => {
+    if (!streamLive || !gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
+    if (lastOri) {
+      let da = ev.alpha - lastOri[0]; if (da > 180) da -= 360; else if (da < -180) da += 360;
+      const db = ev.beta - lastOri[1];
+      if (Math.abs(da) < 40 && Math.abs(db) < 40) {
+        pendingLookDx += -da * 12;
+        pendingLookDy += -db * 12;
+        hasPendingLook = true;
+        scheduleFlush();
+      }
+    }
+    lastOri = [ev.alpha, ev.beta];
+  });
+  $('setup-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const t = $('in-token').value.trim(), pin = $('in-pin').value.trim();
+    if (!t) return;
+    $('setup-msg').textContent = 'Connecting…';
+    try {
+      const r = await fetch('/api/status', {headers:{'Authorization':`Bearer ${t}:${pin}`}});
+      if (r.status === 401 || r.status === 403) { $('setup-msg').textContent = 'Invalid token or PIN.'; return; }
+      if (!r.ok && r.status !== 503) { $('setup-msg').textContent = `HTTP ${r.status}`; return; }
+      const next = r.ok ? await r.json() : {phone_visible:false, game_hooked:false};
+      changePairing(t, pin);
+      applyStatus(next);
+    } catch { $('setup-msg').textContent = 'Cannot reach PC relay.'; }
+  });
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-# iFruit Companion — Android App (v0.3.1)
+# iFruit Companion — Android App (v0.4.0)
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
@@ -8,9 +8,11 @@ The entire `512×1024` game image stays centered at its original aspect ratio. O
 
 ## Pairing and controls
 
-Enter the PC address, token and PIN in Setup. Pairing links and ADB extras fill out the same form. Review the host, then tap **Save and connect**. The app checks the connection before it replaces a saved pairing. Back returns to a previous pairing. Display changes retain a pending draft in memory.
+Scan the QR shown on your PC at game startup. Install the APK from the setup page, confirm the Android installation, then return to the tab and select **Open & pair**. Verify the private address before tapping **Pair this phone**. Scanning, previewing and downloading never redeem a code. A five-minute code can pair one client. Request a new one on the PC at [desktop setup](http://127.0.0.1:18767/) to retry.
 
-Version 0.3.1 (code 6) sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
+For manual setup, enter the PC address, token and PIN. Pairing links and ADB extras fill out the same form. Review the host, then tap **Save and connect**. The app checks the connection before it replaces a saved pairing. Back returns to a previous pairing. Display changes retain a pending draft in memory.
+
+Version 0.4.0 (code 7) sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
 
 - In direct touch mode, tap and drag on the live image. Use the sheet’s **X** button for actions.
 - In controller mode, drag to move, long-press to send **X**, and optionally invert vertical swipes in Setup.
@@ -29,6 +31,8 @@ Override signing keystore with `KEYSTORE=/path/to/debug.keystore ./android/build
 
 ## Tests
 
+The disposable emulator test needs Go 1.23+ and `zbarimg` for QR decoding. It runs the native helper on loopback and pairs through a forwarded port.
+
 ```sh
 ./android/tests/run.sh
 ```
@@ -44,6 +48,8 @@ KEYSTORE=/path/to/existing/debug.keystore PYTHON=/path/to/python3 ./scripts/chec
 ```
 
 This rebuilds the APK. Use a Python installation with Pillow, Node.js 18+, Rust with Clippy and rustfmt, a JDK and the Android SDK with command-line tools, platform-tools, Emulator and `system-images;android-36;default;x86_64`. The test starts a temporary AVD and checks its identity before installing anything. Set `IFRUIT_EMULATOR_PORT` if port 5576 is occupied. The MJPEG fixture uses repository screenshots and loopback requests. Append `--vodka /path/to/disposable-checkout` for the optional Windows cross-check, which stages files in that checkout.
+
+By default the test checks the relay download and installs the freshly built APK. Set `IFRUIT_TEST_BUNDLED_APK=1` to install the APK downloaded from the native relay. The test decodes a real QR image and uses Android’s browser intent to reach the app.
 
 Set `IFRUIT_SCREENSHOTS` to a directory to save PNG captures of the test app’s setup, tall home screen, control sheet, wide layout and waiting state. Only the temporary emulator and dummy pairing are used.
 

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build a consistent offline bundle from the signed APK pinned in the source tree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:-dist/v0.4.0}
+mkdir -p "$out"
+out=$(realpath "$out")
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+mod=pengvin/ifruit-companion
+native=$mod/native
+apk=$native/assets/iFruitCompanion.apk
+(cd "$native/assets" && sha256sum -c apk.sha256)
+tools=${ANDROID_HOME:-$HOME/Android/sdk}/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}
+"$tools/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 69a1472f376500cfb5fb07f348113f6ad399c661c0b0286f3130bc28bd28c9d9'
+"$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='7' versionName='0.4.0'"
+"$tools/zipalign" -c 4 "$apk"
+cp "$apk" "$out/"
+dest="$stage/ifruit-companion"
+mkdir -p "$dest/relay" "$dest/tests"
+(cd "$mod" && cargo build --locked --release)
+cp "$mod"/{LICENSE,README.md,icon.svg,mod.toml,pengvin-0.3.1-phone.patch,native/LICENSE.go-qrcode,target/release/libpengvin_ifruit_companion.so} "$dest/"
+cp "$mod"/tests/{e2e,test_e2e}.py "$dest/tests/"
+cp "$mod"/relay/{ifruit-relay.py,install-relay.sh} "$dest/relay/"
+tar --sort=name --owner=0 --group=0 --numeric-owner -C "$stage" -czf "$out/ifruit-companion-pengvin-linux-x86_64.tar.gz" ifruit-companion
+./vodka/package.sh "$out"
+(
+    cd "$native"
+    for os in linux windows; do
+        name=ifruit-relay-$os-x86_64
+        if [[ $os == windows ]]; then name+=.exe; fi
+        GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -ldflags='-s -w' -o "$out/$name" .
+    done
+)
+install -m644 "$native/LICENSE.go-qrcode" "$out/"
+(
+    cd "$out"
+    sha256sum iFruitCompanion.apk ifruit-companion-pengvin-linux-x86_64.tar.gz \
+        ifruit-companion-vodka-standalone.zip ifruit-relay-linux-x86_64 \
+        ifruit-relay-windows-x86_64.exe LICENSE.go-qrcode > SHA256SUMS.txt
+    sha256sum -c SHA256SUMS.txt
+)

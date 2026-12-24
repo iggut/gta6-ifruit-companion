@@ -2,6 +2,7 @@ mod camera;
 mod gallery;
 mod input_queue;
 mod jpeg;
+mod managed;
 mod phone_touch;
 mod server;
 mod ws;
@@ -276,6 +277,7 @@ struct Companion {
     last_phone_sample: Mutex<Option<PhoneSample>>,
     player_ped: u64,
     server: Mutex<Option<RunningServer>>,
+    relay: Mutex<Option<managed::Managed>>,
     encoder: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -610,6 +612,7 @@ impl NativeMod for Companion {
             last_phone_sample: Mutex::new(None),
             player_ped,
             server: Mutex::new(Some(server)),
+            relay: Mutex::new(managed::pengvin(host, &config_path)),
             encoder: Mutex::new(Some(encoder)),
         })
     }
@@ -997,6 +1000,7 @@ impl NativeMod for Companion {
     }
 
     fn shutdown(&self) {
+        drop(self.relay.lock().unwrap().take());
         if let Some((handle, _)) = self.watch.lock().unwrap().take() {
             self.host.screens().unwatch(handle);
         }

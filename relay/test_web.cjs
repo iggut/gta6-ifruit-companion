@@ -184,3 +184,47 @@ test('socket loss never transfers a held pointer to HTTP', () => {
   assert.equal(p.sent.length, 1);
   assert.equal(p.requests.length, 0);
 });
+
+function mobileSetup(hash, ok) {
+  const setup = readFileSync(__dirname + '/../pengvin/ifruit-companion/native/assets/setup.html', 'utf8');
+  const fields = {'#actions': {hidden: true}}, requests = [], storage = new Map();
+  const location = {hash, host: '192.168.1.5:8768', origin: 'http://192.168.1.5:8768',
+    replace(url) { this.next = url; }};
+  vm.runInNewContext(setup.split('<script>')[1].split('</script>')[0], {
+    document: {querySelector: id => fields[id] ??= {}}, location,
+    localStorage: {setItem: (key, value) => storage.set(key, value)},
+    fetch: async (url, options) => {
+      requests.push([url, options.method, options.headers.Authorization]);
+      return {ok, json: async () => ({token: 'test-token', pin: '0123'})};
+    }
+  });
+  return {fields, requests, storage, location};
+}
+
+test('one scan offers the app link without consuming the code, or pairs this browser', async () => {
+  const code = 'a1'.repeat(16);
+  const {fields, requests, storage, location} = mobileSetup('#' + code, true);
+  assert.equal(fields['#actions'].hidden, false);
+  assert.equal(fields['#open'].href, 'ifruit://pair?host=' + encodeURIComponent(location.origin) + '&code=' + code);
+  assert.deepEqual(requests, []);
+  assert.equal(storage.size, 0);
+  await fields['#web'].onclick();
+  assert.deepEqual(requests, [['/pair', 'POST', 'Pair ' + code]]);
+  assert.equal(storage.get('ifruit_t'), 'test-token');
+  assert.equal(storage.get('ifruit_pin'), '0123');
+  assert.equal(location.next, '/');
+});
+
+test('invalid and expired QR links cannot overwrite a previous web pairing', async () => {
+  for (const hash of ['', '#123', '#' + 'a'.repeat(32) + '&pin=1234']) {
+    const {fields, requests} = mobileSetup(hash, true);
+    assert.equal(fields['#actions'].hidden, true);
+    assert.deepEqual(requests, []);
+  }
+  const {fields, storage, location} = mobileSetup('#' + '0'.repeat(32), false);
+  storage.set('ifruit_t', 'previous');
+  await fields['#web'].onclick();
+  assert.equal(storage.get('ifruit_t'), 'previous');
+  assert.match(fields['#message'].textContent, /new QR/);
+  assert.equal(location.next, undefined);
+});

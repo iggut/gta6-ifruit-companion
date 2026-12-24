@@ -106,26 +106,29 @@
                     android:letterSpacing="-0.045" android:textSize="46sp"/>
                 <TextView style="@style/Label" android:text="Connect your phone" android:textSize="22sp"
                     android:layout_marginTop="38dp" android:fontFamily="sans-serif-medium"/>
-                <TextView style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
-                    android:text="Paste a pairing link or enter your PC address, token and PIN. Use Tailscale or a trusted private network."/>
+                <TextView android:id="@+id/manualHint" style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
+                    android:text="Scan the QR on your PC with your camera, or enter the details below on a trusted network."/>
                 <EditText android:id="@+id/hostInput" style="@style/Field" android:hint="PC address or pairing link"
                     android:inputType="textUri|textNoSuggestions" android:imeOptions="actionNext"/>
-                <LinearLayout style="@style/Row">
+                <LinearLayout android:id="@+id/credentials" style="@style/Row">
                     <EditText android:id="@+id/tokenInput" style="@style/Field" android:layout_width="0dp"
                         android:layout_weight="2" android:inputType="textPassword" android:hint="Token" android:imeOptions="actionNext"/>
                     <EditText android:id="@+id/pinInput" style="@style/Field" android:layout_width="0dp"
                         android:layout_weight="1" android:layout_marginStart="10dp" android:hint="PIN"
                         android:inputType="numberPassword" android:imeOptions="actionDone"/>
                 </LinearLayout>
-                <TextView style="@style/Hint" android:layout_marginTop="10dp" android:textSize="13sp"
+                <TextView android:id="@+id/portHint" style="@style/Hint" android:layout_marginTop="10dp" android:textSize="13sp"
                     android:text="Relay 8768   ·   Direct FruitBowl 8765"/>
                 <CheckBox android:id="@+id/chkLegacy" style="@style/Preference"
                     android:text="Legacy FruitBowl only · Send credentials in URLs"/>
                 <TextView android:id="@+id/setupMsg" style="@style/Hint" android:visibility="gone"
                     android:layout_marginTop="10dp" android:textColor="#FFFFB8AC" android:accessibilityLiveRegion="polite"/>
                 <Button android:id="@+id/connectBtn" style="@style/Primary" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_margin="0dp" android:layout_marginTop="18dp"
+                    android:layout_weight="0" android:layout_marginTop="14dp"
                     android:text="Save and connect" android:textSize="16sp"/>
+                <Button android:id="@+id/manualSetup" style="@style/Action"
+                    android:visibility="gone" android:layout_width="match_parent"
+                    android:layout_weight="0" android:text="Use manual setup"/>
                 <TextView style="@style/Label" android:text="Touch and display" android:fontFamily="sans-serif-medium"
                     android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>

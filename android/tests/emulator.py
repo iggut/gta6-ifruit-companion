@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +38,7 @@ class Fixture(BaseHTTPRequestHandler):
         server = self.server
         url = urllib.parse.urlsplit(self.path)
         args = dict(urllib.parse.parse_qsl(url.query))
-        if (self.headers.get('Authorization') != 'Bearer fixture:1234'
+        if (self.headers.get('Authorization') != 'Bearer fixture-0123456789:1234'
                 or 't' in args or 'pin' in args):
             server.bad_auth = True
             self.send_error(401)
@@ -149,19 +150,60 @@ def capture(name):
         (folder / f'android-{name}.png').write_bytes(adb('exec-out', 'screencap', '-p'))
 
 
-def test_app(f):
+def test_relay(f, scratch):
+    """Run the complete device suite through the actual native proxy."""
+    native = ROOT / 'pengvin/ifruit-companion/native'
+    binary = scratch / 'relay'
+    config = scratch / 'test.json'
+    config.write_text('{"token":"fixture-0123456789","pin":"1234"}')
+    subprocess.run(['go', 'build', '-o', binary, '.'], cwd=native, check=True)
+    with subprocess.Popen([binary, '--managed', '--config', config, '--address', '127.0.0.1',
+                           '--port', '0', '--desktop-port', '0', '--vodka-port', str(f.server_port)],
+                          env=dict(os.environ, IFRUIT_NO_BROWSER='1'), stdin=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as helper:
+        try:
+            line = helper.stderr.readline()
+            desktop, phone = re.findall(r'127[.]0[.]0[.]1:([0-9]+)', line)
+            local = 'http://127.0.0.1:' + desktop
+            request = urllib.request.Request(local + '/qr', method='POST',
+                                             headers={'Origin': local, 'X-iFruit-Setup': '1'})
+            with urllib.request.urlopen(request, timeout=5) as res:
+                png = res.read()
+            url = subprocess.check_output(['zbarimg', '-q', '--raw', '-'], input=png).decode().strip()
+            assert url.startswith('http://127.0.0.1:' + phone + '/setup#')
+            assert 'fixture' not in url and '1234&' not in url
+            apk = scratch / 'iFruitCompanion.apk'
+            with urllib.request.urlopen(url.split('/setup#')[0] + '/iFruitCompanion.apk', timeout=5) as res:
+                assert res.headers.get_content_type() == 'application/vnd.android.package-archive'
+                apk.write_bytes(res.read())
+            assert apk.read_bytes() == (native / 'assets' / apk.name).read_bytes()
+            if os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
+                apk = ROOT / 'android/iFruitCompanion.apk'
+            test_app(f, phone, url.split('#')[1], local, apk)
+        finally:
+            helper.stdin.close()
+            helper.wait(timeout=5)
+            assert helper.returncode == 0, helper.stderr.read()[-500:]
+
+
+def test_app(f, port, code, local, apk):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm size 1080x2520')
     shell('wm dismiss-keyguard')
-    adb('install', '--no-incremental', '-r', ROOT / 'android/iFruitCompanion.apk')
-    adb('reverse', 'tcp:18981', f'tcp:{f.server_port}')
+    adb('install', '--no-incremental', '-r', apk)
+    adb('reverse', 'tcp:' + port, 'tcp:' + port)
     launch = ['am', 'start', '-W', '-n', APP + '/.MainActivity']
-    address = 'http://127.0.0.1:18981'
+    address = 'http://127.0.0.1:' + port
 
     def propose(token):
         shell(*launch, '--es', 'host', address, '--es', 'token', token, '--es', 'pin', '1234')
 
-    propose('fixture')
+    propose('fixture-0123456789')
+    assert not f.polls and not f.bad_auth
+    capture('manual')
+    link = 'ifruit://pair?host=' + urllib.parse.quote(address, safe='') + '&code=' + code
+    shell('am', 'start', '-W', '-a', 'android.intent.action.VIEW',
+          '-c', 'android.intent.category.BROWSABLE', '-d', "'" + link + "'")
     # Force a resource relaunch like the device overlay applied late on first boot.
     # Draft credentials must survive it without saving a pairing or auto-connecting.
     shell('settings put system font_scale 1.05')
@@ -169,10 +211,18 @@ def test_app(f):
     proposal = views()
     assert proposal['hostInput'].get('text') == address, proposal['hostInput'].get('text')
     assert 'connectBtn' in proposal and not f.polls and not f.bad_auth, 'unconfirmed pairing'
+    assert proposal['connectBtn'].get('text', '').lower() == 'pair this phone'
+    assert 'manualSetup' in proposal
+    assert not {'manualHint', 'portHint', 'tokenInput', 'pinInput', 'chkLegacy'} & proposal.keys()
     capture('setup')
+    with urllib.request.urlopen(local + '/state', timeout=3) as state:
+        assert not json.load(state)['paired'], 'ticket redeemed before confirmation'
     tap(proposal['connectBtn'])
     wait_for(lambda: len(f.polls) >= 3)
     assert 'handle' in views()
+    with urllib.request.urlopen(local + '/state', timeout=3) as state:
+        assert json.load(state)['paired']
+    print('Native QR redemption and explicit confirmation passed', flush=True)
     print('Pairing confirmation and header authentication passed', flush=True)
 
     shell('wm size 1080x2520')
@@ -325,7 +375,7 @@ def main():
                 wait_for(lambda: shell('getprop sys.boot_completed') == '1', timeout=90)
                 if NAME not in adb('emu', 'avd', 'name').decode().splitlines():
                     raise RuntimeError('Unexpected AVD')
-                test_app(f)
+                test_relay(f, Path(avds))
             finally:
                 emulator.terminate()
                 try:

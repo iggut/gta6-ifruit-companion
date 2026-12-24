@@ -5,14 +5,23 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 ## Requirements
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
-- The shared host relay (`relay/ifruit-relay.py` — bundled inside this package under `relay/` and also in the main repository) running on your PC so the Android app can reach the mod over Tailscale or LAN.
-- The Android companion APK (`iFruitCompanion.apk` v0.3.1).
+- A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
+- The Android companion APK (`iFruitCompanion.apk` v0.4.0).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
+
+## Pair with v0.4.0
+
+1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
+2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.
+3. Download the signed APK if needed and confirm installation on Android. Return to the scanned page, select **Open & pair**, then confirm the address in the app. Alternatively, choose **Use the web companion**.
+4. Focus the game. The relay restarts with it. Codes expire after five minutes or one use.
+
+A fresh QR replaces the previous one. Never share screenshots containing a live code. For a specific adapter set `IFRUIT_ADDRESS` to its private IPv4 address. To suppress browser launch set `IFRUIT_NO_BROWSER=1`. To use your own service exclusively set `IFRUIT_AUTO_RELAY=0`.
 
 ## What's new in v0.3.1
 
 - Interrupted drags release their input when a client disconnects. A failed wake no longer closes a later phone session.
-- The relay and companion handle stalled connections and WebSocket reconnects more reliably. Rerun the bundled relay installer when upgrading.
+- The relay and companion handle stalled connections and WebSocket reconnects more reliably.
 - Android keeps the native display proportions and ignores touches in the decorative margins.
 
 ## What's new in v0.3.0
@@ -126,7 +135,7 @@ The title stays inside PengVIn's network namespace. This mod listens only on a p
 $XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock  (mode 0600)
 ```
 
-The host relay listens on your PC's Tailscale or LAN IP (default port `8768`), sets `TCP_NODELAY`, forwards requests to `pengvin.sock` while PengVIn is running, and falls back to Vodka (`127.0.0.1:8769`) otherwise.
+The native relay listens on the selected private IP (default port `8768`) and forwards the companion API to `pengvin.sock`. It serves the web companion and signed APK locally.
 
 ## Pairing credentials
 
@@ -149,9 +158,9 @@ If you also use Vodka / FruitBowl, copy the same `token` and `pin` between Vodka
 
 Never share `companion.json` publicly.
 
-## Relay setup
+## Optional Python service
 
-Run the bundled installer script:
+For a separately managed service, run the bundled installer script:
 
 ```sh
 ./relay/install-relay.sh --address <YOUR_TAILSCALE_OR_LAN_IP>

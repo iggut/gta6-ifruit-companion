@@ -12,6 +12,9 @@ use crate::ifruit_host::Host;
 use crate::input_queue::InputQueue;
 use crate::server::{self, Bridge, RunningServer};
 
+#[path = "managed.rs"]
+mod managed;
+
 #[path = "wake.rs"]
 pub(crate) mod wake;
 
@@ -24,6 +27,7 @@ static VIEWFINDER_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 static VIEWFINDER_GONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub struct Session {
+    _relay: Option<managed::Managed>,
     _server: RunningServer,
     bridge: Arc<Bridge>,
 }
@@ -77,7 +81,7 @@ pub fn start(hash: &str, base: usize) -> Result<Option<Session>, String> {
         move || frames(bridge)
     }).map_err(|error| error.to_string())?;
     tracing::info!(port, "iFruit: standalone companion listening on loopback");
-    Ok(Some(Session { _server: server, bridge }))
+    Ok(Some(Session { _relay: managed::vodka(&config, port), _server: server, bridge }))
 }
 
 fn frames(bridge: Arc<Bridge>) {
