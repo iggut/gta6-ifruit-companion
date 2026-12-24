@@ -221,7 +221,7 @@ Copy the same `token` and `pin` between PengVIn's `companion.json` and Vodka's `
 <details>
 <summary><b>Companion HTTP API & Protocol Notes</b></summary>
 
-Base URL: `http://<pc-ip>:8768` (via relay) or `http://127.0.0.1:8769` on the Vodka host. Requests accept `Authorization: Bearer <token>:<pin>`, `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters.
+Base URL: `http://<pc-ip>:8768` (via relay) or `http://127.0.0.1:8769` on the Vodka host. Requests accept `Authorization: Bearer <token>` or `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters.
 
 | Endpoint | Effect |
 |---|---|

@@ -36,7 +36,7 @@ Run `python3 -m unittest discover -s relay -v` in the repository root to test th
 
 ## Share one pairing between PengVIn and Vodka
 
-Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Authorization: Bearer <token>:<pin>`, `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters:
+Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Authorization: Bearer <token>` or `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters:
 
 - **PengVIn:** `<mods-dir>/.pengvin/data/ifruit-companion/companion.json`
   ```json
