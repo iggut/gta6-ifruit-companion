@@ -53,8 +53,10 @@ public final class TransportTest {
     }
 
     private static void request(Socket client) throws IOException {
-        String first = readRequest(client);
-        assert first != null && first.startsWith("POST /api/input?");
+        Map<String, String> headers = new HashMap<>();
+        String first = readRequest(client, headers);
+        assert first.startsWith("POST /api/input?btn=") && !first.contains("token") : first;
+        assert "Bearer token:".equals(headers.get("authorization"));
     }
 
     private static void fruitBowlCamera() throws Exception {
@@ -87,10 +89,10 @@ public final class TransportTest {
                 return null;
             });
             new Thread(camera).start();
-            CompanionClient.fruitBowlAim(url, "token", "", 30, 6);
-            CompanionClient.fruitBowlAim(url, "token", "", 0, 0);
+            new CompanionClient(url, "token", "", true).fruitBowlAim(30, 6);
+            new CompanionClient(url, "token", "", true).fruitBowlAim(0, 0);
             for (String action : new String[] {"take", "selfie", "light", "exit"}) {
-                CompanionClient.fruitBowlCameraAction(url, "token", "", action);
+                new CompanionClient(url, "token", "", true).fruitBowlCameraAction(action);
             }
             camera.get(2, TimeUnit.SECONDS);
         } finally {
@@ -119,11 +121,11 @@ public final class TransportTest {
                 }
             });
             new Thread(replay).start();
-            String result = CompanionClient.input(url, "token", "", "A", 55);
+            String result = new CompanionClient(url, "token", "", false).input("A", 55);
             assert result.equals("{}");
             IOException error = null;
             try {
-                CompanionClient.input(url, "token", "", "B", 55);
+                new CompanionClient(url, "token", "", false).input("B", 55);
             } catch (IOException e) {
                 error = e;
             }
@@ -151,7 +153,7 @@ public final class TransportTest {
             server.setSoTimeout(2000);
             String url = "http://127.0.0.1:" + server.getLocalPort();
             FutureTask<Void> input = new FutureTask<>(() -> {
-                reject(() -> CompanionClient.input(url, "token", "", "A", 55));
+                reject(() -> new CompanionClient(url, "token", "", false).input("A", 55));
                 return null;
             });
             new Thread(input).start();
@@ -182,10 +184,10 @@ public final class TransportTest {
             });
             new Thread(tls).start();
             String suffix = ":" + server.getLocalPort();
-            String body = CompanionClient.input("https://localhost" + suffix, "token", "", "A", 55);
+            String body = new CompanionClient("https://localhost" + suffix, "token", "", false).input("A", 55);
             assert body.equals("{}");
             try {
-                CompanionClient.input("https://127.0.0.1" + suffix, "token", "", "A", 55);
+                new CompanionClient("https://127.0.0.1" + suffix, "token", "", false).input("A", 55);
                 throw new AssertionError("accepted certificate for another host");
             } catch (SSLHandshakeException expected) {}
             tls.get(3, TimeUnit.SECONDS);
@@ -265,7 +267,7 @@ public final class TransportTest {
                 return null;
             });
             new Thread(task).start();
-            String body = CompanionClient.config(url, "tok", "1234", 30, 75);
+            String body = new CompanionClient(url, "tok", "1234", false).config(30, 75);
             assert "{}".equals(body);
             task.get(2, TimeUnit.SECONDS);
         } finally {
@@ -366,13 +368,74 @@ public final class TransportTest {
             Thread t = new Thread(ws, "ws-test");
             t.start();
             assert opened.await(2, TimeUnit.SECONDS) : "ws did not open";
-            assert ws.sendText("{\"t\":\"ping\"}");
+            assert ws.dispatch("{\"t\":\"ping\"}");
             Thread.sleep(220);
-            assert ws.sendText("{\"t\":\"ok\"}");
+            assert ws.dispatch("{\"t\":\"ok\"}");
             assert "{\"t\":\"ping\"}".equals(srv.get(2, TimeUnit.SECONDS));
             assert closed.await(2, TimeUnit.SECONDS) : "ws did not close cleanly";
             ws.stop();
             t.join(1000);
+        }
+    }
+
+    // Inject a failure after bytes have reached the peer. The caller must not resend.
+    private static void uncertainDelivery() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CountDownLatch opened = new CountDownLatch(1);
+            CountDownLatch closed = new CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicInteger closes = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger errors = new java.util.concurrent.atomic.AtomicInteger();
+            WsClient ws = new WsClient("http://127.0.0.1:" + server.getLocalPort(), "tok", "1234", new WsClient.Listener() {
+                public void onStatus(WsClient o, CompanionClient.Status s) {}
+                public void onError(WsClient o, String reason) {
+                    assert "delivery_unknown".equals(reason);
+                    errors.incrementAndGet();
+                }
+                public void onState(WsClient o, boolean open) {
+                    if (open) opened.countDown();
+                    else { closes.incrementAndGet(); closed.countDown(); }
+                }
+            });
+            assert !ws.dispatch("offline");
+            Thread worker = new Thread(ws);
+            worker.start();
+            server.setSoTimeout(2500);
+            try (Socket peer = server.accept()) {
+                Map<String, String> h = new HashMap<>();
+                readRequest(peer, h);
+                String reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        + "Sec-WebSocket-Accept: " + WsClient.acceptKey(h.get("sec-websocket-key")) + "\r\n\r\n";
+                peer.getOutputStream().write(reply.getBytes(US_ASCII));
+                assert opened.await(2, TimeUnit.SECONDS);
+                java.lang.reflect.Field f = WsClient.class.getDeclaredField("activeOut");
+                f.setAccessible(true);
+                f.set(ws, new java.io.FilterOutputStream((OutputStream) f.get(ws)) {
+                    @Override public void flush() throws IOException {
+                        super.flush();
+                        throw new IOException("after delivery");
+                    }
+                });
+                assert ws.dispatch("B") : "HTTP fallback would repeat Back";
+                byte[] frame = new byte[7];
+                HttpWire.readFully(peer.getInputStream(), frame, 7);
+                assert (frame[6] ^ frame[2]) == 'B';
+                assert closed.await(2, TimeUnit.SECONDS);
+                assert !ws.isOpen() && closes.get() == 1 && errors.get() == 1;
+            } finally { ws.stop(); worker.join(2000); }
+        }
+    }
+
+    private static void credentials() {
+        CompanionClient c = new CompanionClient("http://localhost", "a+b", "0032", false);
+        assert "http://localhost/stream".equals(c.streamUrl());
+        assert "Bearer a+b:0032".equals(c.authHeader);
+        CompanionClient legacy = new CompanionClient(c.base, c.token, c.pin, true);
+        assert legacy.authHeader == null && legacy.streamUrl().endsWith("?t=a%2Bb&pin=0032");
+        for (String bad : new String[]{"a\rb", "a\nb", "a:b", "a b"}) {
+            try {
+                CompanionClient.bearerHeader(bad, "0123");
+                throw new AssertionError("invalid credentials accepted");
+            } catch (IllegalArgumentException expected) {}
         }
     }
 
@@ -385,6 +448,8 @@ public final class TransportTest {
         fruitBowlCamera();
         configHeaderAuth();
         webSocketTransport();
+        uncertainDelivery();
+        credentials();
         multipart();
         jpegDimensions();
         assert body(CHUNKED + "2;ext=1\r\n{}\r\n0\r\nTrailer: ok\r\n\r\n").equals("{}");

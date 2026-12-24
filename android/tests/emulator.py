@@ -1,0 +1,325 @@
+"""Run the built APK against a loopback MJPEG fixture in a throwaway AVD."""
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+ROOT = Path(__file__).resolve().parents[2]
+SDK = Path(os.getenv('ANDROID_HOME', Path.home() / 'Android/sdk'))
+ADB = str(SDK / 'platform-tools/adb')
+PORT = int(os.getenv('IFRUIT_EMULATOR_PORT', '5576'))
+SERIAL = f'emulator-{PORT}'
+APP = 'com.gta6.ifruit'
+NAME = f'ifruit-test-{os.getpid()}'
+HOME = (ROOT / 'docs/images/screenshot-pengvin-home.jpg').read_bytes()
+LIGHT = (ROOT / 'docs/images/screenshot-pengvin-snapmatic-comments.jpg').read_bytes()
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        server = self.server
+        url = urllib.parse.urlsplit(self.path)
+        args = dict(urllib.parse.parse_qsl(url.query))
+        if (self.headers.get('Authorization') != 'Bearer fixture:1234'
+                or 't' in args or 'pin' in args):
+            server.bad_auth = True
+            self.send_error(401)
+            return
+        if url.path == '/api/ws':
+            # Keep the upgrade open without pushes to measure the HTTP heartbeat.
+            key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', accept)
+            self.end_headers()
+            self.close_connection = True
+            server.upgrades += 1
+            try:
+                self.rfile.read(1)
+            except OSError:
+                pass
+            return
+        if url.path == '/stream':
+            self.send_response(200)
+            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+            self.end_headers()
+            try:
+                while True:
+                    if server.visible and not server.paused:
+                        image = server.image
+                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n'
+                                         % len(image) + image + b'\r\n')
+                    time.sleep(.08)
+            except OSError:
+                return
+        if url.path == '/api/status':
+            server.polls.append(time.monotonic())
+            time.sleep(server.delay)
+        if self.command == 'POST':
+            server.events.append((url.path, args))
+            if url.path == '/api/lock':
+                server.visible = False
+            elif url.path == '/api/unlock':
+                if server.interrupt_wake:
+                    # Loading resumes between the status read and the command.
+                    server.ready = server.interrupt_wake = False
+                if not server.ready:
+                    body = b'{"ok":false,"error":"loading"}'
+                    self.send_response(503)
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                server.visible = True
+        data = json.dumps(dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
+                               phone_visible=server.visible, touch=server.touch,
+                               camera=server.camera, ws=server.ws, header_auth=True)).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_POST = do_GET
+
+
+def adb(*args, timeout=20):
+    return subprocess.check_output([ADB, '-s', SERIAL, *map(str, args)], timeout=timeout)
+
+
+def shell(*args):
+    return adb('shell', *args).decode().strip()
+
+
+def wait_for(condition, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(.15)
+    raise AssertionError(f'timed out at {condition.__code__.co_firstlineno}')
+
+
+def views():
+    for attempt in range(4):
+        path = f'/data/local/tmp/layout-{time.monotonic_ns()}.xml'
+        xml = shell(f'uiautomator dump {path} >/dev/null 2>&1; cat {path} 2>/dev/null || true')
+        if xml:
+            nodes = {e.get('resource-id').split('/')[-1]: e for e in ET.fromstring(xml).iter('node')
+                     if e.get('resource-id', '').startswith(APP + ':id/')}
+            if nodes:
+                return nodes
+        time.sleep(.4)
+    raise AssertionError('No app UI in ' + shell('dumpsys window | grep mCurrentFocus'))
+
+
+def tap(node):
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds')))
+    shell('input', 'tap', (x1+x2)//2, (y1+y2)//2)
+
+
+def screenshot():
+    return Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB')
+
+
+def test_app(f):
+    shell('settings put secure immersive_mode_confirmations confirmed')
+    shell('wm size 1080x2520')
+    shell('wm dismiss-keyguard')
+    adb('install', '--no-incremental', '-r', ROOT / 'android/iFruitCompanion.apk')
+    adb('reverse', 'tcp:18981', f'tcp:{f.server_port}')
+    launch = ['am', 'start', '-W', '-n', APP + '/.MainActivity']
+    address = 'http://127.0.0.1:18981'
+
+    def propose(token):
+        shell(*launch, '--es', 'host', address, '--es', 'token', token, '--es', 'pin', '1234')
+
+    propose('fixture')
+    # Force a resource relaunch like the device overlay applied late on first boot.
+    # Draft credentials must survive it without saving a pairing or auto-connecting.
+    shell('settings put system font_scale 1.05')
+    time.sleep(1)
+    proposal = views()
+    assert proposal['hostInput'].get('text') == address, proposal['hostInput'].get('text')
+    assert 'connectBtn' in proposal and not f.polls and not f.bad_auth, 'unconfirmed pairing'
+    tap(proposal['connectBtn'])
+    wait_for(lambda: len(f.polls) >= 3)
+    assert 'handle' in views()
+    print('Pairing confirmation and header authentication passed', flush=True)
+
+    shell('wm size 1080x2520')
+    time.sleep(.6)
+    home = screenshot()
+    assert home.size == (1080, 2520)
+    f.image = LIGHT
+    wait_for(lambda: screenshot().getpixel((540, 220))[0] > 200)
+    light = screenshot()
+    for y in (0, 2340):
+        # SurfaceFlinger can filter across the adjacent pixel on a resized display.
+        rect = (0, y + 1, 1080, y + 179)
+        assert not ImageChops.difference(home.crop(rect), light.crop(rect)).getbbox(), 'frame leaked into margin'
+        assert home.getpixel((10, y+30)) != home.getpixel((10, y+145)), 'flat margin'
+    f.image = HOME
+    shell('input tap 120 50')
+    shell('input tap 900 2440')
+    shell('input tap 540 1260')
+    wait_for(lambda: len(f.events) >= 2)
+    assert [e[1]['down'] for e in f.events] == ['1', '0']
+    assert all(float(e[1]['x']) == float(e[1]['y']) == .5 for e in f.events)
+    shell('input tap 540 2460')
+    assert 'Touch the screen directly' in views()['gestureHint'].get('text')
+    f.touch = False
+    time.sleep(.8)
+    assert 'Hold for X' in views()['gestureHint'].get('text')
+    shell('input keyevent 4')
+    f.touch = True
+    time.sleep(.8)
+    print('Display fit, margin hit testing and mode-specific controls passed', flush=True)
+
+    f.events.clear()
+    drag = subprocess.Popen([ADB, '-s', SERIAL, 'shell', 'input swipe 500 900 550 1200 3200'])
+    wait_for(lambda: len(f.events) >= 1)
+    f.paused = True
+    assert drag.wait(timeout=6) == 0
+    ups = [e for path, e in f.events if path == '/api/touch' and e['down'] == '0']
+    assert len(ups) == 1 and ups[0].get('cancel') == '1', 'missing or duplicate stall cancellation'
+    f.paused = False
+    f.camera = True
+    time.sleep(1)
+    assert 'camPhoto' in views()
+    f.events.clear()
+    shell('input swipe 80 60 800 60 250')
+    assert not any(abs(float(args['dx'])) > 2 for path, args in f.events if path == '/api/look')
+    shell('input swipe 80 600 800 600 250')
+    wait_for(lambda: any(abs(float(a['dx'])) > 2 for p, a in f.events if p == '/api/look'))
+    f.paused = True
+    time.sleep(2.4)
+    paused = views()
+    assert 'standbySetup' in paused and 'camPhoto' not in paused
+    f.paused = False
+    time.sleep(1)
+    assert 'camPhoto' in views(), 'camera controls did not resume'
+    f.camera = False
+    time.sleep(.8)
+    print('Stalled drag, camera margins, standby and recovery passed', flush=True)
+
+    f.delay = .38
+    for _ in range(4):
+        shell('input tap 540 1260')
+        time.sleep(.3)
+    f.delay = 0
+    time.sleep(1.2)
+    f.polls.clear()
+    time.sleep(2.7)
+    ticks = f.polls.copy()
+    assert 4 <= len(ticks) <= 6 and min(b-a for a, b in zip(ticks, ticks[1:])) > .4, ticks
+    propose('replacement')
+    replacement = views()
+    assert 'connectBtn' in replacement and replacement['hostInput'].get('text') == address
+    shell('input keyevent 4')
+    time.sleep(1)
+    assert 'handle' in views() and not f.bad_auth, 'old pairing changed after Back'
+    print('HTTP poll cadence and preserved pairing passed', flush=True)
+
+    shell('wm size 1650x1800')
+    time.sleep(1.2)
+    assert screenshot().size == (1650, 1800)
+    f.events.clear()
+    shell('input tap 120 900')
+    shell('input tap 825 900')
+    wait_for(lambda: len(f.events) >= 2)
+    assert [args['down'] for _, args in f.events] == ['1', '0']
+    assert all(float(a['x']) == float(a['y']) == .5 for _, a in f.events)
+    f.events.clear()
+    shell('input motionevent DOWN 825 900')
+    wait_for(lambda: len(f.events) > 0)
+    shell('input keyevent HOME')
+    wait_for(lambda: not f.visible)
+    shell('input motionevent UP 825 900')
+    assert [path for path, _ in f.events] == ['/api/touch', '/api/touch', '/api/lock'], f.events
+    assert f.events[1][1].get('cancel') == '1'
+    shell('wm size 1080x2160')
+    f.events.clear()
+    f.polls.clear()
+    f.ready = False
+    shell(*launch)
+    wait_for(lambda: len(f.polls) >= 3)
+    assert not f.events, 'wake sent during loading'
+    f.interrupt_wake = True
+    f.ready = True
+    wait_for(lambda: not f.ready)
+    after_rejection = len(f.polls)
+    wait_for(lambda: len(f.polls) >= after_rejection + 2)
+    assert [path for path, _ in f.events] == ['/api/unlock'], 'replayed while loading'
+    f.ready = True
+    wait_for(lambda: f.visible)
+    assert 'handle' in views() and not f.bad_auth
+    assert [path for path, _ in f.events] == ['/api/unlock'] * 2, f.events
+    print('Loading, rejected wake and one successful retry passed', flush=True)
+    assert screenshot().getpixel((540, 30))[2] > 80
+    print('Wide layout, drag teardown, stow and exact-fit resume passed', flush=True)
+
+    f.ws = True
+    wait_for(lambda: f.upgrades > 0)
+    # The first post-upgrade tick may already have been scheduled in HTTP mode.
+    f.polls.clear()
+    wait_for(lambda: len(f.polls) >= 3)
+    ticks = f.polls.copy()
+    assert f.upgrades == 1 and not f.bad_auth
+    assert all(1.85 < b-a < 2.8 for a, b in zip(ticks, ticks[1:])), ticks
+    print('Authenticated WebSocket and single two-second heartbeat passed', flush=True)
+
+
+def main():
+    # Never install or send input to an existing emulator or physical phone.
+    if SERIAL in subprocess.check_output([ADB, 'devices']).decode():
+        raise SystemExit('Test port in use. Set IFRUIT_EMULATOR_PORT to another free even port.')
+    with tempfile.TemporaryDirectory() as avds, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as f:
+        f.events, f.polls, f.image = [], [], HOME
+        f.delay, f.touch, f.visible = 0, True, True
+        f.ws = f.paused = f.camera = f.bad_auth = False
+        f.ready, f.interrupt_wake = True, False
+        f.upgrades = 0
+        threading.Thread(target=f.serve_forever, daemon=True).start()
+        env = dict(os.environ, ANDROID_HOME=str(SDK), ANDROID_AVD_HOME=avds)
+        subprocess.run([SDK / 'cmdline-tools/latest/bin/avdmanager', 'create', 'avd', '-n', NAME,
+                        '-k', 'system-images;android-36;default;x86_64', '-d', 'pixel_6'],
+                       input=b'no\n', env=env, check=True, stdout=subprocess.DEVNULL)
+        with subprocess.Popen([SDK / 'emulator/emulator', '-avd', NAME, '-no-snapshot', '-no-window',
+                               '-no-audio', '-no-boot-anim', '-gpu', 'swangle', '-port', str(PORT)],
+                              env=env, stdout=subprocess.DEVNULL) as emulator:
+            try:
+                adb('wait-for-device', timeout=90)
+                wait_for(lambda: shell('getprop sys.boot_completed') == '1', timeout=90)
+                if NAME not in adb('emu', 'avd', 'name').decode().splitlines():
+                    raise RuntimeError('Unexpected AVD')
+                test_app(f)
+            finally:
+                emulator.terminate()
+                try:
+                    emulator.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    emulator.kill()
+                f.shutdown()
+
+
+if __name__ == '__main__':
+    main()

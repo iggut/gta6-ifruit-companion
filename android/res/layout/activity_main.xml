@@ -67,7 +67,7 @@
                     <Button android:id="@+id/btnQuality" style="@style/Action" android:text="Bal 62"/>
                 </LinearLayout>
                 <TextView style="@style/Hint" android:textSize="13sp" android:layout_margin="8dp"
-                    android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
+                    android:id="@+id/gestureHint" android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
             </LinearLayout>
         </ScrollView>
     </FrameLayout>
@@ -119,6 +119,8 @@
                 </LinearLayout>
                 <TextView style="@style/Hint" android:layout_marginTop="10dp" android:textSize="13sp"
                     android:text="Relay 8768   ·   Direct FruitBowl 8765"/>
+                <CheckBox android:id="@+id/chkLegacy" style="@style/Preference"
+                    android:text="Legacy FruitBowl only · Send credentials in URLs"/>
                 <TextView android:id="@+id/setupMsg" style="@style/Hint" android:visibility="gone"
                     android:layout_marginTop="10dp" android:textColor="#FFFFB8AC" android:accessibilityLiveRegion="polite"/>
                 <Button android:id="@+id/connectBtn" style="@style/Primary" android:layout_width="match_parent"
@@ -126,7 +128,7 @@
                     android:text="Save and connect" android:textSize="16sp"/>
                 <TextView style="@style/Label" android:text="Touch and display" android:fontFamily="sans-serif-medium"
                     android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
-                <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes"/>
+                <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>

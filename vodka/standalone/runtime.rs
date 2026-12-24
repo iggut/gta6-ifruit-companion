@@ -12,6 +12,9 @@ use crate::ifruit_host::Host;
 use crate::input_queue::InputQueue;
 use crate::server::{self, Bridge, RunningServer};
 
+#[path = "wake.rs"]
+mod wake;
+
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
 
 static INSTANCE: OnceLock<Arc<Bridge>> = OnceLock::new();
@@ -123,6 +126,7 @@ pub(crate) struct Input {
 
 struct Controls {
     queue: InputQueue,
+    wake: wake::WakeGate,
     key: u8,
 }
 
@@ -164,7 +168,20 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     } else if visible && bridge.has_viewer() {
         bridge.suppress_latch.store(true, Relaxed);
     }
-    let ready = gameplay || visible;
+    let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
+        queue: InputQueue::new(now),
+        wake: wake::WakeGate::default(),
+        key: 0,
+    })).lock().unwrap_or_else(|error| error.into_inner());
+    let Controls { queue, key, wake } = &mut *controls;
+    let ready = wake.ready(
+        now,
+        visible,
+        gameplay,
+        larp_gpu::pipeline::holding_input(),
+        gameplay && crate::vehicle::is_cinematic_camera_active(),
+        larp_gpu::world_drawn_for(),
+    );
     let focused = input_focused && ready && !bridge.stopping.load(Relaxed);
     let interactive = visible && capture::interactive();
     let touch_active = interactive && !camera;
@@ -174,13 +191,7 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     bridge.camera_active.store(camera, Relaxed);
     bridge.cell_cam_active.store(camera, Relaxed);
     crate::phone_touch::set_active(touch_active && focused);
-    bridge.notify_status();
 
-    let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
-        queue: InputQueue::new(now),
-        key: 0,
-    })).lock().unwrap_or_else(|error| error.into_inner());
-    let Controls { queue, key } = &mut *controls;
     queue.tick(now, |code, down| {
         *key = if down { code } else { 0 };
         if down {
@@ -193,6 +204,7 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
         }
         true
     }, bridge, visible, interactive, focused);
+    bridge.notify_status();
     Input { key: *key, aim: if focused && camera { bridge.camera.sample(now) } else {
         bridge.camera.clear();
         [0.0; 2]

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drawn once at each end of a tall screen. Keep the centre dark for the
+     camera cutout at the top and the controls handle at the bottom. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="360dp" android:height="60dp"
+    android:viewportWidth="360" android:viewportHeight="60">
+    <path android:pathData="M0,0 H360 V60 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startY="0" android:endY="60"
+                android:startColor="#090914" android:endColor="#25204A"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,2 C64,2 99,53 180,53 S303,5 360,5 V60 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:endX="360"
+                android:startColor="#9B386F" android:centerColor="#302062" android:endColor="#215D8B"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,11 C62,5 102,51 180,51 S304,9 360,26 V60 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:endX="360">
+                <item android:offset="0" android:color="#FF906A"/>
+                <item android:offset="0.2" android:color="#ED4E91"/>
+                <item android:offset="0.5" android:color="#8E4EE3"/>
+                <item android:offset="0.75" android:color="#466AD4"/>
+                <item android:offset="1" android:color="#58E6EC"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,16 C60,6 104,52 180,52 S304,14 360,35 V60 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startY="12" android:endY="60"
+                android:startColor="#70285D" android:centerColor="#302457" android:endColor="#0E0E21"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,34 C80,16 132,84 264,44 Q322,26 360,47"
+        android:strokeWidth="0.7" android:strokeColor="#64868CFF"/>
+</vector>

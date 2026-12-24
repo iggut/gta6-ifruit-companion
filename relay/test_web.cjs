@@ -1,0 +1,186 @@
+// Execute the shipped web client with controlled time and synthetic DOM events.
+// All WebSocket and HTTP traffic stays in this test process.
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const {readFileSync} = require('node:fs');
+const vm = require('node:vm');
+const source = readFileSync(__dirname + '/ifruit-relay.py', 'utf8').split('<script>')[1].split('</script>')[0];
+
+function page(onRequest) {
+  const ids = {}, timers = new Map(), sent = [], requests = [], streams = [];
+  let ws, now = 0, seq = 0;
+  function element() {
+    const classes = new Set();
+    return {
+      classList: {
+        add: name => classes.add(name), remove: name => classes.delete(name),
+        toggle: (name, yes) => yes ? classes.add(name) : classes.delete(name)
+      },
+      get hidden() { return classes.has('hidden'); },
+      set src(value) { streams.push(value); },
+      addEventListener(type, fn) { this[type] = fn; },
+      setPointerCapture() {},
+      getBoundingClientRect() { return {left:0, top:0, width:360, height:720}; }
+    };
+  }
+  function schedule(cb, delay) {
+    timers.set(++seq, {cb, due:now + delay});
+    return seq;
+  }
+  async function advance(ms) {
+    const end = now + ms;
+    while (timers.size) {
+      const [id, tick] = [...timers].sort((a,b) => a[1].due - b[1].due)[0];
+      if (tick.due > end) break;
+      timers.delete(id);
+      now = tick.due;
+      await tick.cb();
+    }
+    now = end;
+  }
+  vm.runInNewContext(source, {
+    document:{getElementById:id => ids[id] ??= element(), querySelectorAll:() => []},
+    window:element(), location:{hash:'', protocol:'http:', host:'localhost'},
+    localStorage:{getItem:() => 'fixture', setItem() {}},
+    WebSocket:class {
+      constructor() { ws = this; }
+      close() { this.readyState = 3; this.onclose?.(); }
+      send(message) { sent.push(JSON.parse(message)); }
+    },
+    fetch:async (url, options) => {
+      requests.push({url, options});
+      if (onRequest) await onRequest(url);
+      return {ok:true, json:async () => ({phone_visible:true})};
+    },
+    AbortSignal, performance:{now:() => now}, setTimeout:schedule,
+    clearTimeout:id => timers.delete(id), requestAnimationFrame:cb => schedule(cb, 16)
+  });
+  function message(value) { ws.onmessage({data:JSON.stringify(value)}); }
+  function open() {
+    ws.readyState = 1;
+    ws.onopen();
+    message({t:'status', phone_visible:true});
+    ids.screen.onload();
+  }
+  return {ids, advance, open, close:() => ws.close(), message, sent, requests, streams};
+}
+
+test('fast socket failures cannot postpone HTTP polling or churn a pending stream', async () => {
+  const p = page();
+  for (let i = 0; i < 10; i++) { p.close(); await p.advance(1000); }
+  assert.equal(p.requests.length, 6);
+  assert.ok(p.requests.every(r => r.url === '/api/status' && r.options.headers.Authorization));
+  assert.equal(p.streams.length, 1);
+  p.open();
+  await p.advance(5000);
+  assert.equal(p.requests.length, 6);
+});
+
+test('video recovers with a live socket, backs off and drops old retries on re-pair', async () => {
+  const p = page();
+  p.open();
+  const screen = p.ids.screen;
+  screen.onerror();
+  assert.ok(screen.hidden && p.ids.handle.hidden && p.ids['cam-bar'].hidden);
+  await p.advance(350);
+  assert.equal(p.streams.length, 2);
+  screen.onerror();
+  await p.advance(699);
+  assert.equal(p.streams.length, 2);
+  await p.advance(1);
+  assert.equal(p.streams.length, 3);
+  screen.onload();
+  assert.ok(!screen.hidden && !p.ids.handle.hidden);
+  const oldError = screen.onerror;
+  screen.onerror();
+  p.ids['btn-setup'].click();
+  p.ids['in-token'].value = 'replacement';
+  p.ids['in-pin'].value = '1234';
+  await p.ids['setup-form'].submit({preventDefault() {}});
+  oldError();
+  await p.advance(1000);
+  assert.equal(p.streams.length, 4);
+  assert.match(p.streams.at(-1), /replacement/);
+});
+
+const first = {pointerId:1, clientX:90, clientY:180};
+const second = {pointerId:2, clientX:300, clientY:550};
+test('cancelling an edge contact sends neither Back nor a tap', () => {
+  const p = page(); p.open();
+  const s = p.ids.screen;
+  for (const x of [8, 80]) {
+    s.pointerdown({...first, clientX:8});
+    s.pointermove({...first, clientX:x});
+    s.pointercancel(first);
+    s.pointerup(first);
+  }
+  assert.deepEqual(p.sent, []);
+});
+
+for (const contact of [first, second]) {
+  test('cancel contact ' + contact.pointerId + ' releases the original finger only', async () => {
+    const p = page(); p.open();
+    const s = p.ids.screen;
+    s.pointerdown(first);
+    s.pointermove({...first, clientX:180});
+    s.pointerdown(second);
+    s.pointercancel(contact);
+    s.pointerup(contact === first ? second : first);
+    await p.advance(30);
+    assert.deepEqual(p.sent, [{t:'touch',x:.25,y:.25,down:1},{t:'touch',x:.5,y:.25,down:0,cancel:1}]);
+    s.pointerdown(first);
+    s.pointerdown(second);
+    s.pointerup(contact);
+    s.pointerup(contact === first ? second : first);
+    assert.deepEqual(p.sent.filter(c => c.btn), [{t:'input',btn:'B'}]);
+  });
+}
+
+test('a rejected command is visible and is never retried', async () => {
+  const p = page(); p.open();
+  p.message({t:'error', command:'input', error:'unfocused'});
+  assert.match(p.ids.notice.textContent, /focus/);
+  await p.advance(3100);
+  assert.ok(p.ids.notice.hidden);
+  assert.equal(p.sent.length + p.requests.length, 0);
+});
+
+test('a socket opening mid-drag cannot steal the HTTP cancellation', async () => {
+  const p = page();
+  p.ids.screen.pointerdown(first);
+  p.open();
+  p.ids.screen.pointercancel(first);
+  assert.equal(p.sent.length, 0);
+  await new Promise(setImmediate);
+  assert.equal(p.requests.length, 2);
+  assert.match(p.requests[1].url, /down=0&cancel=1/);
+});
+
+
+test('slow HTTP press finishes before cancellation, without a backlog of moves', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const p = page(() => pending);
+  const screen = p.ids.screen;
+  screen.pointerdown(first);
+  for (const x of [100, 120, 180]) {
+    screen.pointermove({...first, clientX:x});
+    await p.advance(20);
+  }
+  screen.pointercancel(first);
+  assert.equal(p.requests.length, 1);
+  assert.match(p.requests[0].url, /down=1/);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(p.requests.length, 2);
+  assert.match(p.requests[1].url, /x=0.5000&y=0.2500&down=0&cancel=1/);
+});
+
+test('socket loss never transfers a held pointer to HTTP', () => {
+  const p = page(); p.open();
+  p.ids.screen.pointerdown(first);
+  p.close();
+  p.ids.screen.pointerup(first);
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.requests.length, 0);
+});

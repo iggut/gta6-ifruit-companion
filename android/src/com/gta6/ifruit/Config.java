@@ -20,6 +20,7 @@ public final class Config {
     public static String token(Context c) { return prefs(c).getString("token", ""); }
     public static String pin(Context c) { return prefs(c).getString("pin", ""); }
 
+    public static boolean legacyQuery(Context c) { return prefs(c).getBoolean("legacy_query", false); }
     public static boolean naturalScroll(Context c) { return prefs(c).getBoolean("natural_scroll", false); }
     public static boolean hapticsEnabled(Context c) { return prefs(c).getBoolean("haptics", true); }
     public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
@@ -29,8 +30,9 @@ public final class Config {
         return !host(c).isEmpty() && !token(c).isEmpty();
     }
 
-    public static void save(Context c, String host, String token, String pin) {
+    public static void save(Context c, String host, String token, String pin, boolean legacyQuery) {
         prefs(c).edit()
+                .putBoolean("legacy_query", legacyQuery)
                 .putString("host", host)
                 .putString("token", token)
                 .putString("pin", pin)

@@ -30,6 +30,7 @@ struct WsCommand {
     x: Option<f32>,
     y: Option<f32>,
     down: Option<u8>,
+    cancel: Option<u8>,
     wheel: Option<i32>,
     dx: Option<f32>,
     dy: Option<f32>,
@@ -134,24 +135,41 @@ pub(crate) fn accept_key(client_key: &str) -> String {
     base64_encode(&sha1(&buf))
 }
 
-async fn read_exact<S: AsyncRead + Unpin>(stream: &mut S, dst: &mut [u8]) -> io::Result<()> {
-    let mut filled = 0;
-    while filled < dst.len() {
-        let n = poll_fn(|cx| {
-            let mut buf = ReadBuf::new(&mut dst[filled..]);
-            match Pin::new(&mut *stream).poll_read(cx, &mut buf) {
-                Poll::Ready(Ok(())) => Poll::Ready(Ok(buf.filled().len())),
-                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await?;
-        if n == 0 {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+// select! may drop the read future whenever a status push wins. Keep both the
+// bytes and the cursor in session storage so the next poll resumes at the same byte.
+#[derive(Default)]
+struct FrameReader {
+    bytes: Vec<u8>,
+    filled: usize,
+}
+
+impl FrameReader {
+    async fn fill<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+        target: usize,
+    ) -> io::Result<()> {
+        if self.filled >= target {
+            return Ok(());
         }
-        filled += n;
+        self.bytes.resize(target, 0);
+        while self.filled < target {
+            let n = poll_fn(|cx| {
+                let mut buf = ReadBuf::new(&mut self.bytes[self.filled..]);
+                match Pin::new(&mut *stream).poll_read(cx, &mut buf) {
+                    Poll::Ready(Ok(())) => Poll::Ready(Ok(buf.filled().len())),
+                    Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            self.filled += n;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, src: &[u8]) -> io::Result<()> {
@@ -191,50 +209,40 @@ async fn send_frame<S: AsyncWrite + Unpin>(
     write_all(stream, &frame).await
 }
 
-enum WsFrame {
-    Text(usize),
-    Ping(usize),
+enum WsFrame<'a> {
+    Text(&'a str),
+    Ping(&'a [u8]),
     Pong,
     Close,
     Ignore,
 }
 
-async fn read_frame<S: AsyncRead + Unpin>(
+async fn read_frame<'a, S: AsyncRead + Unpin>(
     stream: &mut S,
-    buf: &mut Vec<u8>,
-) -> io::Result<WsFrame> {
-    let mut hdr = [0u8; 2];
-    read_exact(stream, &mut hdr).await?;
-    let fin = hdr[0] & 0x80 != 0;
-    let rsv = hdr[0] & 0x70;
-    let opcode = hdr[0] & 0x0f;
-    let masked = hdr[1] & 0x80 != 0;
-    if !masked || !fin || rsv != 0 {
+    buf: &'a mut FrameReader,
+) -> io::Result<WsFrame<'a>> {
+    buf.fill(stream, 2).await?;
+    let first = buf.bytes[0];
+    let second = buf.bytes[1];
+    let opcode = first & 0x0f;
+    if second & 0x80 == 0 || first & 0xf0 != 0x80 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid websocket frame flags",
         ));
     }
-    let len = match hdr[1] & 0x7f {
-        n @ 0..=125 => n as usize,
+    let (len, mask_at) = match second & 0x7f {
         126 => {
-            let mut ext = [0u8; 2];
-            read_exact(stream, &mut ext).await?;
-            u16::from_be_bytes(ext) as usize
+            buf.fill(stream, 4).await?;
+            (u16::from_be_bytes([buf.bytes[2], buf.bytes[3]]) as u64, 4)
         }
         127 => {
-            let mut ext = [0u8; 8];
-            read_exact(stream, &mut ext).await?;
-            let n = u64::from_be_bytes(ext);
-            if n > MAX_FRAME_LEN as u64 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "websocket frame too large",
-                ));
-            }
-            n as usize
+            buf.fill(stream, 10).await?;
+            let mut ext = [0; 8];
+            ext.copy_from_slice(&buf.bytes[2..10]);
+            (u64::from_be_bytes(ext), 10)
         }
-        _ => unreachable!(),
+        n => (u64::from(n), 2),
     };
     if opcode >= 0x8 && len > 125 {
         return Err(io::Error::new(
@@ -242,30 +250,26 @@ async fn read_frame<S: AsyncRead + Unpin>(
             "control frame too large",
         ));
     }
-    if len > MAX_FRAME_LEN {
+    if len > MAX_FRAME_LEN as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "websocket frame too large",
         ));
     }
-    let mut mask = [0u8; 4];
-    read_exact(stream, &mut mask).await?;
-    buf.resize(len, 0);
-    if len > 0 {
-        read_exact(stream, &mut buf[..len]).await?;
-        for (i, byte) in buf[..len].iter_mut().enumerate() {
-            *byte ^= mask[i & 3];
-        }
+    let payload_at = mask_at + 4;
+    buf.fill(stream, payload_at + len as usize).await?;
+    // No suspension points remain. Commit this frame exactly once.
+    buf.filled = 0;
+    let (header, payload) = buf.bytes.split_at_mut(payload_at);
+    for (i, byte) in payload.iter_mut().enumerate() {
+        *byte ^= header[mask_at + (i & 3)];
     }
     match opcode {
-        0x1 => {
-            if std::str::from_utf8(&buf[..len]).is_err() {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid utf8"));
-            }
-            Ok(WsFrame::Text(len))
-        }
+        0x1 => std::str::from_utf8(payload)
+            .map(WsFrame::Text)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf8")),
         0x8 => Ok(WsFrame::Close),
-        0x9 => Ok(WsFrame::Ping(len)),
+        0x9 => Ok(WsFrame::Ping(payload)),
         0xA => Ok(WsFrame::Pong),
         _ => Ok(WsFrame::Ignore),
     }
@@ -279,16 +283,29 @@ fn status_message(bridge: &Bridge) -> String {
     val.to_string()
 }
 
-fn handle_command(bridge: &Arc<Bridge>, text: &str) -> Option<String> {
+fn rejection(command: &str, reason: &str) -> Option<String> {
+    Some(json!({"t":"error", "command":command, "error":reason}).to_string())
+}
+
+fn handle_command(
+    bridge: &Arc<Bridge>,
+    touch: &server::TouchSession<'_>,
+    text: &str,
+) -> Option<String> {
     let Ok(cmd) = serde_json::from_str::<WsCommand>(text) else {
-        return None;
+        return rejection("unknown", "invalid_command");
     };
-    match cmd.t.as_str() {
+    let duration = Duration::from_millis(
+        cmd.ms
+            .unwrap_or(DEFAULT_BUTTON_MS)
+            .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS),
+    );
+    let replace = cmd.replace.unwrap_or(0) != 0;
+    let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
-        "touch" => {
-            let _ = server::apply_touch(bridge, cmd.x, cmd.y, cmd.down, cmd.wheel);
-        }
+        "touch" => touch.apply(cmd.x, cmd.y, cmd.down, cmd.wheel, cmd.cancel),
         "look" => {
+            // Continuous gyro updates should never flood clients with errors.
             if let (Some(dx), Some(dy)) = (cmd.dx, cmd.dy)
                 && dx.is_finite()
                 && dy.is_finite()
@@ -299,68 +316,65 @@ fn handle_command(bridge: &Arc<Bridge>, text: &str) -> Option<String> {
                     dy.clamp(-4000.0, 4000.0),
                 );
             }
+            return None;
         }
         "camera" => {
-            if let Some(action) = cmd.action.as_deref() {
-                let _ = server::apply_camera_action(bridge, action, None);
-            }
+            server::apply_camera_action(bridge, cmd.action.as_deref().unwrap_or_default(), None)
         }
         "input" => {
-            if let Some(key) = cmd.btn.as_deref().and_then(server::parse_button) {
-                let ms = cmd
-                    .ms
-                    .unwrap_or(DEFAULT_BUTTON_MS)
-                    .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
-                let _ = bridge.enqueue(
-                    &[Control::Button(key, Duration::from_millis(ms))],
-                    cmd.replace.unwrap_or(0) != 0,
-                );
-            }
+            let Some(key) = cmd.btn.as_deref().and_then(server::parse_button) else {
+                return rejection("input", "invalid_button");
+            };
+            bridge.try_enqueue(&[Control::Button(key, duration)], replace)
         }
         "seq" => {
-            if let Some(keys) = cmd.keys {
-                let ms = cmd
-                    .ms
-                    .unwrap_or(DEFAULT_BUTTON_MS)
-                    .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
-                let duration = Duration::from_millis(ms);
-                let mut controls = Vec::with_capacity(keys.len().min(server::MAX_SEQ_KEYS));
-                let mut valid = !keys.is_empty() && keys.len() <= server::MAX_SEQ_KEYS;
-                for name in &keys {
-                    if let Some(vk) = server::parse_button(name) {
-                        controls.push(Control::Button(vk, duration));
-                    } else {
-                        valid = false;
-                        break;
-                    }
-                }
-                if valid {
-                    let _ = bridge.enqueue(&controls, cmd.replace.unwrap_or(0) != 0);
-                }
+            let keys = cmd.keys.unwrap_or_default();
+            if keys.is_empty() {
+                return rejection("seq", "empty_keys");
             }
+            if keys.len() > server::MAX_SEQ_KEYS {
+                return rejection("seq", "too_many_keys");
+            }
+            let mut controls = Vec::with_capacity(keys.len());
+            for name in &keys {
+                let Some(key) = server::parse_button(name) else {
+                    return rejection("seq", "invalid_button");
+                };
+                controls.push(Control::Button(key, duration));
+            }
+            bridge.try_enqueue(&controls, replace)
         }
         "config" => {
-            let _ = server::apply_config(bridge, cmd.fps, cmd.quality);
+            if cmd.fps.is_none() && cmd.quality.is_none() {
+                return rejection("config", "missing_config");
+            }
+            server::apply_config(bridge, cmd.fps, cmd.quality);
+            return None;
         }
-        "unlock" => {
-            let _ = bridge.enqueue(&[Control::Open], false);
+        "unlock" | "lock" => {
+            let control = if cmd.t == "unlock" {
+                Control::Open
+            } else {
+                Control::Stow
+            };
+            let result = bridge.try_enqueue(&[control], false);
             bridge.notify_status();
-        }
-        "lock" => {
-            let _ = bridge.enqueue(&[Control::Stow], false);
-            bridge.notify_status();
+            result
         }
         "resync" => {
             bridge.latest.send_if_modified(|frame| frame.is_some());
+            return None;
         }
-        _ => {}
-    }
-    None
+        _ => return rejection("unknown", "invalid_command"),
+    };
+    // Only errors need a reply. Successful commands remain fire-and-forget.
+    result.err().and_then(|e| rejection(&cmd.t, e.1))
 }
 
 async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: Arc<Bridge>) {
+    let touch = server::TouchSession::new(&bridge);
     let mut status_rx = bridge.status_tx.subscribe();
-    let mut frame_buf = Vec::with_capacity(256);
+    let mut frame_buf = FrameReader::default();
     // Push the current snapshot immediately on connect.
     let initial = status_message(&bridge);
     if send_frame(&mut stream, 0x1, initial.as_bytes())
@@ -377,18 +391,15 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: A
         tokio::select! {
             frame = read_frame(&mut stream, &mut frame_buf) => {
                 match frame {
-                    Ok(WsFrame::Text(len)) => {
-                        let Ok(text) = std::str::from_utf8(&frame_buf[..len]) else {
-                            break;
-                        };
-                        if let Some(reply) = handle_command(&bridge, text)
+                    Ok(WsFrame::Text(text)) => {
+                        if let Some(reply) = handle_command(&bridge, &touch, text)
                             && send_frame(&mut stream, 0x1, reply.as_bytes()).await.is_err()
                         {
                             break;
                         }
                     }
-                    Ok(WsFrame::Ping(len)) => {
-                        if send_frame(&mut stream, 0xA, &frame_buf[..len]).await.is_err() {
+                    Ok(WsFrame::Ping(payload)) => {
+                        if send_frame(&mut stream, 0xA, payload).await.is_err() {
                             break;
                         }
                     }
@@ -514,6 +525,13 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
 
+    async fn read_exact<S: AsyncRead + Unpin>(stream: &mut S, dst: &mut [u8]) -> io::Result<()> {
+        let mut buf = FrameReader::default();
+        buf.fill(stream, dst.len()).await?;
+        dst.copy_from_slice(&buf.bytes);
+        Ok(())
+    }
+
     fn encode_masked(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
         let mut out = Vec::with_capacity(payload.len() + 8);
         out.push(0x80 | (opcode & 0x0f));
@@ -530,6 +548,153 @@ mod tests {
         out
     }
 
+    // Pause at a byte boundary until run_session writes the status we trigger.
+    struct SplitSocket<'a> {
+        bridge: &'a Bridge,
+        bytes: &'a [u8],
+        until_pause: usize,
+        output: Vec<u8>,
+    }
+
+    impl AsyncRead for SplitSocket<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.until_pause == 0 {
+                self.bridge.ready.store(true, Ordering::Relaxed);
+                self.bridge.notify_status();
+                return Poll::Pending;
+            }
+            let n = self.until_pause.min(self.bytes.len()).min(out.remaining());
+            out.put_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            self.until_pause -= n;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for SplitSocket<'_> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.output.extend_from_slice(bytes);
+            if self.until_pause == 0 {
+                self.until_pause = usize::MAX;
+            }
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn status_push_preserves_every_frame_split_and_next_frame() {
+        for padding in [0, 128] {
+            let msg = format!(r#"{{"t":"input","btn":"A"}}{}"#, " ".repeat(padding));
+            let mut wire = encode_masked(1, msg.as_bytes(), [1, 2, 3, 4]);
+            let first_len = wire.len();
+            wire.extend(encode_masked(9, b"next", [5, 6, 7, 8]));
+            wire.extend(encode_masked(8, b"", [1, 2, 3, 4]));
+            for split in 1..first_len {
+                let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+                bridge.commands.lock().unwrap().ready = true;
+                let mut stream = SplitSocket {
+                    bridge: &bridge,
+                    bytes: &wire,
+                    until_pause: split,
+                    output: Vec::new(),
+                };
+                let mut expected = encode_frame(1, status_message(&bridge).as_bytes());
+                tokio::time::timeout(
+                    Duration::from_secs(1),
+                    run_session(&mut stream, Arc::clone(&bridge)),
+                )
+                .await
+                .unwrap();
+                expected.extend(encode_frame(1, status_message(&bridge).as_bytes()));
+                expected.extend(encode_frame(10, b"next"));
+                expected.extend(encode_frame(8, b""));
+                assert_eq!(stream.output, expected, "split at {split}");
+                assert_eq!(
+                    bridge.pop_command(),
+                    Some(Control::Button(
+                        0x0D,
+                        Duration::from_millis(DEFAULT_BUTTON_MS)
+                    ))
+                );
+                assert_eq!(bridge.pop_command(), None);
+                assert!(stream.bytes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn command_rejections_report_reason_without_echoing_the_request() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let touch = server::TouchSession::new(&bridge);
+        let expect = |request: &str, command: &str, reason: &str| {
+            let reply = handle_command(&bridge, &touch, request).expect("error response");
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply, json!({"t":"error","command":command,"error":reason}));
+        };
+        expect(r#"{"t":"unlock"}"#, "unlock", "loading");
+        expect(
+            r#"{"t":"touch","x":0.1,"y":0.2,"down":1,"cancel":1}"#,
+            "touch",
+            "invalid_cancel",
+        );
+        assert!(
+            handle_command(
+                &bridge,
+                &touch,
+                r#"{"t":"touch","x":0.1,"y":0.2,"down":0,"cancel":1}"#
+            )
+            .is_none()
+        );
+        bridge.ready.store(true, Ordering::Relaxed);
+        expect(r#"{"t":"input","btn":"B"}"#, "input", "unfocused");
+        expect(r#"{"t":"camera","action":"take"}"#, "camera", "unfocused");
+        bridge.window_focused.store(true, Ordering::Relaxed);
+        bridge.camera.set_unavailable_for_test();
+        bridge.camera_active.store(true, Ordering::Relaxed);
+        expect(
+            r#"{"t":"camera","action":"take"}"#,
+            "camera",
+            "uinput_unavailable",
+        );
+        assert!(handle_command(&bridge, &touch, r#"{"t":"look","dx":1,"dy":2}"#).is_none());
+        let mut pending = bridge.commands.lock().unwrap();
+        pending.ready = true;
+        pending.queue.resize(
+            server::MAX_QUEUE_LEN,
+            Control::Button(0x1b, Duration::from_millis(55)),
+        );
+        drop(pending);
+        expect(r#"{"t":"seq","keys":["A"]}"#, "seq", "busy");
+        expect(r#"{"t":"input","btn":"A"}"#, "input", "busy");
+        expect(r#"{"t":"seq","keys":["A","bad"]}"#, "seq", "invalid_button");
+        assert_eq!(
+            bridge.commands.lock().unwrap().queue.len(),
+            server::MAX_QUEUE_LEN
+        );
+    }
+
     #[test]
     fn rfc6455_accept_key_matches_standard_vector() {
         assert_eq!(
@@ -544,13 +709,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = Vec::new();
+            let mut buf = FrameReader::default();
             let short = read_frame(&mut sock, &mut buf).await.unwrap();
-            assert!(matches!(short, WsFrame::Text(5)));
-            assert_eq!(&buf[..5], b"hello");
+            assert!(matches!(short, WsFrame::Text("hello")));
             let long = read_frame(&mut sock, &mut buf).await.unwrap();
-            assert!(matches!(long, WsFrame::Text(300)));
-            assert_eq!(buf.len(), 300);
+            assert!(matches!(long, WsFrame::Text(text) if text.len() == 300));
             // Non-zero RSV bits must be rejected.
             assert!(read_frame(&mut sock, &mut buf).await.is_err());
         });
@@ -572,7 +735,7 @@ mod tests {
         let addr2 = listener2.local_addr().unwrap();
         let server2 = tokio::spawn(async move {
             let (mut sock, _) = listener2.accept().await.unwrap();
-            let mut buf = Vec::new();
+            let mut buf = FrameReader::default();
             assert!(read_frame(&mut sock, &mut buf).await.is_err());
         });
         let mut client2 = tokio::net::TcpStream::connect(addr2).await.unwrap();
@@ -586,7 +749,7 @@ mod tests {
         let addr3 = listener3.local_addr().unwrap();
         let server3 = tokio::spawn(async move {
             let (mut sock, _) = listener3.accept().await.unwrap();
-            let mut buf = Vec::new();
+            let mut buf = FrameReader::default();
             assert!(read_frame(&mut sock, &mut buf).await.is_err());
         });
         let mut client3 = tokio::net::TcpStream::connect(addr3).await.unwrap();
@@ -628,12 +791,15 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn command_dispatch_updates_config_lock_status_and_replies_to_ping() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let touch = server::TouchSession::new(&bridge);
         let mut rx = bridge.status_tx.subscribe();
         assert_eq!(
-            handle_command(&bridge, r#"{"t":"ping"}"#).as_deref(),
+            handle_command(&bridge, &touch, r#"{"t":"ping"}"#).as_deref(),
             Some(r#"{"t":"pong"}"#)
         );
-        assert!(handle_command(&bridge, r#"{"t":"config","fps":30,"quality":82}"#).is_none());
+        assert!(
+            handle_command(&bridge, &touch, r#"{"t":"config","fps":30,"quality":82}"#).is_none()
+        );
         assert_eq!(bridge.stream_fps.load(Ordering::Relaxed), 30);
         assert_eq!(bridge.jpeg_quality.load(Ordering::Relaxed), 82);
         assert!(rx.has_changed().unwrap());
@@ -645,7 +811,7 @@ mod tests {
         bridge.visible.store(true, Ordering::Relaxed);
         bridge.notify_status();
         let _ = rx.borrow_and_update();
-        assert!(handle_command(&bridge, r#"{"t":"lock"}"#).is_none());
+        assert!(handle_command(&bridge, &touch, r#"{"t":"lock"}"#).is_none());
         assert!(bridge.stow_active.load(Ordering::Relaxed));
         assert!(rx.has_changed().unwrap());
     }
@@ -678,6 +844,24 @@ mod tests {
         let val: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["t"], "status");
         assert_eq!(val["ws"], true);
+
+        // A rejected action gets one reason on the same socket. The next
+        // command must still run, with no retry of the rejected action.
+        write_all(
+            &mut client,
+            &encode_masked(0x1, br#"{"t":"input","btn":"B"}"#, [1, 2, 3, 4]),
+        )
+        .await
+        .unwrap();
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        assert_eq!(hdr[0], 0x81);
+        let mut error = vec![0; hdr[1] as usize];
+        read_exact(&mut client, &mut error).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&error).unwrap(),
+            json!({"t":"error", "command":"input", "error":"loading"})
+        );
+        assert!(bridge.pop_command().is_none());
 
         // Send app-level ping and receive pong.
         write_all(

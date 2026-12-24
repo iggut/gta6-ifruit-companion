@@ -139,6 +139,7 @@ struct Request {
     x: Option<f32>,
     y: Option<f32>,
     down: Option<u8>,
+    cancel: Option<u8>,
     wheel: Option<i32>,
     action: Option<String>,
     dx: Option<f32>,
@@ -160,17 +161,15 @@ fn header_credentials(headers: &HeaderMap) -> Option<(&str, &str)> {
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-    {
-        if let Some(rest) = auth
+        && let Some(rest) = auth
             .strip_prefix("Bearer ")
             .or_else(|| auth.strip_prefix("bearer "))
-        {
-            let rest = rest.trim();
-            if let Some((t, p)) = rest.split_once(':') {
-                return Some((t.trim(), p.trim()));
-            }
-            return Some((rest, ""));
+    {
+        let rest = rest.trim();
+        if let Some((t, p)) = rest.split_once(':') {
+            return Some((t.trim(), p.trim()));
         }
+        return Some((rest, ""));
     }
     let token = headers
         .get("x-ifruit-token")
@@ -351,9 +350,21 @@ pub struct StatusSnapshot {
     pub has_frames: bool,
 }
 
+/// One command result serves both the HTTP route and the WebSocket error reply.
+pub(crate) struct CommandError(StatusCode, pub &'static str);
+pub(crate) type CommandResult = Result<Json<Value>, CommandError>;
+
+impl IntoResponse for CommandError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"ok": false, "error": self.1}))).into_response()
+    }
+}
+
 pub struct Bridge {
     pub(crate) config: Config,
     pub commands: Mutex<PendingControls>,
+    // The HTTP fallback can take over a gesture before the old socket closes.
+    touch_owner: Mutex<Option<u64>>,
     pub ready: AtomicBool,
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
@@ -400,6 +411,7 @@ impl Bridge {
         let (status_tx, _) = watch::channel(initial_status);
         Self {
             config,
+            touch_owner: Mutex::new(None),
             commands: Mutex::new(PendingControls {
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
@@ -553,16 +565,16 @@ impl Bridge {
         })
     }
 
-    pub(crate) fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
+    fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
+        self.try_enqueue(controls, replace).into_response()
+    }
+
+    pub(crate) fn try_enqueue(&self, controls: &[Control], replace: bool) -> CommandResult {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         let loaded = self.ready.load(Ordering::Relaxed);
         if !loaded || !pending.ready {
             let reason = if loaded { "unfocused" } else { "loading" };
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"ok": false, "error": reason})),
-            )
-                .into_response();
+            return Err(CommandError(StatusCode::SERVICE_UNAVAILABLE, reason));
         }
         let visible = self.visible.load(Ordering::Relaxed);
         let opening = pending.opening_until.is_some();
@@ -575,8 +587,9 @@ impl Bridge {
             if visible || opening {
                 queue.push_back(Control::Stow);
             }
-            return Json(json!({"ok": true, "stowing": true, "phone_visible": visible}))
-                .into_response();
+            return Ok(Json(
+                json!({"ok": true, "stowing": true, "phone_visible": visible}),
+            ));
         }
         // New actions cancel both a pending first Esc and subsequent retries.
         queue.retain(|c| *c != Control::Stow);
@@ -590,17 +603,13 @@ impl Bridge {
                 queue.push_back(Control::Open);
             }
             self.stow_active.store(false, Ordering::Relaxed);
-            return Json(json!({"ok": true, "queued": queue.len()})).into_response();
+            return Ok(Json(json!({"ok": true, "queued": queue.len()})));
         }
         if enqueue_controls(queue, controls, replace) {
             self.stow_active.store(false, Ordering::Relaxed);
-            Json(json!({"ok": true, "queued": queue.len()})).into_response()
+            Ok(Json(json!({"ok": true, "queued": queue.len()})))
         } else {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"ok": false, "error": "busy"})),
-            )
-                .into_response()
+            Err(CommandError(StatusCode::TOO_MANY_REQUESTS, "busy"))
         }
     }
 
@@ -633,6 +642,35 @@ async fn status(
     Json(bridge.status_json()).into_response()
 }
 
+// A browser can open separate HTTP connections for press and release. Losing
+// one such connection does not end a gesture. Losing the last live viewer does.
+// Fields drop in declaration order, so the cleanup sees the updated viewer count.
+struct ViewerStream {
+    frames: WatchStream<Option<Bytes>>,
+    _cleanup: ViewerCleanup,
+}
+
+struct ViewerCleanup(Arc<Bridge>);
+
+impl Drop for ViewerCleanup {
+    fn drop(&mut self) {
+        if !self.0.has_viewer() {
+            self.0.cancel_owned_touch(HTTP_TOUCH);
+        }
+    }
+}
+
+impl tokio_stream::Stream for ViewerStream {
+    type Item = Option<Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.frames).poll_next(cx)
+    }
+}
+
 async fn stream(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -641,8 +679,11 @@ async fn stream(
     if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    let frames = WatchStream::new(bridge.latest.subscribe())
-        .filter_map(|frame| frame.map(Ok::<_, Infallible>));
+    let frames = ViewerStream {
+        frames: WatchStream::new(bridge.latest.subscribe()),
+        _cleanup: ViewerCleanup(bridge),
+    }
+    .filter_map(|frame| frame.map(Ok::<_, Infallible>));
     (
         [
             (
@@ -776,12 +817,12 @@ async fn config_route(
     Json(apply_config(&bridge, req.fps, req.quality)).into_response()
 }
 
-fn camera_error_response(reason: &'static str) -> Response {
+fn camera_error(reason: &'static str) -> CommandError {
     let status = match reason {
         "camera_inactive" => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
-    (status, Json(json!({"ok": false, "error": reason}))).into_response()
+    CommandError(status, reason)
 }
 
 fn parse_camera_key_action(action: &str, vk: Option<u32>) -> Option<u8> {
@@ -828,41 +869,27 @@ async fn look(
         dx.clamp(-4000.0, 4000.0),
         dy.clamp(-4000.0, 4000.0),
     ) {
-        return camera_error_response(reason);
+        return camera_error(reason).into_response();
     }
     Json(json!({"ok": true})).into_response()
 }
 
-pub(crate) fn apply_camera_action(bridge: &Arc<Bridge>, action: &str, vk: Option<u32>) -> Response {
+pub(crate) fn apply_camera_action(
+    bridge: &Arc<Bridge>,
+    action: &str,
+    vk: Option<u32>,
+) -> CommandResult {
     match action {
-        "take" => {
-            if let Err(reason) = bridge.camera.click(bridge) {
-                return camera_error_response(reason);
-            }
-            return Json(json!({"ok": true, "action": action})).into_response();
+        "take" => bridge.camera.click(bridge).map_err(camera_error)?,
+        "zoom_in" => bridge.camera.wheel(bridge, 1).map_err(camera_error)?,
+        "zoom_out" => bridge.camera.wheel(bridge, -1).map_err(camera_error)?,
+        _ => {
+            let vk = parse_camera_key_action(action, vk)
+                .ok_or(CommandError(StatusCode::BAD_REQUEST, "invalid_action"))?;
+            return bridge.try_enqueue(&[Control::Button(vk, Duration::from_millis(55))], false);
         }
-        "zoom_in" => {
-            if let Err(reason) = bridge.camera.wheel(bridge, 1) {
-                return camera_error_response(reason);
-            }
-            return Json(json!({"ok": true, "action": action})).into_response();
-        }
-        "zoom_out" => {
-            if let Err(reason) = bridge.camera.wheel(bridge, -1) {
-                return camera_error_response(reason);
-            }
-            return Json(json!({"ok": true, "action": action})).into_response();
-        }
-        _ => {}
     }
-    let Some(vk) = parse_camera_key_action(action, vk) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "invalid_action"})),
-        )
-            .into_response();
-    };
-    bridge.enqueue(&[Control::Button(vk, Duration::from_millis(55))], false)
+    Ok(Json(json!({"ok": true, "action": action})))
 }
 
 /// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
@@ -876,51 +903,119 @@ async fn camera_action(
         return rejected();
     }
     let action = req.action.as_deref().unwrap_or_default();
-    apply_camera_action(&bridge, action, req.vk)
+    apply_camera_action(&bridge, action, req.vk).into_response()
 }
 
-pub(crate) fn apply_touch(
+const HTTP_TOUCH: u64 = 0;
+
+impl Bridge {
+    fn cancel_owned_touch(&self, id: u64) {
+        let mut owner = self.touch_owner.lock().unwrap_or_else(|e| e.into_inner());
+        if *owner == Some(id) {
+            *owner = None;
+            cancel_touch();
+        }
+    }
+}
+
+/// Session guard also runs when the server cancels an upgraded connection.
+pub(crate) struct TouchSession<'a> {
+    bridge: &'a Bridge,
+    id: u64,
+}
+
+impl<'a> TouchSession<'a> {
+    pub(crate) fn new(bridge: &'a Bridge) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            bridge,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        x: Option<f32>,
+        y: Option<f32>,
+        down: Option<u8>,
+        wheel: Option<i32>,
+        cancel: Option<u8>,
+    ) -> CommandResult {
+        apply_touch(self.bridge, self.id, x, y, down, wheel, cancel)
+    }
+}
+
+fn cancel_touch() {
+    crate::phone_touch::cancel_pointer();
+    #[cfg(unix)]
+    crate::gallery::cancel_touch();
+}
+
+impl Drop for TouchSession<'_> {
+    fn drop(&mut self) {
+        self.bridge.cancel_owned_touch(self.id);
+    }
+}
+
+// HTTP requests may span multiple connections. Only an active WebSocket has
+// a nonzero owner ID and a meaningful disconnect event for the whole gesture.
+fn apply_touch(
     bridge: &Bridge,
+    id: u64,
     x: Option<f32>,
     y: Option<f32>,
     down: Option<u8>,
     wheel: Option<i32>,
-) -> Response {
+    cancel: Option<u8>,
+) -> CommandResult {
+    if cancel == Some(1) {
+        if down != Some(0) {
+            return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_cancel"));
+        }
+        bridge.cancel_owned_touch(id);
+        return Ok(Json(json!({"ok": true})));
+    }
     if bridge.camera_active.load(Ordering::Relaxed) {
-        // The camera viewfinder is not the phone's widget tree.
-        return Json(json!({"ok": true, "camera": true})).into_response();
+        return Ok(Json(json!({"ok": true, "camera": true})));
     }
     if let (Some(x), Some(y)) = (x, y) {
         if !x.is_finite() || !y.is_finite() {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok": false, "error": "invalid_point"})),
-            )
-                .into_response();
+            return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_point"));
         }
         let down = down.unwrap_or(0) != 0;
-        // While the Gallery app is up its photo browser (tap: full screen, swipe: next photo)
-        // takes the finger itself: the title's Gallery screen has no widgets for that.
-        #[cfg(unix)]
-        if crate::gallery::touch(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down) {
-            return Json(json!({"ok": true, "gallery": true})).into_response();
+        let mut owner = bridge.touch_owner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = *owner
+            && id != HTTP_TOUCH
+            && previous != HTTP_TOUCH
+            && id != previous
+        {
+            if !down || previous > id {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
+            }
+            // A new socket has started its own gesture. Do not drag from the old one.
+            cancel_touch();
         }
-        crate::phone_touch::set_pointer(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down);
+        *owner = down.then_some(id);
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        #[cfg(unix)]
+        if crate::gallery::touch(x, y, down) {
+            return Ok(Json(json!({"ok": true, "gallery": true})));
+        }
+        crate::phone_touch::set_pointer(x, y, down);
     } else if down.is_some() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "missing_point"})),
-        )
-            .into_response();
+        return Err(CommandError(StatusCode::BAD_REQUEST, "missing_point"));
     }
     if let Some(wheel) = wheel {
         crate::phone_touch::add_wheel(wheel.clamp(-10, 10));
     }
-    Json(json!({"ok": true, "touch": crate::phone_touch::available()})).into_response()
+    Ok(Json(
+        json!({"ok": true, "touch": crate::phone_touch::available()}),
+    ))
 }
 
 /// Positional touch for the phone UI. `x`,`y` are normalized (0..1) across the streamed
 /// 512x1024 phone screen; `down` is 1 while the finger is held; `wheel` adds scroll notches.
+/// A lift with `cancel=1` discards the press without synthesizing a tap.
 async fn touch(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -929,7 +1024,10 @@ async fn touch(
     if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    apply_touch(&bridge, req.x, req.y, req.down, req.wheel)
+    apply_touch(
+        &bridge, HTTP_TOUCH, req.x, req.y, req.down, req.wheel, req.cancel,
+    )
+    .into_response()
 }
 
 pub struct RunningServer {
@@ -1065,6 +1163,109 @@ mod tests {
         (bridge, query)
     }
 
+    #[test]
+    fn websocket_disconnect_only_cancels_its_own_unfinished_touch() {
+        let (bridge, _) = paired();
+        let old = TouchSession::new(&bridge);
+        let current = TouchSession::new(&bridge);
+        let owner = || *bridge.touch_owner.lock().unwrap();
+        let press =
+            |session: &TouchSession<'_>| session.apply(Some(0.2), Some(0.5), Some(1), None, None);
+        assert!(press(&old).is_ok());
+        assert_eq!(owner(), Some(old.id));
+        assert!(press(&current).is_ok());
+        assert!(
+            old.apply(Some(0.2), Some(0.5), Some(0), None, None)
+                .is_err()
+        );
+        assert!(press(&old).is_err());
+        assert!(
+            old.apply(Some(0.2), Some(0.5), Some(0), None, Some(1))
+                .is_ok()
+        );
+        assert_eq!(owner(), Some(current.id));
+        drop(old);
+        assert_eq!(owner(), Some(current.id));
+        drop(current);
+        assert_eq!(owner(), None);
+
+        let next = TouchSession::new(&bridge);
+        assert!(press(&next).is_ok());
+        assert!(
+            apply_touch(
+                &bridge,
+                HTTP_TOUCH,
+                Some(0.2),
+                Some(0.6),
+                Some(1),
+                None,
+                None
+            )
+            .is_ok()
+        );
+        drop(next);
+        assert_eq!(owner(), Some(0));
+        assert!(
+            apply_touch(
+                &bridge,
+                HTTP_TOUCH,
+                Some(0.2),
+                Some(0.6),
+                Some(0),
+                None,
+                None
+            )
+            .is_ok()
+        );
+        assert_eq!(owner(), None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_touch_ends_on_cancel_or_last_viewer_and_leaves_ws_alone() {
+        let (bridge, _) = paired();
+        let request = || {
+            Query(
+                serde_json::from_value(json!({
+                    "t": bridge.config.token,
+                    "pin": bridge.config.pin,
+                    "x": 0.2, "y": 0.3, "down": 1
+                }))
+                .unwrap(),
+            )
+        };
+        let viewer = || stream(State(Arc::clone(&bridge)), HeaderMap::new(), request());
+        let press = || touch(State(Arc::clone(&bridge)), HeaderMap::new(), request());
+        let owner = || *bridge.touch_owner.lock().unwrap();
+        let old = viewer().await;
+        let current = viewer().await;
+        assert_eq!(press().await.status(), StatusCode::OK);
+        drop(old);
+        assert_eq!(owner(), Some(HTTP_TOUCH));
+        let mut cancel = request();
+        cancel.0.cancel = Some(1);
+        cancel.0.down = Some(0);
+        assert_eq!(
+            touch(State(Arc::clone(&bridge)), HeaderMap::new(), cancel)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(owner(), None);
+        assert_eq!(press().await.status(), StatusCode::OK);
+        drop(current);
+        assert_eq!(owner(), None);
+        let viewer = viewer().await;
+        let ws = TouchSession::new(&bridge);
+        assert!(ws.apply(Some(0.2), Some(0.3), Some(1), None, None).is_ok());
+        drop(viewer);
+        assert_eq!(owner(), Some(ws.id));
+        assert!(
+            ws.apply(Some(0.2), Some(0.3), Some(0), None, Some(1))
+                .is_ok()
+        );
+        assert_eq!(owner(), None);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn lock_cancels_a_pending_wake_even_if_hidden() {
         let (bridge, query) = paired();
@@ -1155,6 +1356,48 @@ mod tests {
         }
         assert_eq!(presses, [(0, 0x1b), (650, 0x1b)]);
         assert!(!bridge.stow_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn loading_rejects_wake_without_leaving_input_for_the_next_scene() {
+        let (bridge, _) = paired();
+        // Simulate the status edge just before the input queue's next tick.
+        bridge.ready.store(false, Ordering::Relaxed);
+        assert_eq!(bridge.status_json()["game_hooked"], false);
+        for control in [
+            Control::Open,
+            Control::Button(0x26, Duration::from_millis(55)),
+        ] {
+            assert!(matches!(
+                bridge.try_enqueue(&[control], false),
+                Err(CommandError(StatusCode::SERVICE_UNAVAILABLE, "loading"))
+            ));
+        }
+        bridge.ready.store(true, Ordering::Relaxed);
+        let now = Instant::now();
+        let mut input = InputQueue::new(now);
+        input.tick(
+            now,
+            |_, _| panic!("stale wake"),
+            &bridge,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+        let mut edges = Vec::new();
+        input.tick(
+            now,
+            |key, down| {
+                edges.push((key, down));
+                true
+            },
+            &bridge,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(edges, [(0x26, true)]);
     }
 
     #[test]

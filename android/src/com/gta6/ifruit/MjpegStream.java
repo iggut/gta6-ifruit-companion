@@ -24,7 +24,7 @@ public final class MjpegStream implements Runnable {
     private static final int MAX_FRAME_PIXELS = 4 * 1024 * 1024;
     private static final int SLOT_COUNT = 3;
 
-    private final String url;
+    private final CompanionClient client;
     private final Listener listener;
     private volatile boolean running = true;
     private volatile Socket activeSocket;
@@ -33,8 +33,8 @@ public final class MjpegStream implements Runnable {
     private final boolean[] slotInUse = new boolean[SLOT_COUNT];
     private int nextSlot;
 
-    public MjpegStream(String url, Listener listener) {
-        this.url = url;
+    MjpegStream(CompanionClient client, Listener listener) {
+        this.client = client;
         this.listener = listener;
     }
 
@@ -145,13 +145,14 @@ public final class MjpegStream implements Runnable {
     }
 
     private InputStream openStream(Socket raw) throws IOException {
-        HttpWire.Endpoint endpoint = new HttpWire.Endpoint(url);
+        HttpWire.Endpoint endpoint = new HttpWire.Endpoint(client.streamUrl());
         raw.setReceiveBufferSize(131072);
         Socket connected = endpoint.connect(raw);
         activeSocket = connected;
         OutputStream out = connected.getOutputStream();
         String request = "GET " + endpoint.path + " HTTP/1.1\r\n"
                 + "Host: " + endpoint.authority + "\r\n"
+                + (client.authHeader == null ? "" : "Authorization: " + client.authHeader + "\r\n")
                 + "Accept: multipart/x-mixed-replace\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(request.getBytes(StandardCharsets.US_ASCII));

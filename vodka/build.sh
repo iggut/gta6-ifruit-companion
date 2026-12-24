@@ -29,7 +29,7 @@ fi
 install -m644 "$repo/vodka/standalone/phone_companion.rs" "$source_dir/crates/larp-gpu/src/phone_companion.rs"
 stage="$source_dir/crates/larp-hle/src/ifruit"
 mkdir -p -- "$stage"
-for file in camera.rs host.rs runtime.rs view.rs; do
+for file in camera.rs host.rs runtime.rs view.rs wake.rs; do
     install -m644 "$repo/vodka/standalone/$file" "$stage/$file"
 done
 for file in server.rs input_queue.rs phone_touch.rs ws.rs; do

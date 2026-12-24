@@ -7,7 +7,14 @@ import java.util.List;
 
 /** One wake through stow. Never read replacement pairing settings from a queued task. */
 final class PhoneSession {
-    private final String base, token, pin;
+    final CompanionClient client;
+    // UI thread. A quick refresh during a request is folded into its successor.
+    boolean polling, refreshPending;
+    long pushedStatus;
+    // Only the serialized command executor advances this flag.
+    private boolean pressed;
+    boolean touchOverHttp;
+    private float lastHttpX, lastHttpY;
     volatile boolean active = true;
     volatile long lastFrame;
     volatile CompanionClient.Status status;
@@ -19,16 +26,14 @@ final class PhoneSession {
     private boolean fruitBowlFramesAdvancing;
 
     PhoneSession(String base, String token, String pin) {
-        this.base = base;
-        this.token = token;
-        this.pin = pin;
+        this(new CompanionClient(base, token, pin, false));
     }
 
-    String base() { return base; }
-    String token() { return token; }
-    String pin() { return pin; }
-    String streamUrl() { return CompanionClient.streamUrl(base, token, pin); }
-    CompanionClient.Status poll() throws Exception { return CompanionClient.status(base, token, pin); }
+    PhoneSession(CompanionClient client) {
+        this.client = client;
+    }
+
+    CompanionClient.Status poll() throws Exception { return client.status(); }
 
     boolean live(long now) {
         return active && lastFrame != 0 && now - lastFrame < 1800;
@@ -68,10 +73,10 @@ final class PhoneSession {
         if (!active || lastFrame != 0) return;
         // PengVIn's unlock is conditional. Already-unlocked FruitBowl requires one Up.
         if (s.batchInput || !s.unlocked) {
-            check(CompanionClient.unlock(base, token, pin));
+            check(client.unlock());
             if (!s.batchInput) fruitBowlUnlockAcknowledged(SystemClock.elapsedRealtime());
         } else {
-            check(CompanionClient.input(base, token, pin, "UP", 65));
+            check(client.input("UP", 65));
         }
     }
 
@@ -83,25 +88,38 @@ final class PhoneSession {
         long now = SystemClock.elapsedRealtime();
         if (!live(now) || now - queuedAt > 500) return;
         if (keys.size() > 1 && status != null && status.batchInput) {
-            check(CompanionClient.inputSeq(base, token, pin, keys, 55, true));
+            check(client.inputSeq(keys, 55, true));
             return;
         }
         for (String key : keys) {
             if (!live(SystemClock.elapsedRealtime())) return;
-            check(CompanionClient.input(base, token, pin, key, 55));
+            check(client.input(key, 55));
             if (keys.size() > 1 && !"A".equals(key)) Thread.sleep(100);
         }
     }
 
-    // A delayed lift must still finish the current drag. Never cross a session boundary.
+    // A stalled picture must block new input but must not strand an existing press.
     boolean acceptTouch(boolean down, long queuedAt, long now) {
-        return live(now) && (!down || now - queuedAt <= 350);
+        if (!active || (down ? !live(now) || now - queuedAt > 350 : !pressed)) return false;
+        if (!pressed) touchOverHttp = false;
+        pressed = down;
+        return true;
     }
 
-    void touch(float x, float y, boolean down, long queuedAt) throws Exception {
-        long now = SystemClock.elapsedRealtime();
-        if (!acceptTouch(down, queuedAt, now)) return;
-        check(CompanionClient.touch(base, token, pin, x, y, down));
+    void touch(float x, float y, boolean down, boolean cancel) throws Exception {
+        touchOverHttp = down;
+        lastHttpX = x;
+        lastHttpY = y;
+        check(client.touch(x, y, down, cancel));
+    }
+
+    // Teardown invalidates queued moves/lifts immediately. Close only this session's
+    // unfinished HTTP contact before stow. WebSocket contacts end on disconnect.
+    void cancelHttpTouch() {
+        if (!pressed || !touchOverHttp) return;
+        pressed = false;
+        try { touch(lastHttpX, lastHttpY, false, true); }
+        catch (Exception ignored) {}
     }
 
     /** One gyro look step while the phone camera is up; stale steps are dropped. */
@@ -111,17 +129,17 @@ final class PhoneSession {
         CompanionClient.Status s = status;
         if (s == null || !s.camera || !s.phoneVisible) return;
         if (s.batchInput) {
-            check(CompanionClient.look(base, token, pin, dx, dy));
+            check(client.look(dx, dy));
         } else {
             fruitBowlAimActive = true; // The position may have arrived even if its reply is lost.
-            check(CompanionClient.fruitBowlAim(base, token, pin, dx, dy));
+            check(client.fruitBowlAim(dx, dy));
         }
     }
 
     void stopLook() {
         if (!fruitBowlAimActive) return;
         fruitBowlAimActive = false;
-        try { CompanionClient.fruitBowlAim(base, token, pin, 0, 0); }
+        try { client.fruitBowlAim(0, 0); }
         catch (Exception ignored) {}
     }
 
@@ -132,10 +150,10 @@ final class PhoneSession {
         CompanionClient.Status s = status;
         if (s == null || !s.camera || !s.phoneVisible) return;
         if (s.batchInput) {
-            check(CompanionClient.cameraAction(base, token, pin, action));
+            check(client.cameraAction(action));
         } else {
             stopLook();
-            check(CompanionClient.fruitBowlCameraAction(base, token, pin, action));
+            check(client.fruitBowlCameraAction(action));
         }
     }
 
@@ -145,7 +163,7 @@ final class PhoneSession {
         if (s == null) s = poll();
         if (s.batchInput) {
             if (wakeSent || lastFrame != 0 || s.phoneVisible) {
-                check(CompanionClient.lock(base, token, pin));
+                check(client.lock());
                 awaitStow(true);
             }
             return;
@@ -167,14 +185,14 @@ final class PhoneSession {
             }
             if (!after.phoneVisible || after.frames <= before.frames) return;
             if (level == 0) {
-                String response = CompanionClient.lock(base, token, pin);
+                String response = client.lock();
                 JSONObject body = check(response);
                 if (body.optBoolean("stowing", false)) {
                     awaitStow(false); // relay owns all remaining levels
                     return;
                 }
             } else {
-                check(CompanionClient.input(base, token, pin, "B", 55));
+                check(client.input("B", 55));
             }
             Thread.sleep(280);
             before = poll();

@@ -20,7 +20,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * live config updates, and instant server-pushed status snapshots.
  */
 final class WsClient implements Runnable {
+    enum Delivery { NOT_SENT, SENT, UNKNOWN }
+
     interface Listener {
+        default void onError(WsClient owner, String reason) {}
         void onStatus(WsClient owner, CompanionClient.Status status);
         void onState(WsClient owner, boolean open);
     }
@@ -68,10 +71,16 @@ final class WsClient implements Runnable {
         synchronized (this) { notifyAll(); }
     }
 
-    boolean sendText(String json) {
-        if (!open || !running) return false;
-        byte[] payload = json.getBytes(StandardCharsets.UTF_8);
-        return sendFrame(0x1, payload);
+    Delivery sendText(String json) {
+        if (!open || !running) return Delivery.NOT_SENT;
+        Delivery result = sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
+        if (result == Delivery.UNKNOWN) listener.onError(this, "delivery_unknown");
+        return result;
+    }
+
+    // Only a command known to have never reached write() may fall back to HTTP.
+    boolean dispatch(String json) {
+        return sendText(json) != Delivery.NOT_SENT;
     }
 
     private int nextMask() {
@@ -81,8 +90,8 @@ final class WsClient implements Runnable {
         return (int) (z ^ (z >>> 31));
     }
 
-    private boolean sendFrame(int opcode, byte[] payload) {
-        if (payload.length > 8192) return false;
+    private Delivery sendFrame(int opcode, byte[] payload) {
+        if (payload.length > 8192) return Delivery.NOT_SENT;
         int m = nextMask();
         byte m0 = (byte) (m >>> 24);
         byte m1 = (byte) (m >>> 16);
@@ -112,14 +121,14 @@ final class WsClient implements Runnable {
         }
         synchronized (writeLock) {
             OutputStream out = activeOut;
-            if (out == null || !running) return false;
+            if (out == null || !open || !running) return Delivery.NOT_SENT;
             try {
                 out.write(frame);
                 out.flush();
-                return true;
+                return Delivery.SENT;
             } catch (IOException e) {
                 closeSocket();
-                return false;
+                return Delivery.UNKNOWN;
             }
         }
     }
@@ -143,6 +152,7 @@ final class WsClient implements Runnable {
     public void run() {
         int backoffMs = 400;
         while (running) {
+            boolean announced = false;
             Socket connected = null;
             try (Socket raw = new Socket()) {
                 activeSocket = raw;
@@ -190,6 +200,7 @@ final class WsClient implements Runnable {
                 synchronized (writeLock) { activeOut = out; }
                 open = true;
                 backoffMs = 400;
+                announced = true;
                 listener.onState(this, true);
 
                 boolean awaitingPong = false;
@@ -199,7 +210,7 @@ final class WsClient implements Runnable {
                     try {
                         b0 = in.read();
                     } catch (SocketTimeoutException idle) {
-                        if (awaitingPong || !sendFrame(0x9, new byte[0])) {
+                        if (awaitingPong || sendFrame(0x9, new byte[0]) != Delivery.SENT) {
                             throw new IOException("WebSocket ping timeout");
                         }
                         awaitingPong = true;
@@ -241,11 +252,10 @@ final class WsClient implements Runnable {
                 if (connected != null) {
                     try { connected.close(); } catch (IOException ignored) {}
                 }
-                boolean wasOpen = open;
                 open = false;
                 synchronized (writeLock) { activeOut = null; }
                 activeSocket = null;
-                if (wasOpen && running) listener.onState(this, false);
+                if (announced && running) listener.onState(this, false);
             }
             if (!running) return;
             synchronized (this) {
@@ -260,6 +270,8 @@ final class WsClient implements Runnable {
             JSONObject obj = new JSONObject(text);
             if ("status".equals(obj.optString("t", ""))) {
                 listener.onStatus(this, CompanionClient.parseStatus(obj));
+            } else if ("error".equals(obj.optString("t", ""))) {
+                listener.onError(this, obj.optString("error", "declined"));
             }
         } catch (Exception ignored) {}
     }

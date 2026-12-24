@@ -299,7 +299,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         ]
         lock = b"POST /api/lock HTTP/1.1\r\nAuthorization: Bearer example:4321\r\n\r\n"
         self.assertEqual(await self.request(lock), OK)
-        self.assertIn(b"t=example&pin=4321", self.calls[0])
+        self.assertIn(b"GET /api/status HTTP/1.1", self.calls[0])
+        for request in self.calls:
+            self.assertIn(b"Authorization: Bearer example:4321", request)
+            self.assertNotIn(b"t=example", request)
         self.assertIn(b"POST /api/lock", self.calls[1])
 
     async def test_websocket_tunnel_forwards_both_directions(self):

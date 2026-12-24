@@ -222,9 +222,7 @@ impl Gallery {
     fn fullscreen_frame(&self) -> Option<Vec<u8>> {
         let decoded = self.decoded.as_ref()?;
         let mut frame = vec![0u8; SCREEN_W * SCREEN_H * 4];
-        for px in frame.chunks_exact_mut(4) {
-            px.copy_from_slice(&BG);
-        }
+        frame.as_chunks_mut::<4>().0.fill(BG);
         let row_bytes = FULL_SIDE * 4;
         for y in 0..FULL_SIDE {
             let src = y * row_bytes;
@@ -359,6 +357,11 @@ pub fn overlay(src: &[u8], dst: &mut Vec<u8>) -> bool {
     true
 }
 
+/// Drop an interrupted gesture without opening a photo or changing the selection.
+pub(crate) fn cancel_touch() {
+    GALLERY.lock().unwrap_or_else(|e| e.into_inner()).down = None;
+}
+
 /// A touch on the phone screen while the Gallery app is up: tap the card for the full-screen
 /// photo (tap again to go back), swipe left/right for the next/previous photo. True when the
 /// touch was the gallery's (the caller then leaves the widget touch layer alone).
@@ -456,13 +459,11 @@ pub fn paint_if_needed(host: &Host, handle: u64) {
     if host
         .screens()
         .paint_when(handle, 0, (x, y, w, h), &pixels, 0, &points, 2)
+        && let Ok(mut g) = GALLERY.try_lock()
+        && g.index.min(g.photos.len().saturating_sub(1)) == index
+        && g.fullscreen == fullscreen
     {
-        if let Ok(mut g) = GALLERY.try_lock()
-            && g.index.min(g.photos.len().saturating_sub(1)) == index
-            && g.fullscreen == fullscreen
-        {
-            g.painted = Some(key);
-        }
+        g.painted = Some(key);
     }
 }
 

@@ -484,14 +484,14 @@ pub fn compose_frame(src: &[u8], side: usize, out: &mut [u8]) {
     let total_bytes = OUT_W * OUT_H * 4;
     debug_assert!(out.len() >= total_bytes);
     let top_bytes = SIDE * OUT_W * 4;
-    if side == 0 || src.len() < side * side * 4 {
-        for pixel in out[..total_bytes].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[10, 10, 14, 255]);
-        }
+    let has_source = side != 0 && src.len() >= side * side * 4;
+    let panel_start = if has_source { top_bytes } else { 0 };
+    out[panel_start..total_bytes]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([10, 10, 14, 255]);
+    if !has_source {
         return;
-    }
-    for pixel in out[top_bytes..total_bytes].chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[10, 10, 14, 255]);
     }
     let scale = side as f32 / SIDE as f32;
     let max_idx = side - 1;

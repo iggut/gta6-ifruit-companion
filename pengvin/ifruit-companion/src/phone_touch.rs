@@ -1673,6 +1673,8 @@ unsafe fn title_range(_base: usize, w: u64) -> Option<[f32; 2]> {
     (known && range.iter().all(|r| r.is_finite())).then_some(range)
 }
 
+type ScrollTarget = (u64, [f32; 2]);
+
 /// What scrolls under the finger, and which way (x, y): the topmost that can, first of what `lists` are in.
 /// `across`: only sideways, or only up and down. `reach`: if nothing is under it, the nearest with a list in it is
 /// taken this far above the finger: the foot of the screen is in nothing that scrolls. A page with a list in it and
@@ -1687,7 +1689,7 @@ unsafe fn scroller(
     lists: &[(u64, u64)],
     across: Option<bool>,
     reach: f32,
-) -> Option<(u64, [f32; 2])> {
+) -> Option<ScrollTarget> {
     let (mut open, mut seen, mut best) = (vec![root], 0, None::<(bool, u64, [f32; 2])>);
     let mut near = None::<(f32, u64, [f32; 2])>;
     let mut covered = false;
@@ -1747,7 +1749,7 @@ unsafe fn scroller_there(
     focus: &[(u64, u64)],
     across: Option<bool>,
     reach: f32,
-) -> (Vec<(u64, u64)>, Option<(u64, [f32; 2])>) {
+) -> (Vec<(u64, u64)>, Option<ScrollTarget>) {
     let mut lists = lists(base, root, focus);
     // SAFETY: the caller's.
     let (covered, mut found) = unsafe {
@@ -2476,6 +2478,7 @@ pub(crate) unsafe fn install_phone(host: Host, bridge: Arc<Bridge>) -> bool {
 /// Preserve press and release edges across game ticks. Only the latest move
 /// in a drag is useful. A release may carry the final (or only) displacement.
 struct Pending {
+    cancelled: bool,
     pos: Option<[f32; 2]>,
     down: bool,
     samples: std::collections::VecDeque<([f32; 2], bool)>,
@@ -2485,10 +2488,24 @@ struct Pending {
 impl Pending {
     const fn new() -> Self {
         Self {
+            cancelled: false,
             pos: None,
             down: false,
             samples: std::collections::VecDeque::new(),
             wheel: 0,
+        }
+    }
+
+    fn cancel(&mut self) {
+        // Discard only the unfinished gesture. Completed taps may still be waiting
+        // for the UI thread, including a release for the currently sampled press.
+        while self.samples.back().is_some_and(|(_, down)| *down) {
+            self.samples.pop_back();
+        }
+        if self.samples.is_empty() && self.down {
+            self.cancelled = true;
+            self.down = false;
+            self.pos = None;
         }
     }
 
@@ -2553,6 +2570,14 @@ pub fn set_pointer(x: f32, y: f32, down: bool) {
     p.push([x, y], down);
 }
 
+/// Keep game state changes on the UI thread. An ordinary up would activate a tap.
+pub(crate) fn cancel_pointer() {
+    PENDING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .cancel();
+}
+
 /// Scroll wheel notches, up positive.
 pub fn add_wheel(notches: i32) {
     if !INSTALLED.load(Ordering::Relaxed) {
@@ -2606,11 +2631,21 @@ fn enqueue_keys(bridge: &Bridge, keys: &[u8]) {
 
 /// Pops one pending sample and drives the finger state before `point`/`roll`/`refill`.
 fn step_input(keys: &mut Vec<u8>) {
-    let (pos, down, wheel) = {
+    let (pos, down, wheel, cancelled) = {
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         let (pos, down) = p.sample();
-        (pos, down, std::mem::take(&mut p.wheel))
+        (
+            pos,
+            down,
+            std::mem::take(&mut p.wheel),
+            std::mem::take(&mut p.cancelled),
+        )
     };
+    if cancelled {
+        PRESS_PENDING.store(false, Ordering::Relaxed);
+        WAS_DOWN.store(false, Ordering::Relaxed);
+        lift();
+    }
     if wheel != 0 {
         self::wheel(wheel);
     }
@@ -2676,6 +2711,29 @@ fn drain_actions(keys: &mut Vec<u8>) {
 #[cfg(test)]
 mod touch_tests {
     use super::*;
+
+    #[test]
+    fn cancel_drops_only_the_incomplete_gesture_and_arms_a_fresh_press() {
+        let mut p = Pending::new();
+        let a = [0.1, 0.1];
+        let b = [0.5, 0.2];
+        p.push(a, true);
+        p.push(a, false);
+        p.push(b, true);
+        p.cancel();
+        assert!(!p.cancelled);
+        assert_eq!(p.sample(), (Some(a), true));
+        assert_eq!(p.sample(), (Some(a), false));
+        assert!(p.samples.is_empty());
+        p.push(b, true);
+        assert_eq!(p.sample(), (Some(b), true));
+        p.push(a, true);
+        p.cancel();
+        assert!(p.cancelled);
+        assert_eq!(p.sample(), (None, false));
+        p.push(a, true);
+        assert_eq!(p.sample(), (Some(a), true));
+    }
 
     #[test]
     fn short_flick_keeps_down_and_final_motion_before_lift() {

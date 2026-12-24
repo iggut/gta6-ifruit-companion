@@ -91,6 +91,7 @@ WEB_COMPANION_HTML = """<!doctype html>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
 html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
+#notice{position:fixed;top:8%;left:50%;transform:translateX(-50%);background:#251c38;color:white;padding:12px 18px;border-radius:14px;z-index:50;pointer-events:none}
 #app{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
 #screen{max-width:100%;max-height:100%;aspect-ratio:1/2;object-fit:contain;display:block;pointer-events:auto}
 #standby,#sheet-bg,#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
@@ -118,6 +119,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
 </style>
 </head>
 <body>
+<div id="notice" role="status" class="hidden"></div>
 <div id="app">
   <img id="screen" alt="iFruit live screen" draggable="false">
 </div>
@@ -181,7 +183,21 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     }
     history.replaceState(null, '', '/');
   }
-  let ws = null, wsTimer = null, pollTimer = null, streamLive = false;
+  let ws = null, wsTimer = null, pollTimer = null, pollGeneration = 0;
+  let streamLive = false, streaming = false, retryTimer = null, retryDelay = 350;
+  let noticeTimer;
+  function declined(reason) {
+    const messages = new Map([
+      ['busy', 'Input queue full'], ['unfocused', 'Bring the game into focus'],
+      ['loading', 'Game still loading'], ['camera_inactive', 'Open the phone camera first'],
+      ['uinput_unavailable', 'Camera input unavailable on the PC']
+    ]);
+    const notice = $('notice');
+    notice.textContent = messages.get(reason) || 'Game declined the command';
+    notice.classList.remove('hidden');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice.classList.add('hidden'), 3000);
+  }
   let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
   let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
   let edgeBack = false, edgeBackReady = false, edgeStart = null, multiTouch = false, multiMoved = false, multiStartAt = 0, multiAnchors = null;
@@ -192,8 +208,33 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
     return false;
   };
-  const api = (path, extra='') => fetch(extra ? `${path}?${extra}` : path, {method:'POST', headers:authHeaders()}).catch(()=>{});
-  const sendOrHttp = (obj, path, extra='') => { if (!send(obj)) api(path, extra); };
+  const api = (path, extra='', headers=authHeaders()) => fetch(extra ? `${path}?${extra}` : path,
+    {method:'POST', headers, signal:AbortSignal.timeout?.(3000)}).catch(()=>{});
+  let httpContact = false, sendingTouch = false;
+  const touchQueue = [];
+  async function drainTouches() {
+    if (sendingTouch) return;
+    sendingTouch = true;
+    try {
+      while (touchQueue.length) {
+        const {extra, headers} = touchQueue.shift();
+        await api('/api/touch', extra, headers);
+      }
+    } finally { sendingTouch = false; }
+  }
+  const sendOrHttp = (obj, path, extra='') => {
+    if (obj.t !== 'touch' || obj.down === undefined) {
+      if (!send(obj)) api(path, extra);
+      return;
+    }
+    // A release must never overtake its press, even when the socket opens mid-drag.
+    if (!httpContact && send(obj)) return;
+    const move = httpContact && !!obj.down;
+    httpContact = !!obj.down;
+    if (touchQueue.at(-1)?.move) touchQueue.pop();
+    touchQueue.push({move, extra, headers:authHeaders()});
+    drainTouches();
+  };
   const scheduleFlush = () => {
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
@@ -211,11 +252,47 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       }
     });
   };
-  screen.onload = () => { streamLive = true; screen.classList.toggle('hidden', !st.phone_visible); };
-  screen.onerror = () => { streamLive = false; screen.classList.add('hidden'); };
   function ensureStream() {
-    if (!creds.t || streamLive) return;
+    if (!creds.t || streaming || retryTimer !== null) return;
+    streaming = true;
+    const owner = creds;
+    screen.onload = () => {
+      if (owner !== creds) return;
+      retryDelay = 350;
+      if (!streamLive) {
+        streamLive = true;
+        renderStatus();
+      }
+    };
+    screen.onerror = () => {
+      if (owner !== creds || retryTimer !== null) return;
+      cancelTouches();
+      streaming = streamLive = false;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (owner === creds) ensureStream();
+      }, retryDelay);
+      retryDelay = Math.min(5000, retryDelay * 2);
+      renderStatus();
+    };
     screen.src = `/stream?${qs()}&r=${Date.now()}`;
+  }
+  function changePairing(t, pin) {
+    cancelTouches();
+    stopPoll();
+    clearTimeout(wsTimer);
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    retryDelay = 350;
+    streaming = streamLive = false;
+    st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+    renderStatus();
+    creds = {t, pin};
+    localStorage.setItem('ifruit_t', t);
+    localStorage.setItem('ifruit_pin', pin);
+    $('setup-msg').textContent = '';
+    setup.classList.add('hidden');
+    connect();
   }
   function updateConfigUI() {
     const f = st.stream_fps || 60, q = st.jpeg_quality || 62;
@@ -225,53 +302,77 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
   }
   function applyStatus(s) {
+    if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
     st = s;
-    const vis = !!s.phone_visible, cam = !!s.camera;
+    renderStatus();
+    updateConfigUI();
+  }
+  function renderStatus() {
+    const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
     handle.classList.toggle('hidden', !(vis && !cam));
     screen.classList.toggle('hidden', !vis);
-    if (vis) {
-      ensureStream();
-    } else {
-      statusText.textContent = s.stowing ? 'Putting phone away…' : (!s.game_hooked ? 'Waiting for the game…' : 'Tap to wake');
+    if (!vis) {
+      statusText.textContent = st.phone_visible ? 'Reconnecting video…' :
+        st.stowing ? 'Putting phone away…' : (!st.game_hooked ? 'Waiting for the game…' : 'Tap to wake');
       sheetBg.classList.add('hidden');
     }
-    updateConfigUI();
   }
-  function stopPoll() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
+  function stopPoll() {
+    ++pollGeneration;
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
   function schedulePoll() {
-    stopPoll();
-    if (!creds.t || (ws && ws.readyState === 1)) return;
+    // Keep the scheduled tick (including its in-flight fetch) across socket retries.
+    if (pollTimer !== null || !creds.t || ws?.readyState === 1) return;
+    const generation = pollGeneration;
     pollTimer = setTimeout(async () => {
-      pollTimer = null;
-      if (!creds.t || (ws && ws.readyState === 1)) return;
       try {
-        const r = await fetch('/api/status', {headers:authHeaders()});
-        if (r.ok) applyStatus(await r.json());
+        const r = await fetch('/api/status', {headers:authHeaders(), signal:AbortSignal.timeout?.(5000)});
+        const data = r.ok ? await r.json() : null;
+        if (generation !== pollGeneration) return;
+        if (data) applyStatus(data);
         else if (r.status === 503) applyStatus({phone_visible:false, game_hooked:false, stream_fps:st.stream_fps, jpeg_quality:st.jpeg_quality});
       } catch {}
-      schedulePoll();
+      if (generation === pollGeneration) {
+        pollTimer = null;
+        schedulePoll();
+      }
     }, 1500);
   }
   function connect() {
     if (!creds.t) { setup.classList.remove('hidden'); return; }
     setup.classList.add('hidden');
     ensureStream();
-    if (ws) { ws.onclose = null; ws.close(); }
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = null;
+      ws.close();
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}/api/ws?${qs()}`);
+    const retry = () => {
+      schedulePoll();
+      clearTimeout(wsTimer);
+      wsTimer = setTimeout(connect, 1000);
+    };
+    try { ws = new WebSocket(`${proto}//${location.host}/api/ws?${qs()}`); }
+    catch { ws = null; retry(); return; }
     ws.onopen = () => { stopPoll(); ensureStream(); };
     ws.onmessage = ev => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.t === 'status') applyStatus(msg);
+        else if (msg.t === 'error') declined(msg.error);
       } catch {}
     };
     ws.onclose = () => {
-      schedulePoll();
-      clearTimeout(wsTimer);
-      wsTimer = setTimeout(connect, 1000);
+      if (!httpContact) {
+        // The server cancels this socket's contact on disconnect.
+        pointerDown = false;
+        cancelTouches();
+      }
+      retry();
     };
     schedulePoll();
   }
@@ -280,6 +381,28 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))];
   }
   const activeTouches = new Map();
+  function releaseAt([x,y], cancel = false) {
+    pointerDown = false;
+    pendingTouch = null;
+    const msg = {t:'touch', x, y, down:0};
+    if (cancel) msg.cancel = 1;
+    sendOrHttp(msg, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0` + (cancel ? '&cancel=1' : ''));
+  }
+  function releasePrimary() {
+    if (pointerDown && activeTouches.size) {
+      const [clientX,clientY] = activeTouches.values().next().value;
+      releaseAt(norm({clientX,clientY}), true);
+    }
+  }
+  function cancelTouches() {
+    releasePrimary();
+    activeTouches.clear();
+    edgeBack = edgeBackReady = multiTouch = multiMoved = pointerDown = false;
+    edgeStart = multiAnchors = pendingTouch = lastAim = lastOri = null;
+    lastSpan = pendingLookDx = pendingLookDy = 0;
+    hasPendingLook = false;
+  }
+  window.addEventListener('blur', cancelTouches);
   screen.addEventListener('pointerdown', ev => {
     screen.setPointerCapture(ev.pointerId);
     activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
@@ -298,12 +421,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       multiStartAt = performance.now();
       multiAnchors = [...activeTouches.values()].map(p => p.slice());
       edgeBack = edgeBackReady = false;
-      if (pointerDown) {
-        pointerDown = false;
-        pendingTouch = null;
-        const [x, y] = norm(ev);
-        sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
-      }
+      releasePrimary();
       return;
     }
     const r = screen.getBoundingClientRect();
@@ -362,6 +480,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     scheduleFlush();
   });
   const endPointer = ev => {
+    if (!activeTouches.has(ev.pointerId)) return;
     const wasMulti = multiTouch;
     activeTouches.delete(ev.pointerId);
     if (activeTouches.size < 2) lastSpan = 0;
@@ -399,13 +518,12 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       return;
     }
     if (!pointerDown) return;
-    pointerDown = false;
-    pendingTouch = null;
-    const [x, y] = norm(ev);
-    sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
+    releaseAt(norm(ev));
   };
   screen.addEventListener('pointerup', endPointer);
-  screen.addEventListener('pointercancel', endPointer);
+  screen.addEventListener('pointercancel', ev => {
+    if (activeTouches.has(ev.pointerId)) cancelTouches();
+  });
   screen.addEventListener('wheel', ev => {
     if (st.camera) {
       const act = ev.deltaY < 0 ? 'zoom_in' : 'zoom_out';
@@ -417,6 +535,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }, {passive:true});
   standby.addEventListener('click', () => {
     if (!creds.t) { setup.classList.remove('hidden'); return; }
+    if (st.phone_visible || st.stowing) return;
     sendOrHttp({t:'unlock'}, '/api/unlock');
     statusText.textContent = 'Waking up…';
   });
@@ -450,7 +569,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     btnGyro.textContent = gyroOn ? 'Gyro on' : 'Gyro off';
   });
   window.addEventListener('deviceorientation', ev => {
-    if (!gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
+    if (!streamLive || !gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
     if (lastOri) {
       let da = ev.alpha - lastOri[0]; if (da > 180) da -= 360; else if (da < -180) da += 360;
       const db = ev.beta - lastOri[1];
@@ -471,21 +590,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     try {
       const r = await fetch('/api/status', {headers:{'Authorization':`Bearer ${t}:${pin}`}});
       if (r.status === 401 || r.status === 403) { $('setup-msg').textContent = 'Invalid token or PIN.'; return; }
-      if (r.status === 503) {
-        creds = {t, pin};
-        localStorage.setItem('ifruit_t', t); localStorage.setItem('ifruit_pin', pin);
-        $('setup-msg').textContent = '';
-        setup.classList.add('hidden');
-        statusText.textContent = 'Waiting for the game…';
-        connect();
-        return;
-      }
-      if (!r.ok) { $('setup-msg').textContent = `HTTP ${r.status}`; return; }
-      creds = {t, pin};
-      localStorage.setItem('ifruit_t', t); localStorage.setItem('ifruit_pin', pin);
-      $('setup-msg').textContent = '';
-      applyStatus(await r.json());
-      connect();
+      if (!r.ok && r.status !== 503) { $('setup-msg').textContent = `HTTP ${r.status}`; return; }
+      const next = r.ok ? await r.json() : {phone_visible:false, game_hooked:false};
+      changePairing(t, pin);
+      applyStatus(next);
     } catch { $('setup-msg').textContent = 'Cannot reach PC relay.'; }
   });
   connect();
@@ -1237,7 +1345,7 @@ async def proxy_mjpeg_latest(
         await asyncio.gather(receiving, sending, watching, return_exceptions=True)
 
 
-async def vodka_http_request(port, method, path_and_query, timeout=2.5):
+async def vodka_http_request(port, method, path_and_query, timeout=2.5, *, auth_headers=""):
     """Send a single short HTTP/1.1 request to Vodka's local companion API."""
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection("127.0.0.1", port), timeout=timeout
@@ -1247,6 +1355,7 @@ async def vodka_http_request(port, method, path_and_query, timeout=2.5):
     try:
         req = (
             f"{method} {path_and_query} HTTP/1.1\r\n"
+            f"{auth_headers}"
             f"Host: 127.0.0.1:{port}\r\n"
             "Connection: close\r\n"
             "Content-Length: 0\r\n\r\n"
@@ -1287,31 +1396,21 @@ async def vodka_http_request(port, method, path_and_query, timeout=2.5):
         await close_writer(writer)
 
 
-def build_auth_query(raw_query, headers=None):
-    params = []
-    for k, v in parse_qsl(raw_query, keep_blank_values=True):
-        if k in ("t", "pin"):
-            params.append((k, v))
-    if params:
-        return urlencode(params)
-    if headers:
-        auth = headers.get("authorization", "")
-        if auth.lower().startswith("bearer "):
-            cred = auth[7:].strip()
-            token, sep, pin = cred.partition(":")
-            if token:
-                out = [("t", token.strip())]
-                if sep:
-                    out.append(("pin", pin.strip()))
-                return urlencode(out)
-        token = headers.get("x-ifruit-token", "").strip()
-        if token:
-            out = [("t", token)]
-            pin = headers.get("x-ifruit-pin", "").strip()
-            if pin:
-                out.append(("pin", pin))
-            return urlencode(out)
-    return ""
+def vodka_auth(raw_query, headers):
+    """Keep header credentials out of URLs on the relay's internal stow requests too."""
+    auth = headers.get("authorization", "")
+    token = headers.get("x-ifruit-token", "")
+    pin = headers.get("x-ifruit-pin", "")
+    if any(not value.isascii() or not value.isprintable() for value in (auth, token, pin)):
+        raise UnauthorizedError()
+    if auth.lower().startswith("bearer "):
+        return "", f"Authorization: {auth}\r\n"
+    if token:
+        return "", f"X-iFruit-Token: {token}\r\nX-iFruit-Pin: {pin}\r\n"
+    params = [(k, v) for k, v in parse_qsl(raw_query, keep_blank_values=True) if k in ("t", "pin")]
+    if not params:
+        raise UnauthorizedError()
+    return "?" + urlencode(params), ""
 
 
 async def proxy_websocket(
@@ -1647,7 +1746,7 @@ def render_qr_terminal(text, border=2):
     return "\n".join(lines)
 
 
-async def _drain_stream(port, auth_qs):
+async def _drain_stream(port, credentials):
     """Keep Vodka's asi_clients >= 1 while stowing so on_present() updates phone_visible live."""
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection("127.0.0.1", port), timeout=UPSTREAM_IO_TIMEOUT_S
@@ -1656,7 +1755,8 @@ async def _drain_stream(port, auth_qs):
     tune_tcp_socket(sock)
     try:
         req = (
-            f"GET /stream?{auth_qs} HTTP/1.1\r\n"
+            f"GET /stream{credentials[0]} HTTP/1.1\r\n"
+            f"{credentials[1]}"
             f"Host: 127.0.0.1:{port}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
@@ -1673,9 +1773,10 @@ async def _drain_stream(port, auth_qs):
         await close_writer(writer)
 
 
-async def vodka_status(port, auth_qs):
+async def vodka_status(port, credentials):
     """Check pairing and read the backend's current capabilities and phone state."""
-    code, body = await vodka_http_request(port, "GET", f"/api/status?{auth_qs}")
+    query, headers = credentials
+    code, body = await vodka_http_request(port, "GET", "/api/status" + query, auth_headers=headers)
     if code in (401, 403):
         raise UnauthorizedError()
     if code != 200:
@@ -1695,29 +1796,30 @@ def visible_frame(status):
     return frame
 
 
-async def vodka_visible_frame(port, auth_qs):
-    return visible_frame(await vodka_status(port, auth_qs))
+async def vodka_visible_frame(port, credentials):
+    return visible_frame(await vodka_status(port, credentials))
 
 
-async def vodka_stow_all(port, auth_qs, baseline):
+async def vodka_stow_all(port, credentials, baseline):
     """Keep capture active during stow. Only press Back after seeing new frames.
 
     A stale phone_visible or a counter reset after a restart must not trigger
     another Back in the world, where it can make the character crouch.
     """
-    back_path = f"/api/input?{auth_qs}&btn=B&ms=60"
-    keep_stream = asyncio.create_task(_drain_stream(port, auth_qs))
+    query, headers = credentials
+    back_path = "/api/input" + (query + "&" if query else "?") + "btn=B&ms=60"
+    keep_stream = asyncio.create_task(_drain_stream(port, credentials))
     try:
         for _ in range(STOW_MAX_PRESSES):
             await asyncio.sleep(STOW_TAIL_DELAY_S)
-            current = await vodka_visible_frame(port, auth_qs)
+            current = await vodka_visible_frame(port, credentials)
             if current is None or current <= baseline:
                 return
-            code, _ = await vodka_http_request(port, "POST", back_path)
+            code, _ = await vodka_http_request(port, "POST", back_path, auth_headers=headers)
             if code != 200:
                 return
             await asyncio.sleep(STOW_POLL_DELAY_S)
-            baseline = await vodka_visible_frame(port, auth_qs)
+            baseline = await vodka_visible_frame(port, credentials)
             if baseline is None or baseline < current:
                 return
     except (OSError, asyncio.TimeoutError, ValueError, HttpClientError, asyncio.IncompleteReadError):
@@ -1878,18 +1980,16 @@ async def handle_http_keepalive(
                 break
 
             if is_vodka and path == "/api/lock":
-                auth_qs = build_auth_query(query, req_headers)
-                if not auth_qs:
-                    raise UnauthorizedError()
+                credentials = vodka_auth(query, req_headers)
                 # Validate with the live game *before* acknowledging or touching
                 # an existing stow. Two rapid lock events share the same task.
-                status = await vodka_status(vodka_port, auth_qs)
+                status = await vodka_status(vodka_port, credentials)
                 if status.get("batch_input") is not True:
                     baseline = visible_frame(status)
                     task = stow_state.get("task")
                     if baseline is not None and (task is None or task.done()):
                         stow_state["task"] = asyncio.create_task(
-                            vodka_stow_all(vodka_port, auth_qs, baseline)
+                            vodka_stow_all(vodka_port, credentials, baseline)
                         )
                     if on_response_start is not None:
                         on_response_start()

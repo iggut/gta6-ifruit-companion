@@ -4,18 +4,24 @@ set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 vodka_src="${VODKA_SRC:-}"
+emulator=false
+python="${PYTHON:-python3}"
 while (( $# > 0 )); do
     case "$1" in
+        --emulator)
+            emulator=true
+            shift
+            ;;
         --vodka)
             if (( $# < 2 )); then
-                echo "Usage: $0 [--vodka <vodka-checkout>]" >&2
+                echo "Usage: $0 [--emulator] [--vodka <vodka-checkout>]" >&2
                 exit 2
             fi
             vodka_src="$2"
             shift 2
             ;;
         *)
-            echo "Usage: $0 [--vodka <vodka-checkout>]" >&2
+            echo "Usage: $0 [--emulator] [--vodka <vodka-checkout>]" >&2
             exit 2
             ;;
     esac
@@ -34,11 +40,26 @@ done
 echo "==> Checking PengVIn formatting"
 cargo fmt --manifest-path pengvin/ifruit-companion/Cargo.toml -p pengvin-ifruit-companion --check
 
+echo "==> Checking PengVIn Clippy lints (-D warnings)"
+cargo clippy --locked --manifest-path pengvin/ifruit-companion/Cargo.toml -p pengvin-ifruit-companion --all-targets -- -D warnings
+
 echo "==> Running PengVIn unit tests (-D warnings)"
 RUSTFLAGS="-D warnings" cargo test --manifest-path pengvin/ifruit-companion/Cargo.toml
 
+echo "==> Testing Vodka wake readiness"
+(
+    temp=$(mktemp -d)
+    trap 'rm -f -- "$temp/wake"; rmdir -- "$temp"' EXIT
+    rustc --edition 2024 -D warnings --test vodka/standalone/wake.rs -o "$temp/wake"
+    "$temp/wake"
+)
+
 echo "==> Running relay unit tests"
-python3 -m unittest discover -s relay -p 'test_*.py'
+"$python" -m unittest discover -s relay -p 'test_*.py'
+
+echo "==> Running web client and PengVIn helper tests"
+node --test relay/test_web.cjs
+"$python" -m unittest discover -s pengvin/ifruit-companion/tests -p 'test_*.py'
 
 if ! command -v javac >/dev/null 2>&1 && [[ -d /home/iggut/.local/jdk-17 ]]; then
     export JAVA_HOME=/home/iggut/.local/jdk-17
@@ -46,6 +67,12 @@ fi
 
 echo "==> Running Android JVM tests"
 bash android/tests/run.sh
+
+if [[ "$emulator" == true ]]; then
+    echo "==> Building Android APK and exercising a disposable emulator"
+    ./android/build.sh
+    "$python" android/tests/emulator.py
+fi
 
 if [[ -n "$vodka_src" ]]; then
     echo "==> Checking Vodka patch and cross-compile ($vodka_src)"

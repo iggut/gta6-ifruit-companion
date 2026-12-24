@@ -26,7 +26,14 @@ public final class CompanionClient {
     private static final KeepAliveConn LOOK_CONN = new KeepAliveConn();
     private static volatile long lastRttMs = -1;
 
-    private CompanionClient() {}
+    final String base, token, pin, authHeader;
+
+    CompanionClient(String base, String token, String pin, boolean legacyQuery) {
+        this.base = base;
+        this.token = token;
+        this.pin = pin;
+        authHeader = legacyQuery ? null : bearerHeader(token, pin);
+    }
 
     public static final class Status {
         public boolean unlocked;
@@ -69,7 +76,9 @@ public final class CompanionClient {
         }
     }
 
-    private static String q(String base, String path, String token, String pin, String extra) {
+    private String url(String path, String extra) {
+        if (authHeader != null) return base + path + (extra == null ? "" : "?" + extra);
+        // Query-only FruitBowl is an explicit per-pairing choice. Never downgrade on a 401.
         StringBuilder u = new StringBuilder(base.length() + path.length() + 96);
         u.append(base).append(path).append("?t=").append(enc(token));
         if (pin != null && !pin.isEmpty()) u.append("&pin=").append(enc(pin));
@@ -80,14 +89,20 @@ public final class CompanionClient {
     static String bearerHeader(String token, String pin) {
         String t = token == null ? "" : token;
         String p = pin == null ? "" : pin;
+        if (!validCredential(t) || !validCredential(p))
+            throw new IllegalArgumentException("Invalid pairing characters");
         return "Bearer " + t + ":" + p;
     }
 
-    private static String execute(KeepAliveConn conn, String urlStr, String method, boolean measureRtt) throws Exception {
-        return execute(conn, urlStr, method, measureRtt, null);
+    static boolean validCredential(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c <= 32 || c >= 127 || c == ':') return false;
+        }
+        return true;
     }
 
-    private static String execute(KeepAliveConn conn, String urlStr, String method, boolean measureRtt, String authHeader) throws Exception {
+    private String execute(KeepAliveConn conn, String urlStr, String method, boolean measureRtt) throws Exception {
         long t0 = System.nanoTime();
         String body = conn.request(urlStr, method, authHeader);
         if (measureRtt) {
@@ -124,8 +139,8 @@ public final class CompanionClient {
         return s;
     }
 
-    public static Status status(String base, String token, String pin) throws Exception {
-        String body = execute(STATUS_CONN, q(base, "/api/status", token, pin, null), "GET", true);
+    Status status() throws Exception {
+        String body = execute(STATUS_CONN, url("/api/status", null), "GET", true);
         JSONObject o;
         try {
             o = new JSONObject(body);
@@ -137,87 +152,87 @@ public final class CompanionClient {
     }
 
     /** Updates live capture FPS and JPEG quality on backends that advertise `config: true`. */
-    public static String config(String base, String token, String pin, Integer fps, Integer quality) throws Exception {
+    String config(Integer fps, Integer quality) throws Exception {
         StringBuilder extra = new StringBuilder();
         if (fps != null) extra.append("fps=").append(fps);
         if (quality != null) {
             if (extra.length() > 0) extra.append('&');
             extra.append("quality=").append(quality);
         }
-        String url = base + "/api/config" + (extra.length() > 0 ? "?" + extra : "");
-        return execute(CONTROL_CONN, url, "POST", false, bearerHeader(token, pin));
+        return execute(CONTROL_CONN, url("/api/config", extra.length() == 0 ? null : extra.toString()), "POST", false);
     }
 
-    public static String unlock(String base, String token, String pin) throws Exception {
-        return execute(CONTROL_CONN, q(base, "/api/unlock", token, pin, null), "POST", true);
+    String unlock() throws Exception {
+        return execute(CONTROL_CONN, url("/api/unlock", null), "POST", true);
     }
 
-    public static String lock(String base, String token, String pin) throws Exception {
-        return execute(CONTROL_CONN, q(base, "/api/lock", token, pin, null), "POST", true);
+    String lock() throws Exception {
+        return execute(CONTROL_CONN, url("/api/lock", null), "POST", true);
     }
 
-    public static String resync(String base, String token, String pin) throws Exception {
-        return execute(CONTROL_CONN, q(base, "/api/resync", token, pin, null), "POST", false);
+    String resync() throws Exception {
+        return execute(CONTROL_CONN, url("/api/resync", null), "POST", false);
     }
 
-    public static String input(String base, String token, String pin, String btn, int ms) throws Exception {
-        return input(base, token, pin, btn, ms, false);
+    String input(String btn, int ms) throws Exception {
+        return input(btn, ms, false);
     }
 
-    public static String input(String base, String token, String pin, String btn, int ms, boolean replace) throws Exception {
+    String input(String btn, int ms, boolean replace) throws Exception {
         String extra = "btn=" + enc(btn) + "&ms=" + ms + (replace ? "&replace=1" : "");
-        return execute(CONTROL_CONN, q(base, "/api/input", token, pin, extra), "POST", true);
+        return execute(CONTROL_CONN, url("/api/input", extra), "POST", true);
     }
 
-    public static String inputSeq(String base, String token, String pin, List<String> keys, int ms, boolean replace) throws Exception {
+    String inputSeq(List<String> keys, int ms, boolean replace) throws Exception {
         StringBuilder joined = new StringBuilder();
         for (int i = 0; i < keys.size(); i++) {
             if (i > 0) joined.append(',');
             joined.append(keys.get(i));
         }
         String extra = "keys=" + enc(joined.toString()) + "&ms=" + ms + (replace ? "&replace=1" : "");
-        return execute(CONTROL_CONN, q(base, "/api/input/seq", token, pin, extra), "POST", true);
+        return execute(CONTROL_CONN, url("/api/input/seq", extra), "POST", true);
     }
 
     /** Positional touch for the PengVIn phone touch layer. x,y are normalized 0..1 on the 512x1024 screen. */
-    public static String touch(String base, String token, String pin, float x, float y, boolean down) throws Exception {
+    String touch(float x, float y, boolean down, boolean cancel) throws Exception {
         String extra = String.format(Locale.US, "x=%.4f&y=%.4f&down=%d", x, y, down ? 1 : 0);
-        return execute(CONTROL_CONN, q(base, "/api/touch", token, pin, extra), "POST", false);
+        if (cancel) extra += "&cancel=1";
+        return execute(CONTROL_CONN, url("/api/touch", extra), "POST", false);
     }
 
     /** Gyro aiming in the phone camera: moves the host look mouse by dx,dy counts. */
-    public static String look(String base, String token, String pin, float dx, float dy) throws Exception {
+    String look(float dx, float dy) throws Exception {
         String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy);
-        return execute(LOOK_CONN, q(base, "/api/look", token, pin, extra), "POST", false);
+        return execute(LOOK_CONN, url("/api/look", extra), "POST", false);
     }
 
     /** FruitBowl takes a virtual right-stick position, with positive Y pointing up. */
-    static String fruitBowlAim(String base, String token, String pin, float dx, float dy) throws Exception {
+    String fruitBowlAim(float dx, float dy) throws Exception {
         float rx = Math.max(-1f, Math.min(1f, dx / 12f));
         float ry = dy == 0f ? 0f : Math.max(-1f, Math.min(1f, -dy / 12f));
         String extra = String.format(Locale.US, "rx=%.3f&ry=%.3f", rx, ry);
-        return execute(LOOK_CONN, q(base, "/api/aim", token, pin, extra), "POST", false);
+        return execute(LOOK_CONN, url("/api/aim", extra), "POST", false);
     }
 
-    static String fruitBowlCameraAction(String base, String token, String pin, String action) throws Exception {
+    String fruitBowlCameraAction(String action) throws Exception {
         switch (action) {
-            case "take": return input(base, token, pin, "X", 150);
-            case "selfie": return input(base, token, pin, "R3", 110);
-            case "light": return input(base, token, pin, "LB", 110);
-            case "zoom_in": return input(base, token, pin, "UP", 140);
-            case "zoom_out": return input(base, token, pin, "DOWN", 140);
-            case "exit": return input(base, token, pin, "B", 60);
+            case "take": return input("X", 150);
+            case "selfie": return input("R3", 110);
+            case "light": return input("LB", 110);
+            case "zoom_in": return input("UP", 140);
+            case "zoom_out": return input("DOWN", 140);
+            case "exit": return input("B", 60);
             default: throw new IllegalArgumentException("Unknown camera action");
         }
     }
 
     /** Phone camera button: take, selfie, light, zoom_in, zoom_out, exit. */
-    public static String cameraAction(String base, String token, String pin, String action) throws Exception {
-        return execute(CONTROL_CONN, q(base, "/api/camera", token, pin, "action=" + enc(action)), "POST", false);
+    String cameraAction(String action) throws Exception {
+        return execute(CONTROL_CONN, url("/api/camera", "action=" + enc(action)), "POST", false);
     }
 
-    public static String streamUrl(String base, String token, String pin) {
-        return q(base, "/stream", token, pin, null);
+    String streamUrl() {
+        return url("/stream", null);
     }
 
     // ---------------------------------------------------------------- HTTP/1.1 Keep-Alive socket
