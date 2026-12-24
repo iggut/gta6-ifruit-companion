@@ -148,6 +148,7 @@ public final class MjpegStream implements Runnable {
         HttpWire.Endpoint endpoint = new HttpWire.Endpoint(url);
         raw.setReceiveBufferSize(131072);
         Socket connected = endpoint.connect(raw);
+        activeSocket = connected;
         OutputStream out = connected.getOutputStream();
         String request = "GET " + endpoint.path + " HTTP/1.1\r\n"
                 + "Host: " + endpoint.authority + "\r\n"
@@ -164,12 +165,23 @@ public final class MjpegStream implements Runnable {
     private static Bitmap decode(byte[] data, int len, BitmapFactory.Options opts, Bitmap reuse)
             throws IOException {
         // Compressed size alone does not bound the memory needed to decode an image.
+        // Parse SOF dimensions directly in Java to avoid invoking the native decoder twice per frame.
         opts.inBitmap = null;
-        opts.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(data, 0, len, opts);
-        opts.inJustDecodeBounds = false;
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
-        long pixels = (long) opts.outWidth * opts.outHeight;
+        int[] dims = readJpegDimensions(data, len);
+        int width;
+        int height;
+        if (dims != null) {
+            width = dims[0];
+            height = dims[1];
+        } else {
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, len, opts);
+            opts.inJustDecodeBounds = false;
+            width = opts.outWidth;
+            height = opts.outHeight;
+        }
+        if (width <= 0 || height <= 0) return null;
+        long pixels = (long) width * height;
         if (pixels > MAX_FRAME_PIXELS) throw new IOException("Frame dimensions too large");
         try {
             if (reuse != null && reuse.getAllocationByteCount() >= pixels * 4) {
@@ -185,6 +197,38 @@ public final class MjpegStream implements Runnable {
         } catch (OutOfMemoryError oom) {
             throw new IOException("Low memory while decoding");
         }
+    }
+
+    /** Extracts {width, height} from a JPEG SOF header without native decoding, or null to fall back. */
+    static int[] readJpegDimensions(byte[] data, int len) {
+        if (data == null || len < 4 || (data[0] & 0xFF) != 0xFF || (data[1] & 0xFF) != 0xD8) {
+            return null;
+        }
+        int i = 2;
+        while (i < len) {
+            while (i < len && (data[i] & 0xFF) != 0xFF) i++;
+            while (i < len && (data[i] & 0xFF) == 0xFF) i++;
+            if (i >= len) return null;
+            int marker = data[i++] & 0xFF;
+            if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+            if (marker == 0xD8) continue;
+            if (marker == 0xD9 || marker == 0xDA) return null;
+            if (i + 2 > len) return null;
+            int segLen = ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            if (segLen < 2 || i + segLen > len) return null;
+            boolean isSof = (marker >= 0xC0 && marker <= 0xC3)
+                    || (marker >= 0xC5 && marker <= 0xC7)
+                    || (marker >= 0xC9 && marker <= 0xCB)
+                    || (marker >= 0xCD && marker <= 0xCF);
+            if (isSof) {
+                if (segLen < 7) return null;
+                int h = ((data[i + 3] & 0xFF) << 8) | (data[i + 4] & 0xFF);
+                int w = ((data[i + 5] & 0xFF) << 8) | (data[i + 6] & 0xFF);
+                return (w > 0 && h > 0) ? new int[]{w, h} : null;
+            }
+            i += segLen;
+        }
+        return null;
     }
 
     /** Positive for a framed JPEG, zero for SOI/EOI scanning, or -1 at the end of the stream. */

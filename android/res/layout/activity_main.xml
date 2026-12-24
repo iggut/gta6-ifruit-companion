@@ -62,6 +62,10 @@
                     <Button android:id="@+id/btnSetup" style="@style/Action" android:text="Setup"/>
                     <Button android:id="@+id/btnLock" style="@style/Primary" android:text="Stow"/>
                 </LinearLayout>
+                <LinearLayout style="@style/Row">
+                    <Button android:id="@+id/btnFps" style="@style/Action" android:text="60 FPS"/>
+                    <Button android:id="@+id/btnQuality" style="@style/Action" android:text="Bal 62"/>
+                </LinearLayout>
                 <TextView style="@style/Hint" android:textSize="13sp" android:layout_margin="8dp"
                     android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
             </LinearLayout>
@@ -80,6 +84,10 @@
             <Button android:id="@+id/camLight" style="@style/Action" android:text="Light"/>
         </LinearLayout>
         <LinearLayout style="@style/Row">
+            <Button android:id="@+id/camZoomOut" style="@style/Action" android:text="&#x2212;"
+                android:contentDescription="Zoom out"/>
+            <Button android:id="@+id/camZoomIn" style="@style/Action" android:text="+"
+                android:contentDescription="Zoom in"/>
             <Button android:id="@+id/camGyro" style="@style/Action" android:text="Gyro on"/>
             <Button android:id="@+id/camGyroGear" style="@style/Action" android:text="\u2699 2.0\u00d7"
                 android:contentDescription="Gyro sensitivity" android:tooltipText="Gyro sensitivity"/>

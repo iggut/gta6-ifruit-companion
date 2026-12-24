@@ -14,8 +14,10 @@ The renderer tries to capture up to 60 FPS. Set `LARP_PHONE_FPS` to 1–60 to tu
 
 Opening the Camera app switches the stream to the live viewfinder from the presented frame and the Android app shows its camera bar (Photo, Selfie, Light, gyro aim, Exit). The title keeps painting the phone canvas behind the viewfinder, so the runtime detects the viewfinder from the title's HUD component (`0x85f484de`) while the phone is visible instead of waiting for the portrait target to vanish.
 
-## Shared source
+## Shared source and maintenance
 
-`build.sh` copies the HTTP server, serialized input queue and phone widget implementation from [PengVIn's source directory](../pengvin/ifruit-companion/src). The [Vodka adapters](standalone) supply the Windows transport, input reports and game hooks. The renderer submits CPU copies to a latest-frame JPEG worker so encoding takes place off the presentation thread.
+`build.sh` copies the HTTP server, zero-dep RFC 6455 WebSocket handler (`ws.rs`), serialized input queue and UI-thread phone widget implementation from [PengVIn's source directory](../pengvin/ifruit-companion/src), and stages `vodka/standalone/phone_companion.rs` into `crates/larp-gpu/src/` alongside the [Vodka adapters](standalone) so `vodka-phone-companion.patch` stays limited to minimal upstream wiring. The renderer submits CPU copies through a zero-allocation double-buffered mailbox to a `4:2:0` JPEG worker with dynamic IJG quantization tables (tunable live via `/api/config` or WS `config` for `10–60 FPS` and `35–90` quality), static-frame skip and center-square `D3D12_BOX` viewfinder readback (`512×1024`).
 
-Run `./vodka/package.sh` to stage the standalone source kit. The kit includes the patch, build script and shared sources. The separately built executable stays local to the Vodka installation.
+Use `./vodka/build.sh --check /path/to/vodka` (or `./scripts/check.sh --vodka /path/to/vodka` from the repository root) for fast verification without a full LTO link.
+
+Run `./vodka/package.sh` to stage the standalone source kit. The kit includes the patch, build script, `phone_companion.rs`, and shared sources. The separately built executable stays local to the Vodka installation.

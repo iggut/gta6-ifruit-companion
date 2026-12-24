@@ -57,6 +57,24 @@ public final class Config {
         if (raw == null || raw.trim().isEmpty()) return result;
         String s = raw.trim();
         try {
+            if (s.regionMatches(true, 0, "ifruit://", 0, 9)) {
+                URI pairUri = new URI(s);
+                if (!"pair".equalsIgnoreCase(pairUri.getAuthority())) return result;
+                String targetHost = null;
+                String t = token == null ? "" : token.trim();
+                String p = pin == null ? "" : pin.trim();
+                if (pairUri.getRawQuery() != null) {
+                    for (String part : pairUri.getRawQuery().split("&")) {
+                        if (part.startsWith("host=")) targetHost = URLDecoder.decode(part.substring(5), "UTF-8");
+                        if (part.startsWith("t=")) t = URLDecoder.decode(part.substring(2), "UTF-8");
+                        if (part.startsWith("pin=")) p = URLDecoder.decode(part.substring(4), "UTF-8");
+                    }
+                }
+                if (targetHost == null || targetHost.trim().regionMatches(true, 0, "ifruit:", 0, 7)) {
+                    return result;
+                }
+                return parseInput(targetHost, t, p);
+            }
             URI uri = new URI(s.contains("://") ? s : "http://" + s);
             String scheme = uri.getScheme();
             if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
@@ -66,15 +84,19 @@ public final class Config {
             result.host = scheme + "://" + uri.getHost() + ":" + port;
             result.token = token == null ? "" : token.trim();
             result.pin = pin == null ? "" : pin.trim();
-            if (uri.getRawQuery() != null) {
-                for (String part : uri.getRawQuery().split("&")) {
-                    if (part.startsWith("t=")) result.token = URLDecoder.decode(part.substring(2), "UTF-8");
-                    if (part.startsWith("pin=")) result.pin = URLDecoder.decode(part.substring(4), "UTF-8");
-                }
-            }
+            applyParams(uri.getRawQuery(), result);
+            applyParams(uri.getRawFragment(), result);
             return result;
         } catch (Exception malformed) {
             return new Parsed();
+        }
+    }
+
+    private static void applyParams(String rawParams, Parsed result) throws Exception {
+        if (rawParams == null || rawParams.isEmpty()) return;
+        for (String part : rawParams.split("&")) {
+            if (part.startsWith("t=")) result.token = URLDecoder.decode(part.substring(2), "UTF-8");
+            if (part.startsWith("pin=")) result.pin = URLDecoder.decode(part.substring(4), "UTF-8");
         }
     }
 }

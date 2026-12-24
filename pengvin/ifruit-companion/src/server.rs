@@ -22,7 +22,7 @@ use tokio::net::UnixListener as AsyncListener;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -143,19 +143,109 @@ struct Request {
     action: Option<String>,
     dx: Option<f32>,
     dy: Option<f32>,
+    fps: Option<u32>,
+    quality: Option<u8>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     vk: Option<u32>,
 }
 
-impl Request {
-    fn authorized(&self, config: &Config) -> bool {
-        let token = self.t.as_deref().unwrap_or_default();
-        let pin = self.pin.as_deref().unwrap_or_default();
-        bool::from(
-            token.as_bytes().ct_eq(config.token.as_bytes())
-                & pin.as_bytes().ct_eq(config.pin.as_bytes()),
-        )
+fn ct_pair_eq(token: &str, pin: &str, config: &Config) -> bool {
+    bool::from(
+        token.as_bytes().ct_eq(config.token.as_bytes())
+            & pin.as_bytes().ct_eq(config.pin.as_bytes()),
+    )
+}
+
+fn header_credentials(headers: &HeaderMap) -> Option<(&str, &str)> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(rest) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            let rest = rest.trim();
+            if let Some((t, p)) = rest.split_once(':') {
+                return Some((t.trim(), p.trim()));
+            }
+            return Some((rest, ""));
+        }
     }
+    let token = headers
+        .get("x-ifruit-token")
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+    let pin = headers
+        .get("x-ifruit-pin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or_default();
+    Some((token, pin))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    && let Ok(val) = u8::from_str_radix(hex, 16)
+                {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn request_authorized(headers: &HeaderMap, query: &Request, config: &Config) -> bool {
+    if let Some((token, pin)) = header_credentials(headers) {
+        return ct_pair_eq(token, pin, config);
+    }
+    ct_pair_eq(
+        query.t.as_deref().unwrap_or_default(),
+        query.pin.as_deref().unwrap_or_default(),
+        config,
+    )
+}
+
+pub(crate) fn raw_request_authorized(
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    config: &Config,
+) -> bool {
+    if let Some((token, pin)) = header_credentials(headers) {
+        return ct_pair_eq(token, pin, config);
+    }
+    let (mut token, mut pin) = (String::new(), String::new());
+    if let Some(q) = raw_query {
+        for part in q.split('&') {
+            if let Some((k, v)) = part.split_once('=') {
+                if k == "t" {
+                    token = percent_decode(v);
+                } else if k == "pin" {
+                    pin = percent_decode(v);
+                }
+            }
+        }
+    }
+    ct_pair_eq(&token, &pin, config)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,12 +335,29 @@ pub struct PendingControls {
     pub opening_until: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    pub visible: bool,
+    pub camera: bool,
+    pub cell_cam: bool,
+    pub viewer: bool,
+    pub ready: bool,
+    pub first_person: bool,
+    pub third_person_phone: bool,
+    pub stowing: bool,
+    pub touch: bool,
+    pub stream_fps: u32,
+    pub jpeg_quality: u8,
+    pub has_frames: bool,
+}
+
 pub struct Bridge {
-    config: Config,
+    pub(crate) config: Config,
     pub commands: Mutex<PendingControls>,
     pub ready: AtomicBool,
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
+    pub interactive: AtomicBool,
     pub cell_cam_active: AtomicBool,
     pub camera_active: AtomicBool,
     pub camera: crate::camera::Controller,
@@ -262,6 +369,7 @@ pub struct Bridge {
     pub suppress_until_ms: AtomicU64,
     /// When a /stream viewer last was attached (covers stream reconnect gaps).
     pub viewer_last_ms: AtomicU64,
+    #[cfg_attr(windows, allow(dead_code))]
     pub phone_interaction_hash: AtomicU32,
     pub stream_fps: AtomicU32,
     pub jpeg_quality: AtomicU8,
@@ -269,11 +377,27 @@ pub struct Bridge {
     frames: AtomicU64,
     pub back_presses: AtomicU64,
     pub latest: watch::Sender<Option<Bytes>>,
+    pub status_tx: watch::Sender<StatusSnapshot>,
 }
 
 impl Bridge {
     pub fn new(config: Config) -> Self {
         let (latest, _) = watch::channel(None);
+        let initial_status = StatusSnapshot {
+            visible: false,
+            camera: false,
+            cell_cam: false,
+            viewer: false,
+            ready: false,
+            first_person: false,
+            third_person_phone: false,
+            stowing: false,
+            touch: false,
+            stream_fps: 60,
+            jpeg_quality: 62,
+            has_frames: false,
+        };
+        let (status_tx, _) = watch::channel(initial_status);
         Self {
             config,
             commands: Mutex::new(PendingControls {
@@ -282,9 +406,11 @@ impl Bridge {
                 opening_until: None,
             }),
             latest,
+            status_tx,
             ready: AtomicBool::new(false),
             window_focused: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
+            interactive: AtomicBool::new(false),
             cell_cam_active: AtomicBool::new(false),
             camera_active: AtomicBool::new(false),
             camera: crate::camera::Controller::new(),
@@ -324,6 +450,71 @@ impl Bridge {
 
     pub fn has_viewer(&self) -> bool {
         self.latest.receiver_count() > 0
+    }
+
+    pub fn status_snapshot(&self) -> StatusSnapshot {
+        StatusSnapshot {
+            visible: self.visible.load(Ordering::Relaxed),
+            camera: self.camera_active.load(Ordering::Relaxed),
+            cell_cam: self.cell_cam_active.load(Ordering::Relaxed),
+            viewer: self.has_viewer(),
+            ready: self.ready.load(Ordering::Relaxed),
+            first_person: self.first_person_active.load(Ordering::Relaxed),
+            third_person_phone: self.stay_third_person.load(Ordering::Relaxed)
+                && self.third_person_hooked.load(Ordering::Relaxed),
+            stowing: self.stow_active.load(Ordering::Relaxed),
+            touch: crate::phone_touch::available(),
+            stream_fps: self.stream_fps.load(Ordering::Relaxed),
+            jpeg_quality: self.jpeg_quality.load(Ordering::Relaxed),
+            has_frames: self.frames.load(Ordering::Relaxed) > 0,
+        }
+    }
+
+    pub fn notify_status(&self) {
+        let snap = self.status_snapshot();
+        self.status_tx.send_if_modified(|current| {
+            if *current == snap {
+                false
+            } else {
+                *current = snap;
+                true
+            }
+        });
+    }
+
+    pub fn status_json(&self) -> Value {
+        let snap = self.status_snapshot();
+        let frames = self.frames.load(Ordering::Relaxed);
+        let mode = if !snap.visible {
+            "hidden"
+        } else if snap.camera || snap.cell_cam {
+            "camera"
+        } else {
+            "phone"
+        };
+        json!({
+            "version": VERSION,
+            "batch_input": true,
+            "ws": true,
+            "config": true,
+            "header_auth": true,
+            "touch": snap.touch,
+            "camera": snap.camera,
+            "viewer": snap.viewer,
+            "unlocked": true,
+            "phone_visible": snap.visible,
+            "game_hooked": snap.ready,
+            "first_person": snap.first_person,
+            "third_person_phone": snap.third_person_phone,
+            "stowing": snap.stowing,
+            "stream_fps": snap.stream_fps,
+            "jpeg_quality": snap.jpeg_quality,
+            "mode": mode,
+            "width": if frames > 0 { WIDTH } else { 0 },
+            "height": if frames > 0 { HEIGHT } else { 0 },
+            "back_presses": self.back_presses.load(Ordering::Relaxed),
+            "frames": frames
+        })
     }
 
     pub fn should_suppress_third_person(&self, now_ms: u64) -> bool {
@@ -431,45 +622,23 @@ fn rejected() -> Response {
         .into_response()
 }
 
-async fn status(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn status(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    let visible = bridge.visible.load(Ordering::Relaxed);
-    let cell_cam = bridge.cell_cam_active.load(Ordering::Relaxed);
-    let camera = bridge.camera_active.load(Ordering::Relaxed);
-    let frames = bridge.frames.load(Ordering::Relaxed);
-    let mode = if !visible {
-        "hidden"
-    } else if camera || cell_cam {
-        "camera"
-    } else {
-        "phone"
-    };
-    Json(json!({
-        "version": VERSION,
-        "batch_input": true,
-        "touch": crate::phone_touch::available(),
-        "camera": camera,
-        "viewer": bridge.has_viewer(),
-        "unlocked": true,
-        "phone_visible": visible,
-        "game_hooked": bridge.ready.load(Ordering::Relaxed),
-        "first_person": bridge.first_person_active.load(Ordering::Relaxed),
-        "third_person_phone": bridge.stay_third_person.load(Ordering::Relaxed) && bridge.third_person_hooked.load(Ordering::Relaxed),
-        "stowing": bridge.stow_active.load(Ordering::Relaxed),
-        "stream_fps": bridge.stream_fps.load(Ordering::Relaxed),
-        "mode": mode,
-        "width": if frames > 0 { WIDTH } else { 0 },
-        "height": if frames > 0 { HEIGHT } else { 0 },
-        "back_presses": bridge.back_presses.load(Ordering::Relaxed),
-        "frames": frames
-    }))
-    .into_response()
+    Json(bridge.status_json()).into_response()
 }
 
-async fn stream(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn stream(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
     let frames = WatchStream::new(bridge.latest.subscribe())
@@ -487,8 +656,12 @@ async fn stream(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -
         .into_response()
 }
 
-async fn input(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn input(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
     let Some(key) = req.btn.as_deref().and_then(parse_button) else {
@@ -508,8 +681,12 @@ async fn input(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
     )
 }
 
-async fn input_seq(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn input_seq(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
     let ms = req.ms.unwrap_or(DEFAULT_BUTTON_MS);
@@ -527,28 +704,76 @@ async fn input_seq(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>
     bridge.enqueue(&controls, req.replace.unwrap_or(0) != 0)
 }
 
-async fn unlock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn unlock(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    bridge.command(Control::Open)
+    let resp = bridge.command(Control::Open);
+    bridge.notify_status();
+    resp
 }
 
-async fn lock(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn lock(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    bridge.command(Control::Stow)
+    let resp = bridge.command(Control::Stow);
+    bridge.notify_status();
+    resp
 }
 
-async fn resync(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn resync(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
     // Replay the current part even when no new screen read is due. Dropping it
     // here can leave a viewer of a completely static screen waiting forever.
     bridge.latest.send_if_modified(|frame| frame.is_some());
     Json::<Value>(json!({"ok": true})).into_response()
+}
+
+pub(crate) fn apply_config(bridge: &Bridge, fps: Option<u32>, quality: Option<u8>) -> Value {
+    if let Some(fps) = fps {
+        let clamped = fps.clamp(10, 60);
+        bridge.stream_fps.store(clamped, Ordering::Relaxed);
+        #[cfg(windows)]
+        larp_gpu::phone_companion::set_fps_limit(clamped);
+    }
+    if let Some(quality) = quality {
+        let clamped = quality.clamp(35, 90);
+        bridge.jpeg_quality.store(clamped, Ordering::Relaxed);
+        #[cfg(windows)]
+        larp_gpu::phone_companion::set_jpeg_quality(clamped);
+    }
+    bridge.notify_status();
+    json!({
+        "ok": true,
+        "stream_fps": bridge.stream_fps.load(Ordering::Relaxed),
+        "jpeg_quality": bridge.jpeg_quality.load(Ordering::Relaxed),
+    })
+}
+
+async fn config_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
+        return rejected();
+    }
+    Json(apply_config(&bridge, req.fps, req.quality)).into_response()
 }
 
 fn camera_error_response(reason: &'static str) -> Response {
@@ -576,8 +801,12 @@ fn parse_camera_key_action(action: &str, vk: Option<u32>) -> Option<u8> {
 }
 
 /// Gyro aiming: moves the host's camera-look mouse by `dx`,`dy` counts.
-async fn look(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+async fn look(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
     let (Some(dx), Some(dy)) = (req.dx, req.dy) else {
@@ -604,35 +833,29 @@ async fn look(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> 
     Json(json!({"ok": true})).into_response()
 }
 
-/// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
-/// `zoom_in`, `zoom_out`, and `exit` (`key` with `vk` is debug-only for tests).
-async fn camera_action(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
-        return rejected();
-    }
-    let action = req.action.as_deref().unwrap_or_default();
+pub(crate) fn apply_camera_action(bridge: &Arc<Bridge>, action: &str, vk: Option<u32>) -> Response {
     match action {
         "take" => {
-            if let Err(reason) = bridge.camera.click(&bridge) {
+            if let Err(reason) = bridge.camera.click(bridge) {
                 return camera_error_response(reason);
             }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         "zoom_in" => {
-            if let Err(reason) = bridge.camera.wheel(&bridge, 1) {
+            if let Err(reason) = bridge.camera.wheel(bridge, 1) {
                 return camera_error_response(reason);
             }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         "zoom_out" => {
-            if let Err(reason) = bridge.camera.wheel(&bridge, -1) {
+            if let Err(reason) = bridge.camera.wheel(bridge, -1) {
                 return camera_error_response(reason);
             }
             return Json(json!({"ok": true, "action": action})).into_response();
         }
         _ => {}
     }
-    let Some(vk) = parse_camera_key_action(action, req.vk) else {
+    let Some(vk) = parse_camera_key_action(action, vk) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"ok": false, "error": "invalid_action"})),
@@ -642,17 +865,32 @@ async fn camera_action(State(bridge): State<Arc<Bridge>>, Query(req): Query<Requ
     bridge.enqueue(&[Control::Button(vk, Duration::from_millis(55))], false)
 }
 
-/// Positional touch for the phone UI. `x`,`y` are normalized (0..1) across the streamed
-/// 512x1024 phone screen; `down` is 1 while the finger is held; `wheel` adds scroll notches.
-async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) -> Response {
-    if !req.authorized(&bridge.config) {
+/// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
+/// `zoom_in`, `zoom_out`, and `exit` (`key` with `vk` is debug-only for tests).
+async fn camera_action(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
+    let action = req.action.as_deref().unwrap_or_default();
+    apply_camera_action(&bridge, action, req.vk)
+}
+
+pub(crate) fn apply_touch(
+    bridge: &Bridge,
+    x: Option<f32>,
+    y: Option<f32>,
+    down: Option<u8>,
+    wheel: Option<i32>,
+) -> Response {
     if bridge.camera_active.load(Ordering::Relaxed) {
         // The camera viewfinder is not the phone's widget tree.
         return Json(json!({"ok": true, "camera": true})).into_response();
     }
-    if let (Some(x), Some(y)) = (req.x, req.y) {
+    if let (Some(x), Some(y)) = (x, y) {
         if !x.is_finite() || !y.is_finite() {
             return (
                 StatusCode::BAD_REQUEST,
@@ -660,7 +898,7 @@ async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
             )
                 .into_response();
         }
-        let down = req.down.unwrap_or(0) != 0;
+        let down = down.unwrap_or(0) != 0;
         // While the Gallery app is up its photo browser (tap: full screen, swipe: next photo)
         // takes the finger itself: the title's Gallery screen has no widgets for that.
         #[cfg(unix)]
@@ -668,17 +906,30 @@ async fn touch(State(bridge): State<Arc<Bridge>>, Query(req): Query<Request>) ->
             return Json(json!({"ok": true, "gallery": true})).into_response();
         }
         crate::phone_touch::set_pointer(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down);
-    } else if req.down.is_some() {
+    } else if down.is_some() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"ok": false, "error": "missing_point"})),
         )
             .into_response();
     }
-    if let Some(wheel) = req.wheel {
+    if let Some(wheel) = wheel {
         crate::phone_touch::add_wheel(wheel.clamp(-10, 10));
     }
     Json(json!({"ok": true, "touch": crate::phone_touch::available()})).into_response()
+}
+
+/// Positional touch for the phone UI. `x`,`y` are normalized (0..1) across the streamed
+/// 512x1024 phone screen; `down` is 1 while the finger is held; `wheel` adds scroll notches.
+async fn touch(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !request_authorized(&headers, &req, &bridge.config) {
+        return rejected();
+    }
+    apply_touch(&bridge, req.x, req.y, req.down, req.wheel)
 }
 
 pub struct RunningServer {
@@ -737,6 +988,8 @@ impl RunningServer {
             .route("/api/unlock", post(unlock))
             .route("/api/lock", post(lock))
             .route("/api/resync", post(resync))
+            .route("/api/config", post(config_route))
+            .route("/api/ws", get(crate::ws::upgrade))
             .route("/stream", get(stream))
             .with_state(bridge);
         let (stop, done) = oneshot::channel();
@@ -758,7 +1011,9 @@ impl RunningServer {
                                 tokio::spawn(async move {
                                     let _ = http1::Builder::new()
                                         .keep_alive(true)
-                                        .serve_connection(TokioIo::new(stream), service).await;
+                                        .serve_connection(TokioIo::new(stream), service)
+                                        .with_upgrades()
+                                        .await;
                                 });
                             }
                             _ = &mut done => break,
@@ -815,7 +1070,9 @@ mod tests {
         let (bridge, query) = paired();
         assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
         assert_eq!(
-            lock(State(Arc::clone(&bridge)), query).await.status(),
+            lock(State(Arc::clone(&bridge)), HeaderMap::new(), query)
+                .await
+                .status(),
             StatusCode::OK
         );
         assert_eq!(bridge.pop_command(), None);
@@ -1027,7 +1284,9 @@ mod tests {
         let (bridge, query) = paired();
         bridge.visible.store(true, Ordering::Relaxed);
         assert_eq!(
-            lock(State(Arc::clone(&bridge)), query).await.status(),
+            lock(State(Arc::clone(&bridge)), HeaderMap::new(), query)
+                .await
+                .status(),
             StatusCode::OK
         );
         let tap = Control::Button(0x0d, Duration::from_millis(55));
@@ -1147,7 +1406,9 @@ mod tests {
         bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
         let shown = viewer.borrow_and_update().clone().unwrap();
         assert_eq!(
-            resync(State(Arc::clone(&bridge)), query).await.status(),
+            resync(State(Arc::clone(&bridge)), HeaderMap::new(), query)
+                .await
+                .status(),
             StatusCode::OK
         );
         assert!(viewer.has_changed().unwrap());
@@ -1377,9 +1638,13 @@ mod tests {
         // Not ready -> 503
         bridge.ready.store(false, Ordering::Relaxed);
         assert_eq!(
-            look(State(Arc::clone(&bridge)), look_q(&bridge))
-                .await
-                .status(),
+            look(
+                State(Arc::clone(&bridge)),
+                HeaderMap::new(),
+                look_q(&bridge)
+            )
+            .await
+            .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
 
@@ -1388,16 +1653,24 @@ mod tests {
         bridge.window_focused.store(false, Ordering::Relaxed);
         bridge.camera_active.store(true, Ordering::Relaxed);
         assert_eq!(
-            look(State(Arc::clone(&bridge)), look_q(&bridge))
-                .await
-                .status(),
+            look(
+                State(Arc::clone(&bridge)),
+                HeaderMap::new(),
+                look_q(&bridge)
+            )
+            .await
+            .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
         for action in ["take", "zoom_in", "zoom_out"] {
             assert_eq!(
-                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
-                    .await
-                    .status(),
+                camera_action(
+                    State(Arc::clone(&bridge)),
+                    HeaderMap::new(),
+                    action_q(&bridge, action),
+                )
+                .await
+                .status(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "{action}"
             );
@@ -1407,16 +1680,24 @@ mod tests {
         bridge.window_focused.store(true, Ordering::Relaxed);
         bridge.camera_active.store(false, Ordering::Relaxed);
         assert_eq!(
-            look(State(Arc::clone(&bridge)), look_q(&bridge))
-                .await
-                .status(),
+            look(
+                State(Arc::clone(&bridge)),
+                HeaderMap::new(),
+                look_q(&bridge)
+            )
+            .await
+            .status(),
             StatusCode::CONFLICT
         );
         for action in ["take", "zoom_in", "zoom_out"] {
             assert_eq!(
-                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
-                    .await
-                    .status(),
+                camera_action(
+                    State(Arc::clone(&bridge)),
+                    HeaderMap::new(),
+                    action_q(&bridge, action),
+                )
+                .await
+                .status(),
                 StatusCode::CONFLICT,
                 "{action}"
             );
@@ -1426,16 +1707,24 @@ mod tests {
         bridge.camera_active.store(true, Ordering::Relaxed);
         assert_eq!(bridge.camera_mouse_allowed(), Ok(()));
         assert_eq!(
-            look(State(Arc::clone(&bridge)), look_q(&bridge))
-                .await
-                .status(),
+            look(
+                State(Arc::clone(&bridge)),
+                HeaderMap::new(),
+                look_q(&bridge)
+            )
+            .await
+            .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
         for action in ["take", "zoom_in", "zoom_out"] {
             assert_eq!(
-                camera_action(State(Arc::clone(&bridge)), action_q(&bridge, action))
-                    .await
-                    .status(),
+                camera_action(
+                    State(Arc::clone(&bridge)),
+                    HeaderMap::new(),
+                    action_q(&bridge, action),
+                )
+                .await
+                .status(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "{action}"
             );
@@ -1465,12 +1754,57 @@ mod tests {
             }))
             .unwrap(),
         );
-        let status = camera_action(State(Arc::clone(&bridge)), query)
+        let status = camera_action(State(Arc::clone(&bridge)), HeaderMap::new(), query)
             .await
             .status();
         #[cfg(debug_assertions)]
         assert_eq!(status, StatusCode::OK);
         #[cfg(not(debug_assertions))]
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn header_auth_and_config_endpoint_work_without_query_credentials() {
+        let (bridge, _) = paired();
+        let empty_q = Query(serde_json::from_value(json!({})).unwrap());
+
+        let mut bearer = HeaderMap::new();
+        bearer.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}:{}", bridge.config.token, bridge.config.pin)
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            status(State(Arc::clone(&bridge)), bearer, empty_q)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        let mut bad = HeaderMap::new();
+        bad.insert(header::AUTHORIZATION, "Bearer wrong:0000".parse().unwrap());
+        let empty_q = Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            status(State(Arc::clone(&bridge)), bad, empty_q)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut custom = HeaderMap::new();
+        custom.insert("x-ifruit-token", bridge.config.token.parse().unwrap());
+        custom.insert("x-ifruit-pin", bridge.config.pin.parse().unwrap());
+        let rx = bridge.status_tx.subscribe();
+        let cfg_q = Query(serde_json::from_value(json!({"fps": 120, "quality": 10})).unwrap());
+        assert_eq!(
+            config_route(State(Arc::clone(&bridge)), custom, cfg_q)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(bridge.stream_fps.load(Ordering::Relaxed), 60);
+        assert_eq!(bridge.jpeg_quality.load(Ordering::Relaxed), 35);
+        assert!(rx.has_changed().unwrap());
     }
 }

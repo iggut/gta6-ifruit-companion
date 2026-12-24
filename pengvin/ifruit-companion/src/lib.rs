@@ -4,6 +4,7 @@ mod input_queue;
 mod jpeg;
 mod phone_touch;
 mod server;
+mod ws;
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,7 +23,7 @@ use pengvin_mod::config::ConfigId;
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::screens::ScreenWatcher;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
-use server::{Bridge, Control, RunningServer};
+use server::{Bridge, RunningServer};
 
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
@@ -454,6 +455,7 @@ unsafe extern "C" fn on_stay_third_person(user: usize, _: ConfigId, value: bool)
         this.bridge
             .stay_third_person
             .store(value, Ordering::Relaxed);
+        this.bridge.notify_status();
     }));
 }
 
@@ -466,6 +468,7 @@ unsafe extern "C" fn on_stream_fps(user: usize, _: ConfigId, value: i64) {
         this.bridge
             .stream_fps
             .store(value.clamp(10, 60) as u32, Ordering::Relaxed);
+        this.bridge.notify_status();
     }));
 }
 
@@ -478,13 +481,25 @@ unsafe extern "C" fn on_jpeg_quality(user: usize, _: ConfigId, value: i64) {
         this.bridge
             .jpeg_quality
             .store(value.clamp(35, 90) as u8, Ordering::Relaxed);
+        this.bridge.notify_status();
     }));
+}
+
+/// Capture/request interval with a small jitter allowance so display frames slightly shorter than
+/// `1000 / target_fps` are never skipped by beat-frequency rounding.
+fn frame_interval_ms(target_fps: u32) -> u32 {
+    let fps = target_fps.clamp(10, 60);
+    if fps >= 60 {
+        8
+    } else {
+        (1000 / fps).saturating_sub(2).max(8)
+    }
 }
 
 impl Companion {
     /// While the phone camera's viewfinder is up, the title does not draw the phone screen:
     /// read the centre square of the game's presented frame and stream it instead.
-    fn pump_camera(&self, camera_mode: bool) {
+    fn pump_camera(&self, camera_mode: bool, interval_ms: u32) {
         let mut feed = self.camera_feed.lock().unwrap_or_else(|e| e.into_inner());
         if !camera_mode || !self.bridge.has_viewer() {
             feed.pending = None;
@@ -502,13 +517,13 @@ impl Companion {
             feed.pending = None;
         }
         if let Some((_, at)) = feed.pending {
-            if at.elapsed() < Duration::from_millis(400) {
+            if at.elapsed() < Duration::from_millis(200) {
                 return;
             }
             feed.pending = None;
         }
         let now = Instant::now();
-        if feed.last_request.elapsed() < Duration::from_millis(50) {
+        if feed.last_request.elapsed() < Duration::from_millis(u64::from(interval_ms)) {
             return;
         }
         if let Some((fw, fh)) = gpu.card_grab_last_extent() {
@@ -750,7 +765,8 @@ impl NativeMod for Companion {
         // Real positional touch for the phone apps (fwuiWidget focus), ported from
         // jf-pc-native-controls. Optional: everything else works without it.
         let _ = HOST_HANDLE.set(self.host);
-        let touch_hooked = unsafe { phone_touch::install_phone(self.host) };
+        let touch_hooked =
+            unsafe { phone_touch::install_phone(self.host, Arc::clone(&self.bridge)) };
         if !touch_hooked {
             self.host.log(
                 LogLevel::Warn,
@@ -912,7 +928,7 @@ impl NativeMod for Companion {
         }
 
         let target_fps = self.bridge.stream_fps.load(Ordering::Relaxed).clamp(10, 60);
-        let target_every_ms = (1000 / target_fps).max(16);
+        let target_every_ms = frame_interval_ms(target_fps);
         let mut watch = self.watch.lock().unwrap();
         let watching = visible && self.bridge.has_viewer() && !camera_mode;
         if watching {
@@ -950,25 +966,13 @@ impl NativeMod for Companion {
             gallery::paint_if_needed(&self.host, handle);
         }
         drop(watch);
-        self.pump_camera(camera_mode);
+        self.pump_camera(camera_mode, target_every_ms);
 
-        let touch_keys = phone_touch::pump(visible && interactive_open && !camera_mode);
-        if !touch_keys.is_empty() {
-            let mut pending = self
-                .bridge
-                .commands
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if pending.ready {
-                for vk in touch_keys {
-                    if pending.queue.len() < server::MAX_QUEUE_LEN {
-                        pending
-                            .queue
-                            .push_back(Control::Button(vk, Duration::from_millis(55)));
-                    }
-                }
-            }
-        }
+        let touch_active = visible && interactive_open && !camera_mode;
+        self.bridge
+            .interactive
+            .store(touch_active, Ordering::Relaxed);
+        phone_touch::set_active(touch_active);
 
         let focused = sample.is_some()
             && self.host.input().window_focused()
@@ -989,6 +993,7 @@ impl NativeMod for Companion {
                 focused,
             );
         }
+        self.bridge.notify_status();
     }
 
     fn shutdown(&self) {

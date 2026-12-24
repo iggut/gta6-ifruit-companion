@@ -478,46 +478,56 @@ fn run_worker(state: Arc<WorkerState>, bridge: Weak<Bridge>) {
 
 /// Packs a `side`×`side` RGBA frame (the centre square of the game frame) into the 512×1024
 /// streamed phone frame: the viewfinder square on the top half, a dark panel below it for the
-/// app's own camera buttons. Area-free bilinear sampling: the source is far larger than the
-/// destination, which is fine for a viewfinder preview.
+/// app's own camera buttons. Uses fixed-point bilinear interpolation with a precomputed X table
+/// and fills only the bottom panel so the top half is written once.
 pub fn compose_frame(src: &[u8], side: usize, out: &mut [u8]) {
-    out.fill(0);
-    for pixel in out.chunks_exact_mut(4) {
-        pixel[0] = 10;
-        pixel[1] = 10;
-        pixel[2] = 14;
-        pixel[3] = 255;
-    }
+    let total_bytes = OUT_W * OUT_H * 4;
+    debug_assert!(out.len() >= total_bytes);
+    let top_bytes = SIDE * OUT_W * 4;
     if side == 0 || src.len() < side * side * 4 {
+        for pixel in out[..total_bytes].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[10, 10, 14, 255]);
+        }
         return;
     }
+    for pixel in out[top_bytes..total_bytes].chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[10, 10, 14, 255]);
+    }
     let scale = side as f32 / SIDE as f32;
+    let max_idx = side - 1;
+    let mut x_lut = [(0usize, 0usize, 0u32); SIDE];
+    for (x, entry) in x_lut.iter_mut().enumerate() {
+        let fx = ((x as f32 + 0.5) * scale - 0.5).clamp(0.0, max_idx as f32);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(max_idx);
+        let wx = ((fx - x0 as f32) * 256.0 + 0.5) as u32;
+        *entry = (x0 * 4, x1 * 4, wx);
+    }
+    let row_stride = side * 4;
     for y in 0..SIDE {
-        let fy = ((y as f32 + 0.5) * scale - 0.5).clamp(0.0, (side - 1) as f32);
+        let fy = ((y as f32 + 0.5) * scale - 0.5).clamp(0.0, max_idx as f32);
         let y0 = fy.floor() as usize;
-        let y1 = (y0 + 1).min(side - 1);
-        let ty = fy - y0 as f32;
-        let row0 = y0 * side * 4;
-        let row1 = y1 * side * 4;
+        let y1 = (y0 + 1).min(max_idx);
+        let wy = ((fy - y0 as f32) * 256.0 + 0.5) as u32;
+        let inv_wy = 256 - wy;
+        let row0 = y0 * row_stride;
+        let row1 = y1 * row_stride;
         let dst_row = y * OUT_W * 4;
-        for x in 0..SIDE {
-            let fx = ((x as f32 + 0.5) * scale - 0.5).clamp(0.0, (side - 1) as f32);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(side - 1);
-            let tx = fx - x0 as f32;
+        for (x, &(ox0, ox1, wx)) in x_lut.iter().enumerate() {
+            let inv_wx = 256 - wx;
+            let i00 = row0 + ox0;
+            let i10 = row0 + ox1;
+            let i01 = row1 + ox0;
+            let i11 = row1 + ox1;
             let o = dst_row + x * 4;
-            let i00 = row0 + x0 * 4;
-            let i10 = row0 + x1 * 4;
-            let i01 = row1 + x0 * 4;
-            let i11 = row1 + x1 * 4;
-            for c in 0..4 {
-                let top = src[i00 + c] as f32 * (1.0 - tx) + src[i10 + c] as f32 * tx;
-                let bot = src[i01 + c] as f32 * (1.0 - tx) + src[i11 + c] as f32 * tx;
-                out[o + c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+            for c in 0..3 {
+                let top = src[i00 + c] as u32 * inv_wx + src[i10 + c] as u32 * wx;
+                let bot = src[i01 + c] as u32 * inv_wx + src[i11 + c] as u32 * wx;
+                out[o + c] = ((top * inv_wy + bot * wy + 32_768) >> 16) as u8;
             }
+            out[o + 3] = 255;
         }
     }
-    debug_assert!(out.len() >= OUT_W * OUT_H * 4);
 }
 
 #[cfg(test)]
@@ -558,5 +568,33 @@ mod tests {
         assert_eq!(ctrl.click(&bridge), Err("uinput_unavailable"));
         assert_eq!(ctrl.wheel(&bridge, 1), Err("uinput_unavailable"));
         ctrl.shutdown();
+    }
+
+    #[test]
+    fn compose_frame_scales_top_half_and_fills_dark_panel() {
+        let mut out = vec![0xAAu8; OUT_W * OUT_H * 4];
+        // Empty input fills the entire frame with the dark panel color.
+        compose_frame(&[], 0, &mut out);
+        assert_eq!(&out[0..4], &[10, 10, 14, 255]);
+        assert_eq!(&out[OUT_W * OUT_H * 4 - 4..], &[10, 10, 14, 255]);
+
+        // Solid color preserves exact RGB with opaque alpha.
+        let solid = [200u8, 120, 40, 128].repeat(128 * 128);
+        compose_frame(&solid, 128, &mut out);
+        assert_eq!(&out[0..4], &[200, 120, 40, 255]);
+        assert_eq!(&out[(SIDE - 1) * OUT_W * 4..][..4], &[200, 120, 40, 255]);
+        assert_eq!(&out[SIDE * OUT_W * 4..][..4], &[10, 10, 14, 255]);
+        assert_eq!(&out[OUT_W * OUT_H * 4 - 4..], &[10, 10, 14, 255]);
+
+        // 2x2 horizontal/vertical gradient interpolates smoothly to midpoint near center.
+        let grad = [
+            0u8, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255,
+        ];
+        compose_frame(&grad, 2, &mut out);
+        let mid = &out[(256 * OUT_W + 256) * 4..][..4];
+        assert!(mid[0].abs_diff(128) <= 2, "mid r={}", mid[0]);
+        assert!(mid[1].abs_diff(128) <= 2, "mid g={}", mid[1]);
+        assert_eq!(mid[2], 0);
+        assert_eq!(mid[3], 255);
     }
 }

@@ -1,0 +1,701 @@
+//! Zero-dependency RFC 6455 WebSocket endpoint for low-latency touch, gyro look, camera controls,
+//! live stream config, and instant server-pushed status snapshots.
+//!
+//! Uses only crates already shared by PengVIn and Vodka (`axum`, `hyper`, `hyper-util`, `tokio`,
+//! `serde`, `serde_json`) so neither workspace needs new dependencies or lockfile changes.
+
+use std::future::poll_fn;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+
+use axum::extract::{Request as HttpRequest, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::server::{self, Bridge, Control, DEFAULT_BUTTON_MS, MAX_BUTTON_MS, MIN_BUTTON_MS};
+
+const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_FRAME_LEN: usize = 8192;
+
+#[derive(Deserialize)]
+struct WsCommand {
+    t: String,
+    x: Option<f32>,
+    y: Option<f32>,
+    down: Option<u8>,
+    wheel: Option<i32>,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    action: Option<String>,
+    btn: Option<String>,
+    keys: Option<Vec<String>>,
+    ms: Option<u64>,
+    replace: Option<u8>,
+    fps: Option<u32>,
+    quality: Option<u8>,
+}
+
+/// Pure-Rust RFC 3174 SHA-1 digest (used solely for the RFC 6455 handshake accept key).
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xefcd_ab89;
+    let mut h2: u32 = 0x98ba_dcfe;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xc3d2_e1f0;
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in msg.as_chunks::<64>().0 {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9_eba1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdcu32),
+                _ => (b ^ c ^ d, 0xca62_c1d6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub(crate) fn accept_key(client_key: &str) -> String {
+    let mut buf = Vec::with_capacity(client_key.len() + WS_GUID.len());
+    buf.extend_from_slice(client_key.trim().as_bytes());
+    buf.extend_from_slice(WS_GUID);
+    base64_encode(&sha1(&buf))
+}
+
+async fn read_exact<S: AsyncRead + Unpin>(stream: &mut S, dst: &mut [u8]) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < dst.len() {
+        let n = poll_fn(|cx| {
+            let mut buf = ReadBuf::new(&mut dst[filled..]);
+            match Pin::new(&mut *stream).poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(())) => Poll::Ready(Ok(buf.filled().len())),
+                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await?;
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        filled += n;
+    }
+    Ok(())
+}
+
+async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, src: &[u8]) -> io::Result<()> {
+    let mut written = 0;
+    while written < src.len() {
+        let n = poll_fn(|cx| Pin::new(&mut *stream).poll_write(cx, &src[written..])).await?;
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        written += n;
+    }
+    poll_fn(|cx| Pin::new(&mut *stream).poll_flush(cx)).await
+}
+
+fn encode_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(payload.len() + 4);
+    frame.push(0x80 | (opcode & 0x0f));
+    if payload.len() < 126 {
+        frame.push(payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        frame.push(126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+async fn send_frame<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    opcode: u8,
+    payload: &[u8],
+) -> io::Result<()> {
+    let frame = encode_frame(opcode, payload);
+    write_all(stream, &frame).await
+}
+
+enum WsFrame {
+    Text(usize),
+    Ping(usize),
+    Pong,
+    Close,
+    Ignore,
+}
+
+async fn read_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buf: &mut Vec<u8>,
+) -> io::Result<WsFrame> {
+    let mut hdr = [0u8; 2];
+    read_exact(stream, &mut hdr).await?;
+    let fin = hdr[0] & 0x80 != 0;
+    let rsv = hdr[0] & 0x70;
+    let opcode = hdr[0] & 0x0f;
+    let masked = hdr[1] & 0x80 != 0;
+    if !masked || !fin || rsv != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid websocket frame flags",
+        ));
+    }
+    let len = match hdr[1] & 0x7f {
+        n @ 0..=125 => n as usize,
+        126 => {
+            let mut ext = [0u8; 2];
+            read_exact(stream, &mut ext).await?;
+            u16::from_be_bytes(ext) as usize
+        }
+        127 => {
+            let mut ext = [0u8; 8];
+            read_exact(stream, &mut ext).await?;
+            let n = u64::from_be_bytes(ext);
+            if n > MAX_FRAME_LEN as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "websocket frame too large",
+                ));
+            }
+            n as usize
+        }
+        _ => unreachable!(),
+    };
+    if opcode >= 0x8 && len > 125 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "control frame too large",
+        ));
+    }
+    if len > MAX_FRAME_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "websocket frame too large",
+        ));
+    }
+    let mut mask = [0u8; 4];
+    read_exact(stream, &mut mask).await?;
+    buf.resize(len, 0);
+    if len > 0 {
+        read_exact(stream, &mut buf[..len]).await?;
+        for (i, byte) in buf[..len].iter_mut().enumerate() {
+            *byte ^= mask[i & 3];
+        }
+    }
+    match opcode {
+        0x1 => {
+            if std::str::from_utf8(&buf[..len]).is_err() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid utf8"));
+            }
+            Ok(WsFrame::Text(len))
+        }
+        0x8 => Ok(WsFrame::Close),
+        0x9 => Ok(WsFrame::Ping(len)),
+        0xA => Ok(WsFrame::Pong),
+        _ => Ok(WsFrame::Ignore),
+    }
+}
+
+fn status_message(bridge: &Bridge) -> String {
+    let mut val = bridge.status_json();
+    if let Value::Object(ref mut map) = val {
+        map.insert("t".into(), json!("status"));
+    }
+    val.to_string()
+}
+
+fn handle_command(bridge: &Arc<Bridge>, text: &str) -> Option<String> {
+    let Ok(cmd) = serde_json::from_str::<WsCommand>(text) else {
+        return None;
+    };
+    match cmd.t.as_str() {
+        "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
+        "touch" => {
+            let _ = server::apply_touch(bridge, cmd.x, cmd.y, cmd.down, cmd.wheel);
+        }
+        "look" => {
+            if let (Some(dx), Some(dy)) = (cmd.dx, cmd.dy)
+                && dx.is_finite()
+                && dy.is_finite()
+            {
+                let _ = bridge.camera.look(
+                    bridge,
+                    dx.clamp(-4000.0, 4000.0),
+                    dy.clamp(-4000.0, 4000.0),
+                );
+            }
+        }
+        "camera" => {
+            if let Some(action) = cmd.action.as_deref() {
+                let _ = server::apply_camera_action(bridge, action, None);
+            }
+        }
+        "input" => {
+            if let Some(key) = cmd.btn.as_deref().and_then(server::parse_button) {
+                let ms = cmd
+                    .ms
+                    .unwrap_or(DEFAULT_BUTTON_MS)
+                    .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
+                let _ = bridge.enqueue(
+                    &[Control::Button(key, Duration::from_millis(ms))],
+                    cmd.replace.unwrap_or(0) != 0,
+                );
+            }
+        }
+        "seq" => {
+            if let Some(keys) = cmd.keys {
+                let ms = cmd
+                    .ms
+                    .unwrap_or(DEFAULT_BUTTON_MS)
+                    .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
+                let duration = Duration::from_millis(ms);
+                let mut controls = Vec::with_capacity(keys.len().min(server::MAX_SEQ_KEYS));
+                let mut valid = !keys.is_empty() && keys.len() <= server::MAX_SEQ_KEYS;
+                for name in &keys {
+                    if let Some(vk) = server::parse_button(name) {
+                        controls.push(Control::Button(vk, duration));
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    let _ = bridge.enqueue(&controls, cmd.replace.unwrap_or(0) != 0);
+                }
+            }
+        }
+        "config" => {
+            let _ = server::apply_config(bridge, cmd.fps, cmd.quality);
+        }
+        "unlock" => {
+            let _ = bridge.enqueue(&[Control::Open], false);
+            bridge.notify_status();
+        }
+        "lock" => {
+            let _ = bridge.enqueue(&[Control::Stow], false);
+            bridge.notify_status();
+        }
+        "resync" => {
+            bridge.latest.send_if_modified(|frame| frame.is_some());
+        }
+        _ => {}
+    }
+    None
+}
+
+async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: Arc<Bridge>) {
+    let mut status_rx = bridge.status_tx.subscribe();
+    let mut frame_buf = Vec::with_capacity(256);
+    // Push the current snapshot immediately on connect.
+    let initial = status_message(&bridge);
+    if send_frame(&mut stream, 0x1, initial.as_bytes())
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        if bridge.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = send_frame(&mut stream, 0x8, &[]).await;
+            break;
+        }
+        tokio::select! {
+            frame = read_frame(&mut stream, &mut frame_buf) => {
+                match frame {
+                    Ok(WsFrame::Text(len)) => {
+                        let Ok(text) = std::str::from_utf8(&frame_buf[..len]) else {
+                            break;
+                        };
+                        if let Some(reply) = handle_command(&bridge, text)
+                            && send_frame(&mut stream, 0x1, reply.as_bytes()).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(WsFrame::Ping(len)) => {
+                        if send_frame(&mut stream, 0xA, &frame_buf[..len]).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(WsFrame::Pong | WsFrame::Ignore) => {}
+                    Ok(WsFrame::Close) => {
+                        let _ = send_frame(&mut stream, 0x8, &[]).await;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            changed = status_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = status_message(&bridge);
+                if send_frame(&mut stream, 0x1, msg.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        // Native clients (Android WsClient, CLI tools) omit Origin.
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    let origin = origin.trim();
+    let rest = if origin.len() >= 7 && origin[..7].eq_ignore_ascii_case("http://") {
+        &origin[7..]
+    } else if origin.len() >= 8 && origin[..8].eq_ignore_ascii_case("https://") {
+        &origin[8..]
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default().trim();
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    !authority.is_empty() && authority.eq_ignore_ascii_case(host)
+}
+
+fn valid_upgrade_headers(headers: &HeaderMap) -> Option<String> {
+    let upgrade = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let conn = headers
+        .get(header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !upgrade.eq_ignore_ascii_case("websocket")
+        || !conn
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+    {
+        return None;
+    }
+    let key = headers
+        .get(header::SEC_WEBSOCKET_KEY)?
+        .to_str()
+        .ok()?
+        .trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some(key.to_string())
+}
+
+pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Response {
+    if !server::raw_request_authorized(req.headers(), req.uri().query(), &bridge.config) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"ok": false, "error": "unauthorized"})),
+        )
+            .into_response();
+    }
+    if !origin_allowed(req.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"ok": false, "error": "forbidden_origin"})),
+        )
+            .into_response();
+    }
+    let Some(key) = valid_upgrade_headers(req.headers()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"ok": false, "error": "expected_websocket_upgrade"})),
+        )
+            .into_response();
+    };
+    let accept = accept_key(&key);
+    let Ok(accept_hdr) = HeaderValue::from_str(&accept) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let on_upgrade = hyper::upgrade::on(req);
+    tokio::spawn(async move {
+        if let Ok(upgraded) = on_upgrade.await {
+            run_session(TokioIo::new(upgraded), bridge).await;
+        }
+    });
+    Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::UPGRADE, "websocket")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::SEC_WEBSOCKET_ACCEPT, accept_hdr)
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn encode_masked(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(payload.len() + 8);
+        out.push(0x80 | (opcode & 0x0f));
+        if payload.len() < 126 {
+            out.push(0x80 | payload.len() as u8);
+        } else {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i & 3]);
+        }
+        out
+    }
+
+    #[test]
+    fn rfc6455_accept_key_matches_standard_vector() {
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn frame_decoder_handles_short_and_extended_and_rejects_bad_frames() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let short = read_frame(&mut sock, &mut buf).await.unwrap();
+            assert!(matches!(short, WsFrame::Text(5)));
+            assert_eq!(&buf[..5], b"hello");
+            let long = read_frame(&mut sock, &mut buf).await.unwrap();
+            assert!(matches!(long, WsFrame::Text(300)));
+            assert_eq!(buf.len(), 300);
+            // Non-zero RSV bits must be rejected.
+            assert!(read_frame(&mut sock, &mut buf).await.is_err());
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        write_all(&mut client, &encode_masked(0x1, b"hello", [1, 2, 3, 4]))
+            .await
+            .unwrap();
+        let long_msg = vec![b'a'; 300];
+        write_all(&mut client, &encode_masked(0x1, &long_msg, [5, 6, 7, 8]))
+            .await
+            .unwrap();
+        let mut bad_rsv = encode_masked(0x1, b"rsv", [1, 2, 3, 4]);
+        bad_rsv[0] = 0x91;
+        write_all(&mut client, &bad_rsv).await.unwrap();
+        server.await.unwrap();
+
+        // Separate connection: oversized Ping control frame and unmasked frame must be rejected.
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let (mut sock, _) = listener2.accept().await.unwrap();
+            let mut buf = Vec::new();
+            assert!(read_frame(&mut sock, &mut buf).await.is_err());
+        });
+        let mut client2 = tokio::net::TcpStream::connect(addr2).await.unwrap();
+        let big_ping = vec![b'p'; 126];
+        write_all(&mut client2, &encode_masked(0x9, &big_ping, [1, 2, 3, 4]))
+            .await
+            .unwrap();
+        server2.await.unwrap();
+
+        let listener3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let server3 = tokio::spawn(async move {
+            let (mut sock, _) = listener3.accept().await.unwrap();
+            let mut buf = Vec::new();
+            assert!(read_frame(&mut sock, &mut buf).await.is_err());
+        });
+        let mut client3 = tokio::net::TcpStream::connect(addr3).await.unwrap();
+        write_all(&mut client3, &encode_frame(0x1, b"bad"))
+            .await
+            .unwrap();
+        server3.await.unwrap();
+    }
+
+    #[test]
+    fn origin_check_allows_native_and_same_host_and_blocks_cross_origin() {
+        let headers = HeaderMap::new();
+        assert!(origin_allowed(&headers));
+
+        let mut same = HeaderMap::new();
+        same.insert(header::HOST, HeaderValue::from_static("100.64.0.9:8768"));
+        same.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://100.64.0.9:8768"),
+        );
+        assert!(origin_allowed(&same));
+
+        let mut cross = HeaderMap::new();
+        cross.insert(header::HOST, HeaderValue::from_static("100.64.0.9:8768"));
+        cross.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert!(!origin_allowed(&cross));
+
+        let mut missing_host = HeaderMap::new();
+        missing_host.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://100.64.0.9:8768"),
+        );
+        assert!(!origin_allowed(&missing_host));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn command_dispatch_updates_config_lock_status_and_replies_to_ping() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let mut rx = bridge.status_tx.subscribe();
+        assert_eq!(
+            handle_command(&bridge, r#"{"t":"ping"}"#).as_deref(),
+            Some(r#"{"t":"pong"}"#)
+        );
+        assert!(handle_command(&bridge, r#"{"t":"config","fps":30,"quality":82}"#).is_none());
+        assert_eq!(bridge.stream_fps.load(Ordering::Relaxed), 30);
+        assert_eq!(bridge.jpeg_quality.load(Ordering::Relaxed), 82);
+        assert!(rx.has_changed().unwrap());
+        let _ = rx.borrow_and_update();
+
+        // Lock notifies status subscribers immediately when ready and visible.
+        bridge.ready.store(true, Ordering::Relaxed);
+        bridge.commands.lock().unwrap().ready = true;
+        bridge.visible.store(true, Ordering::Relaxed);
+        bridge.notify_status();
+        let _ = rx.borrow_and_update();
+        assert!(handle_command(&bridge, r#"{"t":"lock"}"#).is_none());
+        assert!(bridge.stow_active.load(Ordering::Relaxed));
+        assert!(rx.has_changed().unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_pushes_initial_status_and_handles_ping_and_close() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let b = Arc::clone(&bridge);
+        let task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            run_session(sock, b).await;
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        // Read initial status frame.
+        let mut hdr = [0u8; 2];
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        assert_eq!(hdr[0], 0x81);
+        let len = match hdr[1] {
+            126 => {
+                let mut ext = [0u8; 2];
+                read_exact(&mut client, &mut ext).await.unwrap();
+                u16::from_be_bytes(ext) as usize
+            }
+            n => n as usize,
+        };
+        let mut body = vec![0u8; len];
+        read_exact(&mut client, &mut body).await.unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["t"], "status");
+        assert_eq!(val["ws"], true);
+
+        // Send app-level ping and receive pong.
+        write_all(
+            &mut client,
+            &encode_masked(0x1, br#"{"t":"ping"}"#, [9, 8, 7, 6]),
+        )
+        .await
+        .unwrap();
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        assert_eq!(hdr[0], 0x81);
+        let mut pong = vec![0u8; hdr[1] as usize];
+        read_exact(&mut client, &mut pong).await.unwrap();
+        assert_eq!(pong, br#"{"t":"pong"}"#);
+
+        // Send close frame and ensure session exits cleanly.
+        write_all(&mut client, &encode_masked(0x8, &[], [1, 2, 3, 4]))
+            .await
+            .unwrap();
+        task.await.unwrap();
+    }
+}

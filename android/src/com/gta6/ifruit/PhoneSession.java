@@ -24,6 +24,9 @@ final class PhoneSession {
         this.pin = pin;
     }
 
+    String base() { return base; }
+    String token() { return token; }
+    String pin() { return pin; }
     String streamUrl() { return CompanionClient.streamUrl(base, token, pin); }
     CompanionClient.Status poll() throws Exception { return CompanionClient.status(base, token, pin); }
 

@@ -23,11 +23,12 @@ Use `--dry-run` first if you want to preview the generated unit file. You can al
 python3 relay/ifruit-relay.py --address <YOUR_TAILSCALE_OR_LAN_IP> --port 8768 --vodka-port 8769
 ```
 
-Optional flag:
+Optional flags:
 
 - `--socket /path/to/pengvin.sock` — override the default `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`.
+- `--show-qr` — print terminal QR codes for the built-in Web Companion URL (`http://<addr>:<port>/#t=...&pin=...`) and Android deep-link (`ifruit://pair?host=...&t=...&pin=...`), reading credentials from `--config <path>` (auto-checks standard PengVIn/Vodka paths), `--token`, and `--pin`.
 
-Without a runtime directory or Unix socket support, the relay connects directly to Vodka. The relay accepts `GET /api/status`, `GET /stream`, and `POST` requests to `/api/unlock`, `/api/lock`, `/api/input`, `/api/input/seq`, and `/api/resync`. Use the game itself for local administration.
+Without a runtime directory or Unix socket support, the relay connects directly to Vodka. The relay serves the built-in single-page **Universal Web Companion** at `GET /` (even before a game launches, with CSP and `#t=&pin=` URL fragment pairing), tunnels RFC 6455 WebSockets at `GET /api/ws`, and forwards `GET /api/status`, `GET /stream`, and `POST` requests to `/api/config`, `/api/unlock`, `/api/lock`, `/api/input`, `/api/input/seq`, `/api/touch`, `/api/look`, `/api/camera`, `/api/aim`, and `/api/resync`. Use the game itself for local administration.
 
 The relay retries a status read when a reused game connection closes. It never replays a tap or a sequence after a lost reply. When connected to Vodka, the relay checks the pairing and the game's status before acknowledging a stow. A successful response means it accepted the request. Each Back press also requires a new frame while the phone is visible.
 
@@ -35,7 +36,7 @@ Run `python3 -m unittest discover -s relay -v` in the repository root to test th
 
 ## Share one pairing between PengVIn and Vodka
 
-Both ports use the same `token` (16+ characters) and `pin` (4 digits) query parameters (`?t=<token>&pin=<pin>`):
+Both ports accept the same `token` (16+ characters) and `pin` (4 digits) via `Authorization: Bearer <token>:<pin>`, `X-iFruit-Token` + `X-iFruit-Pin` headers, or legacy `?t=<token>&pin=<pin>` query parameters:
 
 - **PengVIn:** `<mods-dir>/.pengvin/data/ifruit-companion/companion.json`
   ```json

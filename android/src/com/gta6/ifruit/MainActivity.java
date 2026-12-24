@@ -11,6 +11,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -44,6 +45,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private final ExecutorService polls = Executors.newSingleThreadExecutor();
     // Wake, gestures, and stow share ordering. The next session waits for the previous lock.
     private final ExecutorService commands = Executors.newSingleThreadExecutor();
+    // Dedicated executor for coalesced gyro look so aiming never blocks buttons, touch, or stow.
+    private final ExecutorService lookExecutor = Executors.newSingleThreadExecutor();
     private final GridDetector gridDetector = new GridDetector();
     private final Runnable pollRunnable = this::poll;
     private final Runnable watchdog = this::checkFrame;
@@ -60,6 +63,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private int pairingAttempt;
     private PhoneSession session;
     private volatile MjpegStream stream;
+    private volatile WsClient wsClient;
+    private volatile boolean wsOpen;
+    private Button btnFps, btnQuality;
+    private int desiredFps = 60, desiredQuality = 62;
     private int fps;
     private long openedAt, navigatingUntil;
     private TouchController touch;
@@ -74,7 +81,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private boolean rawEdge, rawEdgeBack;
     private float rawX, rawY, rawStartX, rawStartY;
     private long rawDownAt, rawMultiAt;
-    private Runnable pendingRawUp;
     private static final float EDGE_BACK_DP = 24f;
     private static final float EDGE_BACK_TRAVEL_DP = 30f;
     private static final float EDGE_BACK_SLOP_DP = 26f;
@@ -84,11 +90,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private LinearLayout cameraBar;
     private Button camGyro, camGyroGear;
     private boolean cameraMode, gyroOn = true, gyroListening, haveOrientation;
+    private boolean camTouching, camPinching;
+    private float camLastX, camLastY, camPinchSpan;
+    private static final float CAM_TOUCH_PX = 1.6f;
+    private static final float CAM_PINCH_STEP_DP = 28f;
+    private static final int[] FPS_PRESETS = {60, 30, 15};
+    private static final int[] QUALITY_PRESETS = {45, 62, 82};
     private SensorManager sensors;
     private Sensor rotationSensor;
     private float[] rotationMatrix;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
-    private long lastGyroSend;
+    private long lastGyroSend, lastPollAt;
+    private final Object gyroLock = new Object();
+    private float pendingGyroDx, pendingGyroDy;
+    private boolean gyroQueued;
+    private long gyroGeneration, pendingGyroAt;
     private Runnable idleLook;
     private static final float GYRO_PX_PER_RAD = 900f;
     /** Gyro aiming speed against the 1:1 base mapping; the gear on the Gyro button sets it. */
@@ -121,7 +137,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             gyroDx += -dyaw * GYRO_PX_PER_RAD * gyroGain;
             gyroDy += -dpitch * GYRO_PX_PER_RAD * gyroGain;
             long t = now();
-            if (t - lastGyroSend >= 33) flushGyro(t);
+            if (t - lastGyroSend >= 16) flushGyro(t);
         }
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
@@ -198,6 +214,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             sleepPhone(true);
         });
         findViewById(R.id.btnSetup).setOnClickListener(v -> showSetup());
+        btnFps = findViewById(R.id.btnFps);
+        btnQuality = findViewById(R.id.btnQuality);
+        btnFps.setOnClickListener(v -> cycleFps());
+        btnQuality.setOnClickListener(v -> cycleQuality());
         connect.setOnClickListener(v -> pair());
         pin.setOnEditorActionListener((v, action, ev) -> {
             if (connect.isEnabled()) pair();
@@ -214,6 +234,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         findViewById(R.id.camPhoto).setOnClickListener(v -> cameraAction("take"));
         findViewById(R.id.camSelfie).setOnClickListener(v -> cameraAction("selfie"));
         findViewById(R.id.camLight).setOnClickListener(v -> cameraAction("light"));
+        findViewById(R.id.camZoomOut).setOnClickListener(v -> cameraAction("zoom_out"));
+        findViewById(R.id.camZoomIn).setOnClickListener(v -> cameraAction("zoom_in"));
         findViewById(R.id.camExit).setOnClickListener(v -> cameraAction("exit"));
         camGyro.setOnClickListener(v -> {
             gyroOn = !gyroOn;
@@ -227,7 +249,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         sizePanels();
         if (saved == null) applyExtras(getIntent());
-        if (!Config.configured(this)) showSetup();
+        if (!editing && !Config.configured(this)) showSetup();
     }
 
     private void sizePanels() {
@@ -255,7 +277,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private boolean applyExtras(Intent intent) {
         // This activity is exported. Never forward a saved token/PIN to a host from an intent.
-        if (intent == null || !intent.hasExtra("host")) return false;
+        if (intent == null) return false;
+        Uri data = intent.getData();
+        if (data != null && "ifruit".equalsIgnoreCase(data.getScheme())) {
+            Config.Parsed p = Config.parseInput(data.toString(), "", "");
+            if (p.host.isEmpty()) return false;
+            showSetup();
+            host.setText(p.host);
+            token.setText(p.token);
+            pin.setText(p.pin);
+            setupMsg.setText("Review pairing details and tap Save and connect.");
+            setupMsg.setVisibility(View.VISIBLE);
+            return false;
+        }
+        if (!intent.hasExtra("host")) return false;
         Config.Parsed p = Config.parseInput(intent.getStringExtra("host"),
                 intent.getStringExtra("token"), intent.getStringExtra("pin"));
         if (p.host.isEmpty() || p.token.isEmpty() || p.pin.isEmpty()) return false;
@@ -287,6 +322,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.removeCallbacksAndMessages(null);
         polls.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
+        lookExecutor.shutdownNow();
         commands.shutdown();
         super.onDestroy();
     }
@@ -428,6 +464,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         stopGyro();
         main.removeCallbacks(pollRunnable);
         main.removeCallbacks(watchdog);
+        stopWs();
+        lastPollAt = 0;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         PhoneSession old = session;
         session = null;
@@ -460,45 +498,87 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
+    private void startWs(PhoneSession current) {
+        if (wsClient != null || session != current || !current.active) return;
+        WsClient client = new WsClient(current.base(), current.token(), current.pin(), new WsClient.Listener() {
+            @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
+                main.post(() -> {
+                    if (owner != wsClient || session != current) return;
+                    applyStatus(current, current.lastFrame != 0, s);
+                });
+            }
+            @Override public void onState(WsClient owner, boolean open) {
+                main.post(() -> {
+                    if (owner != wsClient || session != current) return;
+                    wsOpen = open;
+                    updateStats();
+                });
+            }
+        });
+        wsClient = client;
+        new Thread(client, "ifruit-ws").start();
+    }
+
+    private void stopWs() {
+        WsClient ws = wsClient;
+        wsClient = null;
+        wsOpen = false;
+        if (ws != null) ws.stop();
+    }
+
+    private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
+        current.status = s;
+        if (s.ws && wsClient == null) startWs(current);
+        applyCameraMode(s.camera);
+        updateConfigButtons(s);
+        if (wasLive && !s.phoneVisible && (s.batchInput || !current.live(now()))) {
+            sleepPhone(false); // closed from the game, leave it closed
+            return;
+        }
+        if (current.needsWake(s, now())) {
+            current.wakeSent = true;
+            commands.execute(() -> {
+                try { current.wake(s); }
+                catch (Exception e) {
+                    main.post(() -> {
+                        if (s.batchInput && e instanceof CompanionClient.HttpException
+                                && ((CompanionClient.HttpException)e).code == 503) {
+                            // PengVIn rejects unlock while the game is unfocused.
+                            current.wakeSent = false;
+                        }
+                        commandFailed(current, e);
+                    });
+                }
+            });
+        }
+        if (current.lastFrame == 0) {
+            if (s.stowing) showStandby("Putting phone away…");
+            else if (!s.gameHooked) showStandby("Waiting for the game…");
+            else showStandby(now() - openedAt > 3500 ? "Tap to reconnect" : "Waking up…");
+        }
+        updateStats();
+    }
+
+    private void scheduleQuickPoll() {
+        if (session == null || wsOpen) return;
+        main.removeCallbacks(pollRunnable);
+        long delay = now() - lastPollAt >= 180 ? 120 : 180;
+        main.postDelayed(pollRunnable, delay);
+    }
+
     // There is at most one poll in flight. Queued status replies belong to their original session.
     private void poll() {
         PhoneSession current = session;
         if (current == null) return;
+        lastPollAt = now();
         boolean wasLive = current.lastFrame != 0;
         polls.execute(() -> {
             try {
                 CompanionClient.Status s = current.poll();
                 main.post(() -> {
                     if (session != current) return;
-                    current.status = s;
-                    applyCameraMode(s.camera);
-                    if (wasLive && !s.phoneVisible && (s.batchInput || !current.live(now()))) {
-                        sleepPhone(false); // closed from the game, leave it closed
-                        return;
-                    }
-                    if (current.needsWake(s, now())) {
-                        current.wakeSent = true;
-                        commands.execute(() -> {
-                            try { current.wake(s); }
-                            catch (Exception e) {
-                                main.post(() -> {
-                                    if (s.batchInput && e instanceof CompanionClient.HttpException
-                                            && ((CompanionClient.HttpException)e).code == 503) {
-                                        // PengVIn rejects unlock while the game is unfocused.
-                                        current.wakeSent = false;
-                                    }
-                                    commandFailed(current, e);
-                                });
-                            }
-                        });
-                    }
-                    if (current.lastFrame == 0) {
-                        if (s.stowing) showStandby("Putting phone away…");
-                        else if (!s.gameHooked) showStandby("Waiting for the game…");
-                        else showStandby(now() - openedAt > 3500 ? "Tap to reconnect" : "Waking up…");
-                    }
-                    updateStats();
-                    main.postDelayed(pollRunnable, current.lastFrame == 0 ? 500 : 1100);
+                    applyStatus(current, wasLive, s);
+                    if (session == current) main.postDelayed(pollRunnable, wsOpen ? 2000 : 500);
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -572,8 +652,76 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         String info = fps > 0 ? fps + " fps" : "Live";
         long rtt = CompanionClient.lastRttMs();
         if (rtt >= 0) info += "  ·  " + rtt + " ms";
+        if (wsOpen) info += "  ·  WS";
+        if (session.status != null && session.status.jpegQuality > 0)
+            info += "  ·  Q" + session.status.jpegQuality;
         if (session.status != null && session.status.thirdPersonPhone) info += "  ·  3P";
         stats.setText(info);
+    }
+
+    private static String qualityLabel(int q) {
+        if (q <= 50) return "Low " + q;
+        if (q >= 75) return "High " + q;
+        return "Bal " + q;
+    }
+
+    private void updateConfigButtons(CompanionClient.Status s) {
+        if (btnFps == null || btnQuality == null) return;
+        if (s != null) {
+            if (s.streamFps > 0) desiredFps = s.streamFps;
+            if (s.jpegQuality > 0) desiredQuality = s.jpegQuality;
+        }
+        boolean enabled = s != null && s.config;
+        btnFps.setText(desiredFps + " FPS");
+        btnQuality.setText(qualityLabel(desiredQuality));
+        btnFps.setEnabled(enabled);
+        btnQuality.setEnabled(enabled);
+        btnFps.setAlpha(enabled ? 1f : 0.45f);
+        btnQuality.setAlpha(enabled ? 1f : 0.45f);
+    }
+
+    private int nextPreset(int current, int[] presets) {
+        for (int i = 0; i < presets.length; i++) {
+            if (current == presets[i]) return presets[(i + 1) % presets.length];
+        }
+        return presets[0];
+    }
+
+    private void cycleFps() {
+        int next = nextPreset(desiredFps, FPS_PRESETS);
+        desiredFps = next;
+        btnFps.setText(next + " FPS");
+        feedback(HapticFeedbackConstants.CLOCK_TICK);
+        sendConfig(next, null);
+    }
+
+    private void cycleQuality() {
+        int next = nextPreset(desiredQuality, QUALITY_PRESETS);
+        desiredQuality = next;
+        btnQuality.setText(qualityLabel(next));
+        feedback(HapticFeedbackConstants.CLOCK_TICK);
+        sendConfig(null, next);
+    }
+
+    private void sendConfig(Integer fpsVal, Integer qualityVal) {
+        PhoneSession current = session;
+        if (current == null || current.status == null || !current.status.config) return;
+        commands.execute(() -> {
+            WsClient ws = wsClient;
+            if (wsOpen && ws != null) {
+                StringBuilder json = new StringBuilder("{\"t\":\"config\"");
+                if (fpsVal != null) json.append(",\"fps\":").append(fpsVal);
+                if (qualityVal != null) json.append(",\"quality\":").append(qualityVal);
+                json.append('}');
+                if (ws.sendText(json.toString())) return;
+            }
+            try {
+                CompanionClient.config(current.base(), current.token(), current.pin(), fpsVal, qualityVal);
+                main.post(this::scheduleQuickPoll);
+            } catch (Exception e) {
+                main.post(() -> commandFailed(current, e));
+            }
+        });
     }
 
     private void closeControls() {
@@ -603,6 +751,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (velocity != null) velocity.recycle();
         velocity = null;
         edgeBack = multiTouch = false;
+        camTouching = camPinching = false;
     }
 
     private static float gyroGainFor(int progress) {
@@ -652,6 +801,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void applyCameraMode(boolean on) {
         if (cameraMode == on) return;
         cameraMode = on;
+        camTouching = camPinching = false;
         if (cameraBar == null) return;
         cameraBar.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) {
@@ -671,7 +821,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (rotationSensor == null) rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         }
         if (!gyroListening && sensors != null && rotationSensor != null) {
-            sensors.registerListener(rotationListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 20_000);
+            sensors.registerListener(rotationListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 0);
             gyroListening = true;
         }
         haveOrientation = false;
@@ -690,10 +840,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void stopLook() {
+        synchronized (gyroLock) {
+            gyroGeneration++;
+            pendingGyroDx = pendingGyroDy = 0f;
+            gyroQueued = false;
+        }
         if (idleLook != null) main.removeCallbacks(idleLook);
         idleLook = null;
         PhoneSession current = session;
-        if (current != null) commands.execute(current::stopLook);
+        if (current != null) lookExecutor.execute(current::stopLook);
     }
 
     private void flushGyro(long t) {
@@ -701,15 +856,44 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         float dx = gyroDx, dy = gyroDy;
         gyroDx = gyroDy = 0f;
         if (!cameraMode || !gyroOn || (Math.abs(dx) < 0.05f && Math.abs(dy) < 0.05f)) return;
+        enqueueLook(dx, dy, t);
+    }
+
+    private void enqueueLook(float dx, float dy, long t) {
+        if (!cameraMode || (Math.abs(dx) < 0.05f && Math.abs(dy) < 0.05f)) return;
         PhoneSession current = session;
         if (current == null) return;
-        long queuedAt = t;
-        commands.execute(() -> {
-            try { current.look(dx, dy, queuedAt); } catch (Exception ignored) {}
-        });
+        synchronized (gyroLock) {
+            pendingGyroDx += dx;
+            pendingGyroDy += dy;
+            pendingGyroAt = t;
+            if (gyroQueued) return;
+            gyroQueued = true;
+            long generation = gyroGeneration;
+            lookExecutor.execute(() -> {
+                float lx, ly;
+                long queuedAt;
+                synchronized (gyroLock) {
+                    if (generation != gyroGeneration) return;
+                    lx = pendingGyroDx;
+                    ly = pendingGyroDy;
+                    queuedAt = pendingGyroAt;
+                    pendingGyroDx = pendingGyroDy = 0f;
+                    gyroQueued = false;
+                }
+                CompanionClient.Status s = current.status;
+                if (wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
+                        && current.live(now()) && now() - queuedAt <= 600) {
+                    WsClient ws = wsClient;
+                    if (ws != null && ws.sendText(String.format(Locale.US,
+                            "{\"t\":\"look\",\"dx\":%.2f,\"dy\":%.2f}", lx, ly))) return;
+                }
+                try { current.look(lx, ly, queuedAt); } catch (Exception ignored) {}
+            });
+        }
         if (current.status != null && !current.status.batchInput) {
             if (idleLook != null) main.removeCallbacks(idleLook);
-            idleLook = () -> commands.execute(current::stopLook);
+            idleLook = () -> lookExecutor.execute(current::stopLook);
             main.postDelayed(idleLook, 75);
         }
     }
@@ -720,9 +904,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession current = session;
         long queuedAt = now();
         commands.execute(() -> {
+            CompanionClient.Status s = current.status;
+            if (wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
+                    && current.live(now()) && now() - queuedAt <= 1200) {
+                WsClient ws = wsClient;
+                if (ws != null && ws.sendText("{\"t\":\"camera\",\"action\":\"" + action + "\"}")) {
+                    return;
+                }
+            }
             try { current.cameraAction(action, queuedAt); }
             catch (Exception e) { main.post(() -> commandFailed(current, e)); }
         });
+        scheduleQuickPoll();
     }
 
     private boolean rawTouchMode() {
@@ -735,8 +928,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         int action = event.getActionMasked();
         float x = event.getX(), y = event.getY();
         if (cameraMode) {
-            // The camera viewfinder is not the phone's touch screen; its buttons are views.
-            cancelGesture();
+            if (!canTouch() || controls.getVisibility() == View.VISIBLE) {
+                cancelGesture();
+                return true;
+            }
+            onCameraTouch(event);
             return true;
         }
         if (!canTouch() || controls.getVisibility() == View.VISIBLE || now() < navigatingUntil) {
@@ -809,6 +1005,63 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         }
         return false;
+    }
+
+    // ---- Viewfinder touch-drag aiming & pinch-to-zoom ----
+
+    private void onCameraTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                camTouching = true;
+                camPinching = false;
+                camLastX = event.getX();
+                camLastY = event.getY();
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (event.getPointerCount() >= 2) {
+                    camPinching = true;
+                    camPinchSpan = (float) Math.hypot(
+                            event.getX(0) - event.getX(1), event.getY(0) - event.getY(1));
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (camPinching && event.getPointerCount() >= 2) {
+                    float span = (float) Math.hypot(
+                            event.getX(0) - event.getX(1), event.getY(0) - event.getY(1));
+                    float diff = span - camPinchSpan;
+                    if (Math.abs(diff) >= CAM_PINCH_STEP_DP * density) {
+                        camPinchSpan = span;
+                        cameraAction(diff > 0 ? "zoom_in" : "zoom_out");
+                    }
+                    return;
+                }
+                if (camTouching) {
+                    float x = event.getX(), y = event.getY();
+                    float scale = (CAM_TOUCH_PX / Math.max(1f, density)) * gyroGain;
+                    float dx = (x - camLastX) * scale;
+                    float dy = (y - camLastY) * scale;
+                    camLastX = x;
+                    camLastY = y;
+                    enqueueLook(dx, dy, now());
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (camPinching) {
+                    camPinching = false;
+                    // Reset anchor to the remaining finger so lifting never causes a camera jump.
+                    int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                    if (event.getPointerCount() > remaining) {
+                        camLastX = event.getX(remaining);
+                        camLastY = event.getY(remaining);
+                    }
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                camTouching = camPinching = false;
+                break;
+        }
     }
 
     // ---- Positional touch (PengVIn phone touch layer) ----
@@ -916,35 +1169,23 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         onBack(x, y);
                         return;
                     }
-                    // A tap in the back strip: press where it started, then lift.
+                    // A tap in the back strip: press where it started, then lift immediately.
                     final float fx = rawStartX, fy = rawStartY;
                     rawX = fx;
                     rawY = fy;
                     overlay.showTap(fx, fy);
                     feedback(HapticFeedbackConstants.CLOCK_TICK);
                     sendRawTouch(fx, fy, true);
-                    pendingRawUp = () -> {
-                        pendingRawUp = null;
-                        sendRawTouch(fx, fy, false);
-                    };
-                    main.postDelayed(pendingRawUp, 30);
+                    sendRawTouch(fx, fy, false);
+                    scheduleQuickPoll();
                     return;
                 }
                 if (!rawDown) return;
                 rawDown = false;
                 rawX = x;
                 rawY = y;
-                long held = now() - rawDownAt;
-                if (held < 28) {
-                    final float fx = x, fy = y;
-                    pendingRawUp = () -> {
-                        pendingRawUp = null;
-                        sendRawTouch(fx, fy, false);
-                    };
-                    main.postDelayed(pendingRawUp, 28 - held);
-                } else {
-                    sendRawTouch(x, y, false);
-                }
+                sendRawTouch(x, y, false);
+                scheduleQuickPoll();
                 break;
             case MotionEvent.ACTION_CANCEL:
                 rawEdge = false;
@@ -995,6 +1236,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     my = pendingMoveY;
                     moveQueued = false;
                 }
+                CompanionClient.Status s = current.status;
+                if (wsOpen && s != null && s.batchInput && current.acceptTouch(true, queuedAt, now())) {
+                    WsClient ws = wsClient;
+                    if (ws != null && ws.sendText(String.format(Locale.US,
+                            "{\"t\":\"touch\",\"x\":%.4f,\"y\":%.4f,\"down\":1}", mx, my))) return;
+                }
                 try {
                     current.touch(mx, my, true, queuedAt);
                 } catch (Exception e) {
@@ -1019,16 +1266,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession current = session;
         long queuedAt = now();
         commands.execute(() -> {
+            CompanionClient.Status s = current.status;
+            if (wsOpen && s != null && s.batchInput && current.acceptTouch(down, queuedAt, now())) {
+                WsClient ws = wsClient;
+                if (ws != null && ws.sendText(String.format(Locale.US,
+                        "{\"t\":\"touch\",\"x\":%.4f,\"y\":%.4f,\"down\":%d}", nx, ny, down ? 1 : 0))) return;
+            }
             try { current.touch(nx, ny, down, queuedAt); }
             catch (Exception e) { main.post(() -> rawTouchFailed(current, e)); }
         });
     }
 
     private void releaseRaw() {
-        if (pendingRawUp != null) {
-            main.removeCallbacks(pendingRawUp);
-            pendingRawUp.run();
-        }
         if (rawDown) {
             rawDown = false;
             sendRawTouch(rawX, rawY, false);
@@ -1106,6 +1355,25 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession current = session;
         long queuedAt = now();
         commands.execute(() -> {
+            CompanionClient.Status s = current.status;
+            if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
+                WsClient ws = wsClient;
+                if (ws != null) {
+                    String json;
+                    if (keys.size() == 1) {
+                        json = "{\"t\":\"input\",\"btn\":\"" + keys.get(0) + "\",\"ms\":55}";
+                    } else {
+                        StringBuilder sb = new StringBuilder("{\"t\":\"seq\",\"keys\":[");
+                        for (int i = 0; i < keys.size(); i++) {
+                            if (i > 0) sb.append(',');
+                            sb.append('"').append(keys.get(i)).append('"');
+                        }
+                        sb.append("],\"ms\":55,\"replace\":1}");
+                        json = sb.toString();
+                    }
+                    if (ws.sendText(json)) return;
+                }
+            }
             try { current.input(keys, queuedAt); }
             catch (Exception e) { main.post(() -> commandFailed(current, e)); }
         });

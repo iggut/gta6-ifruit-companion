@@ -1,0 +1,266 @@
+package com.gta6.ifruit;
+
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Pure-Java RFC 6455 WebSocket client for zero-RTT touch, gyro look, camera controls,
+ * live config updates, and instant server-pushed status snapshots.
+ */
+final class WsClient implements Runnable {
+    interface Listener {
+        void onStatus(WsClient owner, CompanionClient.Status status);
+        void onState(WsClient owner, boolean open);
+    }
+
+    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final int MAX_FRAME_LEN = 64 * 1024;
+    private static final int DEFAULT_IDLE_TIMEOUT_MS = 15_000;
+
+    private final String url;
+    private final String authHeader;
+    private final int idleTimeoutMs;
+    private final Listener listener;
+    private final SecureRandom rng = new SecureRandom();
+    private final AtomicLong maskSeed;
+    private final Object writeLock = new Object();
+
+    private volatile boolean running = true;
+    private volatile boolean open;
+    private volatile Socket activeSocket;
+    private volatile OutputStream activeOut;
+
+    WsClient(String baseUrl, String token, String pin, Listener listener) {
+        this(baseUrl, token, pin, DEFAULT_IDLE_TIMEOUT_MS, listener);
+    }
+
+    WsClient(String baseUrl, String token, String pin, int idleTimeoutMs, Listener listener) {
+        this.url = baseUrl + "/api/ws";
+        this.authHeader = CompanionClient.bearerHeader(token, pin);
+        this.idleTimeoutMs = idleTimeoutMs;
+        this.listener = listener;
+        this.maskSeed = new AtomicLong(rng.nextLong());
+    }
+
+    boolean isOpen() {
+        return open && running;
+    }
+
+    void stop() {
+        running = false;
+        open = false;
+        Socket s = activeSocket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+        synchronized (this) { notifyAll(); }
+    }
+
+    boolean sendText(String json) {
+        if (!open || !running) return false;
+        byte[] payload = json.getBytes(StandardCharsets.UTF_8);
+        return sendFrame(0x1, payload);
+    }
+
+    private int nextMask() {
+        long z = maskSeed.addAndGet(0x9e3779b97f4a7c15L);
+        z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+        z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+        return (int) (z ^ (z >>> 31));
+    }
+
+    private boolean sendFrame(int opcode, byte[] payload) {
+        if (payload.length > 8192) return false;
+        int m = nextMask();
+        byte m0 = (byte) (m >>> 24);
+        byte m1 = (byte) (m >>> 16);
+        byte m2 = (byte) (m >>> 8);
+        byte m3 = (byte) m;
+        int headerLen = payload.length < 126 ? 6 : 8;
+        byte[] frame = new byte[headerLen + payload.length];
+        frame[0] = (byte) (0x80 | (opcode & 0x0F));
+        int off;
+        if (payload.length < 126) {
+            frame[1] = (byte) (0x80 | payload.length);
+            off = 2;
+        } else {
+            frame[1] = (byte) (0x80 | 126);
+            frame[2] = (byte) ((payload.length >> 8) & 0xFF);
+            frame[3] = (byte) (payload.length & 0xFF);
+            off = 4;
+        }
+        frame[off] = m0;
+        frame[off + 1] = m1;
+        frame[off + 2] = m2;
+        frame[off + 3] = m3;
+        off += 4;
+        for (int i = 0; i < payload.length; i++) {
+            byte maskByte = (i & 3) == 0 ? m0 : (i & 3) == 1 ? m1 : (i & 3) == 2 ? m2 : m3;
+            frame[off + i] = (byte) (payload[i] ^ maskByte);
+        }
+        synchronized (writeLock) {
+            OutputStream out = activeOut;
+            if (out == null || !running) return false;
+            try {
+                out.write(frame);
+                out.flush();
+                return true;
+            } catch (IOException e) {
+                closeSocket();
+                return false;
+            }
+        }
+    }
+
+    private void closeSocket() {
+        open = false;
+        synchronized (writeLock) { activeOut = null; }
+        Socket s = activeSocket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    static String acceptKey(String clientKey) throws Exception {
+        MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
+        byte[] digest = sha1.digest((clientKey + WS_GUID).getBytes(StandardCharsets.US_ASCII));
+        return Base64.getEncoder().encodeToString(digest);
+    }
+
+    @Override
+    public void run() {
+        int backoffMs = 400;
+        while (running) {
+            Socket connected = null;
+            try (Socket raw = new Socket()) {
+                activeSocket = raw;
+                if (!running) return;
+                HttpWire.Endpoint endpoint = new HttpWire.Endpoint(url);
+                connected = endpoint.connect(raw);
+                activeSocket = connected;
+                // Keep Endpoint.connect's 3500ms timeout active through the HTTP 101 handshake.
+                byte[] nonce = new byte[16];
+                rng.nextBytes(nonce);
+                String wsKey = Base64.getEncoder().encodeToString(nonce);
+                String expectedAccept = acceptKey(wsKey);
+
+                OutputStream out = connected.getOutputStream();
+                String handshake = "GET " + endpoint.path + " HTTP/1.1\r\n"
+                        + "Host: " + endpoint.authority + "\r\n"
+                        + "Upgrade: websocket\r\n"
+                        + "Connection: Upgrade\r\n"
+                        + "Sec-WebSocket-Version: 13\r\n"
+                        + "Sec-WebSocket-Key: " + wsKey + "\r\n"
+                        + "Authorization: " + authHeader + "\r\n\r\n";
+                out.write(handshake.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+
+                InputStream in = new BufferedInputStream(connected.getInputStream(), 8192);
+                String status = HttpWire.readLineAscii(in);
+                if (status == null || !status.startsWith("HTTP/1.1 101")) {
+                    throw new IOException("WebSocket rejected");
+                }
+                String accept = null;
+                String line;
+                int total = status.length();
+                while ((line = HttpWire.readLineAscii(in)) != null && !line.isEmpty()) {
+                    total += line.length() + 2;
+                    if (total > HttpWire.MAX_HEADERS) throw new IOException("Headers too large");
+                    int colon = line.indexOf(':');
+                    if (colon > 0 && "sec-websocket-accept".equalsIgnoreCase(line.substring(0, colon).trim())) {
+                        accept = line.substring(colon + 1).trim();
+                    }
+                }
+                if (line == null || !expectedAccept.equals(accept)) {
+                    throw new IOException("Invalid WebSocket accept key");
+                }
+
+                synchronized (writeLock) { activeOut = out; }
+                open = true;
+                backoffMs = 400;
+                listener.onState(this, true);
+
+                boolean awaitingPong = false;
+                while (running) {
+                    connected.setSoTimeout(awaitingPong ? Math.min(5_000, idleTimeoutMs) : idleTimeoutMs);
+                    int b0;
+                    try {
+                        b0 = in.read();
+                    } catch (SocketTimeoutException idle) {
+                        if (awaitingPong || !sendFrame(0x9, new byte[0])) {
+                            throw new IOException("WebSocket ping timeout");
+                        }
+                        awaitingPong = true;
+                        continue;
+                    }
+                    if (b0 < 0) throw new EOFException();
+                    awaitingPong = false;
+                    // Remainder of an in-progress frame must arrive promptly.
+                    connected.setSoTimeout(3_500);
+                    int b1 = in.read();
+                    if (b1 < 0) throw new EOFException();
+                    if ((b0 & 0x70) != 0) throw new IOException("Unexpected WebSocket RSV bits");
+                    int opcode = b0 & 0x0F;
+                    boolean masked = (b1 & 0x80) != 0;
+                    if (masked) throw new IOException("Unexpected masked server frame");
+                    int len = b1 & 0x7F;
+                    if (len == 126) {
+                        byte[] ext = new byte[2];
+                        HttpWire.readFully(in, ext, 2);
+                        len = ((ext[0] & 0xFF) << 8) | (ext[1] & 0xFF);
+                    } else if (len == 127) {
+                        throw new IOException("Server frame too large");
+                    }
+                    if (opcode >= 0x8 && len > 125) throw new IOException("Control frame too large");
+                    if (len > MAX_FRAME_LEN) throw new IOException("Server frame too large");
+                    byte[] payload = new byte[len];
+                    if (len > 0) HttpWire.readFully(in, payload, len);
+                    if (opcode == 0x1) {
+                        handleText(new String(payload, StandardCharsets.UTF_8));
+                    } else if (opcode == 0x9) {
+                        sendFrame(0xA, payload);
+                    } else if (opcode == 0x8) {
+                        break;
+                    }
+                }
+            } catch (SocketTimeoutException ignored) {
+            } catch (Exception ignored) {
+            } finally {
+                if (connected != null) {
+                    try { connected.close(); } catch (IOException ignored) {}
+                }
+                boolean wasOpen = open;
+                open = false;
+                synchronized (writeLock) { activeOut = null; }
+                activeSocket = null;
+                if (wasOpen && running) listener.onState(this, false);
+            }
+            if (!running) return;
+            synchronized (this) {
+                try { wait(backoffMs); } catch (InterruptedException e) { return; }
+            }
+            backoffMs = Math.min(3000, backoffMs * 2);
+        }
+    }
+
+    private void handleText(String text) {
+        try {
+            JSONObject obj = new JSONObject(text);
+            if ("status".equals(obj.optString("t", ""))) {
+                listener.onStatus(this, CompanionClient.parseStatus(obj));
+            }
+        } catch (Exception ignored) {}
+    }
+}

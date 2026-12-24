@@ -71,9 +71,429 @@ _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 # Vodka sees relay traffic as localhost, including requests from the network.
 # Only expose the companion API, never local pairing/administration routes.
 COMPANION_ROUTES = {
-    "GET": {"/api/status", "/stream"},
-    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera"},
+    "GET": {"/", "/api/status", "/api/ws", "/stream"},
+    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config"},
 }
+
+WEB_COMPANION_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src 'self' blob:; connect-src 'self' ws: wss:"
+)
+
+WEB_COMPANION_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#070711">
+<title>iFruit Companion</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
+#app{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+#screen{max-width:100%;max-height:100%;aspect-ratio:1/2;object-fit:contain;display:block;pointer-events:auto}
+#standby,#sheet-bg,#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#standby{background:radial-gradient(circle at 30% 15%,#3b2869,#12111e 55%,#070711);gap:10px;text-align:center;padding:24px}
+#standby h1{margin:0;font-size:32px;letter-spacing:-0.04em}
+#standby p{margin:0;color:#bab8ce;font-size:15px}
+.hidden{display:none!important}
+#handle{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:150px;height:40px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;z-index:20}
+#handle::after{content:"";width:108px;height:5px;border-radius:3px;background:rgba(255,255,255,.55)}
+#sheet-bg{background:rgba(5,5,16,.55);justify-content:flex-end;z-index:30}
+#sheet{width:min(520px,calc(100% - 20px));margin:10px;padding:14px;border-radius:22px;background:#171625;border:1px solid rgba(255,255,255,.12)}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center}
+.row.top{margin-top:0;justify-content:space-between;padding:0 4px 6px}
+.stats{color:#bab8ce;font-size:13px}
+button{flex:1;min-height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.1);color:#f8f6ff;font-size:15px;font-weight:500;cursor:pointer}
+button:active{transform:scale(.97);background:rgba(255,255,255,.18)}
+button.primary{background:#c6b6ff;color:#23173b;font-weight:700}
+button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px}
+#cam-bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(16px + env(safe-area-inset-bottom));z-index:25;max-width:520px;margin:0 auto}
+#setup{background:#12111e;padding:24px;z-index:40}
+#setup form{width:min(420px,100%);display:flex;flex-direction:column;gap:10px}
+#setup h2{margin:0 0 4px;font-size:26px}
+input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#1c1a2c;color:#fff;padding:0 14px;font-size:15px}
+.msg{color:#ffb8ac;font-size:13px;min-height:18px}
+</style>
+</head>
+<body>
+<div id="app">
+  <img id="screen" alt="iFruit live screen" draggable="false">
+</div>
+<div id="standby">
+  <h1>iFruit</h1>
+  <p id="status-text">Tap to wake</p>
+  <button id="standby-setup" style="flex:0;padding:0 20px;background:transparent;color:#e2e0ff">Setup</button>
+</div>
+<div id="handle" class="hidden" aria-label="Controls"></div>
+<div id="cam-bar" class="hidden">
+  <div class="row">
+    <button class="primary" data-cam="take">&#9673; Photo</button>
+    <button data-cam="selfie">Selfie</button>
+    <button data-cam="light">Light</button>
+  </div>
+  <div class="row">
+    <button data-cam="zoom_out">&minus;</button>
+    <button data-cam="zoom_in">+</button>
+    <button id="btn-gyro">Gyro off</button>
+    <button data-cam="exit">Exit</button>
+  </div>
+</div>
+<div id="sheet-bg" class="hidden">
+  <div id="sheet">
+    <div class="row top"><strong>iFruit</strong><span class="stats" id="stats"></span><button class="close" id="close-sheet">&times;</button></div>
+    <div class="row">
+      <button data-btn="B">Back</button><button data-btn="A">Select</button><button data-btn="X">X</button><button data-btn="Y">Y</button>
+    </div>
+    <div class="row">
+      <button data-btn="LB">LB</button><button data-btn="RB">RB</button><button id="btn-setup">Setup</button><button class="primary" id="btn-stow">Stow</button>
+    </div>
+    <div class="row">
+      <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button>
+    </div>
+  </div>
+</div>
+<div id="setup" class="hidden">
+  <form id="setup-form">
+    <h2>iFruit Companion</h2>
+    <p class="stats" style="margin:0 0 8px">Enter your pairing token and PIN (or scan the relay QR code).</p>
+    <input id="in-token" placeholder="Token" autocomplete="off" required>
+    <input id="in-pin" placeholder="PIN" inputmode="numeric" autocomplete="off">
+    <div class="msg" id="setup-msg"></div>
+    <button class="primary" type="submit">Save and connect</button>
+  </form>
+</div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const screen = $('screen'), standby = $('standby'), statusText = $('status-text');
+  const handle = $('handle'), camBar = $('cam-bar'), sheetBg = $('sheet-bg'), setup = $('setup');
+  const stats = $('stats'), btnFps = $('btn-fps'), btnQual = $('btn-qual'), btnGyro = $('btn-gyro');
+  const FPS_STEPS = [60, 30, 15], QUAL_STEPS = [[45,'Low 45'],[62,'Bal 62'],[82,'High 82']];
+  let creds = {t: localStorage.getItem('ifruit_t') || '', pin: localStorage.getItem('ifruit_pin') || ''};
+  if (location.hash.length > 1) {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (p.get('t')) {
+      creds = {t: p.get('t'), pin: p.get('pin') || ''};
+      localStorage.setItem('ifruit_t', creds.t);
+      localStorage.setItem('ifruit_pin', creds.pin);
+    }
+    history.replaceState(null, '', '/');
+  }
+  let ws = null, wsTimer = null, pollTimer = null, streamLive = false;
+  let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+  let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
+  let edgeBack = false, edgeBackReady = false, edgeStart = null, multiTouch = false, multiMoved = false, multiStartAt = 0, multiAnchors = null;
+  let rafId = 0, pendingTouch = null, pendingLookDx = 0, pendingLookDy = 0, hasPendingLook = false;
+  const qs = () => `t=${encodeURIComponent(creds.t)}&pin=${encodeURIComponent(creds.pin)}`;
+  const authHeaders = () => ({'Authorization': `Bearer ${creds.t}:${creds.pin}`});
+  const send = obj => {
+    if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+    return false;
+  };
+  const api = (path, extra='') => fetch(extra ? `${path}?${extra}` : path, {method:'POST', headers:authHeaders()}).catch(()=>{});
+  const sendOrHttp = (obj, path, extra='') => { if (!send(obj)) api(path, extra); };
+  const scheduleFlush = () => {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (hasPendingLook) {
+        const dx = pendingLookDx, dy = pendingLookDy;
+        pendingLookDx = 0; pendingLookDy = 0; hasPendingLook = false;
+        if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+          sendOrHttp({t:'look', dx, dy}, '/api/look', `dx=${dx.toFixed(2)}&dy=${dy.toFixed(2)}`);
+        }
+      }
+      if (pendingTouch) {
+        const pt = pendingTouch; pendingTouch = null;
+        sendOrHttp({t:'touch', x:pt[0], y:pt[1], down:1}, '/api/touch', `x=${pt[0].toFixed(4)}&y=${pt[1].toFixed(4)}&down=1`);
+      }
+    });
+  };
+  screen.onload = () => { streamLive = true; screen.classList.toggle('hidden', !st.phone_visible); };
+  screen.onerror = () => { streamLive = false; screen.classList.add('hidden'); };
+  function ensureStream() {
+    if (!creds.t || streamLive) return;
+    screen.src = `/stream?${qs()}&r=${Date.now()}`;
+  }
+  function updateConfigUI() {
+    const f = st.stream_fps || 60, q = st.jpeg_quality || 62;
+    btnFps.textContent = `${f} FPS`;
+    const ql = QUAL_STEPS.find(x => Math.abs(x[0]-q) < 10) || [q, `Q ${q}`];
+    btnQual.textContent = ql[1];
+    stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
+  }
+  function applyStatus(s) {
+    st = s;
+    const vis = !!s.phone_visible, cam = !!s.camera;
+    standby.classList.toggle('hidden', vis);
+    camBar.classList.toggle('hidden', !(vis && cam));
+    handle.classList.toggle('hidden', !(vis && !cam));
+    screen.classList.toggle('hidden', !vis);
+    if (vis) {
+      ensureStream();
+    } else {
+      statusText.textContent = s.stowing ? 'Putting phone away…' : (!s.game_hooked ? 'Waiting for the game…' : 'Tap to wake');
+      sheetBg.classList.add('hidden');
+    }
+    updateConfigUI();
+  }
+  function stopPoll() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
+  function schedulePoll() {
+    stopPoll();
+    if (!creds.t || (ws && ws.readyState === 1)) return;
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (!creds.t || (ws && ws.readyState === 1)) return;
+      try {
+        const r = await fetch('/api/status', {headers:authHeaders()});
+        if (r.ok) applyStatus(await r.json());
+        else if (r.status === 503) applyStatus({phone_visible:false, game_hooked:false, stream_fps:st.stream_fps, jpeg_quality:st.jpeg_quality});
+      } catch {}
+      schedulePoll();
+    }, 1500);
+  }
+  function connect() {
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    setup.classList.add('hidden');
+    ensureStream();
+    if (ws) { ws.onclose = null; ws.close(); }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/api/ws?${qs()}`);
+    ws.onopen = () => { stopPoll(); ensureStream(); };
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.t === 'status') applyStatus(msg);
+      } catch {}
+    };
+    ws.onclose = () => {
+      schedulePoll();
+      clearTimeout(wsTimer);
+      wsTimer = setTimeout(connect, 1000);
+    };
+    schedulePoll();
+  }
+  function norm(ev) {
+    const r = screen.getBoundingClientRect();
+    return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))];
+  }
+  const activeTouches = new Map();
+  screen.addEventListener('pointerdown', ev => {
+    screen.setPointerCapture(ev.pointerId);
+    activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (st.camera) {
+      if (activeTouches.size === 1) lastAim = [ev.clientX, ev.clientY];
+      if (activeTouches.size === 2) {
+        const [a, b] = [...activeTouches.values()];
+        lastSpan = Math.hypot(a[0]-b[0], a[1]-b[1]);
+        lastAim = null;
+      }
+      return;
+    }
+    if (activeTouches.size === 2) {
+      multiTouch = true;
+      multiMoved = false;
+      multiStartAt = performance.now();
+      multiAnchors = [...activeTouches.values()].map(p => p.slice());
+      edgeBack = edgeBackReady = false;
+      if (pointerDown) {
+        pointerDown = false;
+        pendingTouch = null;
+        const [x, y] = norm(ev);
+        sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
+      }
+      return;
+    }
+    const r = screen.getBoundingClientRect();
+    if (ev.clientX - r.left < 24) {
+      edgeBack = true;
+      edgeBackReady = false;
+      edgeStart = [ev.clientX, ev.clientY];
+      return;
+    }
+    pointerDown = true;
+    const [x, y] = norm(ev);
+    sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
+  });
+  screen.addEventListener('pointermove', ev => {
+    if (!activeTouches.has(ev.pointerId)) return;
+    activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (st.camera) {
+      if (activeTouches.size === 2) {
+        const [a, b] = [...activeTouches.values()];
+        const span = Math.hypot(a[0]-b[0], a[1]-b[1]);
+        if (lastSpan && Math.abs(span - lastSpan) >= 28) {
+          const act = span > lastSpan ? 'zoom_in' : 'zoom_out';
+          sendOrHttp({t:'camera', action:act}, '/api/camera', `action=${act}`);
+          lastSpan = span;
+        }
+      } else if (lastAim) {
+        pendingLookDx += (ev.clientX - lastAim[0]) * 1.8;
+        pendingLookDy += (ev.clientY - lastAim[1]) * 1.8;
+        hasPendingLook = true;
+        lastAim = [ev.clientX, ev.clientY];
+        scheduleFlush();
+      }
+      return;
+    }
+    if (multiTouch && multiAnchors && activeTouches.size >= 2) {
+      const pts = [...activeTouches.values()];
+      if (Math.hypot(pts[0][0]-multiAnchors[0][0], pts[0][1]-multiAnchors[0][1]) > 18 ||
+          Math.hypot(pts[1][0]-multiAnchors[1][0], pts[1][1]-multiAnchors[1][1]) > 18) {
+        multiMoved = true;
+      }
+      return;
+    }
+    if (edgeBack && edgeStart) {
+      const dx = ev.clientX - edgeStart[0], dy = ev.clientY - edgeStart[1];
+      if (dx >= 32 && Math.abs(dy) <= 26) { edgeBackReady = true; return; }
+      if (Math.abs(dy) > 26) {
+        edgeBack = edgeBackReady = false;
+        pointerDown = true;
+        pendingTouch = norm(ev);
+        scheduleFlush();
+      }
+      return;
+    }
+    if (!pointerDown) return;
+    pendingTouch = norm(ev);
+    scheduleFlush();
+  });
+  const endPointer = ev => {
+    const wasMulti = multiTouch;
+    activeTouches.delete(ev.pointerId);
+    if (activeTouches.size < 2) lastSpan = 0;
+    if (st.camera) {
+      if (activeTouches.size === 1) {
+        const [rem] = [...activeTouches.values()];
+        lastAim = rem.slice();
+      } else if (activeTouches.size === 0) {
+        lastAim = null;
+      }
+      return;
+    }
+    if (wasMulti) {
+      if (activeTouches.size < 2) {
+        multiTouch = false;
+        const dt = performance.now() - multiStartAt;
+        if (!multiMoved && dt < 400) sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
+        multiAnchors = null;
+      }
+      return;
+    }
+    if (edgeBack) {
+      const doBack = edgeBackReady || (edgeStart && ev.clientX - edgeStart[0] >= 32 && Math.abs(ev.clientY - edgeStart[1]) <= 26);
+      edgeBack = edgeBackReady = false;
+      const sx = edgeStart; edgeStart = null;
+      if (doBack) {
+        sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
+      } else if (sx) {
+        const r = screen.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (sx[0] - r.left) / r.width));
+        const y = Math.max(0, Math.min(1, (sx[1] - r.top) / r.height));
+        sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
+        sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
+      }
+      return;
+    }
+    if (!pointerDown) return;
+    pointerDown = false;
+    pendingTouch = null;
+    const [x, y] = norm(ev);
+    sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
+  };
+  screen.addEventListener('pointerup', endPointer);
+  screen.addEventListener('pointercancel', endPointer);
+  screen.addEventListener('wheel', ev => {
+    if (st.camera) {
+      const act = ev.deltaY < 0 ? 'zoom_in' : 'zoom_out';
+      sendOrHttp({t:'camera', action:act}, '/api/camera', `action=${act}`);
+      return;
+    }
+    const w = ev.deltaY < 0 ? 1 : -1;
+    sendOrHttp({t:'touch', wheel:w}, '/api/touch', `wheel=${w}`);
+  }, {passive:true});
+  standby.addEventListener('click', () => {
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    sendOrHttp({t:'unlock'}, '/api/unlock');
+    statusText.textContent = 'Waking up…';
+  });
+  $('standby-setup').addEventListener('click', ev => { ev.stopPropagation(); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
+  handle.addEventListener('click', () => { updateConfigUI(); sheetBg.classList.remove('hidden'); });
+  sheetBg.addEventListener('click', ev => { if (ev.target === sheetBg) sheetBg.classList.add('hidden'); });
+  $('close-sheet').addEventListener('click', () => sheetBg.classList.add('hidden'));
+  $('btn-setup').addEventListener('click', () => { sheetBg.classList.add('hidden'); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
+  $('btn-stow').addEventListener('click', () => { sheetBg.classList.add('hidden'); sendOrHttp({t:'lock'}, '/api/lock'); });
+  document.querySelectorAll('[data-btn]').forEach(b => b.addEventListener('click', () => {
+    sheetBg.classList.add('hidden');
+    sendOrHttp({t:'input', btn:b.dataset.btn}, '/api/input', `btn=${encodeURIComponent(b.dataset.btn)}&ms=55`);
+  }));
+  document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
+    sendOrHttp({t:'camera', action:b.dataset.cam}, '/api/camera', `action=${encodeURIComponent(b.dataset.cam)}`);
+  }));
+  btnFps.addEventListener('click', () => {
+    const next = FPS_STEPS[(FPS_STEPS.indexOf(st.stream_fps || 60) + 1) % FPS_STEPS.length];
+    sendOrHttp({t:'config', fps:next}, '/api/config', `fps=${next}`);
+  });
+  btnQual.addEventListener('click', () => {
+    const cur = QUAL_STEPS.findIndex(x => Math.abs(x[0] - (st.jpeg_quality || 62)) < 10);
+    const next = QUAL_STEPS[(cur + 1) % QUAL_STEPS.length][0];
+    sendOrHttp({t:'config', quality:next}, '/api/config', `quality=${next}`);
+  });
+  btnGyro.addEventListener('click', async () => {
+    if (!gyroOn && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return; } catch { return; }
+    }
+    gyroOn = !gyroOn; lastOri = null;
+    btnGyro.textContent = gyroOn ? 'Gyro on' : 'Gyro off';
+  });
+  window.addEventListener('deviceorientation', ev => {
+    if (!gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
+    if (lastOri) {
+      let da = ev.alpha - lastOri[0]; if (da > 180) da -= 360; else if (da < -180) da += 360;
+      const db = ev.beta - lastOri[1];
+      if (Math.abs(da) < 40 && Math.abs(db) < 40) {
+        pendingLookDx += -da * 12;
+        pendingLookDy += -db * 12;
+        hasPendingLook = true;
+        scheduleFlush();
+      }
+    }
+    lastOri = [ev.alpha, ev.beta];
+  });
+  $('setup-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const t = $('in-token').value.trim(), pin = $('in-pin').value.trim();
+    if (!t) return;
+    $('setup-msg').textContent = 'Connecting…';
+    try {
+      const r = await fetch('/api/status', {headers:{'Authorization':`Bearer ${t}:${pin}`}});
+      if (r.status === 401 || r.status === 403) { $('setup-msg').textContent = 'Invalid token or PIN.'; return; }
+      if (r.status === 503) {
+        creds = {t, pin};
+        localStorage.setItem('ifruit_t', t); localStorage.setItem('ifruit_pin', pin);
+        $('setup-msg').textContent = '';
+        setup.classList.add('hidden');
+        statusText.textContent = 'Waiting for the game…';
+        connect();
+        return;
+      }
+      if (!r.ok) { $('setup-msg').textContent = `HTTP ${r.status}`; return; }
+      creds = {t, pin};
+      localStorage.setItem('ifruit_t', t); localStorage.setItem('ifruit_pin', pin);
+      $('setup-msg').textContent = '';
+      applyStatus(await r.json());
+      connect();
+    } catch { $('setup-msg').textContent = 'Cannot reach PC relay.'; }
+  });
+  connect();
+})();
+</script>
+</body>
+</html>
+""".encode("utf-8")
 
 
 class HttpClientError(Exception):
@@ -102,6 +522,10 @@ class HeadersTooLargeError(HttpClientError):
 
 class IdleTimeoutError(Exception):
     """Raised when a keep-alive client sends no further request before the idle timeout."""
+
+
+class _StaleUpstreamError(Exception):
+    """Raised when a reused upstream socket closes before any response bytes are sent."""
 
 
 def tune_tcp_socket(sock):
@@ -245,8 +669,6 @@ async def read_http_head(
 
     if not first_line:
         return None
-    if sock is not None:
-        quickack(sock)
     if first_line in (b"\r\n", b"\n"):
         if is_client:
             raise BadRequestError("empty HTTP start line")
@@ -274,8 +696,6 @@ async def read_http_head(
 
         if not line:
             return None
-        if sock is not None:
-            quickack(sock)
         buf.extend(line)
         if len(buf) > MAX_HEADER_BYTES:
             if is_client:
@@ -283,6 +703,9 @@ async def read_http_head(
             raise ValueError("HTTP headers too large")
         if line in (b"\r\n", b"\n"):
             break
+
+    if sock is not None:
+        quickack(sock)
 
     raw = bytes(buf)
     if is_client:
@@ -711,21 +1134,29 @@ async def proxy_mjpeg_latest(
     initial_req,
     initial_body=b"",
     on_response_start=None,
+    retryable=False,
 ):
     """Forward /stream with a single-slot latest-frame-wins buffer to eliminate TCP backlog."""
-    upstream.write(initial_req)
-    if initial_body:
-        upstream.write(initial_body)
-    await _drain_with_timeout(upstream, UPSTREAM_IO_TIMEOUT_S)
+    try:
+        upstream.write(initial_req)
+        if initial_body:
+            upstream.write(initial_body)
+        await _drain_with_timeout(upstream, UPSTREAM_IO_TIMEOUT_S)
 
-    resp = await read_http_head(
-        source,
-        upstream_sock,
-        first_line_timeout=UPSTREAM_IO_TIMEOUT_S,
-        header_timeout=UPSTREAM_IO_TIMEOUT_S,
-        is_client=False,
-    )
+        resp = await read_http_head(
+            source,
+            upstream_sock,
+            first_line_timeout=UPSTREAM_IO_TIMEOUT_S,
+            header_timeout=UPSTREAM_IO_TIMEOUT_S,
+            is_client=False,
+        )
+    except (OSError, asyncio.TimeoutError, TimeoutError) as exc:
+        if retryable:
+            raise _StaleUpstreamError() from exc
+        raise
     if resp is None:
+        if retryable:
+            raise _StaleUpstreamError("stream closed before response")
         raise ConnectionError("stream closed before response")
     raw_resp, status_line, resp_headers = resp
     status_code = parse_status_code(status_line)
@@ -856,12 +1287,364 @@ async def vodka_http_request(port, method, path_and_query, timeout=2.5):
         await close_writer(writer)
 
 
-def build_auth_query(raw_query):
+def build_auth_query(raw_query, headers=None):
     params = []
     for k, v in parse_qsl(raw_query, keep_blank_values=True):
         if k in ("t", "pin"):
             params.append((k, v))
-    return urlencode(params)
+    if params:
+        return urlencode(params)
+    if headers:
+        auth = headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            cred = auth[7:].strip()
+            token, sep, pin = cred.partition(":")
+            if token:
+                out = [("t", token.strip())]
+                if sep:
+                    out.append(("pin", pin.strip()))
+                return urlencode(out)
+        token = headers.get("x-ifruit-token", "").strip()
+        if token:
+            out = [("t", token)]
+            pin = headers.get("x-ifruit-pin", "").strip()
+            if pin:
+                out.append(("pin", pin))
+            return urlencode(out)
+    return ""
+
+
+async def proxy_websocket(
+    source,
+    upstream,
+    reader,
+    writer,
+    client_sock,
+    upstream_sock,
+    initial_req,
+    initial_body=b"",
+    on_response_start=None,
+    retryable=False,
+):
+    """Upgrade and bidirectionally tunnel RFC 6455 WebSocket frames with minimal latency."""
+    try:
+        upstream.write(initial_req)
+        if initial_body:
+            upstream.write(initial_body)
+        await _drain_with_timeout(upstream, UPSTREAM_IO_TIMEOUT_S)
+
+        resp = await read_http_head(
+            source,
+            upstream_sock,
+            first_line_timeout=UPSTREAM_IO_TIMEOUT_S,
+            header_timeout=UPSTREAM_IO_TIMEOUT_S,
+            is_client=False,
+        )
+    except (OSError, asyncio.TimeoutError, TimeoutError) as exc:
+        if retryable:
+            raise _StaleUpstreamError() from exc
+        raise
+    if resp is None:
+        if retryable:
+            raise _StaleUpstreamError("websocket upstream closed before response")
+        raise ConnectionError("websocket upstream closed before response")
+    raw_resp, status_line, resp_headers = resp
+    status_code = parse_status_code(status_line)
+    if on_response_start is not None:
+        on_response_start()
+    writer.write(raw_resp)
+    await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+
+    if status_code != 101:
+        if "content-length" in resp_headers or "chunked" in resp_headers.get("transfer-encoding", "").lower():
+            body = await read_http_body(
+                source,
+                resp_headers,
+                upstream_sock,
+                max_bytes=MAX_RESPONSE_BODY_BYTES,
+                timeout=UPSTREAM_IO_TIMEOUT_S,
+                is_client=False,
+            )
+            if body:
+                writer.write(body)
+                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+        return
+
+    async def pipe(src, dst, src_sock):
+        try:
+            while True:
+                data = await src.read(65536)
+                if not data:
+                    break
+                if src_sock is not None:
+                    quickack(src_sock)
+                dst.write(data)
+                await _drain_with_timeout(dst, STREAM_WRITE_TIMEOUT_S)
+        except (OSError, asyncio.TimeoutError, ConnectionError):
+            pass
+
+    c2u = asyncio.create_task(pipe(reader, upstream, client_sock))
+    u2c = asyncio.create_task(pipe(source, writer, upstream_sock))
+    try:
+        await asyncio.wait((c2u, u2c), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (c2u, u2c):
+            task.cancel()
+        await asyncio.gather(c2u, u2c, return_exceptions=True)
+
+
+def web_companion_response():
+    return (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n"
+        b"Cache-Control: no-store\r\n"
+        b"Referrer-Policy: no-referrer\r\n"
+        b"X-Content-Type-Options: nosniff\r\n"
+        + f"Content-Security-Policy: {WEB_COMPANION_CSP}\r\n".encode("ascii")
+        + f"Content-Length: {len(WEB_COMPANION_HTML)}\r\nConnection: close\r\n\r\n".encode("ascii")
+        + WEB_COMPANION_HTML
+    )
+
+
+# ---------------------------------------------------------------------------
+# Compact pure-Python QR encoder (byte mode, ECC-L, versions 1-6)
+# ---------------------------------------------------------------------------
+_QR_SPECS = (
+    # (version, data_codewords, ec_codewords_per_block, blocks, align_centers)
+    (1, 19, 7, 1, ()),
+    (2, 34, 10, 1, (6, 18)),
+    (3, 55, 15, 1, (6, 22)),
+    (4, 80, 20, 1, (6, 26)),
+    (5, 108, 26, 1, (6, 30)),
+    (6, 136, 18, 2, (6, 34)),
+)
+
+
+def _gf_mul(a, b):
+    res = 0
+    for _ in range(8):
+        if b & 1:
+            res ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1D
+        b >>= 1
+    return res
+
+
+def _rs_gen(deg):
+    poly = [1]
+    for i in range(deg):
+        root = 1
+        for _ in range(i):
+            root = _gf_mul(root, 2)
+        nxt = [0] * (len(poly) + 1)
+        for j, c in enumerate(poly):
+            nxt[j] ^= c
+            nxt[j + 1] ^= _gf_mul(c, root)
+        poly = nxt
+    return poly
+
+
+def _rs_remainder(data, ec_len):
+    gen = _rs_gen(ec_len)
+    rem = list(data) + [0] * ec_len
+    for i in range(len(data)):
+        coef = rem[i]
+        if coef != 0:
+            for j in range(1, len(gen)):
+                rem[i + j] ^= _gf_mul(gen[j], coef)
+    return rem[len(data):]
+
+
+def qr_matrix(text):
+    """Return a square boolean matrix (True = dark module) for a pairing URL (byte mode, ECC-L)."""
+    payload = text.encode("utf-8")
+    spec = None
+    for s in _QR_SPECS:
+        # 4-bit mode + 8-bit length + payload bytes + up to 4-bit terminator
+        if len(payload) + 2 <= s[1]:
+            spec = s
+            break
+    if spec is None:
+        raise ValueError("QR payload too long (max 134 bytes)")
+    version, data_cw, ec_len, blocks, aligns = spec
+    bits = []
+    def push(val, count):
+        for i in range(count - 1, -1, -1):
+            bits.append((val >> i) & 1)
+    push(0b0100, 4)
+    push(len(payload), 8)
+    for b in payload:
+        push(b, 8)
+    max_bits = data_cw * 8
+    push(0, min(4, max_bits - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    data = [
+        sum(bits[i + j] << (7 - j) for j in range(8))
+        for i in range(0, len(bits), 8)
+    ]
+    pad = (0xEC, 0x11)
+    idx = 0
+    while len(data) < data_cw:
+        data.append(pad[idx & 1])
+        idx += 1
+
+    blk_size = data_cw // blocks
+    data_blocks = [data[i * blk_size:(i + 1) * blk_size] for i in range(blocks)]
+    ec_blocks = [_rs_remainder(b, ec_len) for b in data_blocks]
+    codewords = []
+    for i in range(blk_size):
+        for b in data_blocks:
+            codewords.append(b[i])
+    for i in range(ec_len):
+        for e in ec_blocks:
+            codewords.append(e[i])
+
+    size = 17 + version * 4
+    mat = [[False] * size for _ in range(size)]
+    func = [[False] * size for _ in range(size)]
+
+    def set_mod(x, y, val, is_func=True):
+        if 0 <= x < size and 0 <= y < size:
+            mat[y][x] = bool(val)
+            if is_func:
+                func[y][x] = True
+
+    def place_finder(cx, cy):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                d = max(abs(dx), abs(dy))
+                set_mod(cx + dx, cy + dy, d in (0, 1, 3) and abs(dx) <= 3 and abs(dy) <= 3)
+
+    place_finder(3, 3)
+    place_finder(size - 4, 3)
+    place_finder(3, size - 4)
+
+    for i in range(8, size - 8):
+        set_mod(i, 6, i % 2 == 0)
+        set_mod(6, i, i % 2 == 0)
+
+    for ay in aligns:
+        for ax in aligns:
+            if (ax == 6 and ay == 6) or (ax == 6 and ay == size - 7) or (ax == size - 7 and ay == 6):
+                continue
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    set_mod(ax + dx, ay + dy, max(abs(dx), abs(dy)) in (0, 2))
+
+    # Reserve format info cells and dark module.
+    for i in range(9):
+        if not func[8][i]:
+            set_mod(i, 8, False)
+        if not func[i][8]:
+            set_mod(8, i, False)
+    for i in range(8):
+        set_mod(size - 1 - i, 8, False)
+        set_mod(8, size - 1 - i, False)
+    set_mod(8, size - 8, True)
+
+    all_bits = []
+    for cw in codewords:
+        for i in range(7, -1, -1):
+            all_bits.append((cw >> i) & 1)
+
+    bi = 0
+    up = True
+    x = size - 1
+    while x > 0:
+        if x == 6:
+            x -= 1
+        ys = range(size - 1, -1, -1) if up else range(size)
+        for y in ys:
+            for dx in (0, -1):
+                cx = x + dx
+                if not func[y][cx]:
+                    val = bool(all_bits[bi]) if bi < len(all_bits) else False
+                    bi += 1
+                    mat[y][cx] = val
+        up = not up
+        x -= 2
+
+    def mask_fn(m, r, c):
+        if m == 0: return (r + c) % 2 == 0
+        if m == 1: return r % 2 == 0
+        if m == 2: return c % 3 == 0
+        if m == 3: return (r + c) % 3 == 0
+        if m == 4: return ((r // 2) + (c // 3)) % 2 == 0
+        if m == 5: return ((r * c) % 2 + (r * c) % 3) == 0
+        if m == 6: return (((r * c) % 2 + (r * c) % 3) % 2) == 0
+        return (((r + c) % 2 + (r * c) % 3) % 2) == 0
+
+    def format_bits(mask_id):
+        data5 = (0b01 << 3) | mask_id  # ECC-L = 01
+        d = data5 << 10
+        g = 0x537
+        for i in range(14, 9, -1):
+            if (d >> i) & 1:
+                d ^= g << (i - 10)
+        return ((data5 << 10) | d) ^ 0x5412
+
+    best = None
+    for m in range(8):
+        cand = [row[:] for row in mat]
+        for y in range(size):
+            for x in range(size):
+                if not func[y][x] and mask_fn(m, y, x):
+                    cand[y][x] = not cand[y][x]
+        fmt = format_bits(m)
+        for i in range(15):
+            bit = bool((fmt >> i) & 1)
+            if i < 6: cand[i][8] = bit
+            elif i < 8: cand[i + 1][8] = bit
+            else: cand[size - 15 + i][8] = bit
+            if i < 8: cand[8][size - 1 - i] = bit
+            elif i < 9: cand[8][7] = bit
+            else: cand[8][14 - i] = bit
+        # Simple run-length penalty keeps terminal QR codes clean & scannable.
+        pen = 0
+        for row in cand:
+            run = 1
+            for i in range(1, size):
+                if row[i] == row[i - 1]:
+                    run += 1
+                else:
+                    if run >= 5: pen += run - 2
+                    run = 1
+            if run >= 5: pen += run - 2
+        for c in range(size):
+            run = 1
+            for r in range(1, size):
+                if cand[r][c] == cand[r - 1][c]:
+                    run += 1
+                else:
+                    if run >= 5: pen += run - 2
+                    run = 1
+            if run >= 5: pen += run - 2
+        if best is None or pen < best[0]:
+            best = (pen, cand)
+    return best[1]
+
+
+def render_qr_terminal(text, border=2):
+    """Render a QR code using Unicode half-blocks for crisp terminal scanning."""
+    mat = qr_matrix(text)
+    size = len(mat)
+    full = size + border * 2
+    def dark(x, y):
+        rx, ry = x - border, y - border
+        return 0 <= rx < size and 0 <= ry < size and mat[ry][rx]
+    lines = []
+    for y in range(0, full, 2):
+        row = []
+        for x in range(full):
+            top = dark(x, y)
+            bot = dark(x, y + 1) if y + 1 < full else False
+            row.append(" " if (top and bot) else "▄" if top else "▀" if bot else "█")
+        lines.append("".join(row))
+    return "\n".join(lines)
 
 
 async def _drain_stream(port, auth_qs):
@@ -1053,16 +1836,49 @@ async def handle_http_keepalive(
             client_wants_close = _client_wants_close(start_line, req_headers)
             method, path, query = parse_request_target(start_line, is_vodka=is_vodka)
 
+            if method == "GET" and path == "/":
+                if on_response_start is not None:
+                    on_response_start()
+                writer.write(web_companion_response())
+                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                break
+
             if path == "/stream":
-                await ensure_upstream()
-                await proxy_mjpeg_latest(
-                    source, upstream, reader, writer, client_sock, upstream_sock,
-                    raw_req, req_body, on_response_start=on_response_start,
-                )
+                for attempt in range(2):
+                    reused = upstream is not None and not upstream.is_closing()
+                    await ensure_upstream()
+                    try:
+                        await proxy_mjpeg_latest(
+                            source, upstream, reader, writer, client_sock, upstream_sock,
+                            raw_req, req_body, on_response_start=on_response_start,
+                            retryable=reused and attempt == 0,
+                        )
+                        break
+                    except _StaleUpstreamError:
+                        await close_upstream()
+                        if not reused or attempt == 1:
+                            raise ConnectionError("upstream closed")
+                break
+
+            if path == "/api/ws" and req_headers.get("upgrade", "").lower() == "websocket":
+                for attempt in range(2):
+                    reused = upstream is not None and not upstream.is_closing()
+                    await ensure_upstream()
+                    try:
+                        await proxy_websocket(
+                            source, upstream, reader, writer, client_sock, upstream_sock,
+                            raw_req, req_body, on_response_start=on_response_start,
+                            retryable=reused and attempt == 0,
+                        )
+                        break
+                    except _StaleUpstreamError:
+                        await close_upstream()
+                        if not reused or attempt == 1:
+                            raise ConnectionError("upstream closed")
                 break
 
             if is_vodka and path == "/api/lock":
-                auth_qs = build_auth_query(query)
+                auth_qs = build_auth_query(query, req_headers)
                 if not auth_qs:
                     raise UnauthorizedError()
                 # Validate with the live game *before* acknowledging or touching
@@ -1114,7 +1930,7 @@ async def handle_http_keepalive(
             raw_resp, resp_status_line, resp_headers = resp
             status_code = parse_status_code(resp_status_line)
             if is_vodka and 200 <= status_code < 300 and path in (
-                "/api/unlock", "/api/input", "/api/input/seq"
+                "/api/unlock", "/api/input", "/api/input/seq", "/api/touch"
             ):
                 cancel_stow()
             no_body = (100 <= status_code < 200) or status_code in (204, 304)
@@ -1218,6 +2034,12 @@ async def serve(args):
                 timeout=BODY_READ_TIMEOUT_S,
                 is_client=True,
             )
+            first_parts = first_req[1].split(" ")
+            if len(first_parts) == 3 and first_parts[0] == "GET" and first_parts[1].partition("?")[0] == "/":
+                mark_response_started()
+                writer.write(web_companion_response())
+                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                return
             source = None
             if title_socket is not None:
                 try:
@@ -1285,6 +2107,51 @@ async def serve(args):
         await server.serve_forever()
 
 
+def format_qr_urls(address, port, token, pin):
+    """Build (base_url, web_qr_url, android_deep_link) with IPv6 bracketing and wildcard lookup."""
+    host = address
+    if host in ("0.0.0.0", "::", ""):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.0.2.1", 80))
+                host = s.getsockname()[0]
+        except OSError:
+            host = address
+    host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    base_url = f"http://{host_fmt}:{port}"
+    frag = urlencode([("t", token), ("pin", pin)])
+    web_url = f"{base_url}/#{frag}"
+    android_params = [("host", base_url), ("t", token)]
+    if pin:
+        android_params.append(("pin", pin))
+    android_url = f"ifruit://pair?{urlencode(android_params)}"
+    return base_url, web_url, android_url
+
+
+def load_qr_credentials(args):
+    token = args.token or ""
+    pin = args.pin or ""
+    if not token and args.config:
+        data = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        token = str(data.get("token", "")).strip()
+        pin = str(data.get("pin", "")).strip()
+    if not token:
+        for candidate in (
+            Path.home() / ".local/share/PengVIn/mods/.pengvin/data/ifruit-companion/companion.json",
+            Path.home() / ".local/share/larp/ifruit_companion.json",
+        ):
+            if candidate.is_file():
+                try:
+                    data = json.loads(candidate.read_text(encoding="utf-8"))
+                    if data.get("token"):
+                        token = str(data["token"]).strip()
+                        pin = str(data.get("pin", "")).strip()
+                        break
+                except (OSError, ValueError):
+                    pass
+    return token, pin
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", required=True)
@@ -1294,4 +2161,23 @@ if __name__ == "__main__":
         "--socket",
         help="Path to PengVIn's Unix socket (default: $XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock)",
     )
-    asyncio.run(serve(parser.parse_args()))
+    parser.add_argument("--show-qr", action="store_true", help="Print a scannable pairing QR code on startup")
+    parser.add_argument("--qr-android", action="store_true", help="Also print a second QR code for the Android ifruit://pair deep-link")
+    parser.add_argument("--config", help="Path to companion.json / ifruit_companion.json for --show-qr")
+    parser.add_argument("--token", help="Pairing token override for --show-qr")
+    parser.add_argument("--pin", help="Pairing PIN override for --show-qr")
+    cli_args = parser.parse_args()
+    if cli_args.show_qr:
+        tok, pin = load_qr_credentials(cli_args)
+        if tok:
+            base_url, web_url, android_url = format_qr_urls(
+                cli_args.address, cli_args.port, tok, pin
+            )
+            print(f"Web / Universal Pair URL: {base_url}/")
+            print(render_qr_terminal(web_url))
+            print(f"Android deep-link: {android_url}")
+            if cli_args.qr_android:
+                print(render_qr_terminal(android_url))
+        else:
+            print("Warning: --show-qr requested but no pairing credentials found (pass --config or --token/--pin).")
+    asyncio.run(serve(cli_args))

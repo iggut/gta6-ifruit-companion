@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "pengvin-ifruit-companion"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "axum",
  "hyper",

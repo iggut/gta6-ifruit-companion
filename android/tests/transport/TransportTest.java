@@ -3,11 +3,16 @@ package com.gta6.ifruit;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -26,11 +31,23 @@ public final class TransportTest {
     }
 
     private static String readRequest(Socket client) throws IOException {
+        return readRequest(client, null);
+    }
+
+    private static String readRequest(Socket client, Map<String, String> headers) throws IOException {
         client.setSoTimeout(2000);
         InputStream in = client.getInputStream();
         String first = HttpWire.readLineAscii(in);
         String line;
-        while ((line = HttpWire.readLineAscii(in)) != null && !line.isEmpty()) {}
+        while ((line = HttpWire.readLineAscii(in)) != null && !line.isEmpty()) {
+            if (headers != null) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    headers.put(line.substring(0, colon).trim().toLowerCase(java.util.Locale.US),
+                            line.substring(colon + 1).trim());
+                }
+            }
+        }
         assert line != null;
         return first;
     }
@@ -41,21 +58,30 @@ public final class TransportTest {
     }
 
     private static void fruitBowlCamera() throws Exception {
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
             String url = "http://127.0.0.1:" + server.getLocalPort();
             FutureTask<Void> camera = new FutureTask<>(() -> {
-                try (Socket client = server.accept()) {
+                // Aim travels over the dedicated look connection so it never blocks camera buttons.
+                try (Socket lookSock = server.accept()) {
                     for (String expected : new String[] {
                             "/api/aim?t=token&rx=1.000&ry=-0.500",
-                            "/api/aim?t=token&rx=0.000&ry=0.000",
+                            "/api/aim?t=token&rx=0.000&ry=0.000"
+                    }) {
+                        String first = readRequest(lookSock);
+                        assert ("POST " + expected + " HTTP/1.1").equals(first);
+                        lookSock.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
+                }
+                try (Socket ctrlSock = server.accept()) {
+                    for (String expected : new String[] {
                             "/api/input?t=token&btn=X&ms=150",
                             "/api/input?t=token&btn=R3&ms=110",
                             "/api/input?t=token&btn=LB&ms=110",
                             "/api/input?t=token&btn=B&ms=60"
                     }) {
-                        String first = readRequest(client);
+                        String first = readRequest(ctrlSock);
                         assert ("POST " + expected + " HTTP/1.1").equals(first);
-                        client.getOutputStream().write(OK.getBytes(US_ASCII));
+                        ctrlSock.getOutputStream().write(OK.getBytes(US_ASCII));
                     }
                 }
                 return null;
@@ -191,6 +217,165 @@ public final class TransportTest {
         assert Arrays.equals(jpeg, MjpegStream.scanNextJpeg(new ByteArrayInputStream(jpeg)));
     }
 
+    private static void jpegDimensions() {
+        // SOF0 512x1024 right after SOI.
+        byte[] sof0 = {
+                (byte) 0xFF, (byte) 0xD8,
+                (byte) 0xFF, (byte) 0xC0, 0x00, 0x11, 0x08,
+                0x04, 0x00, // height = 1024
+                0x02, 0x00, // width = 512
+                0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01
+        };
+        int[] dims = MjpegStream.readJpegDimensions(sof0, sof0.length);
+        assert dims != null && dims[0] == 512 && dims[1] == 1024;
+
+        // APP0 + COM + DRI + SOF2 640x480 with fill bytes before marker.
+        byte[] sof2 = {
+                (byte) 0xFF, (byte) 0xD8,
+                (byte) 0xFF, (byte) 0xE0, 0x00, 0x04, 0x00, 0x00,
+                (byte) 0xFF, (byte) 0xFE, 0x00, 0x05, 'a', 'b', 'c',
+                (byte) 0xFF, (byte) 0xFF, (byte) 0xC2, 0x00, 0x0B, 0x08,
+                0x01, (byte) 0xE0, // height = 480
+                0x02, (byte) 0x80, // width = 640
+                0x01, 0x01, 0x11, 0x00
+        };
+        int[] dims2 = MjpegStream.readJpegDimensions(sof2, sof2.length);
+        assert dims2 != null && dims2[0] == 640 && dims2[1] == 480;
+
+        // Non-JPEG, truncated, and zero-dimension headers return null so decoding falls back safely.
+        assert MjpegStream.readJpegDimensions(new byte[]{0, 1, 2, 3}, 4) == null;
+        assert MjpegStream.readJpegDimensions(sof0, 8) == null;
+        byte[] zeroW = sof0.clone();
+        zeroW[9] = 0;
+        zeroW[10] = 0;
+        assert MjpegStream.readJpegDimensions(zeroW, zeroW.length) == null;
+    }
+
+    private static void configHeaderAuth() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try (Socket client = server.accept()) {
+                    Map<String, String> headers = new HashMap<>();
+                    String first = readRequest(client, headers);
+                    assert "POST /api/config?fps=30&quality=75 HTTP/1.1".equals(first) : first;
+                    assert "Bearer tok:1234".equals(headers.get("authorization")) : headers.get("authorization");
+                    client.getOutputStream().write(OK.getBytes(US_ASCII));
+                }
+                return null;
+            });
+            new Thread(task).start();
+            String body = CompanionClient.config(url, "tok", "1234", 30, 75);
+            assert "{}".equals(body);
+            task.get(2, TimeUnit.SECONDS);
+        } finally {
+            CompanionClient.closeAll();
+        }
+    }
+
+    private static void webSocketTransport() throws Exception {
+        // RFC 6455 §1.3 test vector.
+        assert "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".equals(WsClient.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
+
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<String> srv = new FutureTask<>(() -> {
+                try (Socket client = server.accept()) {
+                    Map<String, String> headers = new HashMap<>();
+                    String first = readRequest(client, headers);
+                    assert "GET /api/ws HTTP/1.1".equals(first) : first;
+                    assert "Bearer tok:1234".equals(headers.get("authorization")) : headers.get("authorization");
+                    String key = headers.get("sec-websocket-key");
+                    assert key != null && !key.isEmpty();
+                    String accept = WsClient.acceptKey(key);
+                    OutputStream out = client.getOutputStream();
+                    String resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                            + "Upgrade: websocket\r\n"
+                            + "Connection: Upgrade\r\n"
+                            + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                    out.write(resp.getBytes(US_ASCII));
+                    out.flush();
+
+                    // Read one masked text frame sent by the client.
+                    InputStream in = client.getInputStream();
+                    int b0 = in.read();
+                    int b1 = in.read();
+                    assert (b0 & 0x0F) == 0x1;
+                    assert (b1 & 0x80) != 0;
+                    int len = b1 & 0x7F;
+                    byte[] mask = new byte[4];
+                    HttpWire.readFully(in, mask, 4);
+                    byte[] payload = new byte[len];
+                    HttpWire.readFully(in, payload, len);
+                    for (int i = 0; i < len; i++) payload[i] ^= mask[i & 3];
+
+                    // Send a Ping frame and verify the client replies with Pong.
+                    out.write(new byte[]{(byte) 0x89, 0x02, 'h', 'i'});
+                    out.flush();
+                    int pb0 = in.read();
+                    int pb1 = in.read();
+                    assert (pb0 & 0x0F) == 0xA && (pb1 & 0x80) != 0;
+                    int plen = pb1 & 0x7F;
+                    byte[] pmask = new byte[4];
+                    HttpWire.readFully(in, pmask, 4);
+                    byte[] ppayload = new byte[plen];
+                    HttpWire.readFully(in, ppayload, plen);
+                    for (int i = 0; i < plen; i++) ppayload[i] ^= pmask[i & 3];
+                    assert "hi".equals(new String(ppayload, US_ASCII));
+
+                    // Wait for client's idle keepalive Ping frame and reply with Pong.
+                    int ib0 = in.read();
+                    int ib1 = in.read();
+                    assert (ib0 & 0x0F) == 0x9 && (ib1 & 0x80) != 0 : "expected idle ping";
+                    int ilen = ib1 & 0x7F;
+                    byte[] imask = new byte[4];
+                    HttpWire.readFully(in, imask, 4);
+                    if (ilen > 0) HttpWire.readFully(in, new byte[ilen], ilen);
+                    out.write(new byte[]{(byte) 0x8A, 0x00});
+                    out.flush();
+
+                    // Read a second masked text frame proving the connection stayed healthy.
+                    int sb0 = in.read();
+                    int sb1 = in.read();
+                    assert (sb0 & 0x0F) == 0x1 && (sb1 & 0x80) != 0;
+                    int slen = sb1 & 0x7F;
+                    byte[] smask = new byte[4];
+                    HttpWire.readFully(in, smask, 4);
+                    byte[] spayload = new byte[slen];
+                    HttpWire.readFully(in, spayload, slen);
+                    for (int i = 0; i < slen; i++) spayload[i] ^= smask[i & 3];
+                    assert "{\"t\":\"ok\"}".equals(new String(spayload, StandardCharsets.UTF_8));
+
+                    // Clean server close frame.
+                    out.write(new byte[]{(byte) 0x88, 0x00});
+                    out.flush();
+                    return new String(payload, StandardCharsets.UTF_8);
+                }
+            });
+            new Thread(srv).start();
+
+            CountDownLatch opened = new CountDownLatch(1);
+            CountDownLatch closed = new CountDownLatch(1);
+            WsClient ws = new WsClient(url, "tok", "1234", 120, new WsClient.Listener() {
+                @Override public void onStatus(WsClient owner, CompanionClient.Status s) {}
+                @Override public void onState(WsClient owner, boolean open) {
+                    if (open) opened.countDown();
+                    else closed.countDown();
+                }
+            });
+            Thread t = new Thread(ws, "ws-test");
+            t.start();
+            assert opened.await(2, TimeUnit.SECONDS) : "ws did not open";
+            assert ws.sendText("{\"t\":\"ping\"}");
+            Thread.sleep(220);
+            assert ws.sendText("{\"t\":\"ok\"}");
+            assert "{\"t\":\"ping\"}".equals(srv.get(2, TimeUnit.SECONDS));
+            assert closed.await(2, TimeUnit.SECONDS) : "ws did not close cleanly";
+            ws.stop();
+            t.join(1000);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         noReplay("");
         noReplay("HTTP/1.1 401 Unauthorized\r\nContent-Length: 10\r\n\r\ntoken-body");
@@ -198,7 +383,10 @@ public final class TransportTest {
         cancelBlockedInput();
         tlsHostname();
         fruitBowlCamera();
+        configHeaderAuth();
+        webSocketTransport();
         multipart();
+        jpegDimensions();
         assert body(CHUNKED + "2;ext=1\r\n{}\r\n0\r\nTrailer: ok\r\n\r\n").equals("{}");
         reject(() -> body("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000)));
         reject(() -> body("HTTP/1.0 200 OK\r\n\r\n" + "a".repeat(100000)));

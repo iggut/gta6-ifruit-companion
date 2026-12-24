@@ -18,17 +18,19 @@
 //! touch), and the finger is positioned absolutely by the companion app instead of from
 //! relative mouse counts.
 
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[cfg(windows)]
 use crate::ifruit_host as pengvin_mod;
+use crate::server::{self, Bridge, Control};
 use pengvin_mod::Host;
 use pengvin_mod::hooks::Regs;
 
-/// The host, installed once in [`install`]; title memory and calls go through it.
+/// The host, installed once in [`install_phone`]; title memory and calls go through it.
 static HOST: OnceLock<Host> = OnceLock::new();
+/// Shared companion bridge, used to enqueue UI-thread touch actions immediately.
+static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
 /// The title image's base address (`host.title_base()`).
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 /// Whether the touch hooks are staged.
@@ -91,8 +93,6 @@ fn base_addr() -> usize {
     TITLE_BASE.load(Ordering::Acquire)
 }
 
-/// What the player's mouse counts for one step move the finger by, about a row of the phone's lists.
-const STEP_UNITS: f32 = 128.0;
 /// A step's press and the gap after it take this long.
 const STEP_GAP_US: u64 = 100_000;
 /// With no move of the selection after this long, there is nothing that way.
@@ -117,7 +117,6 @@ const FWUI_GET_BOUNDS_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0
 /// The focus controller's target setter (its entry; the hook sits behind its first pushes).
 const FWUI_CTRL_SET_TARGET: usize = 0x0232_f300;
 const FWUI_CTRL_SET_TARGET_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
-const CONTENT: u32 = 0x200;
 /// All parts, as a widget just shown has them.
 const ALL: u32 = 0xffff_ff7f;
 /// All but what has the title lay the page out again.
@@ -254,32 +253,6 @@ const MOST_WIDGETS: usize = 4000;
 const SCREENS_UPDATE: usize = 0x0530_d380;
 const SCREENS_UPDATE_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x38];
 const PAINT_PASS_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20];
-/// `(widget, parts)`, for each widget marked; its painter is at `+0xc8`.
-const PAINT: usize = 0x0059_13a0;
-const PAINT_PROLOGUE: [u8; 5] = [0x41, 0x56, 0x56, 0x57, 0x53];
-/// `(painter)`: whether it can draw.
-const PAINTER_READY: usize = 0x0530_d6f0;
-const PAINTER_READY_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x38];
-/// `(painter)`: draws nothing from now on.
-const PAINTER_CLEAR: usize = 0x0059_8d20;
-const PAINTER_CLEAR_PROLOGUE: [u8; 3] = [0x31, 0xd2, 0xe9];
-/// `(painter, &place, &size, &fill, &border, radius x 4)`.
-const DRAW_ROUNDED: usize = 0x01a3_2c90;
-const DRAW_ROUNDED_PROLOGUE: [u8; 12] = [
-    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
-];
-/// The dot's radius, in the app's units, and its colours (the same read either way round): held, let go.
-const DOT: f32 = 34.0;
-/// Put down, the dot grows by this share of its size and is back to it: how long each takes.
-const PULSE: f32 = 0.2;
-const PULSE_UP_US: u64 = 70_000;
-const PULSE_DOWN_US: u64 = 180_000;
-/// How solid the dot is with nothing held, unless the player picked another (0 to 1).
-pub const DEFAULT_OPACITY: f32 = 0.75;
-static OPACITY: AtomicU32 = AtomicU32::new(DEFAULT_OPACITY.to_bits());
-/// The dot's colour, unless the player picked another (0xRRGGBB).
-pub const DEFAULT_COLOUR: u32 = 0x008e_8e93;
-static COLOUR: AtomicU32 = AtomicU32::new(DEFAULT_COLOUR);
 /// How far below what scrolls a drag can still begin: the strip at the foot of the screen (the phone's units).
 const FOOT: f32 = 100.0;
 /// The selection's place is looked at again this often.
@@ -316,8 +289,6 @@ const WIDE: f32 = 0.95;
 
 static OUT: AtomicBool = AtomicBool::new(false);
 static TOUCH: AtomicBool = AtomicBool::new(true);
-/// The layer the dot is drawn on, 0 for none.
-static DOT_LAYER: AtomicU64 = AtomicU64::new(0);
 /// What the player scrolled, or selected something in with the finger, until the title selects something itself: it
 /// stays where it is, and that is where it was left.
 static THEIRS: Mutex<Vec<(u64, [f32; 2])>> = Mutex::new(Vec::new());
@@ -423,10 +394,8 @@ struct Scroll {
     speed: [f32; 2],
     finger: [f32; 2],
     at: u64,
+    started: bool,
 }
-
-/// The dot as it is drawn: place and radii in the phone's units, its colour.
-type Dot = ([f32; 2], [f32; 2], u32);
 
 struct State {
     /// What each controller has selected, the last one moved last: (controller, widget).
@@ -438,9 +407,6 @@ struct State {
     used: bool,
     view: Option<View>,
     looked: u64,
-    drawn: Option<Dot>,
-    /// When the finger was last put down: the dot's [`pulse`].
-    pressed_at: Option<u64>,
     /// The finger moved: what is under it is to be selected.
     hover: bool,
     /// Notches of the wheel not yet scrolled, up positive; and those of a screen with nothing that scrolls.
@@ -487,8 +453,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     used: false,
     view: None,
     looked: 0,
-    drawn: None,
-    pressed_at: None,
     hover: false,
     wheel: 0,
     arrows: 0,
@@ -527,16 +491,7 @@ pub fn set_touch(on: bool) {
     (st.press, st.fling) = (None, None);
 }
 
-/// The mouse is the finger now: something is selected on the phone's screen, and the dot shows there.
-pub fn cursor() -> bool {
-    touch()
-        && OUT.load(Ordering::Relaxed)
-        && state()
-            .view
-            .is_some_and(|v| v.layer != 0 && now_us().saturating_sub(v.at) < VIEW_LASTS_US)
-}
-
-/// The finger is put down: let go where it is, it taps; moved, it drags ([`steer`]).
+/// The finger is put down: let go where it is, it taps; moved, it drags ([`steer_norm`]).
 /// Returns whether the press was armed (false when there is no finger / view yet).
 pub fn press() -> bool {
     let mut st = state();
@@ -547,7 +502,6 @@ pub fn press() -> bool {
         return false;
     }
     let at = now_us();
-    st.pressed_at = Some(at);
     let stopped = st.fling.take().is_some_and(|f| stops(f.speed));
     (st.wheel, st.roll) = (0, None);
     st.press = Some(Press {
@@ -833,98 +787,9 @@ fn way(at: [f32; 2], places: &[[f32; 4]], beyond: bool) -> [i32; 2] {
     }
 }
 
-/// Each input update with the mouse the phone's: the finger moves by these mouse counts (`per_step` the player's for
-/// one step), `pressed` on the screen or not. The arrow to press now (x, y), `[0, 0]` for none; `None`: what is selected is not known.
-pub fn steer((dx, dy): (i32, i32), per_step: i32, pressed: bool) -> Option<[i32; 2]> {
-    let base = base_addr();
-    let now = now_us();
-    let mut st = state();
-    if !pressed {
-        let_go(&mut st, now);
-    }
-    let moves = st.moves;
-    let view = st
-        .view
-        .filter(|v| now.saturating_sub(v.at) < VIEW_LASTS_US)?;
-    let mut finger = st.finger.unwrap_or(Finger {
-        at: view.middle(),
-        held: true,
-        moves,
-        step: None,
-        blocked: None,
-        steps: 0,
-        moved_at: 0,
-    });
-    let scale = STEP_UNITS / per_step.max(1) as f32;
-    finger.at = [
-        (finger.at[0] + dx as f32 * scale).clamp(0.0, view.canvas[0]),
-        (finger.at[1] + dy as f32 * scale).clamp(0.0, view.canvas[1]),
-    ];
-    (finger.held, finger.moves) = (pressed, moves);
-    if (dx, dy) != (0, 0) {
-        (finger.steps, finger.moved_at) = (0, now);
-        st.used = true;
-        if !st.hover {
-            st.hover = true;
-        }
-    }
-    if let Some(press) = &mut st.press {
-        press.far = press
-            .far
-            .max((finger.at[0] - press.from[0]).hypot(finger.at[1] - press.from[1]));
-    }
-    let mut press = [0, 0];
-    let waits = match finger.step {
-        Some((since, before, way)) => {
-            let age = now.saturating_sub(since);
-            let waits = age < STEP_GAP_US || (moves == before && age < STEP_WAIT_US);
-            if !waits {
-                finger.step = None;
-                if moves == before {
-                    finger.blocked = Some((moves, way));
-                }
-            }
-            waits
-        }
-        None => false,
-    };
-    // The title's thread has to have seen where the selection is now.
-    // What the finger is over is selected outright ([`point`]) if it can be.
-    if st.lead
-        && !waits
-        && finger.steps < MOST_STEPS
-        && now.saturating_sub(finger.moved_at) < STEPS_LAST_US
-        && selected(base, &st.focus) == Some(view.widget)
-        && let Some((list, mut places)) = neighbours(base, view.widget)
-        && list == view.list
-    {
-        for p in &mut places {
-            [p[0], p[1]] = view.in_app([p[0] + view.scrolled[0], p[1] + view.scrolled[1]]);
-        }
-        // Each step of the arrows scrolls the list too: there only a tap leads them, and only onto what it is on.
-        let fixed = !in_scroller(base, view.widget);
-        let on = fixed || (st.tap.is_some() && places.iter().any(|&p| beside(finger.at, p) == 0.0));
-        let way = if on {
-            way(finger.at, &places, fixed)
-        } else {
-            [0, 0]
-        };
-        if way != [0, 0] && finger.blocked != Some((moves, way)) {
-            press = way;
-            finger.step = Some((now, moves, way));
-            finger.steps += 1;
-        }
-    }
-    st.finger = Some(finger);
-    if st.swipe != 0 {
-        press = [std::mem::take(&mut st.swipe), 0];
-    }
-    Some(press)
-}
-
-/// Like [`steer`], but the finger is placed at a normalized position on the phone's screen
-/// (0..1 across the 512x1024 stream; `None` leaves it where it is), as the companion app's touch
-/// reports it. The position is converted to the app's own units (the view's canvas).
+/// Places the finger at a normalized position on the phone's screen (0..1 across the
+/// 512x1024 stream; `None` leaves it where it is), as the companion app's touch reports it.
+/// The position is converted to the app's own units (the view's canvas).
 pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
     let base = base_addr();
     let now = now_us();
@@ -1041,16 +906,39 @@ unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
         }
         // SAFETY: the hook's saved Win64 registers.
         let regs = unsafe { &*regs };
-        #[cfg(windows)]
-        if regs.r8 & 1 != 0 {
-            crate::ifruit::pump_touch();
+        if regs.r8 & 1 == 0 {
+            return;
         }
-        if OUT.load(Ordering::Relaxed) && regs.r8 & 1 != 0 {
-            let base = base_addr();
-            steady(base, regs.rcx);
-            point(base, regs.rcx);
-            roll(base, regs.rcx);
-            refill(base, regs.rcx);
+        let Some(bridge) = BRIDGE.get() else {
+            return;
+        };
+        let active = bridge.interactive.load(Ordering::Relaxed)
+            && bridge.window_focused.load(Ordering::Relaxed);
+        if !active {
+            set_active(false);
+            return;
+        }
+        set_out(true);
+        let is_phone_screen = {
+            let now = now_us();
+            state().view.is_some_and(|v| {
+                now.saturating_sub(v.at) < VIEW_LASTS_US && on_screens(regs.rcx, v.widget)
+            })
+        };
+        let mut keys = Vec::new();
+        if is_phone_screen {
+            step_input(&mut keys);
+        }
+        let base = base_addr();
+        steady(base, regs.rcx);
+        point(base, regs.rcx);
+        roll(base, regs.rcx);
+        refill(base, regs.rcx);
+        if is_phone_screen {
+            drain_actions(&mut keys);
+        }
+        if !keys.is_empty() {
+            enqueue_keys(bridge, &keys);
         }
     }));
 }
@@ -1067,7 +955,7 @@ fn look(base: usize, screens: u64) {
     let now = now_us();
     let focus = {
         let st = state();
-        if now.saturating_sub(st.looked) < VIEW_US {
+        if st.view.is_some() && now.saturating_sub(st.looked) < VIEW_US {
             return;
         }
         st.focus.clone()
@@ -1483,7 +1371,11 @@ fn point(base: usize, screens: u64) {
     let now = now_us();
     let (view, finger, mut focus, refused) = {
         let mut st = state();
-        if !touch() || !(st.hover || st.tap.is_some()) || now.saturating_sub(st.pointed) < VIEW_US {
+        let has_tap = st.tap.is_some();
+        if !touch()
+            || !(st.hover || has_tap)
+            || (!has_tap && now.saturating_sub(st.pointed) < VIEW_US)
+        {
             return;
         }
         let (Some(view), Some(finger)) = (st.view, st.finger) else {
@@ -1960,6 +1852,7 @@ impl Scroll {
             speed: [0.0; 2],
             finger,
             at,
+            started: false,
         }
     }
 
@@ -1977,8 +1870,16 @@ impl Scroll {
     fn follow(&mut self, to: [f32; 2], now: u64) -> [f32; 2] {
         let us = now.saturating_sub(self.at).max(1) as f32;
         let step = [0, 1].map(|i| (self.finger[i] - to[i]) * self.way[i]);
-        let new = 1.0 - (-us / SPEED_US).exp();
-        self.speed = [0, 1].map(|i| self.speed[i] + (step[i] / us - self.speed[i]) * new);
+        let inst = step.map(|s| s / us);
+        if !self.started {
+            if step[0] != 0.0 || step[1] != 0.0 {
+                self.speed = inst;
+                self.started = true;
+            }
+        } else {
+            let new = 1.0 - (-us / SPEED_US).exp();
+            self.speed = [0, 1].map(|i| self.speed[i] + (inst[i] - self.speed[i]) * new);
+        }
         (self.finger, self.at) = (to, now);
         step
     }
@@ -2272,123 +2173,6 @@ fn layer(base: usize, root: u64) -> u64 {
         .unwrap_or(0)
 }
 
-fn colour(held: bool) -> u32 {
-    let rest = f32::from_bits(OPACITY.load(Ordering::Relaxed));
-    // Pressed it is more solid. Before its colour, as the title's fills have them (0xAARRGGBB).
-    let solid = if held {
-        rest + (1.0 - rest) * 0.6
-    } else {
-        rest
-    };
-    ((solid * 255.0).round() as u32) << 24 | COLOUR.load(Ordering::Relaxed)
-}
-
-/// How solid the dot is from now on (0 to 1).
-pub fn set_opacity(share: f32) {
-    OPACITY.store(share.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-}
-
-/// The dot's colour from now on (0xRRGGBB).
-pub fn set_colour(rgb: u32) {
-    COLOUR.store(rgb & 0x00ff_ffff, Ordering::Relaxed);
-}
-
-/// The dot's size this long after the finger was put down, 1 at rest: quickly up, gently back.
-fn pulse(age: u64) -> f32 {
-    let up = if age < PULSE_UP_US {
-        let left = 1.0 - age as f32 / PULSE_UP_US as f32;
-        1.0 - left * left
-    } else {
-        let left = 1.0 - ((age - PULSE_UP_US) as f32 / PULSE_DOWN_US as f32).min(1.0);
-        left * left * (3.0 - 2.0 * left)
-    };
-    1.0 + PULSE * up
-}
-
-/// The dot as it should be drawn now.
-fn dot(st: &State, now: u64) -> Option<Dot> {
-    let (view, finger) = (st.view?, st.finger?);
-    if !st.used || !touch() || !OUT.load(Ordering::Relaxed) {
-        return None;
-    }
-    let scale = [
-        view.screen[0] / view.canvas[0],
-        view.screen[1] / view.canvas[1],
-    ];
-    let radius = DOT
-        * st.pressed_at
-            .map_or(1.0, |at| pulse(now.saturating_sub(at)));
-    Some((
-        [finger.at[0] * scale[0], finger.at[1] * scale[1]],
-        [radius * scale[0], radius * scale[1]],
-        colour(finger.held),
-    ))
-}
-
-#[repr(C, align(16))]
-struct Fill {
-    colour: u32,
-    texture: *const c_void,
-}
-#[repr(C, align(16))]
-struct Border([u64; 6]);
-
-/// A widget is about to be painted: `rcx` the widget.
-unsafe extern "C" fn before_paint(regs: *mut Regs) {
-    // SAFETY: `callhook`'s saved registers.
-    let widget = unsafe { (*regs).rcx };
-    if widget == 0 || widget != DOT_LAYER.load(Ordering::Relaxed) {
-        return;
-    }
-    let base = base_addr();
-    let dot = {
-        let mut st = state();
-        st.drawn = dot(&st, now_us());
-        st.drawn
-    };
-    let painter = widget + 0xc8;
-    // SAFETY: the widget being painted, on the thread that paints it, as the title's own rectangles are; every
-    // function's first bytes were compared.
-    unsafe {
-        let ready: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(base + PAINTER_READY);
-        let clear: unsafe extern "C" fn(u64) = std::mem::transmute(base + PAINTER_CLEAR);
-        type Draw = unsafe extern "C" fn(
-            u64,
-            *const [f32; 2],
-            *const [f32; 2],
-            *const Fill,
-            *const Border,
-            f32,
-            f32,
-            f32,
-            f32,
-        );
-        let draw: Draw = std::mem::transmute(base + DRAW_ROUNDED);
-        if ready(painter) != 0 {
-            clear(painter);
-            if let Some(([x, y], [rx, ry], colour)) = dot {
-                let fill = Fill {
-                    colour,
-                    texture: std::ptr::null(),
-                };
-                // Two radii, across and up, for all four corners: each is then an arc in two parts. A radius for
-                // each corner has them in one part each, which is no circle.
-                draw(
-                    painter,
-                    &[x - rx, y - ry],
-                    &[rx * 2.0, ry * 2.0],
-                    &fill,
-                    &Border([0; 6]),
-                    rx,
-                    ry,
-                    -1.0,
-                    -1.0,
-                );
-            }
-        }
-    }
-}
-
 /// Each input update: whether the phone is out.
 pub fn set_out(out: bool) {
     if OUT.swap(out, Ordering::Relaxed) == out {
@@ -2396,7 +2180,7 @@ pub fn set_out(out: bool) {
     }
     let mut st = state();
     // Opening it selected something before this was known.
-    (st.finger, st.view, st.drawn, st.pressed_at) = (None, None, None, None);
+    (st.finger, st.view) = (None, None);
     st.used = false;
     st.heart = false;
     st.like = None;
@@ -2411,8 +2195,6 @@ pub fn set_out(out: bool) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        // The layer may be gone when the phone next comes out.
-        DOT_LAYER.store(0, Ordering::Relaxed);
     }
 }
 
@@ -2601,8 +2383,9 @@ fn focused(controller: u64, widget: u64) {
 
 /// Verifies the title's phone UI functions and stages the touch hooks.
 /// Returns whether the hooks are in.
-pub(crate) unsafe fn install_phone(host: Host) -> bool {
+pub(crate) unsafe fn install_phone(host: Host, bridge: Arc<Bridge>) -> bool {
     let _ = HOST.set(host);
+    let _ = BRIDGE.set(bridge);
     let base = host.title_base();
     if base == 0 {
         return false;
@@ -2779,23 +2562,50 @@ pub fn add_wheel(notches: i32) {
     p.wheel = (p.wheel + notches).clamp(-10, 10);
 }
 
-/// Called once per script tick. Drives the finger and returns key codes to inject:
-/// arrows the touch layer asked for and Accept (Enter) when a tap is ready.
-pub fn pump(visible: bool) -> Vec<u8> {
-    let mut keys = Vec::new();
+/// Updates whether positional phone touch is active. Closing the phone or entering
+/// the camera resets queued touches immediately even if `SCREENS_UPDATE` pauses.
+pub fn set_active(active: bool) {
     if !INSTALLED.load(Ordering::Relaxed) {
-        return keys;
+        return;
     }
-    if !visible {
-        PRESS_PENDING.store(false, Ordering::Relaxed);
-        WAS_DOWN.store(false, Ordering::Relaxed);
+    if active {
+        set_out(true);
+        return;
+    }
+    let was_out = OUT.load(Ordering::Relaxed);
+    let had_pending = PRESS_PENDING.load(Ordering::Relaxed) || WAS_DOWN.load(Ordering::Relaxed);
+    PRESS_PENDING.store(false, Ordering::Relaxed);
+    WAS_DOWN.store(false, Ordering::Relaxed);
+    if was_out {
         set_out(false);
         lift();
+    }
+    if was_out || had_pending {
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         *p = Pending::new();
-        return keys;
     }
-    set_out(true);
+}
+
+fn enqueue_keys(bridge: &Bridge, keys: &[u8]) {
+    let mut pending = bridge
+        .commands
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if pending.ready && !bridge.stow_active.load(Ordering::Relaxed) {
+        for &vk in keys {
+            if pending.queue.len() >= server::MAX_QUEUE_LEN {
+                break;
+            }
+            pending.queue.push_back(Control::Button(
+                vk,
+                std::time::Duration::from_millis(server::DEFAULT_BUTTON_MS),
+            ));
+        }
+    }
+}
+
+/// Pops one pending sample and drives the finger state before `point`/`roll`/`refill`.
+fn step_input(keys: &mut Vec<u8>) {
     let (pos, down, wheel) = {
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         let (pos, down) = p.sample();
@@ -2821,6 +2631,18 @@ pub fn pump(visible: bool) -> Vec<u8> {
         Some([x, _]) if x != 0 => keys.push(if x > 0 { 0x27 } else { 0x25 }),
         Some([_, y]) if y != 0 => keys.push(if y > 0 { 0x28 } else { 0x26 }),
         _ => {}
+    }
+}
+
+/// Harvests taps, Snapmatic heart likes, sideways swipes, and wheel-arrow fallbacks
+/// immediately after `point`/`roll` in the same UI update tick.
+fn drain_actions(keys: &mut Vec<u8>) {
+    let swipe = {
+        let mut st = state();
+        std::mem::take(&mut st.swipe)
+    };
+    if swipe != 0 {
+        keys.push(if swipe > 0 { 0x27 } else { 0x25 });
     }
     if tapped() {
         if state().heart {
@@ -2849,7 +2671,6 @@ pub fn pump(visible: bool) -> Vec<u8> {
     for _ in 0..arrows.abs() {
         keys.push(if arrows > 0 { 0x26 } else { 0x28 });
     }
-    keys
 }
 
 #[cfg(test)]
@@ -2883,9 +2704,25 @@ mod touch_tests {
 
     #[test]
     fn first_drag_step_includes_motion_past_threshold() {
-        let mut scroll = Scroll::start(1, [0., 1.], [80., 320.], 20000);
-        assert_eq!(scroll.follow([75., 240.], 50000), [0., 80.]);
-        assert_eq!(scroll.follow([75., 220.], 80000), [0., 20.]);
-        assert!(scroll.speed[1] > 0.);
+        let mut scroll = Scroll::start(1, [0., 1.], [80., 320.], 20_000);
+        assert_eq!(scroll.follow([75., 240.], 50_000), [0., 80.]);
+        let initial_speed = 80.0 / 30_000.0;
+        assert!((scroll.speed[1] - initial_speed).abs() < 1e-9);
+        assert!(scroll.started);
+        assert_eq!(scroll.follow([75., 220.], 80_000), [0., 20.]);
+        let next_inst = 20.0 / 30_000.0;
+        // Subsequent sample blends smoothly between initial and instantaneous speed.
+        assert!(scroll.speed[1] > next_inst && scroll.speed[1] < initial_speed);
+    }
+
+    #[test]
+    fn scroll_follow_ignores_zero_step_before_initializing_speed() {
+        let mut scroll = Scroll::start(1, [0., 1.], [80., 320.], 10_000);
+        assert_eq!(scroll.follow([80., 320.], 20_000), [0., 0.]);
+        assert!(!scroll.started);
+        assert_eq!(scroll.speed, [0., 0.]);
+        assert_eq!(scroll.follow([80., 280.], 30_000), [0., 40.]);
+        assert!(scroll.started);
+        assert!((scroll.speed[1] - 40.0 / 10_000.0).abs() < 1e-9);
     }
 }

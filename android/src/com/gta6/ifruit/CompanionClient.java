@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class CompanionClient {
     private static final KeepAliveConn CONTROL_CONN = new KeepAliveConn();
     private static final KeepAliveConn STATUS_CONN = new KeepAliveConn();
+    private static final KeepAliveConn LOOK_CONN = new KeepAliveConn();
     private static volatile long lastRttMs = -1;
 
     private CompanionClient() {}
@@ -33,11 +34,15 @@ public final class CompanionClient {
         public boolean phoneVisible;
         public boolean gameHooked;
         public boolean batchInput;
+        public boolean ws;
+        public boolean config;
+        public boolean headerAuth;
         public boolean touch;
         public boolean camera;
         public boolean thirdPersonPhone;
         public boolean firstPerson;
         public int streamFps;
+        public int jpegQuality;
         public String version = "";
         public String app = "";
         public String mode = "";
@@ -53,6 +58,7 @@ public final class CompanionClient {
     public static void closeAll() {
         CONTROL_CONN.close();
         STATUS_CONN.close();
+        LOOK_CONN.close();
     }
 
     public static String enc(String s) {
@@ -71,13 +77,51 @@ public final class CompanionClient {
         return u.toString();
     }
 
+    static String bearerHeader(String token, String pin) {
+        String t = token == null ? "" : token;
+        String p = pin == null ? "" : pin;
+        return "Bearer " + t + ":" + p;
+    }
+
     private static String execute(KeepAliveConn conn, String urlStr, String method, boolean measureRtt) throws Exception {
+        return execute(conn, urlStr, method, measureRtt, null);
+    }
+
+    private static String execute(KeepAliveConn conn, String urlStr, String method, boolean measureRtt, String authHeader) throws Exception {
         long t0 = System.nanoTime();
-        String body = conn.request(urlStr, method);
+        String body = conn.request(urlStr, method, authHeader);
         if (measureRtt) {
             lastRttMs = (System.nanoTime() - t0) / 1_000_000L;
         }
         return body;
+    }
+
+    static Status parseStatus(JSONObject o) {
+        Status s = new Status();
+        s.unlocked = o.optBoolean("unlocked", false);
+        s.stowing = o.optBoolean("stowing", false);
+        s.phoneVisible = o.optBoolean("phone_visible", false);
+        s.gameHooked = o.optBoolean("game_hooked", false);
+        s.batchInput = o.optBoolean("batch_input", false);
+        s.ws = o.optBoolean("ws", false);
+        s.config = o.optBoolean("config", false);
+        s.headerAuth = o.optBoolean("header_auth", false);
+        s.touch = o.optBoolean("touch", false);
+        s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
+        s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
+        s.firstPerson = o.optBoolean("first_person", false);
+        s.streamFps = o.optInt("stream_fps", 0);
+        s.jpegQuality = o.optInt("jpeg_quality", 62);
+        s.version = o.optString("version", "");
+        s.app = o.optString("app", "");
+        s.mode = o.optString("mode", "");
+        if (!s.batchInput && s.phoneVisible && s.unlocked) {
+            s.camera |= "camera".equals(s.app) || "waink".equals(s.app) || "waink".equals(s.mode);
+        }
+        s.width = o.optInt("width", 0);
+        s.height = o.optInt("height", 0);
+        s.frames = o.optInt("frames", 0);
+        return s;
     }
 
     public static Status status(String base, String token, String pin) throws Exception {
@@ -89,27 +133,19 @@ public final class CompanionClient {
             // Parser diagnostics can echo a response containing pairing details.
             throw new IOException("Invalid status from companion");
         }
-        Status s = new Status();
-        s.unlocked = o.optBoolean("unlocked", false);
-        s.stowing = o.optBoolean("stowing", false);
-        s.phoneVisible = o.optBoolean("phone_visible", false);
-        s.gameHooked = o.optBoolean("game_hooked", false);
-        s.batchInput = o.optBoolean("batch_input", false);
-        s.touch = o.optBoolean("touch", false);
-        s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
-        s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
-        s.firstPerson = o.optBoolean("first_person", false);
-        s.streamFps = o.optInt("stream_fps", 0);
-        s.version = o.optString("version", "");
-        s.app = o.optString("app", "");
-        s.mode = o.optString("mode", "");
-        if (!s.batchInput && s.phoneVisible && s.unlocked) {
-            s.camera |= "camera".equals(s.app) || "waink".equals(s.app) || "waink".equals(s.mode);
+        return parseStatus(o);
+    }
+
+    /** Updates live capture FPS and JPEG quality on backends that advertise `config: true`. */
+    public static String config(String base, String token, String pin, Integer fps, Integer quality) throws Exception {
+        StringBuilder extra = new StringBuilder();
+        if (fps != null) extra.append("fps=").append(fps);
+        if (quality != null) {
+            if (extra.length() > 0) extra.append('&');
+            extra.append("quality=").append(quality);
         }
-        s.width = o.optInt("width", 0);
-        s.height = o.optInt("height", 0);
-        s.frames = o.optInt("frames", 0);
-        return s;
+        String url = base + "/api/config" + (extra.length() > 0 ? "?" + extra : "");
+        return execute(CONTROL_CONN, url, "POST", false, bearerHeader(token, pin));
     }
 
     public static String unlock(String base, String token, String pin) throws Exception {
@@ -152,7 +188,7 @@ public final class CompanionClient {
     /** Gyro aiming in the phone camera: moves the host look mouse by dx,dy counts. */
     public static String look(String base, String token, String pin, float dx, float dy) throws Exception {
         String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy);
-        return execute(CONTROL_CONN, q(base, "/api/look", token, pin, extra), "POST", false);
+        return execute(LOOK_CONN, q(base, "/api/look", token, pin, extra), "POST", false);
     }
 
     /** FruitBowl takes a virtual right-stick position, with positive Y pointing up. */
@@ -160,7 +196,7 @@ public final class CompanionClient {
         float rx = Math.max(-1f, Math.min(1f, dx / 12f));
         float ry = dy == 0f ? 0f : Math.max(-1f, Math.min(1f, -dy / 12f));
         String extra = String.format(Locale.US, "rx=%.3f&ry=%.3f", rx, ry);
-        return execute(CONTROL_CONN, q(base, "/api/aim", token, pin, extra), "POST", false);
+        return execute(LOOK_CONN, q(base, "/api/aim", token, pin, extra), "POST", false);
     }
 
     static String fruitBowlCameraAction(String base, String token, String pin, String action) throws Exception {
@@ -213,10 +249,11 @@ public final class CompanionClient {
             }
         }
 
-        synchronized String request(String urlStr, String method) throws IOException {
+        synchronized String request(String urlStr, String method, String authHeader) throws IOException {
             HttpWire.Endpoint endpoint = new HttpWire.Endpoint(urlStr);
             String request = method + " " + endpoint.path + " HTTP/1.1\r\n"
                     + "Host: " + endpoint.authority + "\r\n"
+                    + (authHeader != null ? "Authorization: " + authHeader + "\r\n" : "")
                     + "Connection: keep-alive\r\nContent-Length: 0\r\n\r\n";
             while (true) {
                 Socket raw = socket.get();

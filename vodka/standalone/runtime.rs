@@ -10,7 +10,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 use crate::ifruit_host::Host;
 use crate::input_queue::InputQueue;
-use crate::server::{self, Bridge, Control, RunningServer};
+use crate::server::{self, Bridge, RunningServer};
+
+const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
 
 static INSTANCE: OnceLock<Arc<Bridge>> = OnceLock::new();
 static VIEWFINDER_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -58,11 +60,12 @@ pub fn start(hash: &str, base: usize) -> Result<Option<Session>, String> {
     }
     let bridge = Arc::new(Bridge::new(config_value));
     bridge.stream_fps.store(capture::fps_limit(), Relaxed);
+    bridge.jpeg_quality.store(capture::jpeg_quality(), Relaxed);
     let server = RunningServer::start(Arc::clone(&bridge), port)?;
     capture::start_encoder().map_err(|error| error.to_string())?;
     INSTANCE.set(Arc::clone(&bridge)).map_err(|_| "iFruit already running")?;
     // SAFETY: verified the original title image and the title has not started yet.
-    unsafe { crate::phone_touch::install_phone(Host::new(base)) };
+    unsafe { crate::phone_touch::install_phone(Host::new(base), Arc::clone(&bridge)) };
     crate::ifruit_view::install(base, &bridge);
     std::thread::Builder::new().name("ifruit-frame".into()).spawn({
         let bridge = Arc::clone(&bridge);
@@ -75,6 +78,7 @@ pub fn start(hash: &str, base: usize) -> Result<Option<Session>, String> {
 fn frames(bridge: Arc<Bridge>) {
     let mut subscribed = false;
     let mut seq = 0;
+    let mut last_push = Instant::now();
     while !bridge.stopping.load(Relaxed) {
         let has_viewer = bridge.has_viewer();
         if has_viewer != subscribed {
@@ -91,10 +95,19 @@ fn frames(bridge: Arc<Bridge>) {
                 capture::client_disconnected();
             }
             subscribed = has_viewer;
+            bridge.notify_status();
         }
-        if let Some((current, jpeg)) = capture::wait_frame(seq, 16) {
+        if let Some((current, jpeg)) = capture::wait_frame(seq, 200) {
             seq = current;
-            bridge.publish(&jpeg);
+            if bridge.publish(&jpeg) {
+                last_push = Instant::now();
+            }
+        } else if has_viewer
+            && bridge.visible.load(Relaxed)
+            && last_push.elapsed() >= KEEPALIVE_INTERVAL
+        {
+            bridge.latest.send_if_modified(|frame| frame.is_some());
+            last_push = Instant::now();
         }
     }
     if subscribed {
@@ -131,7 +144,7 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     } else {
         VIEWFINDER_SEEN.store(0, Relaxed);
         if capture::is_viewfinder_mode()
-            && VIEWFINDER_GONE.fetch_add(1, Relaxed) + 1 >= 10
+            && VIEWFINDER_GONE.fetch_add(1, Relaxed) + 1 >= 3
         {
             capture::set_viewfinder_mode(false);
         }
@@ -153,10 +166,15 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     }
     let ready = gameplay || visible;
     let focused = input_focused && ready && !bridge.stopping.load(Relaxed);
+    let interactive = visible && capture::interactive();
+    let touch_active = interactive && !camera;
     bridge.ready.store(ready, Relaxed);
     bridge.window_focused.store(focused, Relaxed);
+    bridge.interactive.store(touch_active, Relaxed);
     bridge.camera_active.store(camera, Relaxed);
     bridge.cell_cam_active.store(camera, Relaxed);
+    crate::phone_touch::set_active(touch_active && focused);
+    bridge.notify_status();
 
     let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
         queue: InputQueue::new(now),
@@ -174,29 +192,11 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
             }
         }
         true
-    }, bridge, visible, visible && capture::interactive(), focused);
+    }, bridge, visible, interactive, focused);
     Input { key: *key, aim: if focused && camera { bridge.camera.sample(now) } else {
         bridge.camera.clear();
         [0.0; 2]
     }}
-}
-
-/// Run widget lookups on the title's UI update thread.
-pub(crate) fn pump_touch() {
-    let Some(bridge) = INSTANCE.get() else { return; };
-    let active = bridge.visible.load(Relaxed) && bridge.window_focused.load(Relaxed)
-        && !bridge.camera_active.load(Relaxed);
-    let keys = crate::phone_touch::pump(active);
-    if keys.is_empty() {
-        return;
-    }
-    let mut controls = bridge.commands.lock().unwrap_or_else(|error| error.into_inner());
-    if controls.ready && !bridge.stow_active.load(Relaxed) {
-        for key in keys {
-            if controls.queue.len() == server::MAX_QUEUE_LEN { break; }
-            controls.queue.push_back(Control::Button(key, Duration::from_millis(55)));
-        }
-    }
 }
 
 pub(crate) fn suppress_third_person() -> bool {

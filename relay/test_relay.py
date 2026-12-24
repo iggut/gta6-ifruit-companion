@@ -278,6 +278,176 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"401", reply)
         self.assertEqual(len(self.calls), 1)
 
+    async def test_web_companion_served_with_csp(self):
+        reply = await self.request(b"GET / HTTP/1.1\r\n\r\n")
+        self.assertIn(b"HTTP/1.1 200 OK", reply)
+        self.assertIn(b"Content-Security-Policy:", reply)
+        self.assertIn(b"<title>iFruit Companion</title>", reply)
+        self.assertEqual(len(self.calls), 0)
+
+    async def test_config_route_forwarded(self):
+        cfg = b"POST /api/config?fps=30&quality=82 HTTP/1.1\r\nAuthorization: Bearer tok:1234\r\n\r\n"
+        self.replies = [OK]
+        reply = await self.request(cfg)
+        self.assertEqual(reply, OK)
+        self.assertIn(b"POST /api/config?fps=30&quality=82", self.calls[0])
+
+    async def test_vodka_lock_accepts_bearer_header(self):
+        self.replies = [
+            relay.json_keepalive_response({"phone_visible": True, "batch_input": True}),
+            OK,
+        ]
+        lock = b"POST /api/lock HTTP/1.1\r\nAuthorization: Bearer example:4321\r\n\r\n"
+        self.assertEqual(await self.request(lock), OK)
+        self.assertIn(b"t=example&pin=4321", self.calls[0])
+        self.assertIn(b"POST /api/lock", self.calls[1])
+
+    async def test_websocket_tunnel_forwards_both_directions(self):
+        async def ws_backend(reader, writer):
+            req = await reader.readuntil(b"\r\n\r\n")
+            self.assertIn(b"GET /api/ws", req)
+            writer.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: ok\r\n\r\n"
+            )
+            await writer.drain()
+            data = await reader.readexactly(5)
+            self.assertEqual(data, b"hello")
+            writer.write(b"world")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        ws_srv = await asyncio.start_server(ws_backend, "127.0.0.1", 0)
+        ws_port = ws_srv.sockets[0].getsockname()[1]
+
+        async def ws_forward(reader, writer):
+            head = await relay.read_http_head(reader)
+            await relay.handle_http_keepalive(
+                reader, writer, None, head, b"", is_vodka=True,
+                title_socket=None, vodka_port=ws_port, stow_state={},
+            )
+            writer.close()
+            await writer.wait_closed()
+
+        ws_proxy = await asyncio.start_server(ws_forward, "127.0.0.1", 0)
+        try:
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", ws_proxy.sockets[0].getsockname()[1]
+            )
+            writer.write(
+                b"GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            await writer.drain()
+            head = await reader.readuntil(b"\r\n\r\n")
+            self.assertIn(b"101 Switching Protocols", head)
+            writer.write(b"hello")
+            await writer.drain()
+            reply = await asyncio.wait_for(reader.readexactly(5), 2)
+            self.assertEqual(reply, b"world")
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            ws_proxy.close()
+            await ws_proxy.wait_closed()
+            ws_srv.close()
+            await ws_srv.wait_closed()
+
+    def test_qr_matrix_valid_for_pairing_url(self):
+        mat = relay.qr_matrix("http://100.64.0.10:8768/#t=0123456789abcdef&pin=1234")
+        n = len(mat)
+        self.assertGreaterEqual(n, 25)
+        self.assertTrue(all(len(row) == n for row in mat))
+        # Top-left finder corners are dark.
+        self.assertTrue(mat[0][0] and mat[0][6] and mat[6][0] and mat[6][6])
+        rendered = relay.render_qr_terminal("http://100.64.0.10:8768/#t=0123456789abcdef&pin=1234")
+        self.assertIn("▄", rendered)
+
+    def test_format_qr_urls_brackets_ipv6_and_encodes_params(self):
+        base, web, android = relay.format_qr_urls("::1", 8768, "a+b", "0001")
+        self.assertEqual(base, "http://[::1]:8768")
+        self.assertEqual(web, "http://[::1]:8768/#t=a%2Bb&pin=0001")
+        self.assertEqual(
+            android,
+            "ifruit://pair?host=http%3A%2F%2F%5B%3A%3A1%5D%3A8768&t=a%2Bb&pin=0001",
+        )
+
+    def test_web_companion_uses_bearer_header_for_fetch(self):
+        html = relay.WEB_COMPANION_HTML.decode("utf-8")
+        self.assertIn("Authorization", html)
+        self.assertIn("Bearer ", html)
+        self.assertNotIn("/api/status?t=", html)
+
+    async def test_websocket_retries_once_on_stale_reused_upstream(self):
+        conn_num = 0
+
+        async def flaky_backend(reader, writer):
+            nonlocal conn_num
+            conn_num += 1
+            if conn_num == 1:
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(OK)
+                await writer.drain()
+                # Read the next request and drop it silently (simulating idle keep-alive close).
+                await reader.readuntil(b"\r\n\r\n")
+                writer.close()
+                await writer.wait_closed()
+                return
+            req = await reader.readuntil(b"\r\n\r\n")
+            self.assertIn(b"GET /api/ws", req)
+            writer.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: ok\r\n\r\n"
+            )
+            await writer.drain()
+            writer.write(b"pong")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        backend = await asyncio.start_server(flaky_backend, "127.0.0.1", 0)
+        backend_port = backend.sockets[0].getsockname()[1]
+
+        async def proxy_handler(reader, writer):
+            head = await relay.read_http_head(reader)
+            await relay.handle_http_keepalive(
+                reader, writer, None, head, b"", is_vodka=True,
+                title_socket=None, vodka_port=backend_port, stow_state={},
+            )
+            writer.close()
+            await writer.wait_closed()
+
+        proxy = await asyncio.start_server(proxy_handler, "127.0.0.1", 0)
+        try:
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", proxy.sockets[0].getsockname()[1]
+            )
+            writer.write(STATUS)
+            await writer.drain()
+            first = await reader.readexactly(len(OK))
+            self.assertEqual(first, OK)
+            writer.write(
+                b"GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            await writer.drain()
+            head = await reader.readuntil(b"\r\n\r\n")
+            self.assertIn(b"101 Switching Protocols", head)
+            self.assertEqual(await asyncio.wait_for(reader.readexactly(4), 2), b"pong")
+            self.assertEqual(conn_num, 2)
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            proxy.close()
+            await proxy.wait_closed()
+            backend.close()
+            await backend.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()

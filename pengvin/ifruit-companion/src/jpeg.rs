@@ -21,7 +21,9 @@ type Compress = unsafe extern "C" fn(
 ) -> c_int;
 const RGBA: c_int = 7;
 const SUBSAMP_444: c_int = 0;
+const SUBSAMP_420: c_int = 2;
 const NO_REALLOC: c_int = 1024;
+const FASTDCT: c_int = 2048;
 
 pub(super) struct Turbo {
     _library: Library,
@@ -77,9 +79,9 @@ impl Turbo {
                 RGBA,
                 &mut dest,
                 &mut bytes,
-                SUBSAMP_444,
+                SUBSAMP_420,
                 quality.into(),
-                NO_REALLOC,
+                NO_REALLOC | FASTDCT,
             )
         };
         if rc != 0 || dest != self.buffer.as_mut_ptr() {

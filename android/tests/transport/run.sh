@@ -5,7 +5,7 @@ sdk="${ANDROID_HOME:-$HOME/Android/sdk}/platforms/android-${ANDROID_PLATFORM:-35
 tmp=$(mktemp -d)
 trap 'find "$tmp" -delete' EXIT
 javac --release 11 -classpath "$sdk" -d "$tmp" \
-  src/com/gta6/ifruit/{CompanionClient,MjpegStream,HttpWire}.java tests/transport/TransportTest.java
+  src/com/gta6/ifruit/{CompanionClient,MjpegStream,HttpWire,WsClient}.java tests/transport/TransportTest.java
 keytool -genkeypair -alias test -keystore "$tmp/test.p12" -storepass changeit \
   -keyalg EC -dname CN=localhost -ext SAN=DNS:localhost -validity 1
 java -ea -Djava.net.preferIPv4Stack=true -classpath "$tmp:$sdk" \
