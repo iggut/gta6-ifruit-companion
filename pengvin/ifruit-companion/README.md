@@ -9,7 +9,13 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 - The Android companion APK (`iFruitCompanion.apk` v0.4.1).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
 
-## Pair with v0.4.1
+## What’s new in PengVIn v0.4.2
+
+While the title loads, the bundled relay sends a keepalive every second until the first phone frame arrives. This keeps Android from timing out and reconnecting mid-wake. Once streaming starts, the app can still detect a stalled stream. Existing Android 0.4.1 installations stay paired.
+
+Keep pairing credentials private. With write access to `/dev/uinput`, anyone with those credentials can control the virtual mouse while the title has focus and the phone camera is active.
+
+## Pair with Android v0.4.1
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.

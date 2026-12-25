@@ -2,7 +2,16 @@
 # Build a consistent offline bundle from the signed APK pinned in the source tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=${1:-dist/v0.4.1}
+if [[ -f docs/release-checklist.md ]] && grep -q '^- \[ \]' docs/release-checklist.md; then
+    printf '%s\n' 'Open release items in docs/release-checklist.md' >&2
+    grep '^- \[ \]' docs/release-checklist.md >&2
+fi
+pengvin_only=false
+if [[ ${1:-} == --pengvin-only ]]; then
+    pengvin_only=true
+    shift
+fi
+out=${1:-dist/v0.4.2}
 mkdir -p "$out"
 out=$(realpath "$out")
 stage=$(mktemp -d)
@@ -16,10 +25,6 @@ tools=${ANDROID_HOME:-$HOME/Android/sdk}/build-tools/${ANDROID_BUILD_TOOLS:-35.0
 "$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='8' versionName='0.4.1'"
 "$tools/zipalign" -c 4 "$apk"
 cp "$apk" "$out/"
-install -m755 relay/ifruit-relay.py "$out/ifruit-relay.py"
-# Create a fresh archive so removed files cannot linger across packaging runs.
-zip -q "$stage/ifruit-companion-relay.zip" LICENSE relay/{ifruit-relay.py,install-relay.sh,README.md,ifruit-companion.service.example}
-mv "$stage/ifruit-companion-relay.zip" "$out/"
 dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests"
 (cd "$mod" && cargo build --locked --release)
@@ -27,6 +32,16 @@ cp "$mod"/{LICENSE,README.md,icon.svg,mod.toml,renderer.py,pengvin-0.3.1-phone.p
 cp "$mod"/tests/{e2e,test_e2e}.py "$dest/tests/"
 cp "$mod"/relay/{ifruit-relay.py,install-relay.sh} "$dest/relay/"
 tar --sort=name --owner=0 --group=0 --numeric-owner -C "$stage" -czf "$out/ifruit-companion-pengvin-linux-x86_64.tar.gz" ifruit-companion
+if [[ $pengvin_only == true ]]; then
+    cd "$out"
+    sha256sum iFruitCompanion.apk ifruit-companion-pengvin-linux-x86_64.tar.gz > SHA256SUMS.txt
+    sha256sum -c SHA256SUMS.txt
+    exit 0
+fi
+install -m755 relay/ifruit-relay.py "$out/ifruit-relay.py"
+# Create a fresh archive so removed files cannot linger across packaging runs.
+zip -q "$stage/ifruit-companion-relay.zip" LICENSE relay/{ifruit-relay.py,install-relay.sh,README.md,ifruit-companion.service.example}
+mv "$stage/ifruit-companion-relay.zip" "$out/"
 ./vodka/package.sh "$out"
 (
     cd "$native"
