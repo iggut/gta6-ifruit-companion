@@ -10,11 +10,11 @@
 
 </div>
 
-## v0.4.0 · Scan once to get started
+## v0.4.1 · Scan once to get started
 
-**This checkout contains v0.4.0.** The [published releases](https://github.com/iggut/gta6-ifruit-companion/releases) and [launcher catalog](catalog.json) have their own version numbers. Check the package version before following these steps. Older packages need the [manual relay](#optional-manual-relay).
+[Download v0.4.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.4.1) for smoother streaming on both ports, improved Android reconnects and margins that follow the live screen. Install the new APK over the existing app to keep your pairing. For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
 
-1. Install and enable the **0.4.0** PengVIn mod or build the **0.4.0** Vodka standalone integration. Start the game.
+1. Install and enable the **0.4.1** PengVIn mod or build the **0.4.1** Vodka standalone integration. Start the game.
 2. On the PC, use the setup page that opens on first launch. You can also open [http://127.0.0.1:18767](http://127.0.0.1:18767/) while the game is running. Confirm that the displayed address is on your trusted LAN or Tailscale network.
 3. Scan the QR with your phone’s camera. If needed, tap **Download Android APK**. The signed app comes directly from your PC, even offline. Android may ask you to allow installs from your browser and confirm installation.
 4. Return to the same browser tab, tap **Open & pair**, check the PC address and tap **Pair this phone**. If the app was already installed, go straight to this step. To skip the APK, tap **Use the web companion** instead.
@@ -24,7 +24,7 @@ Each QR lasts five minutes and can be redeemed once. **New pairing code** revoke
 
 | Component | Requirements |
 | --- | --- |
-| Android | App **0.4.0**, version code **7**, Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
+| Android | App **0.4.1**, version code **8**, Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
 | PengVIn | Linux x86-64, Screens and programs ABI 1.4+, mod network permission |
 | Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1**, Windows x64 or Proton |
 | Managed relay | Embedded in each desktop build. No Python, system service or separate installer needed for normal use |
@@ -46,7 +46,7 @@ The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.co
 </tr>
 </table>
 
-These are captures of the bundled Android 0.4.0 app on an Android 16 emulator. The test server uses dummy credentials and recorded in-game JPEGs. The loopback address shown in Setup belongs to the test.
+These are captures of the Android 0.4.0 app with the display fixes included in 0.4.1 on an Android 16 emulator. The test server uses dummy credentials and recorded in-game JPEGs. The loopback address shown in Setup belongs to the test.
 
 <table>
 <tr>
@@ -93,7 +93,7 @@ cp "$mod/target/release/libpengvin_ifruit_companion.so" "$mod/mod.toml" \
 
 Enable the mod and start the game once. The mod creates `<mods-dir>/.pengvin/data/ifruit-companion/companion.json` and listens on `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`. The game can keep its network isolation.
 
-**For complete BuckMe, News and Snapmatic pages on PengVIn 0.3.1 and 0.3.2**, enable the mod and run the bundled [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) once. This requires the Linux launcher layout, Python 3.11+, systemd user services and PengVIn’s build tools. The original v0.4.0 download predates the helper. Use the current source or a package containing `renderer.py`.
+**For complete BuckMe, News and Snapmatic pages on PengVIn 0.3.1 and 0.3.2**, enable the mod and run the bundled [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) once. This requires the Linux launcher layout, Python 3.11+, systemd user services and PengVIn’s build tools. The v0.4.1 package includes `renderer.py`.
 
 ```sh
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/renderer.py" install
@@ -250,7 +250,7 @@ IFRUIT_TEST_BUNDLED_APK=1 IFRUIT_SCREENSHOTS=/tmp/ifruit-screens ./scripts/check
 
 The native checks use Go with the race detector. Emulator tests require `zbarimg` to decode a real QR. They run through a loopback instance of the native relay and verify that displaying the link alone does not redeem it.
 
-Run `./scripts/package.sh` to build the PengVIn archive, Vodka source kit, standalone Linux and Windows helpers, signed APK and checksums under `dist/v0.4.0/`. Packaging verifies the APK signature, version, alignment and digest. An Android development build never replaces the pinned APK automatically. For a new release, rebuild with the original signing key, replace the APK in `pengvin/ifruit-companion/native/assets/`, update `apk.sha256` and rebuild both desktop packages.
+Run `./scripts/package.sh` to build the PengVIn archive, Vodka source kit, standalone Linux and Windows helpers, optional Python relay and archive, signed APK, QR license and checksums under `dist/v0.4.1/`. Packaging verifies the APK signature, version, alignment and digest. An Android development build never replaces the pinned APK automatically. For a new release, rebuild with the original signing key, replace the APK in `pengvin/ifruit-companion/native/assets/`, update `apk.sha256` and rebuild both desktop packages.
 
 The optional Vodka check stages the patch and cross-compiles with `cargo-xwin`. The emulator option rebuilds the APK and installs it on a temporary Android 16 device. With `IFRUIT_TEST_BUNDLED_APK=1`, it installs the signed APK downloaded from the QR setup page instead. Both runs check the downloaded bytes and use Android’s browser intent to open the pairing link. Set `KEYSTORE` for an existing signing key. The [Android test guide](android/README.md#tests) lists the required SDK packages. Captures use the test pairing.
 

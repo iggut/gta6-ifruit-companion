@@ -2,7 +2,7 @@
 # Build a consistent offline bundle from the signed APK pinned in the source tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=${1:-dist/v0.4.0}
+out=${1:-dist/v0.4.1}
 mkdir -p "$out"
 out=$(realpath "$out")
 stage=$(mktemp -d)
@@ -13,9 +13,13 @@ apk=$native/assets/iFruitCompanion.apk
 (cd "$native/assets" && sha256sum -c apk.sha256)
 tools=${ANDROID_HOME:-$HOME/Android/sdk}/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}
 "$tools/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 69a1472f376500cfb5fb07f348113f6ad399c661c0b0286f3130bc28bd28c9d9'
-"$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='7' versionName='0.4.0'"
+"$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='8' versionName='0.4.1'"
 "$tools/zipalign" -c 4 "$apk"
 cp "$apk" "$out/"
+install -m755 relay/ifruit-relay.py "$out/ifruit-relay.py"
+# Create a fresh archive so removed files cannot linger across packaging runs.
+zip -q "$stage/ifruit-companion-relay.zip" LICENSE relay/{ifruit-relay.py,install-relay.sh,README.md,ifruit-companion.service.example}
+mv "$stage/ifruit-companion-relay.zip" "$out/"
 dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests"
 (cd "$mod" && cargo build --locked --release)
@@ -37,6 +41,7 @@ install -m644 "$native/LICENSE.go-qrcode" "$out/"
     cd "$out"
     sha256sum iFruitCompanion.apk ifruit-companion-pengvin-linux-x86_64.tar.gz \
         ifruit-companion-vodka-standalone.zip ifruit-relay-linux-x86_64 \
-        ifruit-relay-windows-x86_64.exe LICENSE.go-qrcode > SHA256SUMS.txt
+        ifruit-relay-windows-x86_64.exe LICENSE.go-qrcode \
+        ifruit-relay.py ifruit-companion-relay.zip > SHA256SUMS.txt
     sha256sum -c SHA256SUMS.txt
 )

@@ -6,10 +6,10 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
-- The Android companion APK (`iFruitCompanion.apk` v0.4.0).
+- The Android companion APK (`iFruitCompanion.apk` v0.4.1).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
 
-## Pair with v0.4.0
+## Pair with v0.4.1
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.
