@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copies only the retail portrait surface and, while Snapmatic is open,
+// Copies the retail and VISE app portrait surfaces and, while Snapmatic is open,
 // the center square of the presentation surface. No runner symbols.
 #include <windows.h>
 #include <d3d12.h>
@@ -37,9 +37,9 @@ struct Slot {
     ComPtr<ID3D12Device> device;
     ID3D12CommandList *pending{};
     UINT64 serial = 0, stamp = 0, capacity = 0;
-    unsigned width = 0, pitch = 0;
+    unsigned width = 0, height = 0, pitch = 0;
     DXGI_FORMAT format{};
-    bool camera = false, busy = false;
+    bool camera = false, app = false, busy = false;
 };
 Slot slots[3];
 std::mutex guard;
@@ -93,8 +93,10 @@ void copy(List *list, Resource *src, bool camera, const Barrier *barrier, D3D12_
     if (!rgba(d.Format) && !bgra(d.Format) &&
         !(camera && (wide || d.Format == DXGI_FORMAT_R10G10B10A2_UNORM)))
         return;
+    // VISE pages are persistent and may only redraw for a few frames.
+    const bool app = !camera && d.Width == 690 && d.Height == 1206;
     if (!camera) {
-        if (d.Width != 512 || d.Height != 1024)
+        if (!app && (d.Width != 512 || d.Height != 1024))
             return;
         portrait_seen();
     } else if (d.Width < d.Height || d.Height < 360 || d.Height > 4320)
@@ -103,16 +105,16 @@ void copy(List *list, Resource *src, bool camera, const Barrier *barrier, D3D12_
     if (!mode || camera != bool(mode & 256))
         return;
     auto now = GetTickCount64();
-    if (now < nextCopy.load() && lastFps.load() == (mode & 255))
+    if (!app && now < nextCopy.load() && lastFps.load() == (mode & 255))
         return;
     std::unique_lock lock(guard, std::try_to_lock);
-    if (!lock || (now < nextCopy.load() && lastFps.load() == (mode & 255)))
+    if (!lock || (!app && now < nextCopy.load() && lastFps.load() == (mode & 255)))
         return;
     auto *slot = std::find_if(std::begin(slots), std::end(slots), [](auto &s) { return !s.busy; });
     if (slot == std::end(slots))
         return;
     auto &s = *slot;
-    unsigned w = camera ? d.Height : 512, h = camera ? w : 1024;
+    unsigned w = camera ? d.Height : UINT(d.Width), h = d.Height;
     unsigned pitch = (w * (wide ? 8 : 4) + 255) & ~255u;
     UINT64 size = UINT64(pitch) * h;
     ComPtr<ID3D12Device> device;
@@ -139,6 +141,8 @@ void copy(List *list, Resource *src, bool camera, const Barrier *barrier, D3D12_
     s.format = d.Format;
     s.pitch = pitch;
     s.width = w;
+    s.height = h;
+    s.app = app;
     s.stamp = now;
     D3D12_TEXTURE_COPY_LOCATION from{}, to{};
     from.pResource = src;
@@ -154,6 +158,8 @@ void copy(List *list, Resource *src, bool camera, const Barrier *barrier, D3D12_
     s.pending = list;
     s.busy = true;
     pendingCount++;
+    if (app)
+        return; // Never consume the ordinary phone or camera budget.
     // Pace on a moving deadline. Rounding every frame up to a whole game
     // tick cuts a 30 Hz request to 20 Hz on a 40 Hz display.
     const unsigned fps = mode & 255;
@@ -232,9 +238,10 @@ void convert(Slot &s, uint8_t *out, const uint8_t *pixels) {
     bool wide = s.format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (s.camera)
         memset(out + 512 * 512 * 4, 0, 512 * 512 * 4);
-    for (unsigned y = 0; y < (s.camera ? 512u : 1024u); y++) {
-        auto row = pixels + size_t(y * s.width / 512) * s.pitch;
-        if (!s.camera && rgba(s.format)) {
+    const unsigned rows = s.camera ? 512u : 1024u;
+    for (unsigned y = 0; y < rows; y++) {
+        auto row = pixels + size_t(y * s.height / rows) * s.pitch;
+        if (!s.camera && !s.app && rgba(s.format)) {
             memcpy(out, row, 2048);
             out += 2048;
             continue;
@@ -273,7 +280,8 @@ extern "C" int read_frame(uint8_t *out) {
         if (done == UINT64_MAX || !stream_mode() || s.camera != bool(stream_mode() & 256) ||
             GetTickCount64() - s.stamp > 500)
             continue;
-        if (!best || s.stamp > best->stamp)
+        // A stock draw can complete after the custom page in the same batch.
+        if (!best || (s.app != best->app ? s.app : s.stamp > best->stamp))
             best = &s;
     }
     if (!best)
@@ -289,7 +297,7 @@ extern "C" int read_frame(uint8_t *out) {
     }
     lock.lock();
     best->busy = false;
-    return ok;
+    return ok ? (best->app ? 2 : 1) : 0;
 }
 bool graphics() {
     ComPtr<ID3D12Device> device;

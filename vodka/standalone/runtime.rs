@@ -22,7 +22,7 @@ pub(crate) static WAKE: wake::WakeGate = wake::WakeGate::new();
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
 
-static INSTANCE: OnceLock<Arc<Bridge>> = OnceLock::new();
+pub(super) static INSTANCE: OnceLock<Arc<Bridge>> = OnceLock::new();
 static VIEWFINDER_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static VIEWFINDER_GONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -192,7 +192,10 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     bridge.interactive.store(touch_active, Relaxed);
     bridge.camera_active.store(camera, Relaxed);
     bridge.cell_cam_active.store(camera, Relaxed);
-    crate::phone_touch::set_active(touch_active && focused);
+    if !visible || camera || !bridge.has_viewer() {
+        bridge.app_screen.store(false, Relaxed);
+    }
+    crate::phone_touch::set_active(touch_active && focused && !bridge.app_screen.load(Relaxed));
 
     let mut controls = CONTROLS.get_or_init(|| Mutex::new(Controls {
         queue: InputQueue::new(now),

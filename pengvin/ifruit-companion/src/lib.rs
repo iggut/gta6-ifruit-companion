@@ -28,6 +28,11 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 use phone_state::PhoneStatus;
 use server::{Bridge, RunningServer};
 
+// VISE's Apps folder and The Contractor attach a persistent, sprite-drawn
+// target to the handset. The ordinary phone keeps drawing underneath.
+const APP_WIDTH: u32 = 690;
+const APP_HEIGHT: u32 = 1206;
+const APP_BYTES: usize = (APP_WIDTH * APP_HEIGHT * 4) as usize;
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
 const RGBA_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
@@ -133,6 +138,7 @@ struct RgbaSlots {
 /// camera viewfinder crops. Heavy Gallery compositing and viewfinder scaling run off the title
 /// threads inside `encode_frames`.
 struct LatestRgba {
+    app_active: AtomicBool,
     state: Mutex<RgbaSlots>,
     notify: Condvar,
 }
@@ -140,6 +146,7 @@ struct LatestRgba {
 impl LatestRgba {
     fn new() -> Self {
         Self {
+            app_active: AtomicBool::new(false),
             state: Mutex::new(RgbaSlots {
                 write_buf: vec![0u8; RGBA_BYTES],
                 ready_buf: vec![0u8; RGBA_BYTES],
@@ -151,11 +158,32 @@ impl LatestRgba {
     }
 
     fn publish_phone(&self, data: &[u8]) {
-        if data.len() != RGBA_BYTES {
-            return;
-        }
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        slots.write_buf.copy_from_slice(data);
+        match data.len() {
+            APP_BYTES => {
+                // The last batch of sprites can be the last draw for minutes.
+                // Resample directly into the stream buffer without allocating.
+                for (y, row) in slots
+                    .write_buf
+                    .as_chunks_mut::<{ WIDTH as usize * 4 }>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let src_y = y * APP_HEIGHT as usize / HEIGHT as usize;
+                    let src = &data[src_y * APP_WIDTH as usize * 4..];
+                    for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let i = x * APP_WIDTH as usize / WIDTH as usize * 4;
+                        pixel.copy_from_slice(&src[i..i + 4]);
+                    }
+                }
+                self.app_active.store(true, Ordering::Release);
+            }
+            RGBA_BYTES if !self.app_active.load(Ordering::Acquire) => {
+                slots.write_buf.copy_from_slice(data)
+            }
+            _ => return,
+        }
         let RgbaSlots {
             write_buf,
             ready_buf,
@@ -197,6 +225,14 @@ impl LatestRgba {
         }
     }
 
+    fn reset_phone(&self) {
+        let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(slots.pending, FrameKind::Phone) {
+            slots.pending = FrameKind::None;
+        }
+        self.app_active.store(false, Ordering::Release);
+    }
+
     fn stop(&self) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         slots.stopped = true;
@@ -212,7 +248,7 @@ struct Capture {
 
 unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usize) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if user == 0 || data.is_null() || size != RGBA_BYTES {
+        if user == 0 || data.is_null() || !matches!(size, RGBA_BYTES | APP_BYTES) {
             return;
         }
         // The watcher is removed before Capture is dropped. The host lends the pixels for this call.
@@ -245,11 +281,26 @@ impl CameraFeed {
     }
 }
 
+struct Watches {
+    phone: u64,
+    app: Option<u64>,
+    interval: u32,
+}
+
+impl Watches {
+    fn stop(self, host: Host) {
+        host.screens().unwatch(self.phone);
+        if let Some(app) = self.app {
+            host.screens().unwatch(app);
+        }
+    }
+}
+
 struct Companion {
     host: Host,
     bridge: Arc<Bridge>,
     capture: Capture,
-    watch: Mutex<Option<(u64, u32)>>,
+    watch: Mutex<Option<Watches>>,
     camera_feed: Mutex<CameraFeed>,
     input: Mutex<InputQueue>,
     phone_active: u64,
@@ -949,12 +1000,12 @@ impl NativeMod for Companion {
         let watching = visible && self.bridge.has_viewer() && !camera_mode;
         if watching {
             let needs_restart = match *watch {
-                Some((_, current_ms)) => current_ms != target_every_ms,
+                Some(ref handles) => handles.interval != target_every_ms,
                 None => true,
             };
             if needs_restart {
-                if let Some((handle, _)) = watch.take() {
-                    self.host.screens().unwatch(handle);
+                if let Some(handles) = watch.take() {
+                    handles.stop(self.host);
                 }
                 let watcher = ScreenWatcher {
                     size: ScreenWatcher::SIZE_V1_4,
@@ -967,19 +1018,36 @@ impl NativeMod for Companion {
                     read_every_ms: target_every_ms,
                     on_read: Some(read_screen),
                 };
-                *watch = self
-                    .host
-                    .screens()
-                    .watch(&watcher, &self.capture as *const Capture as usize)
-                    .map(|h| (h, target_every_ms));
+                let user = &self.capture as *const Capture as usize;
+                *watch = self.host.screens().watch(&watcher, user).map(|phone| {
+                    let app = self.host.screens().watch(
+                        &ScreenWatcher {
+                            width: APP_WIDTH,
+                            height: APP_HEIGHT,
+                            read_width: APP_WIDTH,
+                            read_height: APP_HEIGHT,
+                            // Some apps only draw a batch three times, then idle.
+                            read_every_ms: 1,
+                            ..watcher
+                        },
+                        user,
+                    );
+                    Watches {
+                        phone,
+                        app,
+                        interval: target_every_ms,
+                    }
+                });
             }
-        } else if let Some((handle, _)) = watch.take() {
-            self.host.screens().unwatch(handle);
-            // A later subscriber must see a fresh capture, not an old menu.
+        } else if let Some(handles) = watch.take() {
+            handles.stop(self.host);
+            self.capture.latest.reset_phone();
             self.bridge.latest.send_replace(None);
         }
-        if let Some((handle, _)) = *watch {
-            gallery::paint_if_needed(&self.host, handle);
+        let app = self.capture.latest.app_active.load(Ordering::Acquire);
+        self.bridge.app_screen.store(app, Ordering::Relaxed);
+        if !app && let Some(handles) = watch.as_ref() {
+            gallery::paint_if_needed(&self.host, handles.phone);
         }
         drop(watch);
         self.pump_camera(camera_mode, target_every_ms);
@@ -988,7 +1056,7 @@ impl NativeMod for Companion {
         self.bridge
             .interactive
             .store(touch_active, Ordering::Relaxed);
-        phone_touch::set_active(touch_active);
+        phone_touch::set_active(touch_active && !app);
 
         let focused =
             ready && self.host.input().window_focused() && !self.host.input_ext().focus_held();
@@ -1013,8 +1081,8 @@ impl NativeMod for Companion {
 
     fn shutdown(&self) {
         drop(self.relay.lock().unwrap().take());
-        if let Some((handle, _)) = self.watch.lock().unwrap().take() {
-            self.host.screens().unwatch(handle);
+        if let Some(handles) = self.watch.lock().unwrap().take() {
+            handles.stop(self.host);
         }
         self.bridge.window_focused.store(false, Ordering::Relaxed);
         self.bridge.camera_active.store(false, Ordering::Relaxed);
@@ -1119,7 +1187,10 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
         gallery::prepare_if_needed();
         let encoded = match taken {
             Some(TakenFrame::Phone) => {
-                if gallery::overlay(&rgba, &mut gallery_buf) && gallery_buf.len() == RGBA_BYTES {
+                if !latest.app_active.load(Ordering::Acquire)
+                    && gallery::overlay(&rgba, &mut gallery_buf)
+                    && gallery_buf.len() == RGBA_BYTES
+                {
                     encoder.encode(bridge, &mut gallery_buf)
                 } else {
                     encoder.encode(bridge, &mut rgba)
@@ -1197,6 +1268,36 @@ mod tests {
     #[test]
     fn repeat_key_gap_exceeds_distinct_key_gap() {
         assert!(WAIT_AFTER_SAME_KEY > WAIT_AFTER_PRESS);
+    }
+
+    #[test]
+    fn vise_page_survives_background_phone_redraws() {
+        let mailbox = LatestRgba::new();
+        let mut app = vec![0u8; 690 * 1206 * 4];
+        for pixel in app.as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&[4, 6, 5, 255]);
+        }
+        app[690 * 603 * 4..].fill(200);
+        mailbox.publish_phone(&app);
+        mailbox.publish_phone(&vec![99; RGBA_BYTES]);
+        let mut out = vec![0; RGBA_BYTES];
+        assert!(matches!(
+            mailbox.take_into(&mut out, Duration::ZERO),
+            Some(TakenFrame::Phone)
+        ));
+        assert_eq!(out.len(), RGBA_BYTES);
+        assert_eq!(&out[..4], &[4, 6, 5, 255]);
+        assert_eq!(out[RGBA_BYTES - 1], 200);
+
+        mailbox.publish_phone(&app);
+        mailbox.reset_phone();
+        assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
+        mailbox.publish_phone(&vec![99; RGBA_BYTES]);
+        assert!(matches!(
+            mailbox.take_into(&mut out, Duration::ZERO),
+            Some(TakenFrame::Phone)
+        ));
+        assert_eq!(out[0], 99);
     }
 
     #[test]

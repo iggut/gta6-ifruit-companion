@@ -109,13 +109,23 @@ pub fn start_encoder() -> std::io::Result<()> {
             let mut last = Vec::new();
             let mut quality = 0;
             while !STOP.load(Relaxed) {
-                if unsafe { read_frame(rgba.as_mut_ptr()) } == 0 {
+                let frame = unsafe { read_frame(rgba.as_mut_ptr()) };
+                if frame == 0 {
                     std::thread::sleep(Duration::from_millis(if VIEWER.load(Relaxed) {
                         2
                     } else {
                         30
                     }));
                     continue;
+                }
+                // The game continues drawing home underneath a VISE page.
+                // Keep the last page until the handset closes or changes mode.
+                if let Some(bridge) = crate::ifruit::INSTANCE.get() {
+                    if frame == 2 && is_phone_visible() && !is_viewfinder_mode() {
+                        bridge.app_screen.store(true, Relaxed);
+                    } else if bridge.app_screen.load(Relaxed) {
+                        continue;
+                    }
                 }
                 let q = jpeg_quality();
                 if !REFRESH.swap(false, Relaxed) && last == rgba && q == quality {

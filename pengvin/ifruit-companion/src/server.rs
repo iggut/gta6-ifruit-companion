@@ -39,7 +39,7 @@ use crate::{HEIGHT, WIDTH};
 #[cfg(windows)]
 pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "0.5.1",
+    None => "0.5.2",
 };
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -375,6 +375,9 @@ pub struct Bridge {
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
     pub interactive: AtomicBool,
+    // VISE apps paint their own page over the still-live home screen.
+    // Android uses menu navigation while that page owns the display.
+    pub app_screen: AtomicBool,
     pub cell_cam_active: AtomicBool,
     pub camera_active: AtomicBool,
     pub camera: crate::camera::Controller,
@@ -429,6 +432,7 @@ impl Bridge {
             window_focused: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
             interactive: AtomicBool::new(false),
+            app_screen: AtomicBool::new(false),
             cell_cam_active: AtomicBool::new(false),
             camera_active: AtomicBool::new(false),
             camera: crate::camera::Controller::new(),
@@ -481,7 +485,7 @@ impl Bridge {
             third_person_phone: self.stay_third_person.load(Ordering::Relaxed)
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing: self.stow_active.load(Ordering::Relaxed),
-            touch: crate::phone_touch::available(),
+            touch: crate::phone_touch::available() && !self.app_screen.load(Ordering::Relaxed),
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
             jpeg_quality: self.jpeg_quality.load(Ordering::Relaxed),
             has_frames: self.frames.load(Ordering::Relaxed) > 0,
@@ -985,6 +989,10 @@ fn apply_touch(
         bridge.cancel_owned_touch(id);
         return Ok(Json(json!({"ok": true})));
     }
+    if bridge.app_screen.load(Ordering::Relaxed) {
+        // Ignore positional events in flight during the switch to menu input.
+        return Ok(Json(json!({"ok": true, "touch": false})));
+    }
     if bridge.camera_active.load(Ordering::Relaxed) {
         return Ok(Json(json!({"ok": true, "camera": true})));
     }
@@ -1171,6 +1179,27 @@ mod tests {
         bridge.ready.store(true, Ordering::Relaxed);
         bridge.commands.lock().unwrap().ready = true;
         (bridge, query)
+    }
+
+    #[test]
+    fn app_page_does_not_send_raw_taps_to_the_hidden_grid() {
+        let (bridge, _) = paired();
+        let socket = TouchSession::new(&bridge);
+        bridge.app_screen.store(true, Ordering::Relaxed);
+        assert!(!bridge.status_snapshot().touch);
+        assert!(
+            socket
+                .apply(Some(0.5), Some(0.5), Some(1), None, None)
+                .is_ok()
+        );
+        assert!(bridge.touch_owner.lock().unwrap().is_none());
+        bridge.app_screen.store(false, Ordering::Relaxed);
+        assert!(
+            socket
+                .apply(Some(0.5), Some(0.5), Some(1), None, None)
+                .is_ok()
+        );
+        assert_eq!(*bridge.touch_owner.lock().unwrap(), Some(socket.id));
     }
 
     #[test]

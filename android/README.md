@@ -1,4 +1,4 @@
-# iFruit Companion — Android App (v0.5.1)
+# iFruit Companion — Android App (v0.5.2)
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 

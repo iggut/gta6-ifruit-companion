@@ -8,7 +8,7 @@
 //! The phone's apps are `fwuiWidget` trees, but not screens of the title's menu loop
 //! (`0x1422bf310`): their focus controllers act on events (`0x1418601e0`). Every move of
 //! their selection goes through one of two functions, hooked here, so what is selected is
-//! always known. What the finger is over is selected ([`point`]), in whichever of the
+//! always known. A released tap selects its target ([`point`]), in whichever of the
 //! screen's lists. Only on a screen where that finds nothing to select do the arrows lead
 //! ([`steer`]). What the title opens over a page (a menu at its foot) hides that page from
 //! the finger ([`covered`]). A tap waits until what is under it is selected. Pressed and
@@ -407,7 +407,7 @@ struct State {
     used: bool,
     view: Option<View>,
     looked: u64,
-    /// The finger moved: what is under it is to be selected.
+    /// Explicit focus request from a wheel, sideways page swipe or list retry.
     hover: bool,
     /// Notches of the wheel not yet scrolled, up positive; and those of a screen with nothing that scrolls.
     wheel: i32,
@@ -446,7 +446,8 @@ struct State {
     like: Option<(u8, u64)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
+static STATE: Mutex<State> = Mutex::new(EMPTY_STATE);
+const EMPTY_STATE: State = State {
     focus: Vec::new(),
     moves: 0,
     finger: None,
@@ -473,7 +474,19 @@ static STATE: Mutex<State> = Mutex::new(State {
     over: Vec::new(),
     heart: false,
     like: None,
-});
+};
+
+impl State {
+    // Moving focus on finger-down can rebuild a virtual list before its
+    // scroller is resolved. Only an explicit sideways swipe needs focus
+    // while held. A vertical drag owns the gesture through its fling.
+    fn wants_selection(&self) -> bool {
+        match self.press {
+            Some(p) => matches!(p.drag, Drag::Swipe(_)) && self.hover,
+            None => self.tap.is_some() || (self.hover && self.fling.is_none()),
+        }
+    }
+}
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -504,6 +517,9 @@ pub fn press() -> bool {
     let at = now_us();
     let stopped = st.fling.take().is_some_and(|f| stops(f.speed));
     (st.wheel, st.roll) = (0, None);
+    st.hover = false;
+    st.asked = None;
+    st.tap = None;
     st.press = Some(Press {
         at,
         from: finger.at,
@@ -522,6 +538,7 @@ fn stops([x, y]: [f32; 2]) -> bool {
 /// The finger is let go.
 fn let_go(st: &mut State, now: u64) {
     let Some(press) = st.press.take() else { return };
+    st.hover = false;
     match press.drag {
         Drag::On(scroll) => {
             let [x, y] = scroll.speed.map(|v| v.clamp(-FLING[1], FLING[1]));
@@ -531,11 +548,10 @@ fn let_go(st: &mut State, now: u64) {
                     ..scroll
                 });
             }
-            st.hover = true;
         }
-        Drag::Swiped => st.hover = true,
+        Drag::Swiped => {}
         _ if !press.stopped && press.far < SLIP => tap(st, now),
-        _ => st.hover = true,
+        _ => {}
     }
 }
 
@@ -823,9 +839,6 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
     (finger.held, finger.moves) = (pressed, moves);
     if moved {
         (finger.steps, finger.moved_at) = (0, now);
-        if !st.hover {
-            st.hover = true;
-        }
     }
     if let Some(press) = &mut st.press {
         press.far = press
@@ -848,6 +861,8 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
         None => false,
     };
     if st.lead
+        && st.tap.is_some()
+        && st.press.is_none()
         && !waits
         && finger.steps < MOST_STEPS
         && now.saturating_sub(finger.moved_at) < STEPS_LAST_US
@@ -859,7 +874,7 @@ pub fn steer_norm(norm: Option<[f32; 2]>, pressed: bool) -> Option<[i32; 2]> {
             [p[0], p[1]] = view.in_app([p[0] + view.scrolled[0], p[1] + view.scrolled[1]]);
         }
         let fixed = !in_scroller(base, view.widget);
-        let on = fixed || (st.tap.is_some() && places.iter().any(|&p| beside(finger.at, p) == 0.0));
+        let on = fixed || places.iter().any(|&p| beside(finger.at, p) == 0.0);
         let way = if on {
             way(finger.at, &places, fixed)
         } else {
@@ -1373,7 +1388,7 @@ fn point(base: usize, screens: u64) {
         let mut st = state();
         let has_tap = st.tap.is_some();
         if !touch()
-            || !(st.hover || has_tap)
+            || !st.wants_selection()
             || (!has_tap && now.saturating_sub(st.pointed) < VIEW_US)
         {
             return;
@@ -1998,8 +2013,6 @@ fn drag(
         // Put down meanwhile, the finger stopped it.
         if st.fling.is_some() {
             st.fling = on.then_some(fling);
-            // Something else is under the finger.
-            st.hover = true;
         }
     }
 }
@@ -2033,10 +2046,6 @@ fn refill(base: usize, screens: u64) {
     if scrolls(base, w) && shown(base, w) && top(base, w) == view.root {
         // SAFETY: it scrolls and is shown now, on the thread of its screens, before their update.
         unsafe { fill(base, w) };
-        if shifting() {
-            // Another item may be under the finger.
-            state().hover = true;
-        }
     }
 }
 
@@ -2711,6 +2720,46 @@ fn drain_actions(keys: &mut Vec<u8>) {
 #[cfg(test)]
 mod touch_tests {
     use super::*;
+
+    #[test]
+    fn vertical_drag_never_selects_a_message() {
+        let mut st = EMPTY_STATE;
+        st.hover = true;
+        st.press = Some(Press {
+            at: 100,
+            from: [258., 815.],
+            far: 0.,
+            stopped: false,
+            drag: Drag::Unknown,
+        });
+        assert!(
+            !st.wants_selection(),
+            "finger down can still become a scroll"
+        );
+        let p = st.press.as_mut().unwrap();
+        p.far = 630.;
+        p.drag = Drag::On(Scroll::start(1, [0., 1.], p.from, p.at));
+        assert!(!st.wants_selection());
+        let_go(&mut st, 520_100);
+        assert!(
+            !st.wants_selection(),
+            "lifting after scrolling must not move focus"
+        );
+    }
+
+    #[test]
+    fn tap_selects_only_after_release() {
+        let mut st = EMPTY_STATE;
+        st.press = Some(Press {
+            at: 100,
+            from: [100., 315.],
+            far: 3.,
+            stopped: false,
+            drag: Drag::Unknown,
+        });
+        let_go(&mut st, 80_100);
+        assert!(st.wants_selection());
+    }
 
     #[test]
     fn cancel_drops_only_the_incomplete_gesture_and_arms_a_fresh_press() {
