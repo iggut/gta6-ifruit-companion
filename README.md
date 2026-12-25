@@ -196,7 +196,7 @@ See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for
 | Wake | Open the companion or tap standby. Keep the desktop game focused. |
 | Touch | Tap or drag inside the picture. Starting a gesture in a margin sends no game input. |
 | Controller navigation | When direct touch is unavailable, swipe to move and hold for **X**. Setup can invert vertical swipes. |
-| VISE app menus | In The Contractor and other apps using VISE’s 690 × 1206 phone surface, swipe to move the highlight and tap to select the highlighted entry. Use Back to return. |
+| VISE app menus | In The Contractor and other apps using VISE’s 690 × 1206 phone surface, swipe to move the highlight and tap to select the highlighted entry. Use Back to return. In a browser, open the controls and use the direction buttons, Select and Back. |
 | Back | Tap with two fingers, use Android Back or press **Back** in the control sheet. |
 | Buttons and presets | Open the lower handle for **Select**, **X**, **Y**, **LB**, **RB**, stream presets and **Setup**. |
 | Camera | Drag or use gyro to aim, pinch to zoom, then use **Photo**, **Selfie**, **Light** or **Exit**. |

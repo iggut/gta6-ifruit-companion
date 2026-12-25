@@ -39,7 +39,7 @@ use crate::{HEIGHT, WIDTH};
 #[cfg(windows)]
 pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "0.5.2",
+    None => "0.5.3",
 };
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

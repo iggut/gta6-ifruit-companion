@@ -146,6 +146,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   <div id="sheet">
     <div class="row top"><strong>iFruit</strong><span class="stats" id="stats"></span><button class="close" id="close-sheet">&times;</button></div>
     <div class="row">
+      <button data-btn="LEFT">Left</button><button data-btn="UP">Up</button><button data-btn="DOWN">Down</button><button data-btn="RIGHT">Right</button>
+    </div>
+    <div class="row">
       <button data-btn="B">Back</button><button data-btn="A">Select</button><button data-btn="X">X</button><button data-btn="Y">Y</button>
     </div>
     <div class="row">
@@ -2254,7 +2257,7 @@ def load_qr_credentials(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="0.5.2")
+    parser.add_argument("--version", action="version", version="0.5.3")
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--vodka-port", type=int, default=8769)

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
-const source = readFileSync(__dirname + '/ifruit-relay.py', 'utf8').split('<script>')[1].split('</script>')[0];
+const html = readFileSync(__dirname + '/ifruit-relay.py', 'utf8');
+const source = html.split('<script>')[1].split('</script>')[0];
 
 function page(onRequest) {
   const ids = {}, timers = new Map(), sent = [], requests = [], streams = [];
@@ -38,8 +39,12 @@ function page(onRequest) {
     }
     now = end;
   }
+  const buttons = {};
+  for (const [, btn] of html.matchAll(/<button data-btn="([A-Z]+)">/g)) {
+    buttons[btn] = {...element(), dataset:{btn}};
+  }
   vm.runInNewContext(source, {
-    document:{getElementById:id => ids[id] ??= element(), querySelectorAll:() => []},
+    document:{getElementById:id => ids[id] ??= element(), querySelectorAll:selector => selector === '[data-btn]' ? Object.values(buttons) : []},
     window:element(), location:{hash:'', protocol:'http:', host:'localhost'},
     localStorage:{getItem:() => 'fixture', setItem() {}},
     WebSocket:class {
@@ -62,7 +67,7 @@ function page(onRequest) {
     message({t:'status', phone_visible:true});
     ids.screen.onload();
   }
-  return {ids, advance, open, close:() => ws.close(), message, sent, requests, streams};
+  return {ids, buttons, advance, open, close:() => ws.close(), message, sent, requests, streams};
 }
 
 test('fast socket failures cannot postpone HTTP polling or churn a pending stream', async () => {
@@ -227,4 +232,16 @@ test('invalid and expired QR links cannot overwrite a previous web pairing', asy
   assert.equal(storage.get('ifruit_t'), 'previous');
   assert.match(fields['#message'].textContent, /new QR/);
   assert.equal(location.next, undefined);
+});
+
+test('browser menu navigates VISE without direct touch', () => {
+  const p = page();
+  p.open();
+  p.message({t:'status', phone_visible:true, touch:false});
+  const sequence = ['LEFT', 'UP', 'DOWN', 'RIGHT', 'A', 'B'];
+  for (const btn of sequence) {
+    p.ids.handle.click();
+    p.buttons[btn].click();
+  }
+  assert.deepEqual(p.sent, sequence.map(btn => ({t:'input', btn})));
 });
