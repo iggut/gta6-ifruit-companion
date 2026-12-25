@@ -1,0 +1,138 @@
+"""Exercise update and rollback against a real git checkout and a stub compiler."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import renderer
+
+
+class RendererUpdates(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.mod = self.root / "mods/ifruit-companion"
+        self.mod.mkdir(parents=True)
+        (self.mod / "mod.toml").touch()
+        (self.root / "update.lock").touch()
+        self.state = self.root / "mods/.pengvin/state.toml"
+        self.state.parent.mkdir()
+        self.set_enabled()
+
+        src = self.root / "source"
+        (src / "apps/pengvin").mkdir(parents=True)
+        (src / "apps/pengvin/Cargo.toml").write_text("interpreted = []\n")
+        (src / "list.rs").write_text("stock\n")
+        git = ["git", "-C", src, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
+        head = subprocess.check_output([*git, "rev-parse", "HEAD"]).decode().strip()
+        self.stock = self.root / "versions" / (head[:12] + "-abcd1234")
+        self.stock.mkdir(parents=True)
+        src.rename(self.stock / "source")
+        (self.stock / "channel").write_text("unstable " + head)
+        self.executable(self.stock / "pengvin", "exit 0")
+        self.current = self.root / "current"
+        self.current.symlink_to(self.stock.relative_to(self.root))
+        self.patch = self.mod / renderer.PATCH
+        self.patch.write_text("--- a/list.rs\n+++ b/list.rs\n@@ -1 +1 @@\n-stock\n+patched\n")
+        env = patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        env.start()
+        self.addCleanup(env.stop)
+        self.compiler()
+
+    @staticmethod
+    def executable(file, body):
+        file.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        file.chmod(0o755)
+
+    def compiler(self, extra=""):
+        self.executable(self.root / "cargo", f"""
+            test "$2" = --target-dir
+            test "$(cat list.rs)" = patched
+            echo "$*" | grep -q -- '--no-default-features --features launcher'
+            mkdir -p "$3/release"
+            cp ../pengvin "$3/release/pengvin"
+            {extra}
+        """)
+
+    def test_update_repeat_rollback_and_reenable(self):
+        renderer.sync(self.root)
+        patched = self.current.resolve()
+        self.assertNotEqual(patched, self.stock)
+        self.assertEqual((patched / "channel").read_bytes(), (self.stock / "channel").read_bytes())
+        self.assertEqual((patched / "source/list.rs").read_text(), "patched\n")
+        self.assertEqual((self.stock / "source/list.rs").read_text(), "stock\n")
+        self.compiler("exit 1")
+        renderer.sync(self.root)
+        self.state.write_text("[enabled]\nifruit-companion = false\n")
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.set_enabled()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), patched)
+        renderer.sync(self.root, restore=True)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def set_enabled(self):
+        self.state.write_text("[enabled]\nifruit-companion = true\n")
+
+    def test_disabled_or_missing_mod_does_not_build(self):
+        self.compiler("exit 1")
+        self.state.unlink()
+        renderer.sync(self.root)
+        self.set_enabled()
+        (self.mod / "mod.toml").unlink()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_incompatible_patch_and_failed_build_leave_stock_intact(self):
+        original = self.patch.read_text()
+        self.patch.write_text(original.replace("-stock", "-other"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            renderer.sync(self.root)
+        self.patch.write_text(original)
+        self.compiler("exit 1")
+        with self.assertRaises(subprocess.CalledProcessError):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.assertEqual(list(self.stock.parent.iterdir()), [self.stock])
+
+    def test_already_patched_and_local_edits(self):
+        self.compiler("exit 1")
+        file = self.stock / "source/list.rs"
+        file.write_text("patched\n")
+        renderer.sync(self.root)
+        file.write_text("user edits\n")
+        with self.assertRaisesRegex(RuntimeError, "modified"):
+            renderer.sync(self.root)
+        self.assertEqual(file.read_text(), "user edits\n")
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_concurrent_switch_is_preserved(self):
+        other = self.stock.parent / "123456abcdef-aabbccdd"
+        other.mkdir()
+        self.compiler('ln -sfn versions/123456abcdef-aabbccdd "$3/../../../current"')
+        with self.assertRaisesRegex(RuntimeError, "changed versions"):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(strict=True), other)
+
+    def test_disabled_during_build_keeps_stock(self):
+        self.compiler('rm "$3/../../../mods/.pengvin/state.toml"')
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_launcher_revision_must_match(self):
+        other = self.stock.rename(self.stock.parent / "123456abcdef-aabbccdd")
+        self.current.unlink()
+        self.current.symlink_to(other)
+        with self.assertRaisesRegex(RuntimeError, "revision"):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), other)

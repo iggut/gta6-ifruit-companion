@@ -231,6 +231,15 @@ func (s *relay) connect(network, address string) {
 			p.Out.Host = s.public
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusOK && resp.Request.URL.Path == "/stream" && resp.Header.Get("X-iFruit-Framing") == "jpeg-v1" {
+				// Limit bytes already queued in the kernel as well as pending JPEGs.
+				if c, ok := resp.Request.Context().Value(clientKey{}).(*client); ok {
+					if tcp, ok := c.Conn.(*net.TCPConn); ok {
+						_ = tcp.SetWriteBuffer(48 << 10)
+					}
+				}
+				resp.Body = latestStream(resp.Body)
+			}
 			if resp.StatusCode == 200 && resp.Request.URL.Path == "/api/status" && s.paired != nil {
 				s.paired()
 			}

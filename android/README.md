@@ -4,7 +4,7 @@ Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build
 
 ## Live display
 
-The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, coral and cyan ribbons fill the space above and below the picture. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags. On wider screens the side margins stay dark.
+The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, the top and bottom margins follow the colours of the current page. Each side samples a row just inside the bezel and diffuses its colours outward. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags. On wider screens the side margins stay dark.
 
 ## Pairing and controls
 
@@ -37,9 +37,9 @@ The disposable emulator test needs Go 1.23+ and `zbarimg` for QR decoding. It ru
 ./android/tests/run.sh
 ```
 
-Runs the JVM unit tests (`TouchTest`, `GridTest`, `IconTest`, `PairingTest`, `SessionTest`, and the local-socket `TransportTest`).
+Runs the JVM unit tests (`EdgeFillTest`, `TouchTest`, `GridTest`, `IconTest`, `PairingTest`, `SessionTest`, and the local-socket `TransportTest`).
 
-For a display regression check, switch between a dark home screen and a light page while streaming. At 1080×2520 the picture should occupy rows 180 through 2339. Both ribbons should remain identical across pages. Tap the center and check for normalized coordinates (0.5, 0.5). Drag from the picture into the top ribbon and verify one release. A new drag starting there should send no input. At 1080×2160 neither ribbon should appear.
+For a display regression check, switch between a dark home screen and a light page while streaming. At 1080×2520 the picture should occupy rows 180 through 2339. Each margin should blend into the adjacent image and update with the page. Tap the center and check for normalized coordinates (0.5, 0.5). Drag from the picture into the top margin and verify one release. A new drag starting there should send no input. At 1080×2160 neither margin should appear.
 
 For the full automated checks with an isolated Android 16 emulator, run from the repository root.
 
@@ -50,6 +50,8 @@ KEYSTORE=/path/to/existing/debug.keystore PYTHON=/path/to/python3 ./scripts/chec
 This rebuilds the APK. Use a Python installation with Pillow, Node.js 18+, Rust with Clippy and rustfmt, a JDK and the Android SDK with command-line tools, platform-tools, Emulator and `system-images;android-36;default;x86_64`. The test starts a temporary AVD and checks its identity before installing anything. Set `IFRUIT_EMULATOR_PORT` if port 5576 is occupied. The MJPEG fixture uses repository screenshots and loopback requests. Append `--vodka /path/to/disposable-checkout` for the optional Windows cross-check, which stages files in that checkout.
 
 By default the test checks the relay download and installs the freshly built APK. Set `IFRUIT_TEST_BUNDLED_APK=1` to install the APK downloaded from the native relay. The test decodes a real QR image and uses Android’s browser intent to reach the app.
+
+To check captures from both games, set `IFRUIT_REPLAY_DIR` to a directory containing six 512×1024 JPEGs. Use `pengvin-buckme.jpg`, `pengvin-news.jpg`, `pengvin-comments.jpg` and the corresponding three `vodka-` names. Use frames with a visible card, article and comments. The emulator test streams each frame through the native relay and compares the page body on Android against that frame. Separately check that the original frames contain content, since a blank source would also match a blank screen.
 
 Set `IFRUIT_SCREENSHOTS` to a directory to save PNG captures of the test app’s setup, tall home screen, control sheet, wide layout and waiting state. Only the temporary emulator and dummy pairing are used.
 

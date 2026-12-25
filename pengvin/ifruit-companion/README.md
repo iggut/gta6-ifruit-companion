@@ -51,11 +51,38 @@ A fresh QR replaces the previous one. Never share screenshots containing a live 
 - Camera exit can return from a real first-person view even when the state already reports stowed. The mod ignores a stale cell camera flag after exit. A wake during stow waits for the hand animation to finish (up to 1.1 s). If the game ignores the wake, the mod retries once after 1.2 s while the viewer is still connected and the phone remained hidden.
 - The companion APK coalesces movements within one gesture and sends the lift even when a move was delayed. The Android app version remains `0.3.0-dev`.
 
-## PengVIn 0.3.1 renderer patch
+## PengVIn renderer patch
 
 BuckMe, News stories and Snapmatic comments draw a second pass with depth/stencil bound. Stock PengVIn skips that pass. The included [patch](pengvin-0.3.1-phone.patch) defers capture until the completed page when the same watched 512×1024 colour target continues with depth/stencil. It preserves the original capture interval and uses the existing Screens ABI.
 
-Use a separate PengVIn checkout at `2aba0df3a036603e61fdfbdd8408781f5c2bd4c9`. Run these commands from that checkout with the path to the extracted mod package.
+The Screens API omits that second pass before the mod receives a frame. The package includes a source patch and an optional update helper. The helper builds PengVIn locally. No game executable is distributed.
+
+### Automatic updates on Linux
+
+Install this mod under `PengVIn/mods/ifruit-companion`, enable it in the launcher, and close the launcher. Use your normal user account with Python 3.11+, Git, GNU coreutils, systemd user services and the same Rust build environment used to install PengVIn.
+
+```sh
+helper="${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/renderer.py"
+python3 "$helper" install
+```
+
+The first build can take several minutes. The helper checks at login, when the launcher switches versions and when the mod settings change. It waits for the launcher's update lock, checks the installed source revision and applies the patch to a private copy. It preserves the channel and original version, checks the new executable with `--version`, then switches `current` atomically. It reuses a matching local build when possible. An update that changes the renderer may need a revised patch. If the patch or build fails, the new stock installation stays active.
+
+**Restart the launcher after activation.** The helper leaves running games alone. Check progress, retry a failed build or remove the watcher with the following commands.
+
+```sh
+systemctl --user is-active ifruit-pengvin-renderer.path
+journalctl --user -u ifruit-pengvin-renderer.service -n 30
+python3 "$helper" sync
+# Before removing the mod, restore the matching stock version and remove both units.
+python3 "$helper" uninstall
+```
+
+Disabling the mod in launcher settings also selects the original version if the helper managed the active build. The launcher owns version cleanup. Keep the helper and patch together when updating the mod.
+
+### Manual builds
+
+For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The patch applies to 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). Run these commands from that checkout with the path to the extracted mod package.
 
 ```sh
 patch=/path/to/ifruit-companion/pengvin-0.3.1-phone.patch
@@ -64,7 +91,7 @@ cargo build --locked --profile quick -p pengvin
 target/quick/pengvin run
 ```
 
-Keep the stock installation for rollback. Updating PengVIn may switch back to an unpatched runtime. No patched runtime is included in the mod archive.
+After updating a manual build, check a News story and the BuckMe account card. An APK update alone cannot recover a missing drawing pass.
 
 ## What's new in v0.2.7
 

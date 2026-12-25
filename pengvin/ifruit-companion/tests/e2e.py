@@ -550,6 +550,27 @@ def frame_pixels(jpeg):
         return None
 
 
+def page_content(img, kind):
+    """Check a page-specific toolbar and the content below its clipping region."""
+    gray = img.convert('L')
+    title = sum(gray.crop((155, 0, 365, 75)).histogram()[:130])
+    body = sum(gray.crop((20, 100, 490, 490)).histogram()[:130])
+    if kind == 'comments':
+        arrow = sum(gray.crop((0, 0, 100, 75)).histogram()[:130])
+        header = 90 < arrow < 220 and 950 < title < 1300
+    else:
+        # The Back chevron and BuckMe logo occupy only part of a white toolbar.
+        # A single pixel can land on the background or a JPEG artefact.
+        area = img.crop((0, 0, 100, 75)).convert('RGB')
+        colours = (area.getpixel((x, y)) for y in range(area.height) for x in range(area.width))
+        if kind == 'buckme':
+            matches = sum(b > g+40 and b > r+20 for r,g,b in colours)
+        else:
+            matches = sum(r > b+50 and r > g+50 for r,g,b in colours)
+        header = title < 100 and matches >= 80
+    return header and body > (40000 if kind == 'buckme' else 2000), body
+
+
 def gallery_photo(panel):
     # The opening animation contains a near-white frame. A single pixel
     # different from the grey placeholder cannot establish a photo is visible.
@@ -816,28 +837,17 @@ def main():
                 # Wait for the body, then require three complete frames in a row.
                 time.sleep(1)
                 deadline = time.monotonic() + 7
-                floor = 40000 if kind == 'buckme' else 2000
                 while time.monotonic() < deadline and len(checks) < 3:
                     jpeg = stream.wait_frame(stream.seq, 2)
                     img = frame_pixels(jpeg) if jpeg else None
                     if not img:
                         report.check(name, False, 'fresh frame and Pillow required')
-                    gray = img.convert('L')
-                    title = sum(gray.crop((155, 0, 365, 75)).histogram()[:130])
-                    body = sum(gray.crop((20, 100, 490, 490)).histogram()[:130])
-                    if kind == 'comments':
-                        arrow = sum(gray.crop((0, 0, 100, 75)).histogram()[:130])
-                        header = 90 < arrow < 220 and 950 < title < 1300
-                    else:
-                        r, g, b = img.getpixel((30, 40))
-                        purple = b > g + 40 and b > r + 20
-                        red = r > b + 50 and r > g + 50
-                        header = title < 100 and (purple if kind == 'buckme' else red)
-                    if not checks and not (header and body > floor):
+                    complete, body = page_content(img, kind)
+                    if not checks and not complete:
                         continue
-                    checks.append((header, body))
+                    checks.append((complete, body))
                 save(name + '.jpg', jpeg)
-                report.check(name, len(checks) == 3 and all(header and body > floor for header, body in checks),
+                report.check(name, len(checks) == 3 and all(ok for ok, _ in checks),
                              f'header and body dark pixels {checks}')
 
             api.tap(218 / 512, 321 / 1024)

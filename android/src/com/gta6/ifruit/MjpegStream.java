@@ -64,10 +64,76 @@ public final class MjpegStream implements Runnable {
         return -1;
     }
 
+    // One complete JPEG may wait for the decoder. Network reads must continue
+    // during a slow decode so we don't work through stale frames after a stall.
+    static final class Jpeg {
+        byte[] bytes = new byte[64 * 1024];
+        int length;
+
+        void read(InputStream input) throws IOException {
+            length = readPartContentLength(input);
+            if (length < 0) throw new EOFException("Stream closed");
+            if (length == 0) {
+                bytes = scanNextJpeg(input);
+                length = bytes.length;
+            } else {
+                if (bytes.length < length)
+                    bytes = new byte[Math.min(MAX_FRAME_BYTES, Math.max(length, bytes.length * 2))];
+                HttpWire.readFully(input, bytes, length);
+            }
+        }
+    }
+
+    static final class Reader implements Runnable {
+        private final InputStream input;
+        private Jpeg pending, spare;
+        private IOException failure;
+
+        Reader(InputStream input) { this.input = input; }
+
+        @Override public void run() {
+            Jpeg next = new Jpeg();
+            try {
+                while (true) {
+                    next.read(input);
+                    synchronized (this) {
+                        Jpeg recycle = pending;
+                        if (recycle == null) {
+                            recycle = spare;
+                            spare = null;
+                        }
+                        pending = next;
+                        notifyAll();
+                        next = recycle == null ? new Jpeg() : recycle;
+                    }
+                }
+            } catch (IOException e) {
+                synchronized (this) {
+                    failure = e;
+                    notifyAll();
+                }
+            }
+        }
+
+        synchronized Jpeg take(Jpeg decoded) throws IOException {
+            spare = decoded;
+            while (pending == null && failure == null) {
+                try { wait(); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Decoder interrupted", e);
+                }
+            }
+            if (pending == null) throw failure;
+            Jpeg result = pending;
+            pending = null;
+            return result;
+        }
+    }
+
     @Override
     public void run() {
         int backoffMs = 300;
-        byte[] jpegBuf = new byte[64 * 1024];
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inMutable = true;
@@ -81,30 +147,20 @@ public final class MjpegStream implements Runnable {
             try (Socket raw = new Socket()) {
                 activeSocket = raw;
                 if (!running) return;
-                InputStream in = openStream(raw);
+                Reader reader = new Reader(openStream(raw));
+                // Closing the socket on stop or reconnect unblocks this reader.
+                new Thread(reader, "iFruit-MJPEG").start();
+                Jpeg jpeg = null;
                 int frameCount = 0;
                 int invalidFrames = 0;
                 long fpsWindowStart = System.nanoTime();
                 while (running) {
-                    int jpegLen = readPartContentLength(in);
-                    if (jpegLen < 0) throw new EOFException("Stream closed");
-                    if (jpegLen == 0) {
-                        byte[] scanned = scanNextJpeg(in);
-                        jpegLen = scanned.length;
-                        if (jpegLen > jpegBuf.length) jpegBuf = scanned;
-                        else System.arraycopy(scanned, 0, jpegBuf, 0, jpegLen);
-                    } else {
-                        if (jpegBuf.length < jpegLen) {
-                            jpegBuf = new byte[Math.min(MAX_FRAME_BYTES, Math.max(jpegLen, jpegBuf.length * 2))];
-                        }
-                        HttpWire.readFully(in, jpegBuf, jpegLen);
-                    }
-
+                    jpeg = reader.take(jpeg);
                     int slot = acquireSlot();
                     if (slot < 0) continue; // UI stalled, skip this frame rather than growing a queue.
                     boolean delivered = false;
                     try {
-                        Bitmap bmp = decode(jpegBuf, jpegLen, opts, slots[slot]);
+                        Bitmap bmp = decode(jpeg.bytes, jpeg.length, opts, slots[slot]);
                         if (!running) return;
                         if (bmp == null) {
                             if (++invalidFrames >= 3) throw new IOException("Cannot decode stream");

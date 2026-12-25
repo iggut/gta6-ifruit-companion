@@ -28,3 +28,28 @@ class GalleryTests(unittest.TestCase):
         self.assertFalse(e2e.gallery_photo(panel))
         panel.paste((20, 40, 60), (34, 43, 256, 544))
         self.assertTrue(e2e.gallery_photo(panel))
+
+
+class PageCaptureTests(unittest.TestCase):
+    def test_clipped_pass_must_include_page_content(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow required")
+        from pathlib import Path
+        # The distributed mod includes the tests without the README screenshots.
+        images = Path(__file__).resolve().parents[3] / 'docs/images'
+        for kind, name in [('buckme', 'buckme'), ('story', 'news-story'), ('comments', 'snapmatic-comments')]:
+            with self.subTest(page=kind):
+                page = Image.new('RGB', (512, 1024), (242, 242, 245))
+                if kind == 'comments':
+                    page.paste('black', (10, 10, 20, 25))
+                    page.paste('black', (210, 18, 320, 28))
+                else:
+                    page.paste((100, 20, 245) if kind == 'buckme' else 'red', (12, 25, 24, 35))
+                self.assertFalse(e2e.page_content(page, kind)[0], 'header without body')
+                page.paste('black', (34, 120, 478, 340))
+                self.assertTrue(e2e.page_content(page, kind)[0])
+                if images.is_dir():
+                    with Image.open(images / f'screenshot-pengvin-{name}.jpg') as capture:
+                        self.assertTrue(e2e.page_content(capture, kind)[0])

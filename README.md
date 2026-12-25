@@ -36,7 +36,7 @@ The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.co
 <table>
 <tr>
 <td width="33%"><img src="docs/images/android-setup.png" alt="Android asking for confirmation of the desktop address from the QR code" /></td>
-<td width="33%"><img src="docs/images/android-home.png" alt="The iFruit home screen centered between cyan and coral ribbons" /></td>
+<td width="33%"><img src="docs/images/android-home.png" alt="iFruit home screen with soft extensions of the wallpaper at both edges" /></td>
 <td width="33%"><img src="docs/images/android-controls.png" alt="Control sheet with game buttons, Stow and stream presets" /></td>
 </tr>
 <tr>
@@ -61,7 +61,7 @@ These are captures of the bundled Android 0.4.0 app on an Android 16 emulator. T
 
 ## How it works
 
-The game renders its own phone UI. The companion streams that native 512×1024 texture as MJPEG and sends touch, button and camera input back to the game. The phone camera switches to the live viewfinder. The game still controls which apps, messages and mission actions are available.
+The game renders its own phone UI. The companion streams that native 512×1024 texture as MJPEG and sends touch, button and camera input back to the game. The native relay and Android decoder each keep only the newest complete frame waiting to be sent or decoded. This lets a slow connection catch up without replaying queued video. The phone camera switches to the live viewfinder. The game still controls which apps, messages and mission actions are available.
 
 ```text
 Android or browser ── HTTP + WebSocket ──► PC relay :8768
@@ -87,12 +87,19 @@ mod=pengvin/ifruit-companion
 cargo build --release --locked --manifest-path "$mod/Cargo.toml"
 mkdir -p "$MODS/ifruit-companion"
 cp "$mod/target/release/libpengvin_ifruit_companion.so" "$mod/mod.toml" \
-   "$mod/README.md" "$mod/icon.svg" "$MODS/ifruit-companion/"
+   "$mod/README.md" "$mod/icon.svg" "$mod/renderer.py" \
+   "$mod/pengvin-0.3.1-phone.patch" "$MODS/ifruit-companion/"
 ```
 
 Enable the mod and start the game once. The mod creates `<mods-dir>/.pengvin/data/ifruit-companion/companion.json` and listens on `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`. The game can keep its network isolation.
 
-**PengVIn 0.3.1** needs the [renderer patch](pengvin/ifruit-companion/README.md#pengvin-031-renderer-patch) for BuckMe, News articles and Snapmatic comments. Stock builds can capture the background before those pages finish drawing. See the [mod guide](pengvin/ifruit-companion/README.md) for live settings, Gallery and camera permissions.
+**For complete BuckMe, News and Snapmatic pages on PengVIn 0.3.1 and 0.3.2**, enable the mod and run the bundled [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) once. This requires the Linux launcher layout, Python 3.11+, systemd user services and PengVIn’s build tools. The original v0.4.0 download predates the helper. Use the current source or a package containing `renderer.py`.
+
+```sh
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/renderer.py" install
+```
+
+The helper watches for launcher updates and builds a separate patched copy when the source is compatible. Restart the launcher after the build finishes. A running game keeps using the executable it started with.
 
 ### Vodka standalone
 
@@ -174,7 +181,7 @@ See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for
 | Camera | Drag or use gyro to aim, pinch to zoom, then use **Photo**, **Selfie**, **Light** or **Exit**. |
 | Stow | Tap **Stow** to back out of the current app and put the phone away. Closing the phone in the game leaves it closed. |
 
-On tall displays the ribbons fill the unused rows. On unfolded displays the extra space is at the sides. A stalled stream cancels an active gesture and suspends camera controls until fresh frames arrive. The capture cap can be 60 FPS even when the game redraws the phone less often.
+On tall displays the app samples the top and bottom of each page independently and softens the colours toward the edges. On unfolded displays the extra space is at the sides. A stalled stream cancels an active gesture and suspends camera controls until fresh frames arrive. The capture cap can be 60 FPS even when the game redraws the phone less often.
 
 <table>
 <tr>
@@ -201,7 +208,7 @@ On tall displays the ribbons fill the unused rows. On unfolded displays the extr
 | HTTP 503 with `loading` | Wait for the game to accept phone input. A rejected wake queues no button press. |
 | HTTP 503 with `unfocused` | Return focus to the game and close the desktop overlay. |
 | The picture stops | Check the game and network before reconnecting. An accepted wake alone does not confirm video. |
-| Blank article or comments on PengVIn | Check the renderer patch for the exact runtime version. |
+| Empty BuckMe, News or Snapmatic pages on PengVIn | Check the [renderer helper log](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) and restart the launcher after activation. If a patch fails, the launcher keeps its stock version. |
 | Camera unavailable on PengVIn | Check write access to `/dev/uinput` for aim, shutter and zoom. |
 | Duplicate controls after upgrading Vodka | Check for legacy phone ASIs and make sure the launcher runs the standalone executable. |
 

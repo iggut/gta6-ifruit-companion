@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opt-in PengVIn renderer integration. Run as the launcher user, never as root."""
+
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+
+UNIT = "ifruit-pengvin-renderer"
+PATCH = "pengvin-0.3.1-phone.patch"
+MARKER = ".ifruit-stock"
+MOD = "ifruit-companion"
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def enabled(root):
+    mod = root / "mods" / MOD
+    state = root / "mods/.pengvin/state.toml"
+    if not (mod / "mod.toml").is_file() or not state.is_file():
+        return False
+    with state.open("rb") as f:
+        return tomllib.load(f).get("enabled", {}).get(MOD) is True
+
+
+def switch(current, old, new, work):
+    if not current.is_symlink() or current.resolve() != old:
+        raise RuntimeError("Launcher changed versions. Skipping activation.")
+    if not os.access(new / "pengvin", os.X_OK):
+        raise RuntimeError(f"Missing executable in {new}")
+    link = work / "current"
+    link.symlink_to(new.relative_to(current.parent))
+    link.replace(current)
+    print(f"Activated {new.name}. Restart PengVIn to use this version.")
+
+
+def build(root, stock, work, patch):
+    version = work / "version"
+    run("cp", "-a", "--reflink=auto", stock, version)
+    source = version / "source"
+    run("git", "apply", "--check", patch, cwd=source)
+    run("git", "apply", patch, cwd=source)
+    target = work / "target"
+    # Reuse compiler output only on copy-on-write filesystems. Cargo must
+    # never write through hard links into the launcher's build cache.
+    cache = root / "staging/target"
+    if cache.is_dir() and not cache.is_symlink():
+        copy = subprocess.run(["cp", "-a", "--reflink=always", cache, target],
+                              stderr=subprocess.DEVNULL)
+        if copy.returncode and target.exists():
+            shutil.rmtree(target)
+    flags = []
+    if re.search(r"^interpreted\s*=", (source / "apps/pengvin/Cargo.toml").read_text(), re.M):
+        flags = ["--no-default-features", "--features", "launcher"]
+    run("cargo", "build", "--target-dir", target, "--release", "--locked",
+        "-j", "4", "-p", "pengvin", *flags, cwd=source)
+    exe = target / "release/pengvin"
+    run(exe, "--version")
+    exe.replace(version / "pengvin")
+    (version / MARKER).write_text(stock.name)
+    return version
+
+
+def sync(root, restore=False):
+    current = root / "current"
+    versions = root / "versions"
+    if not current.is_symlink():
+        return
+    # The installer holds this lock through activation and rollback.
+    with (root / "update.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        active = current.resolve(strict=True)
+        if active.parent != versions or not re.fullmatch(r"[0-9a-f]{12}-[\w-]+", active.name):
+            raise RuntimeError("Expected a launcher-managed version")
+        marker = active / MARKER
+        wanted = not restore and enabled(root)
+        if not wanted and not marker.is_file():
+            return
+        stock = active
+        if marker.is_file():
+            stock = (versions / marker.read_text()).resolve(strict=True)
+            if stock.parent != versions or stock.name[:13] != active.name[:13]:
+                raise RuntimeError("Invalid stock version reference")
+        with tempfile.TemporaryDirectory(dir=versions, prefix=".ifruit-") as tmp:
+            work = Path(tmp)
+            if not wanted:
+                return switch(current, active, stock, work)
+            patch = root / "mods" / MOD / PATCH
+            digest = hashlib.sha256(patch.read_bytes()).hexdigest()[:12]
+            dest = versions / f"{stock.name}-ifruit-{digest}"
+            if active == dest:
+                return
+            source = stock / "source"
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source).decode().strip()
+            if not stock.name.startswith(head[:12] + "-") or not (source / ".git").is_dir():
+                raise RuntimeError("Source does not match the installed revision")
+            if subprocess.run(["git", "apply", "--reverse", "--check", patch],
+                              cwd=source, stderr=subprocess.DEVNULL).returncode == 0:
+                print("This renderer already includes the phone patch.")
+                return
+            if subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source):
+                raise RuntimeError("Refusing to build a modified source tree")
+            if dest.exists():
+                if (dest / MARKER).read_text() != stock.name:
+                    raise RuntimeError("Unrecognized cached build")
+                run(dest / "pengvin", "--version")
+            else:
+                build(root, stock, work, patch).rename(dest)
+            if enabled(root) and hashlib.sha256(patch.read_bytes()).hexdigest()[:12] == digest:
+                switch(current, active, dest, work)
+
+
+def configure(root, install):
+    units = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd/user"
+    service = units / (UNIT + ".service")
+    watcher = units / (UNIT + ".path")
+    script = root / "mods" / MOD / "renderer.py"
+    ctl = ["systemctl", "--user"]
+    if not install:
+        run(*ctl, "disable", "--now", watcher.name, service.name)
+        watcher.unlink(missing_ok=True)
+        service.unlink(missing_ok=True)
+        run(*ctl, "daemon-reload")
+        sync(root, restore=True)
+        return
+    if not script.is_file() or not (root / "current").is_symlink():
+        raise RuntimeError("Install the mod under PengVIn/mods/ifruit-companion first")
+    if not re.fullmatch(r"[\w./+ @-]+", str(root)):
+        raise RuntimeError("Unsupported systemd path characters")
+    units.mkdir(parents=True, exist_ok=True)
+    service.write_text(f"""[Unit]
+Description=Apply the iFruit phone renderer to the installed PengVIn revision
+ConditionPathExists={script}
+
+[Service]
+Type=oneshot
+Environment="XDG_DATA_HOME={root.parent}"
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 "{script}" sync
+TimeoutStartSec=infinity
+Nice=10
+
+[Install]
+WantedBy=default.target
+""")
+    # Watch the parent to catch atomic replacement of the current symlink.
+    watcher.write_text(f"""[Unit]
+Description=Watch for PengVIn updates and iFruit mod changes
+
+[Path]
+PathChanged={root}
+PathChanged={root}/mods/.pengvin/state.toml
+PathChanged={script.parent}
+
+[Install]
+WantedBy=default.target
+""")
+    run(*ctl, "daemon-reload")
+    run(*ctl, "enable", watcher.name, service.name)
+    run(*ctl, "restart", watcher.name)
+    run(*ctl, "start", service.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["install", "uninstall", "sync"])
+    action = parser.parse_args().action
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    root = (data / "PengVIn").resolve()
+    if action == "sync":
+        sync(root)
+    else:
+        configure(root, action == "install")

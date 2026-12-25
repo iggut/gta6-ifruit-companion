@@ -219,6 +219,26 @@ public final class TransportTest {
         assert Arrays.equals(jpeg, MjpegStream.scanNextJpeg(new ByteArrayInputStream(jpeg)));
     }
 
+    private static void latestDuringSlowDecode() throws Exception {
+        java.io.PipedInputStream input = new java.io.PipedInputStream();
+        try (OutputStream out = new java.io.PipedOutputStream(input)) {
+            MjpegStream.Reader reader = new MjpegStream.Reader(input);
+            Thread pump = new Thread(reader);
+            pump.start();
+            String prefix = "--frame\r\nContent-Length: 1\r\n\r\n";
+            out.write((prefix + "A\r\n").getBytes(US_ASCII));
+            MjpegStream.Jpeg first = reader.take(null);
+            for (char c = 'B'; c <= 'Z'; c++)
+                out.write((prefix + c + "\r\n").getBytes(US_ASCII));
+            out.close();
+            pump.join(2000);
+            assert !pump.isAlive() && first.bytes[0] == 'A' : "tore decoder buffer";
+            MjpegStream.Jpeg last = reader.take(first);
+            assert last.length == 1 && last.bytes[0] == 'Z' : "decoded a stale frame";
+            reject(() -> reader.take(last));
+        }
+    }
+
     private static void jpegDimensions() {
         // SOF0 512x1024 right after SOI.
         byte[] sof0 = {
@@ -451,6 +471,7 @@ public final class TransportTest {
         uncertainDelivery();
         credentials();
         multipart();
+        latestDuringSlowDecode();
         jpegDimensions();
         assert body(CHUNKED + "2;ext=1\r\n{}\r\n0\r\nTrailer: ok\r\n\r\n").equals("{}");
         reject(() -> body("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000)));

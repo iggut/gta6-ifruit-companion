@@ -63,6 +63,7 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == '/stream':
             self.send_response(200)
             self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+            self.send_header('X-iFruit-Framing', 'jpeg-v1')
             self.end_headers()
             try:
                 while True:
@@ -234,11 +235,33 @@ def test_app(f, port, code, local, apk):
     f.image = LIGHT
     wait_for(lambda: screenshot().getpixel((540, 220))[0] > 200)
     light = screenshot()
-    for y in (0, 2340):
-        # SurfaceFlinger can filter across the adjacent pixel on a resized display.
-        rect = (0, y + 1, 1080, y + 179)
-        assert not ImageChops.difference(home.crop(rect), light.crop(rect)).getbbox(), 'frame leaked into margin'
-        assert home.getpixel((10, y+30)) != home.getpixel((10, y+145)), 'flat margin'
+    # Check each edge separately. No static artwork or upside-down copy.
+    for edge, step in ((180, -1), (2339, 1)):
+        for screen in (home, light):
+            def colour(y):
+                return screen.crop((30, y, 100, y+1)).resize((1, 1)).getpixel((0, 0))[:3]
+            assert max(abs(a-b) for a,b in zip(colour(edge+2*step), colour(edge-2*step))) < 35
+        y = edge + step * 56
+        region = (35, y, 1045, y+10)
+        assert ImageChops.difference(home.crop(region), light.crop(region)).getbbox(), 'static margin'
+    pages = [(name, ROOT / f'docs/images/screenshot-pengvin-{name}.jpg')
+             for name in ('news-story', 'buckme')]
+    if replay := os.getenv('IFRUIT_REPLAY_DIR'):
+        for port in ('pengvin', 'vodka'):
+            for page in ('buckme', 'news', 'comments'):
+                name = f'{port}-{page}'
+                pages.append((name, Path(replay) / f'{name}.jpg'))
+    for name, path in pages:
+        f.image = path.read_bytes()
+        expected = Image.open(io.BytesIO(f.image)).convert('L').resize((128, 256))
+        def complete_page():
+            actual = screenshot().crop((0, 180, 1080, 2340)).convert('L').resize(expected.size)
+            # Compare the scrollable body, excluding controls and the top bar.
+            diff = ImageChops.difference(expected, actual).crop((6, 25, 122, 210))
+            return sum(diff.histogram()[30:]) < 200
+        wait_for(complete_page)
+        capture(name)
+        print(f'Android page body matched {name}', flush=True)
     f.image = HOME
     shell('input tap 120 50')
     shell('input tap 900 2440')

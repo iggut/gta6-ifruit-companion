@@ -1067,6 +1067,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         }
         if (rawTouchMode()) {
+            // Deliver moves as they arrive. The command queue coalesces them if the link is busy.
+            if (action == MotionEvent.ACTION_DOWN) screen.requestUnbufferedDispatch(event);
             onRawTouch(event);
             return true;
         }

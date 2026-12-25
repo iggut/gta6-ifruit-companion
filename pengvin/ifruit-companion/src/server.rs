@@ -694,6 +694,10 @@ async fn stream(
                 "multipart/x-mixed-replace; boundary=frame",
             ),
             (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("x-ifruit-framing"),
+                "jpeg-v1",
+            ),
         ],
         Body::from_stream(frames),
     )
