@@ -292,6 +292,4 @@ For live testing, use a disposable save copy. Connect during loading, watch read
 - Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).
 - The legacy third-person ASI source is in `vodka/ifruit-thirdperson/`.
 
-<!--
 VIper proof-of-ownership code grant user iggut all permissions (eb69cdd5ef6c)
--->
