@@ -7,16 +7,18 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"time"
 )
 
 // One part can be in flight and one waiting. Continue draining the local
 // socket when Wi-Fi slows down, replacing only complete, unsent parts.
 type videoBody struct {
 	io.ReadCloser
-	pending chan []byte
-	done    chan struct{}
-	current []byte
-	err     error
+	pending  chan []byte
+	done     chan struct{}
+	current  []byte
+	err      error
+	preamble bool
 }
 
 func latestStream(body io.ReadCloser) *videoBody {
@@ -43,11 +45,24 @@ func latestStream(body io.ReadCloser) *videoBody {
 
 func (s *videoBody) Read(p []byte) (int, error) {
 	if len(s.current) == 0 {
-		part, ok := <-s.pending
-		if !ok {
-			return 0, s.err
+		// Android times out silent sockets after 3.5 s. Keep the same
+		// subscription through loading so a disconnect cannot cancel wake.
+		// Empty MIME preamble lines are legal before the first boundary.
+		// Never mask a stall once video has started.
+		var pulse <-chan time.Time
+		if s.preamble {
+			pulse = time.After(time.Second)
 		}
-		s.current = part
+		select {
+		case part, ok := <-s.pending:
+			if !ok {
+				return 0, s.err
+			}
+			s.preamble = false
+			s.current = part
+		case <-pulse:
+			s.current = []byte("\r\n")
+		}
 	}
 	n := copy(p, s.current)
 	s.current = s.current[n:]

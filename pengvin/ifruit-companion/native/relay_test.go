@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -231,5 +232,107 @@ func TestInterfaceAndExistingRelay(t *testing.T) {
 	defer other.Close()
 	if _, _, err := bind([]string{"127.0.0.1"}, other.Listener.Addr().(*net.TCPAddr).Port); err == nil {
 		t.Fatal("unrelated listener mistaken for relay")
+	}
+}
+
+// The signed Android client uses a 3.5 s socket read timeout. During loading
+// it must stay subscribed even if the game hasn't rendered any JPEGs yet.
+func TestPhoneWaitsForFirstFrameOnOneConnection(t *testing.T) {
+	release := make(chan struct{})
+	game := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+		w.Header().Set("X-iFruit-Framing", "jpeg-v1")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Write(testPart(1))
+		w.(http.Flusher).Flush()
+		time.Sleep(1300 * time.Millisecond)
+		w.Write(testPart(2))
+	}))
+	defer game.Close()
+	s := new(relay)
+	proxy := httptest.NewUnstartedServer(s)
+	s.public = proxy.Listener.Addr().String()
+	s.connect("tcp4", game.Listener.Addr().String())
+	proxy.Start()
+	defer proxy.Close()
+	c, err := net.DialTimeout("tcp4", s.public, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+	req, _ := http.NewRequest("GET", proxy.URL+"/stream", nil)
+	req.Header.Set("Accept", "multipart/x-mixed-replace")
+	if err := req.Write(c); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(c), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 200 {
+		t.Fatal(res.Status)
+	}
+	// Four 1 s pulses span a complete Android timeout. Read in single
+	// bytes to cover split CRLFs. No heartbeat may interrupt a live frame.
+	for range 4 {
+		for _, want := range []byte("\r\n") {
+			c.SetReadDeadline(time.Now().Add(3500 * time.Millisecond))
+			var b [1]byte
+			if _, err := io.ReadFull(res.Body, b[:]); err != nil || b[0] != want {
+				t.Fatalf("loading preamble %q, %v", b, err)
+			}
+		}
+	}
+	close(release)
+	c.SetReadDeadline(time.Now().Add(3500 * time.Millisecond))
+	got, err := io.ReadAll(res.Body)
+	if err != nil || !bytes.Equal(got, append(testPart(1), testPart(2)...)) {
+		t.Fatalf("unexpected frame bytes %q, %v", got, err)
+	}
+	res.Body.Close()
+}
+
+func TestLoadingStreamDisconnectReleasesViewer(t *testing.T) {
+	gone := make(chan struct{})
+	game := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-iFruit-Framing", "jpeg-v1")
+		w.(http.Flusher).Flush()
+		// Even if the downstream phone leaves while no JPEG exists, the
+		// upstream subscription must end so queued input can be cancelled.
+		select {
+		case <-r.Context().Done():
+			close(gone)
+		case <-time.After(8 * time.Second):
+		}
+	}))
+	defer game.Close()
+	s := new(relay)
+	proxy := httptest.NewUnstartedServer(s)
+	s.public = proxy.Listener.Addr().String()
+	s.connect("tcp4", game.Listener.Addr().String())
+	proxy.Start()
+	defer proxy.Close()
+	req, _ := http.NewRequest("GET", proxy.URL+"/stream", nil)
+	req.Header.Set("Accept", "multipart/x-mixed-replace")
+	res, err := (&http.Client{Timeout: 3500 * time.Millisecond}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var pulse [2]byte
+	if _, err = io.ReadFull(res.Body, pulse[:]); err != nil || string(pulse[:]) != "\r\n" {
+		t.Fatalf("pre-frame response %q, %v", pulse, err)
+	}
+	res.Body.Close()
+	select {
+	case <-gone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("disconnected phone still has a viewer")
 	}
 }

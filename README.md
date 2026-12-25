@@ -10,13 +10,19 @@
 
 </div>
 
-## v0.4.1 · Scan once to get started
+## v0.5.0 · One ASI for stock Vodka
 
-[Download v0.4.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.4.1) for smoother streaming on both ports, improved Android reconnects and margins that follow the live screen. Install the new APK over the existing app to keep your pairing. For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
+Install [the v0.5.0 Vodka ZIP](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.5.0/ifruit-companion-vodka-vise.zip) with your mod manager or copy `plugins/ifruit-companion.asi` into the VISE plugins directory. Keep stock `vodka.exe`, enable SDL3 gamepad input and use VISE 0.9.8 or newer. The plugin embeds the relay, web client and signed Android 0.4.1 app. Existing Android installations can stay paired when you use the same Windows profile and configuration.
+
+See [setup and migration](vodka/asi/INSTALL.md) before updating from FruitBowl or the standalone build. [Build and package v0.5.0](vodka/asi/README.md) from source. PengVIn and Android remain on v0.4.1.
+
+## Scan once to get started
+
+For PengVIn or a separate Android installer, [download v0.4.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.4.1). Install the new APK over the existing app to keep your pairing. For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
 
 **Upgrading from v0.3.0** — If the old Python relay is running, it can block port 8768 and prevent the QR setup page from opening. Close the game and run `systemctl --user disable --now ifruit-companion.service` before starting the bundled relay. To keep a manual service instead, rerun the current `relay/install-relay.sh` and set `IFRUIT_AUTO_RELAY=0` before launch.
 
-1. Install and enable the **0.4.1** PengVIn mod or build the **0.4.1** Vodka standalone integration. Start the game.
+1. Install and enable the **0.4.1** PengVIn mod or the **0.5.0** Vodka ASI. Start the game.
 2. On the PC, use the setup page that opens on first launch. You can also open [http://127.0.0.1:18767](http://127.0.0.1:18767/) while the game is running. Confirm that the displayed address is on your trusted LAN or Tailscale network.
 3. Scan the QR with your phone’s camera. If needed, tap **Download Android APK**. The signed app comes directly from your PC, even offline. Android may ask you to allow installs from your browser and confirm installation.
 4. Return to the same browser tab, tap **Open & pair**, check the PC address and tap **Pair this phone**. If the app was already installed, go straight to this step. To skip the APK, tap **Use the web companion** instead.
@@ -31,7 +37,7 @@ Each QR lasts five minutes and can be redeemed once. **New pairing code** revoke
 | Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1**, Windows x64 or Proton |
 | Managed relay | Embedded in each desktop build. No Python, system service or separate installer needed for normal use |
 
-The Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.com/lethaltoast/FruitBowl). See [credits and licensing](#credits--license).
+The older standalone Vodka capture bridge builds on [lethaltoast’s FruitBowl](https://github.com/lethaltoast/FruitBowl). See [credits and licensing](#credits--license).
 
 ## Screenshots
 
@@ -71,7 +77,7 @@ Android or browser ── HTTP + WebSocket ──► PC relay :8768
                                               └─► Vodka 127.0.0.1:8769
 ```
 
-PengVIn starts the native helper through its network-enabled programs API. The title stays isolated and sends frames through a private Unix socket. Vodka starts a Windows helper that connects to its loopback server. The game owns the helper’s input pipe and restarts it after failure. Run one game at a time. To share a pairing between ports, use matching credentials as described below.
+PengVIn starts the native helper through its network-enabled programs API. The title stays isolated and sends frames through a private Unix socket. The Vodka ASI runs the relay inside the game process. The legacy standalone build starts a Windows helper that connects to its loopback server. The game owns the helper’s input pipe and restarts it after failure. Run one game at a time. To share a pairing between ports, use matching credentials as described below.
 
 ## Installation
 
@@ -103,7 +109,11 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/rend
 
 The helper watches for launcher updates and builds a separate patched copy when the source is compatible. Restart the launcher after the build finishes. A running game keeps using the executable it started with.
 
-### Vodka standalone
+### Stock Vodka
+
+Follow the [single ASI installation guide](vodka/asi/INSTALL.md). The v0.5.0 plugin needs the VISE host, its native map for retail 1.0.2.1 and the runner's SDL3 gamepad backend. Use only one companion at a time.
+
+### Vodka standalone (legacy v0.4.1)
 
 Use a dedicated Vodka checkout at `1066fa2b1815` with Rust and `cargo-xwin`. The build script modifies that checkout and prints the path of the built executable.
 
@@ -167,7 +177,7 @@ Choose **Use the web companion** on the scanned page or enter your credentials a
 
 Leave Android open on **Waiting for the game…**. PengVIn waits for the loading screen and fade to finish, the previous phone task to end and the character to have permission to use the phone. If your save starts in a scripted idle pose, resume normal play to leave the pose. The app wakes automatically when the game allows it. You can keep the same pairing.
 
-In standalone Vodka, the game can draw the world and show a character while a script still owns D-pad Up. The companion checks the active phone binding every input update. It waits as long as the script owns Up and can wake at a stationary spawn as soon as the game returns the button to the phone. No movement or fixed countdown is required.
+In Vodka, the game can draw the world and show a character while a script still owns D-pad Up. The companion checks the active phone binding every input update. It waits as long as the script owns Up and can wake at a stationary spawn as soon as the game returns the button to the phone. No movement or fixed countdown is required.
 
 See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for the exact conditions. If a cutscene ends and the phone stays hidden, check game focus, overlays and whether the current mission allows phone use.
 
@@ -212,7 +222,7 @@ On tall displays the app samples the top and bottom of each page independently a
 | The picture stops | Check the game and network before reconnecting. An accepted wake alone does not confirm video. |
 | Empty BuckMe, News or Snapmatic pages on PengVIn | Check the [renderer helper log](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) and restart the launcher after activation. If a patch fails, the launcher keeps its stock version. |
 | Camera unavailable on PengVIn | Check write access to `/dev/uinput` for aim, shutter and zoom. |
-| Duplicate controls after upgrading Vodka | Check for legacy phone ASIs and make sure the launcher runs the standalone executable. |
+| Duplicate controls after upgrading Vodka | Disable older phone plugins and scripts. For v0.5.0, launch stock `vodka.exe`. |
 
 Some mission-specific WhatUp reply combinations still need testing. For a bug report, include the port, title and app versions, the phone screen or game state, and steps to reproduce. Remove addresses, pairing links, tokens and PINs.
 
@@ -251,6 +261,8 @@ IFRUIT_TEST_BUNDLED_APK=1 IFRUIT_SCREENSHOTS=/tmp/ifruit-screens ./scripts/check
 ```
 
 The native checks use Go with the race detector. Emulator tests require `zbarimg` to decode a real QR. They run through a loopback instance of the native relay and verify that displaying the link alone does not redeem it.
+
+For the stock Vodka plugin, run [the v0.5.0 checks and packaging steps](vodka/asi/README.md).
 
 Run `./scripts/package.sh` to build the PengVIn archive, Vodka source kit, standalone Linux and Windows helpers, optional Python relay and archive, signed APK, QR license and checksums under `dist/v0.4.1/`. Packaging verifies the APK signature, version, alignment and digest. An Android development build never replaces the pinned APK automatically. For a new release, rebuild with the original signing key, replace the APK in `pengvin/ifruit-companion/native/assets/`, update `apk.sha256` and rebuild both desktop packages.
 

@@ -202,7 +202,8 @@ public final class TransportTest {
     }
 
     private static void multipart() throws IOException {
-        String frames = "--frame\r\nContent-Length: 4\r\n\r\nABCD\r\n"
+        // While loading, the relay emits blank lines before the first JPEG.
+        String frames = "\r\n\r\n\r\n\r\n--frame\r\nContent-Length: 4\r\n\r\nABCD\r\n"
                 + "--frame\r\nContent-Length: 2\r\n\r\nEF\r\n--frame--\r\n";
         StringBuilder wire = new StringBuilder(CHUNKED);
         for (char c : frames.toCharArray()) wire.append("1\r\n").append(c).append("\r\n");

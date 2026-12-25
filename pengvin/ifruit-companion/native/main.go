@@ -114,7 +114,25 @@ func openBrowser(url string) {
 
 // Bound concurrency including upgraded WebSockets, and apply a rolling write
 // deadline instead of a wall-clock cutoff on long-lived streams.
+type connections struct {
+	sync.Mutex
+	open   map[*client]bool
+	closed bool
+}
+
+func (cs *connections) closeAll() {
+	cs.Lock()
+	cs.closed = true
+	open := cs.open
+	cs.open = nil
+	cs.Unlock()
+	for c := range open {
+		c.Close()
+	}
+}
+
 type limited struct {
+	clients *connections
 	net.Listener
 	slots chan struct{}
 }
@@ -137,7 +155,18 @@ func (l limited) Accept() (net.Conn, error) {
 		}
 		select {
 		case l.slots <- struct{}{}:
-			return &client{Conn: c, free: func() { <-l.slots }}, nil
+			cl := &client{Conn: c}
+			cs := l.clients
+			cl.free = func() { <-l.slots; cs.Lock(); delete(cs.open, cl); cs.Unlock() }
+			cs.Lock()
+			if cs.closed {
+				cs.Unlock()
+				cl.Close()
+				return nil, net.ErrClosed
+			}
+			cs.open[cl] = true
+			cs.Unlock()
+			return cl, nil
 		default:
 			c.Close()
 		}
@@ -151,7 +180,9 @@ func serve(l net.Listener, h http.Handler) error {
 	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, clientKey{}, c)
 	}
-	return srv.Serve(limited{l, make(chan struct{}, maxClients)})
+	cs := &connections{open: make(map[*client]bool)}
+	defer cs.closeAll()
+	return srv.Serve(limited{cs, l, make(chan struct{}, maxClients)})
 }
 
 func main() {
@@ -172,6 +203,10 @@ func main() {
 }
 
 func start(path, socket string, vodka int, address string, port, local int) error {
+	return runRelay(context.Background(), path, socket, vodka, address, port, local)
+}
+
+func runRelay(ctx context.Context, path, socket string, vodka int, address string, port, local int) error {
 	s := new(relay)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -255,6 +290,8 @@ func start(path, socket string, vodka int, address string, port, local int) erro
 	failures := 0
 	for {
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-change:
 			// Let the supervisor start a fresh helper. All existing HTTP
 			// connections, WebSockets and outstanding tickets die with it.

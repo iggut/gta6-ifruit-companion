@@ -238,7 +238,10 @@ func (s *relay) connect(network, address string) {
 						_ = tcp.SetWriteBuffer(48 << 10)
 					}
 				}
-				resp.Body = latestStream(resp.Body)
+				body := latestStream(resp.Body)
+				// Preserve exact byte framing for non-MIME consumers.
+				body.preamble = resp.Request.Header.Get("Accept") == "multipart/x-mixed-replace" && resp.ContentLength < 0
+				resp.Body = body
 			}
 			if resp.StatusCode == 200 && resp.Request.URL.Path == "/api/status" && s.paired != nil {
 				s.paired()

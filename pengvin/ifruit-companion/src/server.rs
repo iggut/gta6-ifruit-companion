@@ -37,7 +37,10 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 use crate::{HEIGHT, WIDTH};
 
 #[cfg(windows)]
-pub const VERSION: &str = "0.4.1";
+pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
+    Some(version) => version,
+    None => "0.4.1",
+};
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_QUEUE_LEN: usize = 32;

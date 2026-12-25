@@ -1,4 +1,8 @@
-# Standalone iFruit Companion for Vodka
+# iFruit Companion for Vodka
+
+**For v0.5.0 on stock Vodka**, follow [ASI setup and migration](asi/INSTALL.md) or [build the ASI](asi/README.md). The following source kit and launcher instructions are for the legacy standalone executable.
+
+## Standalone v0.4.1
 
 Standalone Vodka serves the same Android companion protocol as PengVIn. The executable owns the phone render capture, positional touch, input queue, third-person hooks and loopback HTTP server. It supports the retail Series X 1.0.2.1 title on Vodka `v0.9.0-rc.2`.
 

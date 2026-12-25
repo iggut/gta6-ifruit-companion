@@ -2,38 +2,24 @@
   "schemaVersion": 1,
   "id": "iggut.ifruit-companion",
   "name": "iFruit Companion",
-  "version": "0.2.1",
+  "version": "0.5.0",
   "author": "iggut",
-  "description": "Use a real Android phone as GTA VI's live in-game iFruit phone across both PengVIn and Vodka (FruitBowl + VISE). Includes 3rd-person phone camera plugin (plugins/ifruit-thirdperson.asi), latest-frame-wins TCP_NODELAY host relay with safe multi-level stow, and Android APK v0.2.1.",
+  "description": "Stream the native iFruit to Android or a browser while playing in third person. Single VISE plugin for stock Vodka with built-in QR pairing, touch, gyro aiming and camera controls.",
   "game": "gtavi",
   "gameVersion": "1.0.2.1",
   "category": "Companion",
   "repository": "https://github.com/iggut/gta6-ifruit-companion",
-  "releaseAsset": "ifruit-companion-vodka-vicelauncher.zip",
+  "releaseAsset": "ifruit-companion-vodka-vise.zip",
   "installTarget": "vise",
   "files": [
-    "plugins/ifruit-thirdperson.asi",
-    "scripts/ifruit_companion_helper.luau",
-    "mods/ifruit-companion/portwatch.json",
-    "mods/ifruit-companion/README.md",
-    "mods/ifruit-companion/relay/ifruit-relay.py",
-    "mods/ifruit-companion/relay/install-relay.sh",
-    "mods/ifruit-companion/vodka/vodka-phone-companion.patch",
-    "mods/ifruit-companion/vodka/README.md"
+    "plugins/ifruit-companion.asi"
   ],
   "dependencies": [
     {
       "id": "vise",
-      "name": "VISE (VI Script Engine)",
+      "name": "VISE",
       "required": true,
-      "notes": "Installed automatically by ViceLauncher. Required for Luau helper and FruitBowl."
-    },
-    {
-      "id": "lethaltoast.fruitbowl",
-      "name": "FruitBowl v1.1.0 + patched vodka-fruitbowl.exe",
-      "required": true,
-      "url": "https://github.com/lethaltoast/FruitBowl",
-      "notes": "Provides plugins/ifruit-companion.asi and the Local\\iFruitCompanionFrame shared-memory capture bridge (build vodka-fruitbowl.exe with RUSTFLAGS='-C target-cpu=x86-64-v3')."
+      "notes": "VISE 0.9.8 or newer on stock Vodka with SDL3. Disable FruitBowl and the legacy third-person plugin before installing."
     }
   ]
 }

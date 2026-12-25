@@ -56,6 +56,11 @@ pub fn start(hash: &str, base: usize) -> Result<Option<Session>, String> {
     if hash != "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93" {
         return Err("iFruit needs retail Series X 1.0.2.1".into());
     }
+    start_for_verified_title(base)
+}
+
+/// Caller has matched the retail profile through the runner or VISE.
+pub fn start_for_verified_title(base: usize) -> Result<Option<Session>, String> {
     let config = std::path::PathBuf::from(
         std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA unavailable")?
     ).join("larp").join("ifruit_companion.json");
