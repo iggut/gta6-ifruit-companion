@@ -1,4 +1,4 @@
-# iFruit Companion — Android App (v0.4.1)
+# iFruit Companion — Android App (v0.5.1)
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
@@ -12,7 +12,7 @@ Scan the QR shown on your PC at game startup. Install the APK from the setup pag
 
 For manual setup, enter the PC address, token and PIN. Pairing links and ADB extras fill out the same form. Review the host, then tap **Save and connect**. The app checks the connection before it replaces a saved pairing. Back returns to a previous pairing. Display changes retain a pending draft in memory.
 
-Version 0.4.1 (code 8) sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
+The app sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
 
 - In direct touch mode, tap and drag on the live image. Use the sheet’s **X** button for actions.
 - In controller mode, drag to move, long-press to send **X**, and optionally invert vertical swipes in Setup.

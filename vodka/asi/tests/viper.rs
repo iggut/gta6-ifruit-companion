@@ -17,18 +17,29 @@ fn main() {
     let root = root_dir(home);
     let active = root.join("plugins/ifruit-companion.asi");
     if let Some(path) = args.get(3) {
+        let previous = std::env::var("IFRUIT_PREVIOUS").unwrap_or_else(|_| "0.2.9".into());
         install_store_mod(
             home,
             id,
-            "0.2.9",
+            &previous,
             filename,
             &std::fs::read(path).unwrap(),
             &[],
         )
         .unwrap();
-        assert!(root.join("plugins/ifruit-thirdperson.asi").exists());
+        if previous == "0.2.9" {
+            assert!(root.join("plugins/ifruit-thirdperson.asi").exists());
+        }
     }
-    install_store_mod(home, id, "0.5.0", filename, &bytes, &[]).unwrap();
+    install_store_mod(
+        home,
+        id,
+        &std::env::var("IFRUIT_VERSION").unwrap(),
+        filename,
+        &bytes,
+        &[],
+    )
+    .unwrap();
     assert!(!root.join("plugins/ifruit-thirdperson.asi").exists());
     assert!(!root.join("scripts/ifruit_companion_helper.luau").exists());
     assert_eq!(&std::fs::read(&active).unwrap(), asi);

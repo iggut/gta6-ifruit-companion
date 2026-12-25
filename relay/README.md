@@ -1,6 +1,6 @@
 # Shared Host Relay (`ifruit-relay.py`)
 
-## Automatic setup in v0.4.1
+## Automatic setup
 
 The game starts the embedded Go relay automatically. Scan the QR at [desktop setup](http://127.0.0.1:18767/), install the local APK if needed and return to the page to pair. A short-lived code is consumed only after confirmation. One code pairs one client. The managed process stops with the game.
 

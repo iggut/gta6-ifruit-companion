@@ -11,7 +11,9 @@ if [[ ${1:-} == --pengvin-only ]]; then
     pengvin_only=true
     shift
 fi
-out=${1:-dist/v0.4.2}
+version=$(cat VERSION)
+code=$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' android/AndroidManifest.xml)
+out=${1:-dist/v$version}
 mkdir -p "$out"
 out=$(realpath "$out")
 stage=$(mktemp -d)
@@ -22,7 +24,7 @@ apk=$native/assets/iFruitCompanion.apk
 (cd "$native/assets" && sha256sum -c apk.sha256)
 tools=${ANDROID_HOME:-$HOME/Android/sdk}/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}
 "$tools/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 69a1472f376500cfb5fb07f348113f6ad399c661c0b0286f3130bc28bd28c9d9'
-"$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='8' versionName='0.4.1'"
+"$tools/aapt2" dump badging "$apk" | grep -F "package: name='com.gta6.ifruit' versionCode='$code' versionName='$version'"
 "$tools/zipalign" -c 4 "$apk"
 cp "$apk" "$out/"
 dest="$stage/ifruit-companion"
@@ -43,6 +45,7 @@ install -m755 relay/ifruit-relay.py "$out/ifruit-relay.py"
 zip -q "$stage/ifruit-companion-relay.zip" LICENSE relay/{ifruit-relay.py,install-relay.sh,README.md,ifruit-companion.service.example}
 mv "$stage/ifruit-companion-relay.zip" "$out/"
 ./vodka/package.sh "$out"
+RUSTUP_TOOLCHAIN=1.98.1 IFRUIT_OUTPUT="$out" ./vodka/asi/package.sh
 (
     cd "$native"
     for os in linux windows; do
@@ -55,7 +58,7 @@ install -m644 "$native/LICENSE.go-qrcode" "$out/"
 (
     cd "$out"
     sha256sum iFruitCompanion.apk ifruit-companion-pengvin-linux-x86_64.tar.gz \
-        ifruit-companion-vodka-standalone.zip ifruit-relay-linux-x86_64 \
+        ifruit-companion-vodka-standalone.zip ifruit-companion-vodka-vise.zip ifruit-relay-linux-x86_64 \
         ifruit-relay-windows-x86_64.exe LICENSE.go-qrcode \
         ifruit-relay.py ifruit-companion-relay.zip > SHA256SUMS.txt
     sha256sum -c SHA256SUMS.txt

@@ -25,6 +25,6 @@ cargo build --locked --release --target x86_64-pc-windows-gnu
  # cannot decode it. Keep rejecting every error in relocated bytes.
  sed 's/if (hs.flags \& F_ERROR)/if (oldPos < sizeof(JMP_REL) \&\& (hs.flags \& F_ERROR))/' minhook-*/src/trampoline.c > trampoline.c
  "$cc" -O2 -I minhook-*/src -c minhook-*/src/{hook,buffer,hde/hde64}.c trampoline.c
- "$cxx" -std=c++20 -O2 -Wall -I minhook-*/include -I VISE-*/sdk/include -I SDL-*/include -c ../plugin.cpp ../gpu.cpp
+ "$cxx" -DIFRUIT_VERSION=\"$(cat ../../../VERSION)\" -std=c++20 -O2 -Wall -I minhook-*/include -I VISE-*/sdk/include -I SDL-*/include -c ../plugin.cpp ../gpu.cpp
  "$cxx" -o ifruit-companion.asi -shared -static -s -Wl,--no-insert-timestamp plugin.o gpu.o hook.o buffer.o trampoline.o hde64.o x86_64-pc-windows-gnu/release/libifruit_asi.a relay.a -ld3d12 -ldxguid -lws2_32 -luserenv -lbcrypt -lntdll -lsynchronization
 )

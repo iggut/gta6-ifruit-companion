@@ -2,6 +2,7 @@
 """Package the Windows plugin and prepare local submission metadata."""
 
 import hashlib
+import os
 import json
 import subprocess
 import tomllib
@@ -18,7 +19,7 @@ if version != manifest["version"] or manifest["files"] != [
     "plugins/ifruit-companion.asi"
 ]:
     raise SystemExit("Mismatched plugin version or installation path in portwatch.json")
-out = root / "dist" / ("v" + version)
+out = Path(os.environ.get("IFRUIT_OUTPUT", root / "dist" / ("v" + version)))
 out.mkdir(parents=True, exist_ok=True)
 archive = out / manifest["releaseAsset"]
 asi = (build / "ifruit-companion.asi").read_bytes()
@@ -80,7 +81,8 @@ with zipfile.ZipFile(archive, "w") as z:
 if archive.stat().st_size >= 20_000_000:
     raise SystemExit("Distribution archive exceeds size limit")
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-(out / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n")
+if not os.environ.get("IFRUIT_OUTPUT"):
+    (out / "SHA256SUMS-vodka.txt").write_text(f"{digest}  {archive.name}\n")
 entry = {
     "schema": 1,
     "id": "ifruit-companion",
@@ -110,11 +112,11 @@ entry = {
                 "sha256": digest,
                 "size": archive.stat().st_size,
             },
-            "builds": {"vodka": "works"},
+            "builds": {"vodka": "untested"},
             "install": [{"from": manifest["files"][0], "to": "{exe}/plugins/"}],
             "keep_on_update": [],
             "changelog": {
-                "en": "Single VISE plugin. Runs on stock Vodka with built-in pairing and streaming."
+                "en": "Unified iFruit Companion release for stock Vodka with matching relay and Android installer."
             },
         }
     ],

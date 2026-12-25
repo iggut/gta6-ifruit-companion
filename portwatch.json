@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "iggut.ifruit-companion",
   "name": "iFruit Companion",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": "iggut",
   "description": "Stream the native iFruit to Android or a browser while playing in third person. Single VISE plugin for stock Vodka with built-in QR pairing, touch, gyro aiming and camera controls.",
   "game": "gtavi",

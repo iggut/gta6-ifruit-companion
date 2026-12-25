@@ -192,7 +192,8 @@ def test_app(f, port, code, local, apk):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm size 1080x2520')
     shell('wm dismiss-keyguard')
-    adb('install', '--no-incremental', '-r', apk)
+    previous = os.environ.get('IFRUIT_UPGRADE_FROM')
+    adb('install', '--no-incremental', '-r', previous or apk)
     adb('reverse', 'tcp:' + port, 'tcp:' + port)
     launch = ['am', 'start', '-W', '-n', APP + '/.MainActivity']
     address = 'http://127.0.0.1:' + port
@@ -219,13 +220,35 @@ def test_app(f, port, code, local, apk):
     capture('setup')
     with urllib.request.urlopen(local + '/state', timeout=3) as state:
         assert not json.load(state)['paired'], 'ticket redeemed before confirmation'
-    tap(proposal['connectBtn'])
-    wait_for(lambda: len(f.polls) >= 3)
+    # The first-boot overlay can still move the form after the font change.
+    # Re-read its coordinates and tap only once on a stable layout.
+    for _ in range(4):
+        current = views()
+        if current['connectBtn'].get('bounds') == proposal['connectBtn'].get('bounds'):
+            break
+        proposal = current
+    else:
+        raise AssertionError('pairing layout did not settle')
+    assert not f.polls and current['hostInput'].get('text') == address
+    tap(current['connectBtn'])
+    try:
+        wait_for(lambda: len(f.polls) >= 3)
+    except AssertionError:
+        capture('pairing-timeout')
+        raise
     assert 'handle' in views()
     with urllib.request.urlopen(local + '/state', timeout=3) as state:
         assert json.load(state)['paired']
     print('Native QR redemption and explicit confirmation passed', flush=True)
     print('Pairing confirmation and header authentication passed', flush=True)
+    if previous:
+        shell('am', 'force-stop', APP)
+        adb('install', '--no-incremental', '-r', apk)
+        f.polls.clear()
+        shell(*launch)
+        wait_for(lambda: len(f.polls) >= 3)
+        assert 'handle' in views() and not f.bad_auth, 'pairing lost during upgrade'
+        print('Signed upgrade preserved pairing', flush=True)
 
     shell('wm size 1080x2520')
     time.sleep(.6)

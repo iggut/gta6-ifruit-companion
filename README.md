@@ -10,25 +10,23 @@
 
 </div>
 
-## v0.4.2 · PengVIn
+## Downloads
 
-[Download the PengVIn mod](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.4.2/ifruit-companion-pengvin-linux-x86_64.tar.gz) or update **iFruit Companion** in the launcher’s mod browser once the catalog lists 0.4.2.
+PengVIn, stock Vodka, Android and the relay now share [one release version](VERSION). Choose the file for your platform from the [latest release](https://github.com/iggut/gta6-ifruit-companion/releases/latest).
 
-The bundled relay keeps Android connected while it waits for the first phone frame. This avoids reconnects during long loads that could interrupt a wake request. If you already have Android 0.4.1, keep the app and your pairing.
-
-## v0.5.0 · One ASI for stock Vodka
-
-Install [the v0.5.0 Vodka ZIP](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.5.0/ifruit-companion-vodka-vise.zip) with your mod manager or copy `plugins/ifruit-companion.asi` into the VISE plugins directory. Keep stock `vodka.exe`, enable SDL3 gamepad input and use VISE 0.9.8 or newer. The plugin embeds the relay, web client and signed Android 0.4.1 app. Existing Android installations can stay paired when you use the same Windows profile and configuration.
-
-See [setup and migration](vodka/asi/INSTALL.md) before updating from FruitBowl or the standalone build. [Build and package v0.5.0](vodka/asi/README.md) from source.
+| Platform | Download | Installation |
+| --- | --- | --- |
+| PengVIn | [Linux x86-64 mod](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/ifruit-companion-pengvin-linux-x86_64.tar.gz) | Update in the launcher’s mod browser or extract into the mods folder and enable network access. |
+| Stock Vodka | [VISE plugin](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/ifruit-companion-vodka-vise.zip) | Install with your mod manager or copy the ASI into VISE’s plugins directory. [Setup and migration](vodka/asi/INSTALL.md) |
+| Android | [Signed APK](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/iFruitCompanion.apk) | Install over the existing app to retain your pairing. Both desktop packages include this APK. |
 
 ## Scan once to get started
 
-Both desktop versions include [Android 0.4.1](https://github.com/iggut/gta6-ifruit-companion/releases/download/v0.4.2/iFruitCompanion.apk). For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
+For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
 
 **Upgrading from v0.3.0** — If the old Python relay is running, it can block port 8768 and prevent the QR setup page from opening. Close the game and run `systemctl --user disable --now ifruit-companion.service` before starting the bundled relay. To keep a manual service instead, run `./relay/install-relay.sh --address <PC_IP>` with your PC’s private IPv4 address in place of `<PC_IP>` and set `IFRUIT_AUTO_RELAY=0` before launch.
 
-1. Install and enable the **0.4.2** PengVIn mod or the **0.5.0** Vodka ASI. Start the game.
+1. Install and enable the PengVIn mod or the Vodka ASI. Start the game.
 2. On the PC, use the setup page that opens on first launch. You can also open [http://127.0.0.1:18767](http://127.0.0.1:18767/) while the game is running. Confirm that the displayed address is on your trusted LAN or Tailscale network.
 3. Scan the QR with your phone’s camera. If needed, tap **Download Android APK**. The signed app comes directly from your PC, even offline. Android may ask you to allow installs from your browser and confirm installation.
 4. Return to the same browser tab, tap **Open & pair**, check the PC address and tap **Pair this phone**. If the app was already installed, go straight to this step. To skip the APK, tap **Use the web companion** instead.
@@ -38,7 +36,7 @@ Each QR lasts five minutes and can be redeemed once. **New pairing code** revoke
 
 | Component | Requirements |
 | --- | --- |
-| Android | App **0.4.1**, version code **8**, Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
+| Android | Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
 | PengVIn | Linux x86-64, Screens and programs ABI 1.4+, mod network permission |
 | Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1**, Windows x64 or Proton |
 | Managed relay | Embedded in each desktop build. No Python, system service or separate installer needed for normal use |
@@ -121,9 +119,9 @@ Keep pairing credentials private. On PengVIn with access to `/dev/uinput`, anyon
 
 ### Stock Vodka
 
-Follow the [single ASI installation guide](vodka/asi/INSTALL.md). The v0.5.0 plugin needs the VISE host, its native map for retail 1.0.2.1 and the runner's SDL3 gamepad backend. Use only one companion at a time.
+Follow the [single ASI installation guide](vodka/asi/INSTALL.md). The VISE plugin needs the VISE host, its native map for retail 1.0.2.1 and the runner's SDL3 gamepad backend. Use only one companion at a time.
 
-### Vodka standalone (legacy v0.4.1)
+### Vodka standalone (legacy source kit)
 
 Use a dedicated Vodka checkout at `1066fa2b1815` with Rust and `cargo-xwin`. The build script modifies that checkout and prints the path of the built executable.
 
@@ -232,7 +230,7 @@ On tall displays the app samples the top and bottom of each page independently a
 | The picture stops | Check the game and network before reconnecting. An accepted wake alone does not confirm video. |
 | Empty BuckMe, News or Snapmatic pages on PengVIn | Check the [renderer helper log](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) and restart the launcher after activation. If a patch fails, the launcher keeps its stock version. |
 | Camera unavailable on PengVIn | Check write access to `/dev/uinput` for aim, shutter and zoom. |
-| Duplicate controls after upgrading Vodka | Disable older phone plugins and scripts. For v0.5.0, launch stock `vodka.exe`. |
+| Duplicate controls after upgrading Vodka | Disable older phone plugins and scripts. For the VISE plugin, launch stock `vodka.exe`. |
 
 Some mission-specific WhatUp reply combinations still need testing. For a bug report, include the port, title and app versions, the phone screen or game state, and steps to reproduce. Remove addresses, pairing links, tokens and PINs.
 
@@ -274,11 +272,9 @@ The native checks use Go with the race detector. Emulator tests require `zbarimg
 
 Before packaging, review the [open release checklist](docs/release-checklist.md) for outstanding PengVIn feedback.
 
-For the stock Vodka plugin, run [the v0.5.0 checks and packaging steps](vodka/asi/README.md).
+Use the [unified release workflow](docs/releasing.md) to sign, build, test and publish all platforms together. For local builds with the pinned APK, run `./scripts/package.sh`. See the [Vodka build guide](vodka/asi/README.md) for the Windows toolchain.
 
-Run `./scripts/package.sh --pengvin-only` to package the PengVIn archive, signed APK and checksums under `dist/v0.4.2/`. Omit the flag to include the legacy Vodka source kit, standalone Linux and Windows helpers, optional Python relay and archive, and QR license. Packaging verifies the APK signature, version, alignment and digest. An Android development build never replaces the pinned APK automatically. For a new Android release, rebuild with the original signing key, replace the APK in `pengvin/ifruit-companion/native/assets/`, update `apk.sha256` and rebuild both desktop packages.
-
-The optional Vodka check stages the patch and cross-compiles with `cargo-xwin`. The emulator option rebuilds the APK and installs it on a temporary Android 16 device. With `IFRUIT_TEST_BUNDLED_APK=1`, it installs the signed APK downloaded from the QR setup page instead. Both runs check the downloaded bytes and use Android’s browser intent to open the pairing link. Set `KEYSTORE` for an existing signing key. The [Android test guide](android/README.md#tests) lists the required SDK packages. Captures use the test pairing.
+The optional Vodka check stages the patch and cross-compiles with `cargo-xwin`. The default emulator run rebuilds the APK and installs it on a temporary Android 16 device. With `IFRUIT_TEST_BUNDLED_APK=1`, it installs the signed APK downloaded from the QR setup page instead. Both runs check the downloaded bytes and use Android’s browser intent to open the pairing link. Set `KEYSTORE` for an existing signing key. The [Android test guide](android/README.md#tests) lists the required SDK packages. Captures use the test pairing.
 
 For live testing, use a disposable save copy. Connect during loading, watch readiness, request wake at its first eligible transition and decode the stream. Stow, reopen and repeat through pause and resume. Verify that losing focus, disconnecting or stowing does not inject an extra Up.
 

@@ -132,7 +132,7 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         !h->unregister_tick || !h->log || !h->invoke_native || !h->is_menu_open)
         return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, {"iFruit Companion", 16},
-             {"0.5.0", 5},  {"iggut", 5}};
+             {IFRUIT_VERSION, sizeof(IFRUIT_VERSION) - 1}, {"iggut", 5}};
     wchar_t path[MAX_PATH]{};
     auto n = GetModuleFileNameW(nullptr, path, MAX_PATH);
     if (!n || n >= MAX_PATH || !wcsrchr(path, L'\\') || _wcsicmp(wcsrchr(path, L'\\') + 1, L"vodka.exe"))
@@ -162,7 +162,7 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         return VISE_ERR_UNAVAILABLE;
     }
     capture_enabled(true);
-    report("iFruit 0.5.0 ready");
+    report("iFruit " IFRUIT_VERSION " ready");
     return VISE_OK;
 }
 extern "C" __declspec(dllexport) void vise_plugin_shutdown(const vise_host_api_v1 *h) {

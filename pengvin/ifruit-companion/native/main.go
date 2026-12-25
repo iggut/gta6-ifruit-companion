@@ -185,7 +185,10 @@ func serve(l net.Listener, h http.Handler) error {
 	return srv.Serve(limited{cs, l, make(chan struct{}, maxClients)})
 }
 
+const companionVersion = "0.5.1"
+
 func main() {
+	version := flag.Bool("version", false, "print the iFruit Companion version")
 	config := flag.String("config", "", "game pairing JSON")
 	socket := flag.String("socket", "", "PengVIn Unix socket")
 	vodka := flag.Int("vodka-port", 8769, "Vodka loopback port")
@@ -194,6 +197,10 @@ func main() {
 	local := flag.Int("desktop-port", 18767, "desktop loopback port")
 	managed := flag.Bool("managed", false, "exit when the game closes stdin")
 	flag.Parse()
+	if *version {
+		fmt.Println(companionVersion)
+		return
+	}
 	if *managed {
 		go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
 	}

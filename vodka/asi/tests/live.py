@@ -116,7 +116,7 @@ def main():
 
     s = status()
     assert (
-        s["version"] == "0.5.0" and s["third_person_phone"] and s["touch"] and s["ws"]
+        s["version"] == (Path(__file__).resolve().parents[3] / "VERSION").read_text().strip() and s["third_person_phone"] and s["touch"] and s["ws"]
     )
     if "LARP_PHONE_FPS" in os.environ:
         expected = min(60, max(10, int(os.environ["LARP_PHONE_FPS"])))

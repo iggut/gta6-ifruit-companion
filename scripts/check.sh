@@ -86,7 +86,7 @@ bash android/tests/run.sh
 
 if [[ "$emulator" == true ]]; then
     echo "==> Building Android APK and exercising a disposable emulator"
-    ./android/build.sh
+    if [[ ${IFRUIT_TEST_BUNDLED_APK:-0} != 1 ]]; then ./android/build.sh; fi
     "$python" android/tests/emulator.py
 fi
 

@@ -1,6 +1,6 @@
 # iFruit Companion for stock Vodka
 
-For installation and upgrading, see [INSTALL.md](INSTALL.md). This is the Windows x64 plugin for stock Vodka. The Android client and PengVIn package retain their own version numbers.
+For installation and upgrading, see [INSTALL.md](INSTALL.md). This is the Windows x64 plugin for stock Vodka. The Android client, relay and PengVIn mod share the version in [VERSION](../../VERSION).
 
 ## Build from a Linux checkout
 
@@ -9,10 +9,10 @@ Use Bash, curl, tar, sha256sum, Python 3.11+, MinGW-w64 with GCC/G++ and recent 
 ```bash
 rustup target add --toolchain 1.98.1 x86_64-pc-windows-gnu
 RUSTUP_TOOLCHAIN=1.98.1 ./vodka/asi/package.sh
-(cd dist/v0.5.0 && sha256sum -c SHA256SUMS.txt)
+(cd "dist/v$(cat VERSION)" && sha256sum -c SHA256SUMS-vodka.txt)
 ```
 
-The build fetches pinned MinHook, VISE SDK and SDL archives and verifies their checksums. It uses the repository's signed APK and shared web assets. It requires no Vodka source, game files, signing key or Android SDK. The ASI lands in `vodka/asi/target/`. The ZIP in `dist/v0.5.0/` contains a single installable file plus installation and license documents. The adjacent aVIary entry records the ZIP digest and size. Run the package command after any source or install guide changes.
+The build fetches pinned MinHook, VISE SDK and SDL archives and verifies their checksums. It uses the repository's signed APK and shared web assets. It requires no Vodka source, game files, signing key or Android SDK. The ASI lands in `vodka/asi/target/`. The ZIP in `dist/v<version>/` contains a single installable file plus installation and license documents. The adjacent aVIary entry records the ZIP digest and size. Run the package command after any source or install guide changes.
 
 ## How the plugin works
 
