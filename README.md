@@ -156,7 +156,9 @@ Choose **Use the web companion** on the scanned page or enter your credentials a
 
 ## Wake during cutscenes
 
-Leave Android open on **Waiting for the game…**. In standalone Vodka, the game can draw the world and show a character while a script still owns D-pad Up. The companion checks the active phone binding every input update. It waits as long as the script owns Up and can wake at a stationary spawn as soon as the game returns the button to the phone. No movement or fixed countdown is required.
+Leave Android open on **Waiting for the game…**. PengVIn waits for the loading screen and fade to finish, the previous phone task to end and the character to have permission to use the phone. If your save starts in a scripted idle pose, resume normal play to leave the pose. The app wakes automatically when the game allows it. You can keep the same pairing.
+
+In standalone Vodka, the game can draw the world and show a character while a script still owns D-pad Up. The companion checks the active phone binding every input update. It waits as long as the script owns Up and can wake at a stationary spawn as soon as the game returns the button to the phone. No movement or fixed countdown is required.
 
 See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for the exact conditions. If a cutscene ends and the phone stays hidden, check game focus, overlays and whether the current mission allows phone use.
 
@@ -189,7 +191,8 @@ On tall displays the ribbons fill the unused rows. On unfolded displays the extr
 
 | Symptom | Check |
 | --- | --- |
-| No QR appears | Open the desktop setup URL while the game runs. Check the mod version, network permission, available private IPv4 address, and whether another process occupies port 18767. |
+| No QR appears | After successful pairing, the browser stays closed on later launches with the same address and credentials. To pair again, open [desktop setup](http://127.0.0.1:18767/) on the PC while the game runs and request a new code. If the page is unavailable, check network permission and port 18767. |
+| Reconnecting during loading | Leave the app open and bring the game into focus. Android waits for both the game and the video connection before requesting a wake. If upgrading from the original v0.4.0 release, install the [updated APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) over the existing app to keep your pairing. |
 | Code expired or used | Press **New pairing code**, rescan, and select either the app or browser. Each code pairs one client. |
 | Android opened the app without pairing | Return to the original browser tab after installation and tap **Open & pair**. |
 | The browser opens but status is offline | Start one supported game, enable its integration and confirm its socket or loopback port. |

@@ -53,6 +53,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Sec-WebSocket-Accept', accept)
             self.end_headers()
             self.close_connection = True
+            server.ws_connection = self.connection
             server.upgrades += 1
             try:
                 self.rfile.read(1)
@@ -92,7 +93,7 @@ class Fixture(BaseHTTPRequestHandler):
                     return
                 server.visible = True
         data = json.dumps(dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
-                               phone_visible=server.visible, touch=server.touch,
+                               phone_visible=server.visible, touch=server.touch, viewer=getattr(server, "viewer", True),
                                camera=server.camera, ws=server.ws, header_auth=True)).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
@@ -327,8 +328,14 @@ def test_app(f, port, code, local, apk):
     wait_for(lambda: len(f.polls) >= 3)
     assert not f.events, 'wake sent during loading'
     capture('waiting')
-    f.interrupt_wake = True
+    # The native game can become ready between MJPEG subscriptions.
+    before = len(f.polls)
+    f.viewer = False
     f.ready = True
+    wait_for(lambda: len(f.polls) >= before + 3)
+    assert not f.events, 'used wake before video was subscribed'
+    f.interrupt_wake = True
+    f.viewer = True
     wait_for(lambda: not f.ready)
     after_rejection = len(f.polls)
     wait_for(lambda: len(f.polls) >= after_rejection + 2)
@@ -350,6 +357,21 @@ def test_app(f, port, code, local, apk):
     assert f.upgrades == 1 and not f.bad_auth
     assert all(1.85 < b-a < 2.8 for a, b in zip(ticks, ticks[1:])), ticks
     print('Authenticated WebSocket and single two-second heartbeat passed', flush=True)
+
+    # The initial push can arrive after the newer HTTP status and video.
+    # Reproduce it on the actual socket, then send a real in-game close.
+    hidden = b'{"t":"status","batch_input":true,"phone_visible":false,"ws":true}'
+    frame = bytes([0x81, len(hidden)]) + hidden
+    f.events.clear()
+    previous = len(f.polls)
+    f.ws_connection.sendall(frame)
+    wait_for(lambda: len(f.polls) > previous)
+    assert 'handle' in views(), 'late hidden snapshot ended the new session'
+    f.visible = False
+    f.ws_connection.sendall(frame)
+    wait_for(lambda: views().get('status', {}).get('text') == 'Tap to wake')
+    assert not f.events, 'a status change must not inject wake or stow'
+    print('Stale WebSocket close ignored and real game close confirmed', flush=True)
 
 
 def main():

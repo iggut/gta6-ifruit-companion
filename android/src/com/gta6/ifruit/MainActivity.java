@@ -570,6 +570,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (owner != wsClient || session != current) return;
                     current.pushedStatus++;
+                    // The initial WS snapshot may predate an HTTP status and
+                    // frame received during pairing. Confirm a close with a
+                    // fresh read before tearing down a live native session.
+                    if (s.batchInput && !s.phoneVisible && current.lastFrame != 0) {
+                        if (current.polling) current.refreshPending = true;
+                        else poll();
+                        return;
+                    }
                     applyStatus(current, current.lastFrame != 0, s);
                 });
             }
@@ -692,7 +700,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         boolean quick = current.refreshPending;
         current.refreshPending = false;
         main.removeCallbacks(pollRunnable);
-        main.postDelayed(pollRunnable, wsOpen ? 2000 : quick ? 120 : error == null ? 500 : 1500);
+        main.postDelayed(pollRunnable, quick ? 120 : wsOpen ? 2000 : error == null ? 500 : 1500);
     }
 
     private void checkFrame() {

@@ -43,8 +43,11 @@ final class PhoneSession {
     // Require a moving publisher counter before displaying the first frame.
     boolean acceptsFrame() {
         CompanionClient.Status s = status;
-        return s != null && (s.batchInput || lastFrame != 0
-                || (s.unlocked && s.phoneVisible && fruitBowlFramesAdvancing));
+        if (s == null || !active) return false;
+        // Video can beat the opening status on a different socket. Do not
+        // latch lastFrame on a hidden phone or on the previous session's stow.
+        if (s.batchInput) return s.phoneVisible && !s.stowing;
+        return lastFrame != 0 || (s.unlocked && s.phoneVisible && fruitBowlFramesAdvancing);
     }
 
     // Called on the UI thread. A video timeout after the first frame is never a wake command.
@@ -64,7 +67,9 @@ final class PhoneSession {
             fruitBowlRetryAt = 0;
             return true;
         }
-        if (s.batchInput) return !s.phoneVisible;
+        // The game can become ready between MJPEG subscriptions.
+        // Wait for the viewer before spending the one conditional wake.
+        if (s.batchInput) return s.viewer && !s.phoneVisible;
         if (!s.unlocked || !s.phoneVisible) return true;
         return now - stillSince >= 1500;
     }

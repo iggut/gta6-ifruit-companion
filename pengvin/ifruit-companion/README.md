@@ -218,13 +218,14 @@ Notes for anyone scripting the title:
   `vehicle veh=true`), and the phone's **Camera app says "Unavailable"** while in a vehicle. Step
   out with `KEY_E` (18) on the uinput keyboard (`INPUT_VEH_EXIT = E` in the RICO binds); the mod's
   injected `/api/input?btn=RB` (E) did not trigger it.
-- **The title ignores injected input right after a load until it has seen a real input event.**
-  The test presses `KEY_W` (17) on the uinput keyboard — forward, the left stick in the RICO binds —
-  once the world is up (and gives the title window focus first: the mod only injects keys while
-  `window_focused`). Without that, `UP` / `/api/input` do nothing and the phone never opens.
-- `game_hooked` becomes true while the save is still loading (the player ped exists before the
-  world is interactive): wait for the world context in the title log, and keep pressing `UP` until
-  `phone_visible` answers. The first streamed phone frame is black for a moment after opening.
+- For a hidden phone, wait for `game_hooked` before requesting a wake. The mod checks the
+  loading screen, fade, the character’s permission to use the phone and whether a previous
+  phone task is still finishing. A character can exist long before phone input works. In a
+  scripted idle pose, resume play with the normal game controls. Android can stay open.
+- Send a single conditional `POST /api/unlock`. A 503 means the request was rejected.
+  Wait for readiness and focus before trying again. A rapid reopen can briefly report
+  phone state `-1` while the home grid is still live. The mod checks the phone task and
+  the Reminders prompt before treating that grid as interactive.
 - The phone opens in 3rd person only while a `/stream` viewer is attached (connect the stream
   before sending `UP`).
 

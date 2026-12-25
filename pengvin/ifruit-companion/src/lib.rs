@@ -3,6 +3,7 @@ mod gallery;
 mod input_queue;
 mod jpeg;
 mod managed;
+mod phone_state;
 mod phone_touch;
 mod server;
 mod ws;
@@ -24,6 +25,7 @@ use pengvin_mod::config::ConfigId;
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::screens::ScreenWatcher;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
+use phone_state::PhoneStatus;
 use server::{Bridge, RunningServer};
 
 const WIDTH: u32 = 512;
@@ -37,18 +39,6 @@ pub(crate) fn host_handle() -> Option<Host> {
     HOST_HANDLE.get().copied()
 }
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(750);
-
-/// Phone is visually/functionally open (ignore `mode`, which stays 1 after stow).
-#[inline]
-fn is_phone_visible(active: bool, state: i32) -> bool {
-    active || state >= 0
-}
-
-/// Phone is in an interactive state where Esc acts as Back rather than Pause.
-#[inline]
-fn is_phone_interactive(state: i32) -> bool {
-    state >= 0
-}
 
 fn mono_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -265,6 +255,10 @@ struct Companion {
     phone_active: u64,
     phone_state: u64,
     phone_mode: u64,
+    loading_screen: u64,
+    can_use_phone: u64,
+    faded_in: u64,
+    phone_task: u64,
     cell_cam_active: Option<u64>,
     full_first_person_mode: Option<u64>,
     phone_interaction_for_state: Option<u64>,
@@ -568,6 +562,18 @@ impl NativeMod for Companion {
         let phone_mode = natives
             .resolve("MOBILE::_GET_PLAYER_MOBILE_PHONE_MODE")
             .ok_or("phone mode unavailable")?;
+        let loading_screen = natives
+            .resolve("DLC::GET_IS_LOADING_SCREEN_ACTIVE")
+            .ok_or("loading screen native unavailable")?;
+        let can_use_phone = natives
+            .resolve("MOBILE::_CAN_PED_USE_MOBILE_PHONE")
+            .ok_or("phone permission native unavailable")?;
+        let faded_in = natives
+            .resolve("CAMERA::IS_SCREEN_FADED_IN")
+            .ok_or("screen fade native unavailable")?;
+        let phone_task = natives
+            .resolve("PED::IS_PED_RUNNING_MOBILE_PHONE_TASK")
+            .ok_or("phone task native unavailable")?;
         let cell_cam_active = natives.resolve("MOBILE::_IS_CELL_CAM_ACTIVE_FOR_PED");
         let full_first_person_mode = natives.resolve("CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE");
         let phone_interaction_for_state =
@@ -600,6 +606,10 @@ impl NativeMod for Companion {
             phone_active,
             phone_state,
             phone_mode,
+            loading_screen,
+            can_use_phone,
+            faded_in,
+            phone_task,
             cell_cam_active,
             full_first_person_mode,
             phone_interaction_for_state,
@@ -807,7 +817,6 @@ impl NativeMod for Companion {
         } else {
             None
         };
-        self.bridge.ready.store(sample.is_some(), Ordering::Relaxed);
         let state_sample = sample.map(|(_, a, s, m, c, f)| (a, s, m, c, f));
         let mut last = self.last_phone_sample.lock().unwrap();
         if state_sample != *last {
@@ -822,10 +831,14 @@ impl NativeMod for Companion {
             }
         }
         drop(last);
-        let visible =
-            state_sample.is_some_and(|(active, state, _, _, _)| is_phone_visible(active, state));
-        let interactive_open =
-            state_sample.is_some_and(|(_, state, _, _, _)| is_phone_interactive(state));
+        let PhoneStatus {
+            visible,
+            interactive: interactive_open,
+            ready,
+        } = sample
+            .map(|(ped, active, state, ..)| self.phone_status(&ped, active, state))
+            .unwrap_or_default();
+        self.bridge.ready.store(ready, Ordering::Relaxed);
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);
         // The phone camera's viewfinder (Camera app, selfie prompts) is not drawn on the phone
@@ -977,9 +990,8 @@ impl NativeMod for Companion {
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active);
 
-        let focused = sample.is_some()
-            && self.host.input().window_focused()
-            && !self.host.input_ext().focus_held();
+        let focused =
+            ready && self.host.input().window_focused() && !self.host.input_ext().focus_held();
         self.bridge.window_focused.store(focused, Ordering::Relaxed);
         if camera_mode && focused {
             self.bridge.camera.prewarm(&self.bridge);
@@ -1180,25 +1192,6 @@ mod tests {
         assert!(skip_switch(true, false, true));
         assert!(skip_switch(true, true, false));
         assert!(!skip_switch(false, false, false));
-    }
-
-    #[test]
-    fn phone_visibility_ignores_stale_mode_and_guards_esc() {
-        // Observed live tuples from GTA VI 1.0.2.1 on PengVIn:
-        assert!(!is_phone_visible(false, -1));
-        assert!(!is_phone_interactive(-1));
-        // During stow animation: visually still active, but state is already -1 -> no Esc!
-        assert!(is_phone_visible(true, -1));
-        assert!(!is_phone_interactive(-1));
-        // Open / app states (including state == 0):
-        assert!(is_phone_visible(false, 0));
-        assert!(is_phone_visible(true, 0));
-        assert!(is_phone_visible(false, 5));
-        assert!(is_phone_visible(false, 9));
-        assert!(is_phone_visible(true, 9));
-        assert!(is_phone_interactive(0));
-        assert!(is_phone_interactive(5));
-        assert!(is_phone_interactive(9));
     }
 
     #[test]

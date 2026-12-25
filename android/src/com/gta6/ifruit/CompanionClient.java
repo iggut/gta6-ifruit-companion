@@ -40,6 +40,7 @@ public final class CompanionClient {
         public boolean stowing;
         public boolean phoneVisible;
         public boolean gameHooked;
+        public boolean viewer = true; // Older servers omit the subscription flag.
         public boolean batchInput;
         public boolean ws;
         public boolean config;
@@ -117,6 +118,7 @@ public final class CompanionClient {
         s.stowing = o.optBoolean("stowing", false);
         s.phoneVisible = o.optBoolean("phone_visible", false);
         s.gameHooked = o.optBoolean("game_hooked", false);
+        s.viewer = o.optBoolean("viewer", true);
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
         s.config = o.optBoolean("config", false);

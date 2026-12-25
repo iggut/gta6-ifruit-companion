@@ -4,9 +4,23 @@ public class SessionTest {
     public static void main(String[] args) {
         CompanionClient.Status game = new CompanionClient.Status();
         game.batchInput = true;
+        // The first MJPEG part and the initial WebSocket snapshot race on
+        // different sockets. A hidden snapshot must not become a live session.
+        PhoneSession paired = new PhoneSession("", "", "");
+        paired.status = game;
+        if (paired.acceptsFrame()) throw new AssertionError("frame before visible status");
+        game.phoneVisible = true;
+        game.stowing = true;
+        if (paired.acceptsFrame()) throw new AssertionError("frame from previous stow");
+        game.stowing = false;
+        if (!paired.acceptsFrame()) throw new AssertionError("confirmed native frame");
+        game.phoneVisible = false;
         PhoneSession session = new PhoneSession("", "", "");
         if (session.needsWake(game, 500)) throw new AssertionError("wake during loading");
         game.gameHooked = true;
+        game.viewer = false;
+        if (session.needsWake(game, 900)) throw new AssertionError("wake while stream reconnecting");
+        game.viewer = true;
         if (!session.needsWake(game,1000)) throw new AssertionError("hidden native phone");
         session.wakeSent = true;
         game.gameHooked = false;
