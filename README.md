@@ -14,6 +14,8 @@
 
 [Download v0.4.1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.4.1) for smoother streaming on both ports, improved Android reconnects and margins that follow the live screen. Install the new APK over the existing app to keep your pairing. For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
 
+**Upgrading from v0.3.0** — If the old Python relay is running, it can block port 8768 and prevent the QR setup page from opening. Close the game and run `systemctl --user disable --now ifruit-companion.service` before starting the bundled relay. To keep a manual service instead, rerun the current `relay/install-relay.sh` and set `IFRUIT_AUTO_RELAY=0` before launch.
+
 1. Install and enable the **0.4.1** PengVIn mod or build the **0.4.1** Vodka standalone integration. Start the game.
 2. On the PC, use the setup page that opens on first launch. You can also open [http://127.0.0.1:18767](http://127.0.0.1:18767/) while the game is running. Confirm that the displayed address is on your trusted LAN or Tailscale network.
 3. Scan the QR with your phone’s camera. If needed, tap **Download Android APK**. The signed app comes directly from your PC, even offline. Android may ask you to allow installs from your browser and confirm installation.
