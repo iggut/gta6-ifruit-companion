@@ -47,7 +47,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity implements MjpegStream.Listener, TouchController.Callbacks {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService polls = Executors.newSingleThreadExecutor();
-    private final ExecutorService callSender = Executors.newSingleThreadExecutor();
+    private final ExecutorService promptSender = Executors.newSingleThreadExecutor();
     // Wake, gestures, and stow share ordering. The next session waits for the previous lock.
     private final ExecutorService commands = Executors.newSingleThreadExecutor();
     // Dedicated executor for coalesced gyro look so aiming never blocks buttons, touch, or stow.
@@ -183,7 +183,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
         audio = new PhoneAudio(getWindow().getDecorView());
-        notices = new StandbyNotices(standby, audio, callSender);
+        notices = new StandbyNotices(standby, audio, promptSender);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
         sheet = findViewById(R.id.sheet);
@@ -429,7 +429,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onPause() {
         resumed = false;
-        notices.interruptCallTap();
+        notices.interruptPromptTap();
         audio.release();
         stopGyro();
         pairingAttempt++;
@@ -441,7 +441,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
         polls.shutdownNow();
-        callSender.shutdownNow();
+        promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
         lookExecutor.shutdownNow();
         commands.shutdown();
@@ -480,7 +480,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             immersive();
             if (cameraMode) startGyro();
         } else {
-            notices.interruptCallTap();
+            notices.interruptPromptTap();
             audio.silence();
             cancelGesture();
             // A dialog or system shade can take focus without pausing us.

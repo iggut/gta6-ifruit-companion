@@ -46,7 +46,7 @@ final class WsClient implements Runnable {
     private volatile boolean running = true;
     private volatile boolean open;
     private volatile long openedAfter;
-    private volatile PhoneCall.Stream calls = new PhoneCall.Stream();
+    private volatile PhonePrompt.Stream prompts = new PhonePrompt.Stream();
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
     private OutputStream touchOut; // guarded by writeLock
@@ -73,17 +73,17 @@ final class WsClient implements Runnable {
     }
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
-        status.phoneCall = calls.refresh(status.phoneCall, status.receivedAt, frameAge);
+        status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
         listener.onStatus(this, status);
     }
 
-    boolean offers(Listener standby, PhoneCall call) {
-        return call != null && call == calls.current && listener == standby && isOpen();
+    boolean offers(Listener standby, PhonePrompt prompt) {
+        return prompt != null && prompt == prompts.current && listener == standby && isOpen();
     }
 
     // The reader retires the old offer before posting its UI callback.
     // Check again after waiting for any other writer. Never retry or fall back.
-    boolean sendCall(Listener standby, PhoneCall.Tap tap, BooleanSupplier active) {
+    boolean sendPrompt(Listener standby, PhonePrompt.Tap tap, BooleanSupplier active) {
         synchronized (writeLock) {
             if (tap == null || !offers(standby, tap.target) || !active.getAsBoolean()) return false;
             return sendFrame(0x1, tap.json.getBytes(StandardCharsets.UTF_8)) == Delivery.SENT;
@@ -102,7 +102,7 @@ final class WsClient implements Runnable {
     void stop() {
         running = false;
         open = false;
-        calls.current = null;
+        prompts.current = null;
         Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) {}
@@ -309,7 +309,7 @@ final class WsClient implements Runnable {
                     try { connected.close(); } catch (IOException ignored) {}
                 }
                 open = false;
-                calls = new PhoneCall.Stream();
+                prompts = new PhonePrompt.Stream();
                 synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;
                 if (announced && running) listener.onState(this, false);

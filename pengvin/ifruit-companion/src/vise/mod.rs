@@ -1,7 +1,6 @@
 //! Optional VISE handshake. The phone display can be mirrored independently;
 //! only an attached menu which responds to a live probe gets controls.
 mod boat;
-mod calls;
 mod comms;
 mod contractor;
 mod folder;
@@ -12,13 +11,15 @@ mod palmshift;
 mod plugin;
 mod session;
 mod stance;
+mod standby;
 mod sunshine;
 mod trailer;
 mod trap;
+mod trap_offer;
 mod trap_ring;
-pub(crate) use calls::Calls;
 pub(crate) use notice::Notices;
 pub(crate) use session::{Page, Session};
+pub(crate) use standby::Actions;
 
 use crate::server::Bridge;
 use pengvin_mod::{
@@ -144,6 +145,7 @@ const APPS: &[(&str, &str, Adapter)] = &[
     ("vise-trailer", "vise_trailer.luau", trailer::adapt),
     ("vicehustling", "drug_menu.luau", trap::adapt),
     ("vicehustling", trap_ring::PATH, trap_ring::adapt),
+    ("vicehustling", trap_offer::PATH, trap_offer::adapt),
 ];
 
 fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
@@ -420,6 +422,15 @@ end"#,
                 ),
             );
             replay(
+                "test-contractor-sms.luau",
+                include_str!("../../tests/contractor-sms.luau").replace("-- INSERT NOTICES", {
+                    let source = adapted("contractor.luau");
+                    let start = source.find("local tips, tip_id").unwrap();
+                    let end = source.find("local function compass(").unwrap();
+                    &source[start..end]
+                }),
+            );
+            replay(
                 "test-folder.luau",
                 include_str!("../../tests/folder.luau")
                     .replace("-- INSERT SCRIPT", adapted("vise_phone_folder.luau")),
@@ -587,6 +598,9 @@ end"#,
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
                 "vicehustling" if path == trap_ring::PATH => Some(trap_ring::HARNESS),
+                "vicehustling" if path == trap_offer::PATH => {
+                    Some(include_str!("../../tests/trap-offer.luau"))
+                }
                 "vicehustling" => Some(include_str!("../../tests/trap.luau")),
                 "real-garages-vi" => Some(include_str!("../../tests/sunshine.luau")),
                 _ => None,

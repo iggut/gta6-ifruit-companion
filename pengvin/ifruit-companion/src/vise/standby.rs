@@ -1,4 +1,5 @@
-//! Short-lived controls for an incoming call positively identified by PhoneComms.
+//! Short-lived controls shared by PhoneComms calls and opt-in text offers.
+//! Each has an independent slot. A call always takes priority over a text.
 //! No title key, phone route, or mutable game state is involved.
 use super::notice::{MAX_EVENT, Notices, plain};
 use super::plugin;
@@ -12,10 +13,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub(super) const TOPIC: &str = "ifruit:call_v1";
+pub(super) const CALL: &str = "ifruit:call_v1";
+pub(super) const OFFER: &str = "ifruit:offer_v1";
 const LEASE: Duration = Duration::from_millis(1400);
 const TAP: Duration = Duration::from_millis(250);
-// Match PhoneComms' 400 ms heartbeat and its 100 ms handover grace.
+// Match the SDK's 400 ms heartbeat and its 100 ms handover grace.
 const FRESH: Duration = Duration::from_millis(500);
 const GRACE: Duration = Duration::from_millis(100);
 
@@ -24,6 +26,7 @@ const GRACE: Duration = Duration::from_millis(100);
 enum Phase {
     Ringing,
     Connected,
+    Open,
     Closed,
 }
 
@@ -34,6 +37,44 @@ struct Report {
     revision: u32,
     name: String,
     phase: Phase,
+    #[serde(skip)]
+    offer: Option<Offer>,
+}
+
+struct Offer {
+    app: String,
+    body: String,
+    seconds: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextReport {
+    app: String,
+    owner: u32,
+    revision: u32,
+    phase: Phase,
+    name: String,
+    body: String,
+    seconds: u16,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Option<T> {
+    if body.len() > MAX_EVENT || !body.trim_start().starts_with('{') {
+        return None;
+    }
+    serde_json::from_str(body).ok()
+}
+
+impl Report {
+    fn app(&self) -> Option<&str> {
+        self.offer.as_ref().map(|t| t.app.as_str())
+    }
+
+    fn same_contents(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.offer.as_ref().map(|t| &t.body) == other.offer.as_ref().map(|t| &t.body)
+    }
 }
 
 struct Request {
@@ -62,19 +103,63 @@ impl Live {
 }
 
 #[derive(Default)]
-pub(crate) struct Calls {
+pub(crate) struct Actions {
     active: AtomicBool,
     slot: Mutex<Option<Live>>,
 }
 
-impl Calls {
+impl Actions {
     pub(crate) fn report(&self, body: &str, notices: &Notices, now: Instant) {
-        if body.len() > MAX_EVENT || !body.trim_start().starts_with('{') {
-            return;
+        if let Some(r) = parse::<Report>(body)
+            && r.phase != Phase::Open
+        {
+            self.update(r, Some(notices), now);
         }
-        let Ok(mut r) = serde_json::from_str::<Report>(body) else {
+    }
+
+    pub(crate) fn offer(&self, body: &str, now: Instant) {
+        let Some(t) = parse::<TextReport>(body) else {
             return;
         };
+        if t.app.is_empty()
+            || t.app.len() > 24
+            || t.name.len() > 64
+            || t.body.len() > 240
+            || t.app.trim() != t.app
+            || !t
+                .app
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+            || !matches!(
+                (t.phase, t.seconds),
+                (Phase::Open, 1..=3600) | (Phase::Closed, 0)
+            )
+        {
+            return;
+        }
+        let body = plain(&t.body, 240);
+        if body.is_empty() {
+            return;
+        }
+        let offer = Offer {
+            app: t.app,
+            body,
+            seconds: t.seconds,
+        };
+        self.update(
+            Report {
+                owner: t.owner,
+                revision: t.revision,
+                name: t.name,
+                phase: t.phase,
+                offer: Some(offer),
+            },
+            None,
+            now,
+        );
+    }
+
+    fn update(&self, mut r: Report, notices: Option<&Notices>, now: Instant) {
         if r.owner == 0 || r.revision == 0 {
             return;
         }
@@ -84,10 +169,11 @@ impl Calls {
         }
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if r.phase == Phase::Closed {
-            if slot
-                .as_ref()
-                .is_some_and(|c| c.report.owner == r.owner && c.report.revision <= r.revision)
-            {
+            if slot.as_ref().is_some_and(|c| {
+                c.report.owner == r.owner
+                    && c.report.app() == r.app()
+                    && c.report.revision <= r.revision
+            }) {
                 *slot = None;
                 self.active.store(false, Ordering::Release);
             }
@@ -99,8 +185,8 @@ impl Calls {
             if c.conflict {
                 return;
             }
-            if c.report.owner != r.owner || c.report.name != r.name {
-                // The VISE phone has one native slot. Never choose between
+            if c.report.owner != r.owner || c.report.app() != r.app() {
+                // Each slot handles one request at a time. Never choose between
                 // conflicting scripts while either can still receive a tap.
                 c.pending = None;
                 c.conflict = true;
@@ -109,9 +195,15 @@ impl Calls {
             if r.revision <= c.report.revision {
                 return;
             }
+            if !c.report.same_contents(&r) {
+                // Never retarget a held press when an app edits the prompt.
+                c.pending = None;
+                c.conflict = true;
+                return;
+            }
             if c.report.phase == r.phase {
                 c.previous = (now <= c.updated + FRESH).then_some(c.report.revision);
-                c.report.revision = r.revision;
+                c.report = r;
                 c.updated = now;
                 return;
             }
@@ -119,7 +211,9 @@ impl Calls {
                 return;
             }
         }
-        notices.claim_call(&r.name);
+        if let Some(notices) = notices {
+            notices.claim_call(&r.name);
+        }
         // Use a new public ID for every phase, including reconnect after
         // expiry. Never expose the underlying mod handle to the handset.
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -168,13 +262,22 @@ impl Calls {
     }
 
     pub(crate) fn json(&self, now: Instant) -> Value {
-        self.with_live(now, |c| json!({
-            "id": c.id,
-            "revision": c.report.revision,
-            "name": c.report.name,
-            "phase": c.report.phase,
-            "remaining_ms": (c.updated + LEASE).saturating_duration_since(now).as_millis().max(1)
-        })).unwrap_or(Value::Null)
+        self.with_live(now, |c| {
+            let mut value = json!({
+                "id": c.id,
+                "revision": c.report.revision,
+                "name": c.report.name,
+                "remaining_ms": (c.updated + LEASE).saturating_duration_since(now).as_millis().clamp(1,1400)
+            });
+            if let Some(offer) = &c.report.offer {
+                value["app"] = json!(offer.app);
+                value["body"] = json!(offer.body);
+                value["seconds"] = json!(offer.seconds);
+            } else {
+                value["phase"] = json!(c.report.phase);
+            }
+            value
+        }).unwrap_or(Value::Null)
     }
 
     pub(crate) fn queue(
@@ -197,7 +300,9 @@ impl Calls {
             }
             let action = match (c.report.phase, action) {
                 (Phase::Ringing, "answer") => "answer",
-                (Phase::Ringing, "decline") => "decline",
+                (Phase::Ringing | Phase::Open, "decline") => "decline",
+                (Phase::Open, "accept") => "accept",
+                (Phase::Open, "later") => "later",
                 (Phase::Connected, "hangup") => "hangup",
                 _ => return false,
             };
@@ -228,13 +333,15 @@ impl Calls {
                 return None;
             }
             c.sent = Some(now);
-            Some(
-                json!({"name":"ifruit:call_input_v1","payload":{
-                    "owner":c.report.owner,"phase":c.report.phase,
-                    "revision":p.revision,"action":p.action
-                }})
-                .to_string(),
-            )
+            let mut data = json!({"owner":c.report.owner,"revision":p.revision,"action":p.action});
+            let topic = if let Some(app) = c.report.app() {
+                data["app"] = json!(app);
+                "ifruit:offer_input_v1"
+            } else {
+                data["phase"] = json!(c.report.phase);
+                "ifruit:call_input_v1"
+            };
+            Some(json!({"name":topic,"payload":data}).to_string())
         })
         .flatten()
     }
@@ -249,12 +356,41 @@ impl Bridge {
             && !self.stopping.load(Ordering::Acquire)
     }
 
+    pub(crate) fn offer_available(&self, now: Instant) -> bool {
+        self.call_available()
+            && self.ready.load(Ordering::Acquire)
+            && !self.visible.load(Ordering::Acquire)
+            && !self.vise_overlay.load(Ordering::Acquire)
+            && !self.stow_active.load(Ordering::Acquire)
+            && !self.calls.protected(now)
+            && !self.notices.ringing(now)
+            && !self
+                .commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .call_only
+    }
+
+    // Retire the public ID on a competing screen, not just its pending
+    // button. A later heartbeat can then present a fresh card safely.
+    pub(crate) fn take_offer(&self, ready: bool, now: Instant) -> Option<String> {
+        if !self.offers.active.load(Ordering::Acquire) {
+            return None;
+        }
+        if !ready || !self.offer_available(now) {
+            self.offers.clear();
+            return None;
+        }
+        self.offers.take(true, now)
+    }
+
     // Script thread only. Do not hold locks while calling the VISE event bus.
-    pub(crate) fn deliver_call(&self, host: Host) {
-        if let Some(event) = self.calls.take(
-            self.call_available() && plugin::READY.load(Ordering::Acquire),
-            Instant::now(),
-        ) {
+    pub(crate) fn deliver_standby(&self, host: Host) {
+        let ready = plugin::READY.load(Ordering::Acquire);
+        let now = Instant::now();
+        let call = self.calls.take(self.call_available() && ready, now);
+        let offer = self.take_offer(ready, now);
+        if let Some(event) = call.or(offer) {
             host.events()
                 .emit("vise:emit_event", &event, EVENT_EXCLUDE_SELF);
         }
@@ -265,14 +401,14 @@ impl Bridge {
 mod tests {
     use super::*;
 
-    fn report(calls: &Calls, owner: u32, revision: u32, phase: &str, at: Instant) {
+    fn report(calls: &Actions, owner: u32, revision: u32, phase: &str, at: Instant) {
         let body = json!({"name":"Marina","owner":owner,"revision":revision,"phase":phase});
         calls.report(&body.to_string(), &Notices::default(), at);
     }
 
     #[test]
     fn heartbeat_does_not_rewrite_a_tap_or_revive_a_delayed_packet() {
-        let calls = Calls::default();
+        let calls = Actions::default();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         report(&calls, 42, 1, "ringing", start);
@@ -299,7 +435,7 @@ mod tests {
 
     #[test]
     fn loss_of_focus_expiry_and_reuse_cannot_resurrect_a_call() {
-        let calls = Calls::default();
+        let calls = Actions::default();
         let now = Instant::now();
         report(&calls, 41, 2, "connected", now);
         let id = calls.version(now).unwrap().0;
@@ -321,7 +457,7 @@ mod tests {
 
     #[test]
     fn ambiguous_calls_block_both_buttons_and_generic_input_until_expiry() {
-        let calls = Calls::default();
+        let calls = Actions::default();
         let now = Instant::now();
         report(&calls, 1, 1, "ringing", now);
         let id = calls.version(now).unwrap().0;
@@ -335,5 +471,80 @@ mod tests {
         assert!(!calls.protected(now + LEASE));
         report(&calls, 2, 5, "ringing", now + LEASE);
         assert_ne!(calls.version(now + LEASE).unwrap().0, id);
+    }
+
+    fn text_offer(owner: u32, revision: u32, seconds: u16) -> Value {
+        json!({"app":"TRAP","owner":owner,"revision":revision,"phase":if seconds==0 {"closed"} else {"open"},"name":"Marina","body":"Still available?","seconds":seconds})
+    }
+
+    #[test]
+    fn text_requires_a_complete_bounded_offer_and_cannot_pose_as_a_call() {
+        let card = Actions::default();
+        let now = Instant::now();
+        let valid = text_offer(44, 1, 10);
+        for (field, value) in [
+            ("app", json!("TRAP\n")),
+            ("app", json!("<html>")),
+            ("app", json!("_".repeat(25))),
+            ("owner", json!(0)),
+            ("revision", json!(0)),
+            ("phase", json!("ringing")),
+            ("name", json!(" ")),
+            ("name", json!("é".repeat(33))),
+            ("body", json!(" ")),
+            ("body", json!("a".repeat(241))),
+            ("seconds", json!(0)),
+            ("seconds", json!(3601)),
+            ("command", json!("B")),
+        ] {
+            let mut malformed = valid.clone();
+            malformed[field] = value;
+            card.offer(&malformed.to_string(), now);
+            assert!(card.json(now).is_null(), "{field}");
+        }
+        card.report(&valid.to_string(), &Notices::default(), now);
+        report(&card, 44, 1, "open", now);
+        assert!(card.version(now).is_none());
+        let mut padded = valid;
+        padded["name"] = json!("  M\u{202e}arina   ");
+        padded["body"] = json!("Still\n  available?");
+        card.offer(&padded.to_string(), now);
+        let id = card.version(now).unwrap().0;
+        assert_eq!(
+            card.json(now),
+            json!({"app":"TRAP","id":id,"revision":1,"name":"Marina","body":"Still available?","seconds":10,"remaining_ms":1400})
+        );
+        assert!(!card.queue(3, id, 1, "answer", now));
+        assert!(!card.queue(3, id, 1, "hangup", now));
+    }
+
+    #[test]
+    fn countdown_preserves_the_choice_but_replacement_with_the_same_sender_cannot() {
+        let card = Actions::default();
+        let now = Instant::now();
+        let next = now + Duration::from_millis(400);
+        card.offer(&text_offer(41, 1, 15).to_string(), now);
+        let id = card.version(now).unwrap().0;
+        assert!(card.queue(7, id, 1, "accept", now + Duration::from_millis(390)));
+        card.offer(&text_offer(41, 2, 14).to_string(), next);
+        assert_eq!(card.version(next), Some((id, 2)));
+        assert_eq!(card.json(next)["seconds"], 14);
+        assert!(!card.queue(8, id, 2, "later", next));
+        let mut foreign = text_offer(41, 3, 0);
+        foreign["app"] = json!("Harbor");
+        card.offer(&foreign.to_string(), next);
+        assert_eq!(card.version(next), Some((id, 2)));
+        card.offer(&text_offer(41, 3, 0).to_string(), next);
+        card.offer(&text_offer(42, 1, 15).to_string(), next);
+        let fresh = card.version(next).unwrap().0;
+        assert_ne!(id, fresh);
+        assert!(!card.queue(7, id, 1, "accept", next));
+        assert!(card.take(true, next).is_none());
+        assert!(card.queue(7, fresh, 1, "later", next));
+        let mut edited = text_offer(42, 2, 14);
+        edited["body"] = json!("Changed terms");
+        card.offer(&edited.to_string(), next);
+        assert!(card.take(true, next).is_none());
+        assert_eq!(card.version(next), None);
     }
 }

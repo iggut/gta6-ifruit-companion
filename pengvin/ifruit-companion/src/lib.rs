@@ -1448,7 +1448,6 @@ impl NativeMod for Companion {
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
         self.bridge.window_focused.store(focused, Ordering::Relaxed);
-        self.bridge.deliver_call(self.host);
         if let Some(cue) = feedback {
             self.bridge.phone_sound(cue);
         }
@@ -1466,6 +1465,9 @@ impl NativeMod for Companion {
             call_cue,
             Instant::now(),
         );
+        // The title's ringtone can arrive a tick before any state change.
+        // Check it before consuming a queued standby reply.
+        self.bridge.deliver_standby(self.host);
         // Set the preference before the input queue can wake the phone.
         self.phone_view.update(self.host, &self.bridge);
         if camera_mode && focused {

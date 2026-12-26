@@ -39,6 +39,8 @@ struct WsCommand {
     #[cfg(unix)]
     call_id: Option<u32>,
     #[cfg(unix)]
+    offer_id: Option<u32>,
+    #[cfg(unix)]
     revision: Option<u32>,
     btn: Option<String>,
     route_id: Option<u32>,
@@ -309,6 +311,12 @@ fn handle_command(
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
+        #[cfg(unix)]
+        "phone_offer" => touch.phone_offer(
+            cmd.offer_id.unwrap_or_default(),
+            cmd.revision.unwrap_or_default(),
+            cmd.action.as_deref().unwrap_or_default(),
+        ),
         #[cfg(unix)]
         "phone_call" => touch.phone_call(
             cmd.call_id.unwrap_or_default(),
@@ -732,6 +740,126 @@ mod tests {
         assert!(bridge.calls.take(true, now).is_none());
         report("closed", 3);
         assert!(bridge.status_json()["phone_call"].is_null());
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
+    fn offer_actions_use_the_current_standby_socket_and_never_enter_the_title_queue() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let original = bridge.status_snapshot().route_id;
+        let announce = |revision| {
+            bridge.offers.offer(
+                &json!({"app":"TRAP","owner":92,"phase":"open","revision":revision,
+            "name":"Harbor","body":"Test","seconds":12})
+                .to_string(),
+                std::time::Instant::now(),
+            )
+        };
+        let current = || bridge.status_json()["phone_offer"]["id"].as_u64().unwrap() as u32;
+        let send = |session: &server::TouchSession<'_>, id, revision, action: &str| {
+            handle_command(
+                &bridge,
+                session,
+                &json!({"t":"phone_offer","offer_id":id,"revision":revision,"action":action})
+                    .to_string(),
+            )
+        };
+        let take = || bridge.take_offer(true, std::time::Instant::now());
+        let first = server::TouchSession::new(&bridge);
+        let second = server::TouchSession::new(&bridge);
+        announce(1);
+        let old = current();
+        assert!(send(&first, old, 1, "answer").is_some());
+        assert!(send(&first, old, 0, "decline").is_some());
+        assert!(send(&first, old, 1, "accept").is_none());
+        drop(first);
+        assert!(take().is_none());
+        assert!(send(&second, old, 1, "later").is_none());
+        let viewer = bridge.latest.subscribe();
+        assert!(bridge.status_json()["phone_offer"].is_null());
+        assert!(take().is_none());
+        drop(viewer);
+        announce(2);
+        assert_ne!(old, current());
+        assert!(send(&second, old, 2, "later").is_some());
+        assert!(send(&second, current(), 2, "decline").is_none());
+        announce(3);
+        let event: Value = serde_json::from_str(&take().unwrap()).unwrap();
+        assert_eq!(
+            event,
+            json!({"name":"ifruit:offer_input_v1","payload":{"app":"TRAP","owner":92,"revision":2,"action":"decline"}})
+        );
+        assert!(take().is_none());
+        assert_eq!(original, bridge.status_snapshot().route_id);
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
+    fn a_ringing_phone_or_lost_focus_retires_an_offer_before_it_can_dispatch() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let socket = server::TouchSession::new(&bridge);
+        let announce = |revision| {
+            bridge.offers.offer(
+                &json!({"app":"Another app","owner":19,"phase":"open","revision":revision,
+                "name":"Harbor","body":"Test","seconds":12})
+                .to_string(),
+                std::time::Instant::now(),
+            );
+            let id = bridge.status_json()["phone_offer"]["id"].as_u64().unwrap() as u32;
+            assert!(socket.phone_offer(id, revision, "accept").is_ok());
+        };
+        let check = || {
+            assert!(bridge.status_json()["phone_offer"].is_null());
+            assert!(bridge.take_offer(true, std::time::Instant::now()).is_none());
+            assert!(bridge.offers.version(std::time::Instant::now()).is_none());
+        };
+        announce(1);
+        bridge.window_focused.store(false, Ordering::Release);
+        check();
+        bridge.window_focused.store(true, Ordering::Release);
+        announce(2);
+        bridge.calls.report(
+            r#"{"owner":342,"phase":"ringing","revision":1,"name":"Marina"}"#,
+            &bridge.notices,
+            std::time::Instant::now(),
+        );
+        assert_eq!(bridge.status_json()["phone_call"]["name"], "Marina");
+        check();
+        bridge.calls.report(
+            r#"{"owner":342,"phase":"closed","revision":2,"name":"Marina"}"#,
+            &bridge.notices,
+            std::time::Instant::now(),
+        );
+        announce(3);
+        bridge.notices.receive(
+            "vise.phone.call_started",
+            r#"{"id":"old","name":"Caller","direction":"in"}"#,
+            std::time::Instant::now(),
+        );
+        // Older PhoneComms versions post a text before call_ended.
+        bridge.notices.receive(
+            "vise.phone.notify",
+            r#"{"id":"other","name":"Radio","body":"Show starts soon"}"#,
+            std::time::Instant::now(),
+        );
+        check();
+        bridge.notices.receive(
+            "vise.phone.call_ended",
+            r#"{"id":"old","name":"Caller","direction":"in"}"#,
+            std::time::Instant::now(),
+        );
+        announce(4);
+        // The native audio cue can precede the visible call by a second.
+        bridge.notices.title_ring(
+            Some(-1),
+            Some(crate::cues::Cue::Ring),
+            std::time::Instant::now(),
+        );
+        check();
         assert_eq!(bridge.pop_command(), None);
     }
 

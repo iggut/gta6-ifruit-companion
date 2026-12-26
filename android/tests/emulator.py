@@ -794,25 +794,34 @@ class SoundProbe:
         assert actual == self.expected, (actual, self.expected)
 
 
-def test_standby_calls(f, sounds, card, empty):
-    """A short renewable call offer is the only authority for these three actions."""
+def test_standby_prompts(f, sounds, card, empty):
+    """Only a current call or text prompt can authorize a standby action."""
     socket_before, streams, polls = f.ws_connection, f.streams, len(f.polls)
     assert not f.events
     offer = dict(t='status', batch_input=True, ws=True, standby_notices=True,
                  game_hooked=True, viewer=False, phone_visible=False)
     stop = threading.Event()
+    paused = threading.Event()
     lock = threading.Lock()
 
     def update(id_, phase, name='Marina', notice=None, revision=1):
         with lock:
             offer.update(phone_call=dict(id=id_, revision=revision, phase=phase, name=name, remaining_ms=1600),
-                         notice=notice)
+                         phone_offer=None, notice=notice)
+            push_json(f, offer)
+
+    def text(id_, seconds, revision=1, call=None, notice=None):
+        with lock:
+            offer.update(phone_offer=dict(id=id_, revision=revision, app='TRAP', name='María',
+                                          body='Meet at the marina?', seconds=seconds, remaining_ms=1300),
+                         phone_call=call, notice=notice)
             push_json(f, offer)
 
     def renew():
         while not stop.wait(.45):
             with lock:
-                push_json(f, offer)
+                if not paused.is_set():
+                    push_json(f, offer)
 
     def controls(phase, name='Marina', landscape=False):
         ui = {}
@@ -827,17 +836,37 @@ def test_standby_calls(f, sounds, card, empty):
         width, height = (2160, 1080) if landscape else (1080, 2160)
         expected = {'callHangup'} if phase == 'Connected' else {'callAnswer', 'callDecline'}
         assert {'callAnswer', 'callDecline', 'callHangup'} & ui.keys() == expected, ui.keys()
-        assert 'noticeCard' not in ui and 'handle' not in ui and 'status' not in ui
+        assert not {'offerCard', 'noticeCard', 'handle', 'status'} & ui.keys()
         for key in expected | {'callCard', 'callName', 'callPhase'}:
             x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
             assert 0 <= x < right <= width and 0 <= y < bottom <= height, (key, ui[key].attrib)
         return ui
 
-    def sent(id_, action, revision=1):
+    def text_controls(seconds, landscape=False):
+        ui = {}
+
+        def ready():
+            nonlocal ui
+            ui = views()
+            return ui.get('offerTime', {}).get('text') == f'{seconds}s left'
+
+        wait_for(ready)
+        width, height = (2160, 1080) if landscape else (1080, 2160)
+        assert ui['offerApp'].get('text') == 'TRAP' and ui['offerName'].get('text') == 'María'
+        assert ui['offerBody'].get('text') == 'Meet at the marina?'
+        assert ui['status'].get('text') == 'Tap to wake'
+        assert not {'callCard', 'noticeCard', 'handle'} & ui.keys()
+        for key in ('offerCard', 'offerApp', 'offerName', 'offerBody', 'offerTime',
+                    'offerDecline', 'offerLater', 'offerAccept'):
+            x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
+            assert 0 <= x < right <= width and 0 <= y < bottom <= height, (key, ui[key].attrib)
+        return ui
+
+    def sent(id_, action, revision=1, is_text=False):
         wait_for(lambda: f.events)
         time.sleep(.2)
-        assert f.events == [('/api/ws', dict(t='phone_call', call_id=id_, revision=revision,
-                                              action=action))], f.events
+        command = dict(t='phone_offer', offer_id=id_) if is_text else dict(t='phone_call', call_id=id_)
+        assert f.events == [('/api/ws', dict(command, revision=revision, action=action))], f.events
         f.events.clear()
 
     push_json(f, dict(offer, phone_call=dict(id=200, phase='ringing', name='Test', remaining_ms=1600)))
@@ -887,8 +916,62 @@ def test_standby_calls(f, sounds, card, empty):
         capture('standby-answer-wide')
         tap(buttons['callDecline'])
         sent(204, 'decline')
+        text(301, 45)
+        buttons = text_controls(45, landscape=True)
+        capture('standby-offer-wide')
+        tap(buttons['offerLater'])
+        sent(301, 'later', is_text=True)
         shell('wm user-rotation lock 0')
         wait_for(lambda: screenshot().size == (1080, 2160))
+        text(302, 42)
+        buttons = text_controls(42)
+        capture('standby-offer')
+        tap(buttons['offerBody'])
+        x, y, right, bottom = map(int, re.findall(r'\d+', buttons['offerAccept'].get('bounds')))
+        pos = f'{(x+right)//2} {(y+bottom)//2}'
+        # A call overlaps the offer and uses the same numeric ID. The
+        # interrupted tap must remain dead when the offer returns.
+        shell('input motionevent DOWN ' + pos)
+        try:
+            text(302, 41, call=dict(id=302, revision=1, name='Marina', phase='ringing', remaining_ms=1400))
+            controls('Incoming call')
+            text(302, 40, revision=2)
+            time.sleep(.35)
+        finally:
+            shell('input motionevent UP ' + pos)
+        buttons = text_controls(40)
+        assert not f.events, f.events
+        tap(buttons['offerDecline'])
+        sent(302, 'decline', 2, is_text=True)
+        text(303, 35)
+        buttons = text_controls(35)
+        shell('input motionevent DOWN ' + pos)
+        try:
+            text(304, 34)
+            time.sleep(.35)
+        finally:
+            shell('input motionevent UP ' + pos)
+        buttons = text_controls(34)
+        assert not f.events, f.events
+        tap(buttons['offerAccept'])
+        sent(304, 'accept', is_text=True)
+        text(305, 31, call=dict(id=1, phase='unverified'))
+        wait_for(empty)
+        text(305, 30, notice=dict(id=62, kind='ring', remaining_ms=5000))
+        wait_for(lambda: card('iFruit', 'Ringing…'))
+        assert 'offerCard' not in views()
+        text(305, 29, revision=2)
+        text_controls(29)
+        shell('input motionevent DOWN ' + pos)
+        try:
+            paused.set()
+            time.sleep(1.7)
+        finally:
+            shell('input motionevent UP ' + pos)
+        wait_for(empty)
+        assert not f.events, f.events
+        paused.clear()
+        print('Standby offers, three replies, overlapping call, expiry and stale touches passed', flush=True)
         # Let the last heartbeat expire without a withdrawal push. A still
         # current, unrelated message must reappear without restarting its TTL.
         message = dict(id=60, kind='notice', name='Test', body='Meet by the boat.', remaining_ms=10000)
@@ -931,7 +1014,7 @@ def test_standby_notices(f, launch, sounds):
     def empty():
         ui = views()
         return (ui.get('status', {}).get('text') == 'Tap to wake'
-                and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'handle'} & ui.keys())
+                and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'offerCard', 'handle'} & ui.keys())
 
     # Reopen the legacy session against a capable host. A push while live
     # must not cover the phone or replace its current touch targets.
@@ -1029,7 +1112,7 @@ def test_standby_notices(f, launch, sounds):
     wait_for(empty)
     sounds.expect()
     assert f.streams == streams and not f.events
-    test_standby_calls(f, sounds, card, empty)
+    test_standby_prompts(f, sounds, card, empty)
     push(dict(notice, id=3, remaining_ms=4500))
     wait_for(lambda: card('Test', notice['body']))
     # A delayed snapshot with the same id must not extend the local deadline.
@@ -1102,6 +1185,7 @@ def test_standby_notices(f, launch, sounds):
 
     def toggle(enabled):
         tap(views()['standbySetup'])
+        wait_for(lambda: 'hostInput' in views())
         # Bring both the checkbox and Save into the 1080x2160 viewport.
         shell('input swipe 530 1720 530 960 500')
         setup = views()

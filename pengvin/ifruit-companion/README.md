@@ -13,11 +13,15 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a preview dismisses it only on Android.
 
+The Contractor also mirrors its job texts once the game accepts the corresponding card or tip. General help tips stay in the game. Other [VISE](VISE.md#standby-previews) and [native mods](sdk/README.md#standby-previews) can send their own previews. These previews add no sound or controls.
+
 The authenticated status response advertises `standby_notices` and includes the current `notice` or null. A preview contains a local numeric ID, kind, name, body and remaining lifetime in milliseconds. Clients should display the text as plain text and clear it on disconnect. The subscription does not count as a video viewer.
 
 For an incoming call identified by [PhoneComms](VISE.md#incoming-calls), the paired standby socket can also receive `phone_call` with `id`, `revision`, `phase`, `name` and `remaining_ms`. Only show call controls for this object. Discard it on disconnect, withdrawal or expiry. Send `{"t":"phone_call","call_id":12,"revision":7,"action":"answer"}` over that WebSocket with the current ID and revision captured at tap time. A ringing call accepts `answer` or `decline`. A connected call has a new ID and accepts only `hangup`. Wait for a fresh status to confirm the result.
 
 A short lease, game focus and the current script owner gate the buttons. Losing the active phone app, changing phase or missing the timing window invalidates queued actions. Native calls and unidentified callers remain preview-only. Phone navigation and stow retries stop during recognised calls. Conversation audio stays in the game.
+
+For [timed requests](VISE.md#standby-requests), `phone_offer` contains `id`, `revision`, `app`, `name`, `body`, `seconds` and `remaining_ms`. The seconds come from the mod. The shorter lifetime in milliseconds limits how long to display a card without an update. Send `{"t":"phone_offer","offer_id":14,"revision":3,"action":"later"}` on the same authenticated socket, using the current offer ID and revision. Valid actions are `accept`, `later` and `decline`. Clear the buttons on expiry, withdrawal, a call or disconnect. Never retry a tap on another card.
 
 ## Third-party phone apps
 
@@ -59,7 +63,7 @@ The same version checks apply to these additional menus.
 | Palmshift 2.0.0-beta.1 | Tap vehicle cards, category arrows, filters, the search keyboard and menu buttons. Swipe between pages. |
 | VI-Stance 0.8.7 | Tap controls and swipe to adjust. Tap a preset to apply it or hold for at least 0.8 seconds to save. |
 | Trailer Hoes 0.5.1 | Tap rows, scroll lists and use Back. |
-| VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. |
+| VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. Reply to timed TRAP requests directly from standby. |
 | FruitBridge 0.2.2 | Navigate the launcher. External providers handle their own input. |
 | Real Garages VI 0.17.2-pengvin.1 | In stock Sunshine, swipe to change the highlight and tap to select it. The [separate touch build](sdk/README.md#sunshine) lets you tap visible rows and buttons directly. |
 | ViceNet 2.2.3-pengvin.1 | The [optional touch build](sdk/README.md#vicenet) lets you tap an existing conversation, scroll and go back. Editing and sending stay with ViceNet’s physical controls. |

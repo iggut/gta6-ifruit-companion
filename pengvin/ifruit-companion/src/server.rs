@@ -394,6 +394,8 @@ pub struct StatusSnapshot {
     notice_id: u32,
     #[cfg(unix)]
     call_version: Option<(u32, u32)>,
+    #[cfg(unix)]
+    offer_version: Option<(u32, u32)>,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
     pub has_frames: bool,
@@ -454,7 +456,9 @@ pub struct Bridge {
     #[cfg(unix)]
     pub(crate) notices: crate::vise::Notices,
     #[cfg(unix)]
-    pub(crate) calls: crate::vise::Calls,
+    pub(crate) calls: crate::vise::Actions,
+    #[cfg(unix)]
+    pub(crate) offers: crate::vise::Actions,
     #[cfg(unix)]
     managed_app: AtomicU32,
     #[cfg(unix)]
@@ -510,6 +514,8 @@ impl Bridge {
             notice_id: 0,
             #[cfg(unix)]
             call_version: None,
+            #[cfg(unix)]
+            offer_version: None,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -550,7 +556,9 @@ impl Bridge {
             #[cfg(unix)]
             notices: crate::vise::Notices::default(),
             #[cfg(unix)]
-            calls: crate::vise::Calls::default(),
+            calls: crate::vise::Actions::default(),
+            #[cfg(unix)]
+            offers: crate::vise::Actions::default(),
             #[cfg(unix)]
             managed_app: AtomicU32::new(0),
             #[cfg(unix)]
@@ -646,6 +654,11 @@ impl Bridge {
             .calls
             .version(Instant::now())
             .filter(|_| self.call_available());
+        #[cfg(unix)]
+        let offer_version = self
+            .offers
+            .version(Instant::now())
+            .filter(|_| self.offer_available(Instant::now()));
         // Read the owner and its generation together, under the same lock
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
@@ -701,6 +714,8 @@ impl Bridge {
             notice_id,
             #[cfg(unix)]
             call_version,
+            #[cfg(unix)]
+            offer_version,
             #[cfg(unix)]
             touch: !pending.call_only && (menu_touch || (crate::phone_touch::available() && !app)),
             #[cfg(windows)]
@@ -777,6 +792,8 @@ impl Bridge {
             status["notice"] = self.notices.json(Instant::now());
             if snap.call_version.is_some() {
                 status["phone_call"] = self.calls.json(Instant::now());
+            } else if snap.offer_version.is_some() && self.offer_available(Instant::now()) {
+                status["phone_offer"] = self.offers.json(Instant::now());
             }
             status
         };
@@ -1700,6 +1717,18 @@ impl<'a> TouchSession<'a> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn phone_offer(&self, id: u32, revision: u32, action: &str) -> CommandResult {
+        let now = Instant::now();
+        if self.bridge.offer_available(now)
+            && self.bridge.offers.queue(self.id, id, revision, action, now)
+        {
+            Ok(Json(json!({"ok":true})))
+        } else {
+            Err(CommandError(StatusCode::CONFLICT, "offer_unavailable"))
+        }
+    }
+
+    #[cfg(unix)]
     pub(crate) fn phone_call(&self, id: u32, revision: u32, action: &str) -> CommandResult {
         if self.bridge.call_available()
             && self
@@ -1745,6 +1774,8 @@ impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
         #[cfg(unix)]
         self.bridge.calls.disconnect(self.id);
+        #[cfg(unix)]
+        self.bridge.offers.disconnect(self.id);
         self.bridge.cancel_owned_touch(self.id);
     }
 }

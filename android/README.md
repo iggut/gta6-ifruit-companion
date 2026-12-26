@@ -16,6 +16,8 @@ After you put iFruit away, leave the Android app open to see brief VISE PhoneCom
 
 **Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.
 
+Some mods also send timed requests. Read the message, scroll longer text and tap **Accept**, **Later** or **Decline**. Only the buttons send a reply. Tap the wallpaper to open iFruit normally. Calls take priority and a request can return if the mod still offers it after the call.
+
 When PengVIn detects both a game ringtone and the matching phone state, the card reads **iFruit · Ringing…**. This preview lasts up to ten seconds and carries no caller information. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
 
 On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. No system notifications or notification history are created. Older hosts and legacy query pairing keep the original offline standby screen.

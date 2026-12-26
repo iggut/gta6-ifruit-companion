@@ -103,7 +103,7 @@ public final class CompanionClient {
         public boolean ws;
         boolean standbyNotices;
         Notice notice;
-        PhoneCall phoneCall;
+        PhonePrompt phonePrompt;
         public boolean config;
         public boolean headerAuth;
         public boolean touch;
@@ -236,9 +236,18 @@ public final class CompanionClient {
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
         if (s.standbyNotices) {
             s.notice = Notice.parse(o.optJSONObject("notice"));
-            JSONObject call = o.optJSONObject("phone_call");
-            if (call != null) s.phoneCall = PhoneCall.from(call.opt("id"), call.opt("revision"), call.opt("phase"),
-                    call.opt("name"), call.opt("remaining_ms"));
+            // Never let an overlapping text offer act through a call, even
+            // if the call was malformed or has only a non-interactive preview.
+            if (!o.isNull("phone_call")) {
+                JSONObject call = o.optJSONObject("phone_call");
+                if (call != null) s.phonePrompt = PhonePrompt.call(call.opt("id"), call.opt("revision"),
+                        call.opt("phase"), call.opt("name"), call.opt("remaining_ms"));
+            } else if (s.notice == null || !s.notice.call) {
+                JSONObject offer = o.optJSONObject("phone_offer");
+                if (offer != null) s.phonePrompt = PhonePrompt.offer(offer.opt("id"), offer.opt("revision"),
+                        offer.opt("app"), offer.opt("name"), offer.opt("body"),
+                        offer.opt("seconds"), offer.opt("remaining_ms"));
+            }
         }
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);

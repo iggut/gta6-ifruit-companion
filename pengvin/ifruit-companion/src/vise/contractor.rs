@@ -10,6 +10,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             if !s.contains("app.offer = o\n\t\t\t\tshow_page(\"confirm\", 1)") {
                 return None;
             }
+            sms(&mut s)?;
             // VISE copies each staged file separately. An incomplete copy
             // must leave the stock list usable and never claim the phone.
             edit(
@@ -60,6 +61,40 @@ end"#,
         _ => return None,
     }
     Some(s)
+}
+
+// Contractor's sms() uses either a card or the shared help-tip queue.
+// Only forward messages that the game's notice API actually accepted.
+fn sms(s: &mut String) -> Option<()> {
+    edit(
+        s,
+        "local function sms(body, secs)",
+        r#"local function phone_sms(body)
+	if type(vise.events) == "table" and type(vise.events.emit) == "function" then
+		pcall(vise.events.emit, "ifruit:notice_v1", {id="contractor", name=CONFIG.app_name, body=body})
+	end
+end
+local function sms(body, secs)"#,
+    )?;
+    // Tag the queued item itself, so an evicted tip never reaches standby.
+    edit(
+        s,
+        r#"tell(CONFIG.app_name .. ": " .. body, secs)"#,
+        r#"tell(CONFIG.app_name .. ": " .. body, secs)
+		tips[#tips].phone_sms = body"#,
+    )?;
+    edit(
+        s,
+        r#"log("text: " .. body)"#,
+        r#"log("text: " .. body)
+		phone_sms(body)"#,
+    )?;
+    edit(
+        s,
+        "if tip_id == nil and not tip_told then",
+        r#"if tip_id ~= nil and t.phone_sms then phone_sms(t.phone_sms) end
+	if tip_id == nil and not tip_told then"#,
+    )
 }
 
 fn screen(s: &mut String) -> Option<()> {

@@ -1,0 +1,196 @@
+-- Replay the installed order script in a disposable VM. Only its own
+-- simulated contacts, timer, input handlers and in-memory saves are used.
+local token = 0
+local function replay(scenario)
+    local clock, tick, rings, faded = 0, 0, 0, false
+    local handlers, unloads, reports, storage = {}, {}, {}, {line="Harbor|model|Weed|4|0|"}
+    local onTick, text
+    local function emit(topic, payload)
+        if topic == "ifruit:offer_v1" then
+            table.insert(reports, payload)
+        elseif topic == "drug_state" and payload:sub(1,2) == "O|" then
+            text = payload
+        end
+        if handlers[topic] then handlers[topic](payload) end
+        return 1
+    end
+    local function on(topic, callback)
+        if topic == "ifruit:offer_input_v1" and scenario == "full" then error("subscription limit") end
+        handlers[topic] = callback
+        token += 1
+        return token
+    end
+    local function native(name, _, x, y, z)
+        if name == "PLAYER::PLAYER_PED_ID" then return "ped" end
+        if name == "ENTITY::GET_ENTITY_COORDS" then return 10, 20, 1 end
+        if name == "PATH::_FIND_CLOSEST_NAVMESH_POINT" then return x, y, z end
+        if name == "CAMERA::IS_SCREEN_FADED_OUT" then return faded end
+    end
+    local vise = {
+        log=function() end, joaat=function() return 7 end,
+        on_tick=function(f) onTick=f end,
+        on_unload=function(f) table.insert(unloads,f) end,
+        native={call=native, available=function() return true end,
+            handle_valid=function(v) return v=="ped" end},
+        events={emit=emit, on=on}, time={clock=function() return clock end},
+        input={is_key_down=function() return false end},
+        storage={get=function(k) return storage[k] end, set=function(k,v) storage[k]=v return true end},
+        audio={play=function() rings += 1 return true end},
+    }
+    local function sdk()
+-- INSERT SDK
+    end
+    local function send(p, action)
+        handlers["ifruit:offer_input_v1"]({app=p.app, owner=p.owner, revision=p.revision, action=action})
+    end
+    if scenario == "sdk" then
+        local api = sdk()
+        for _, bad in {"", " App", "App ", "A.B", "ñ", string.rep("X", 25)} do
+            assert(api.offer(bad) == nil)
+        end
+        local app = "Future App_1-2"
+        local phone = assert(api.offer(app))
+        local item, name, body = {}, string.rep("é", 32), string.rep("é", 120)
+        local function step()
+            return phone.step(item, name, body, 10, false)
+        end
+        phone.step(item, name .. "x", body, 10, false)
+        phone.step(item, name, body .. "x", 10, false)
+        phone.step(item, " ", body, 10, false)
+        phone.step(item, name, "", 10, false)
+        phone.step(item, name, body, 10)
+        for _, bad in {0, 0.5, 3601, 0/0} do phone.step(item, name, body, bad, false) end
+        assert(#reports == 0 and step() == nil)
+        local original = reports[1]
+        assert(original.app == app and original.name == name and original.body == body)
+        send(original, "accept")
+        item = {} -- same text but different object
+        assert(step() == nil and reports[2].phase == "closed" and reports[3].owner ~= original.owner)
+        local nextItem = reports[3]
+        send(nextItem, "accept")
+        body = "Updated"
+        assert(step() == nil and reports[4].phase == "closed" and reports[5].owner ~= nextItem.owner)
+        local updated = reports[5]
+        send(nextItem, "accept")
+        send({app="Other", owner=updated.owner, revision=1}, "accept")
+        send({app=app, owner=updated.owner, revision=2}, "accept")
+        send(updated, "unknown")
+        assert(step() == nil and #reports == 5)
+        send(updated, "later")
+        clock = 0.11
+        assert(step() == nil, "queued press outlived its tick")
+        clock = 0.41
+        assert(step() == nil and reports[6].revision == 2)
+        clock = 0.52
+        send(updated, "accept")
+        assert(step() == nil, "previous revision outlived its grace")
+        clock = 0.95
+        send(reports[6], "accept")
+        assert(step() == nil and reports[7].revision == 3, "stale prompt accepted")
+        send(reports[7], "accept")
+        clock = 0.94
+        assert(step() == nil and reports[9].owner ~= updated.owner, "clock rollback")
+        send(reports[9], "accept")
+        assert(phone.step(item, name, body, 0, false) == nil and reports[10].phase == "closed")
+        phone.step(nil)
+        phone.close()
+        assert(#reports == 10)
+        clock = 0 -- fresh VM, same clock
+        phone = assert(sdk().offer(app))
+        assert(step() == nil and reports[11].owner ~= original.owner)
+        send(original, "accept")
+        send(reports[11], "decline")
+        assert(step() == "decline" and reports[12].phase == "closed")
+        vise.time = nil
+        assert(api.offer(app) == nil)
+        return
+    end
+    local function require(name)
+        if name=="ifruit_phone" and scenario ~= "missing" then return sdk() end
+        error("optional library absent")
+    end
+    local function loadOrders()
+-- INSERT SCRIPT
+    end
+    loadOrders()
+    local function frame(n)
+        for _ = 1, n or 1 do
+            tick += 1
+            clock += 1/43
+            onTick()
+        end
+    end
+    emit("drug_stash", "Weed=35")
+    emit("drug_cmd", "o|deal")
+    frame()
+    emit("drug_admin", "text")
+    frame(8)
+    assert(text and text:sub(1,9) == "O|Harbor|" and rings==1, "missing original text or ringtone")
+    if scenario == "missing" or scenario == "full" then
+        emit("vicehustling:action", {id="order_accept"})
+        frame(3)
+        assert(#reports == 0 and storage.queue:match("|0$"))
+        return
+    end
+    local first = reports[1]
+    assert(first and first.app == "TRAP" and first.phase == "open" and first.revision > 0)
+    assert(first.owner > 0 and first.owner <= 4294967295 and first.owner%1 == 0)
+    assert(first.name == "Harbor" and first.body == text:match("^O|[^|]+|([^|]+)|"))
+    assert(first.seconds == 45)
+    for k in first do
+        assert(({app=true,owner=true,revision=true,name=true,body=true,phase=true,seconds=true})[k])
+    end
+    local function closed()
+        local last = reports[#reports]
+        assert(last.owner == first.owner and last.phase == "closed" and last.seconds == 0)
+        assert(last.name == first.name and last.body == first.body and last.revision > first.revision)
+    end
+    if scenario == "expiry" then
+        frame(45 * 43)
+        closed()
+        assert(text == "O|" and not storage.queue and rings == 4)
+        send(first, "accept")
+        frame()
+        assert(not storage.queue)
+    elseif scenario == "quiet" then
+        faded = true
+        frame(6)
+        send(first, "accept")
+        frame()
+        closed()
+        assert(text == "O|" and not storage.queue)
+    elseif scenario == "unload" then
+        send(first, "accept")
+        for _, f in unloads do f() end
+        closed()
+        send(first, "accept")
+        assert(not storage.queue)
+    elseif scenario == "withdraw" then
+        send(first, "accept")
+        emit("drug_job_alive")
+        frame()
+        closed()
+        assert(not storage.queue)
+    elseif scenario == "physical" or scenario == "menu" then
+        send(first, "accept")
+        if scenario == "physical" then emit("vicehustling:action", {id="order_decline"})
+        else emit("drug_cmd", "o|no") end
+        frame(2)
+        closed()
+        assert(not storage.queue and storage.line:match("|3|0|"))
+    else
+        frame(18)
+        local second = reports[#reports]
+        assert(#reports == 2 and second.owner == first.owner and second.revision > first.revision)
+        send(first, scenario)
+        send(second, "decline")
+        frame(2)
+        closed()
+        assert(text == "O|" and rings == 1)
+        if scenario == "decline" then assert(not storage.queue and storage.line:match("|3|0|"))
+        else assert(storage.queue:match(if scenario=="later" then "|120$" else "|0$")) end
+    end
+end
+for _, scenario in {"sdk", "missing", "full", "accept", "later", "decline", "menu",
+    "physical", "quiet", "withdraw", "expiry", "unload"} do replay(scenario) end
+print("TRAP offer replies, original audio, physical priority, expiry and withdrawal passed")

@@ -21,6 +21,17 @@ static PHONE: Provider = Provider::new();
 
 A new revision cancels the old gesture and all pending presses. A vertical swipe delivers one `Action::Scroll(rows)` on lift, up to five rows in either direction. Positive counts move down the list. Apply only navigation and redraw once. A sideways swipe sends Left or Right. The 0.6.0 client sends the route with each event. Unscoped requests cannot control these pages.
 
+## Standby previews
+
+A native mod can show one temporary message on the paired handset without a VISE dependency. Once the game displays your phone notification, emit the following event once. Keep the normal notification independent of the return value.
+
+```rust
+let _ = host.events().emit("ifruit:notice_v1",
+    r#"{"id":"harbor","name":"Harbor Club","body":"Dock open"}"#, 0);
+```
+
+Use an ID of 1–64 ASCII letters, digits, hyphens or underscores. Keep the name within 64 UTF-8 bytes and the message within 240. Send plain text suitable for the paired user. The four-second preview grants no controls and plays no sound. Skip silent inbox updates, private data, repeated draws and alerts already handled by PhoneComms.
+
 ## Phone sounds
 
 Native mods can opt in to Android alerts through PengVIn’s event bus. This works without VISE or a phone texture provider. Emit once after your mod successfully plays its standard incoming alert. Keep normal playback and input independent of the event result.

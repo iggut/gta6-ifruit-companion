@@ -1,7 +1,7 @@
 //! The VISE ABI 1.3 event prefix for page acknowledgements, native
 //! overlay state and optional PhoneComms notifications. Native PengVIn
-//! mods can also report a sound directly, without a VISE session.
-use super::{calls, notice};
+//! mods can also report sounds and previews without a VISE session.
+use super::{notice, standby};
 use crate::cues::Cue;
 use crate::server::Bridge;
 use pengvin_mod::events::{EVENT_EXCLUDE_SELF, Events};
@@ -92,14 +92,18 @@ unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
 
 unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
     let _ = catch_unwind(|| {
-        // SAFETY: VISE lends both views for this callback only.
+        // SAFETY: Each bus lends both views for this callback only.
         let Some((topic, body)) = (unsafe { topic.text(64).zip(payload.text(notice::MAX_EVENT)) })
         else {
             return;
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
-            if topic == calls::TOPIC {
+            if topic == standby::OFFER {
+                bridge.offers.offer(body, std::time::Instant::now());
+                return;
+            }
+            if topic == standby::CALL {
                 bridge
                     .calls
                     .report(body, &bridge.notices, std::time::Instant::now());
@@ -141,15 +145,17 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
         if status == 0 {
             // PhoneComms also emits sms_received for silent messages. Only
             // subscribe to its visible notifications and paired call events.
-            let mut listen = |topic| {
-                (api.subscribe)(api.ctx, Utf8::new(topic), phone_event, 0, &mut handle) == 0
+            let mut listen = |topic, callback| {
+                (api.subscribe)(api.ctx, Utf8::new(topic), callback, 0, &mut handle) == 0
             };
-            listen(notice::NOTIFY);
-            listen(calls::TOPIC);
-            if listen(notice::CALL_ENDED) {
-                listen(notice::CALL_STARTED);
+            listen(notice::NOTIFY, phone_event);
+            listen(standby::CALL, phone_event);
+            if listen(notice::CALL_ENDED, phone_event) {
+                listen(notice::CALL_STARTED, phone_event);
             }
-            (api.subscribe)(api.ctx, Utf8::new(SOUND), sound, 0, &mut handle);
+            listen(SOUND, sound);
+            listen(standby::OFFER, phone_event);
+            listen(notice::PREVIEW, phone_event);
         }
         READY.store(status == 0, Ordering::Release);
         status
@@ -162,6 +168,7 @@ unsafe extern "C" fn stop(_: *const Api) {
     if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
         bridge.vise_overlay.store(false, Ordering::Release);
         bridge.calls.clear();
+        bridge.offers.clear();
         bridge.notices.clear();
     }
 }
@@ -179,6 +186,7 @@ fn listen_native(events: Events, bridge: &Arc<Bridge>) {
     events.subscribe(SOUND, sound, 0);
     // An earlier load order may put the companion ahead of the VISE host.
     events.subscribe("vise:ready", ready, 0);
+    events.subscribe(notice::PREVIEW, phone_event, 0);
 }
 
 pub(super) fn register(host: Host, bridge: &Arc<Bridge>) {
@@ -217,18 +225,19 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
-    fn pengvin_sound_is_optional_and_independent_of_vise() {
+    fn pengvin_sounds_and_read_only_notices_are_independent_of_vise() {
         static LISTENERS: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn subscribe(_: usize, name: Utf8, callback: Event, user: usize) -> u64 {
-            // SAFETY: subscribe lends its name for this call. The mock only
-            // offers the native sound topic and delivers a live event.
-            if unsafe { name.text(64) } != Some(SOUND) {
-                return 0;
-            }
-            LISTENERS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: subscribe lends its name for this call.
+            let body = match unsafe { name.text(64) } {
+                Some(SOUND) => r#"{"cue":"message"}"#,
+                Some(notice::PREVIEW) => r#"{"id":"harbor","name":"Harbor","body":"Dock open"}"#,
+                _ => return 0,
+            };
+            let id = LISTENERS.fetch_add(1, Ordering::Relaxed) + 1;
             // SAFETY: both UTF-8 views live through the callback.
-            unsafe { callback(user, name, Utf8::new(r#"{"cue":"message"}"#)) };
-            1
+            unsafe { callback(user, name, Utf8::new(body)) };
+            id as u64
         }
         unsafe extern "C" fn unsubscribe(_: usize, _: u64) -> bool {
             false
@@ -248,7 +257,10 @@ mod tests {
         let start = std::time::Instant::now();
         listen_native(events, &bridge);
         listen_native(events, &bridge);
-        assert_eq!(LISTENERS.load(Ordering::Relaxed), 1);
+        assert_eq!(LISTENERS.load(Ordering::Relaxed), 2);
+        assert_eq!(bridge.notices.json(start)["body"], "Dock open");
+        assert!(bridge.offers.version(start).is_none());
+        assert!(bridge.calls.version(start).is_none());
         let msg = received.try_recv().unwrap().message(start).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&msg).unwrap()["cue"],

@@ -8,13 +8,13 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import java.util.concurrent.Executor;
 
-/** Foreground-only alerts and scoped call buttons. No video session or gameplay keys. */
+/** Foreground-only alerts and scoped prompts. No video session or gameplay keys. */
 final class StandbyNotices implements WsClient.Listener {
     private final View card, date, brand, spacer, column;
     private final TextView name, body, clock;
     private final ImageView icon;
     private final PhoneAudio audio;
-    private final CallControls calls;
+    private final PromptControls prompts;
     private final Runnable expire = this::clear;
     private WsClient socket;
     private boolean haptics, waking, preview;
@@ -22,7 +22,7 @@ final class StandbyNotices implements WsClient.Listener {
 
     StandbyNotices(View standby, PhoneAudio audio, Executor sender) {
         this.audio = audio;
-        calls = new CallControls(standby, this, sender, () -> {
+        prompts = new PromptControls(standby, this, sender, () -> {
             resize();
             showPreview();
         });
@@ -44,22 +44,22 @@ final class StandbyNotices implements WsClient.Listener {
     void resize() {
         android.content.res.Configuration config = card.getResources().getConfiguration();
         boolean compact = config.screenHeightDp < 475 * Math.max(1, config.fontScale);
-        boolean shortCall = compact && calls.visible();
+        boolean shortPrompt = compact && prompts.visible();
         date.setVisibility(compact ? View.GONE : View.VISIBLE);
         brand.setVisibility(compact ? View.GONE : View.VISIBLE);
-        clock.setVisibility(shortCall ? View.GONE : View.VISIBLE);
-        spacer.setVisibility(shortCall ? View.GONE : View.INVISIBLE);
+        clock.setVisibility(shortPrompt ? View.GONE : View.VISIBLE);
+        spacer.setVisibility(shortPrompt ? View.GONE : View.INVISIBLE);
         clock.setTextSize(compact ? 44 : 82);
         body.setMaxLines(compact ? 1 : 2);
         float density = card.getResources().getDisplayMetrics().density;
-        int vertical = Math.round((shortCall ? 8 : 24) * density);
+        int vertical = Math.round((shortPrompt ? 8 : 24) * density);
         int horizontal = Math.round((config.screenWidthDp < 350 ? 12 : 26) * density);
         column.setPadding(horizontal, vertical, horizontal, vertical);
         ViewGroup.LayoutParams params = card.getLayoutParams();
         params.width = config.screenWidthDp > 472 ? Math.round(420 * density)
                 : ViewGroup.LayoutParams.MATCH_PARENT;
         card.setLayoutParams(params);
-        calls.resize(params.width);
+        prompts.resize(params.width);
     }
 
     void start(CompanionClient connection, boolean feedback, WsClient live) {
@@ -82,14 +82,14 @@ final class StandbyNotices implements WsClient.Listener {
         waking = true;
         state.waking();
         clear();
-        calls.clear();
+        prompts.clear();
     }
 
     boolean owns(WsClient owner) { return socket == owner; }
 
-    boolean hasCall() { return calls.visible(); }
+    boolean hasCall() { return prompts.hasCall(); }
 
-    void interruptCallTap() { calls.interrupt(); }
+    void interruptPromptTap() { prompts.interrupt(); }
 
     WsClient take(CompanionClient connection, WsClient.Listener target) {
         WsClient live = socket;
@@ -103,7 +103,7 @@ final class StandbyNotices implements WsClient.Listener {
     }
 
     void stop() {
-        calls.clear();
+        prompts.clear();
         audio.stop(socket);
         if (socket != null) socket.stop();
         socket = null;
@@ -124,7 +124,7 @@ final class StandbyNotices implements WsClient.Listener {
     }
 
     private void showPreview() {
-        boolean visible = preview && !calls.visible() && state.remaining(SystemClock.elapsedRealtime()) > 0;
+        boolean visible = preview && !prompts.visible() && state.remaining(SystemClock.elapsedRealtime()) > 0;
         card.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
@@ -133,7 +133,7 @@ final class StandbyNotices implements WsClient.Listener {
             if (owner != socket) return;
             state.disconnected();
             clear();
-            calls.clear();
+            prompts.clear();
         });
     }
 
@@ -147,7 +147,7 @@ final class StandbyNotices implements WsClient.Listener {
         long now = SystemClock.elapsedRealtime();
         NoticeState.Change change = state.update(status, now);
         if (change == NoticeState.Change.IGNORE) return;
-        calls.update(owner, status.phoneCall, now);
+        prompts.update(owner, status.phonePrompt, now);
         if (change == NoticeState.Change.HIDE) {
             if (preview) clear();
             return;

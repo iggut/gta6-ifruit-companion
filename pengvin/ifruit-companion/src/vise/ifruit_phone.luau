@@ -142,4 +142,90 @@ function API.bind(name, options)
     end
     return { poll = poll, close = close, step = step, needs_paint = needs_paint }
 end
+
+-- Bind once per app. After local input, step(liveTable, name, body, seconds,
+-- localBusy) returns at most one accept / later / decline. Keep the same
+-- table while the offer is live. Pass nil on withdrawal and close on unload.
+-- Use a short ASCII label and UTF-8 strings of at most 64 and 240 bytes.
+function API.offer(app)
+    local bus, time = vise.events, vise.time
+    if type(app) ~= "string" or #app > 24 or not app:match("^[A-Za-z0-9 _%-]+$")
+        or app:sub(1,1) == " " or app:sub(-1) == " "
+        or type(bus) ~= "table" or type(bus.on) ~= "function"
+        or type(bus.emit) ~= "function" or type(time) ~= "table"
+        or type(time.clock) ~= "function" then return nil end
+    local function now()
+        local ok, t = pcall(time.clock)
+        if ok and type(t) == "number" and t >= 0 and t < math.huge then return t end
+    end
+    local current
+    local function fresh(c, revision, t)
+        if not t or t < c.seen then return false end
+        local age = t - c.at
+        return age <= 0.5 and (revision == c.revision
+            or (age <= 0.1 and c.previous ~= nil and revision == c.previous))
+    end
+    local function receive(d)
+        local c = current
+        if not c or c.pending or type(d) ~= "table" or d.app ~= app or d.owner ~= c.owner
+            or (d.action ~= "accept" and d.action ~= "later" and d.action ~= "decline") then return end
+        local t = now()
+        if fresh(c, d.revision, t) then
+            c.pending = { action=d.action, revision=d.revision, at=t }
+        end
+    end
+    local start = now()
+    if not start then return nil end
+    local ok, token = pcall(bus.on, "ifruit:offer_input_v1", receive)
+    if not ok or type(token) ~= "number" or token <= 0 or token % 1 ~= 0 then return nil end
+    -- VISE gives each subscription a new token. Mix in the clock across
+    -- VM restarts without touching the mod's random number sequence.
+    local nonce = (math.floor((start % 4096) * 1000000) + (token % 65536) * 65537) % 4294967295
+    local function report(c, seconds)
+        c.revision += 1
+        pcall(bus.emit, "ifruit:offer_v1", {
+            app=app, owner=c.owner, revision=c.revision, name=c.name, body=c.body,
+            seconds=seconds, phase=if seconds == 0 then "closed" else "open",
+        })
+    end
+    local function close()
+        local c = current
+        current = nil
+        if c then report(c, 0) end
+    end
+    local function step(item, name, body, seconds, localBusy)
+        if localBusy ~= false or type(item) ~= "table" or type(name) ~= "string" or #name > 64
+            or type(body) ~= "string" or #body > 240 or type(seconds) ~= "number"
+            or seconds < 1 or seconds > 3600 or seconds % 1 ~= 0 then
+            close()
+            return nil
+        end
+        local t = now()
+        if not t then close() return nil end
+        local c = current
+        if not c or not rawequal(c.item, item) or c.name ~= name or c.body ~= body
+            or t < c.seen or (c.pending and t < c.pending.at) then
+            close()
+            if not name:find("%S") or not body:find("%S") then return nil end
+            nonce = nonce % 4294967295 + 1
+            current = {item=item, owner=nonce, name=name, body=body, revision=0, at=t, seen=t}
+            report(current, seconds)
+            return nil
+        end
+        c.seen = t
+        local p = c.pending
+        c.pending = nil
+        if p and t >= p.at and t - p.at <= 0.1 and fresh(c, p.revision, t) then
+            close()
+            return p.action
+        end
+        if t - c.at >= 0.4 then
+            c.previous = if t - c.at <= 0.5 then c.revision else nil
+            c.at = t
+            report(c, seconds)
+        end
+        return nil
+    end
+    return {step=step, close=close}
+end
 return API

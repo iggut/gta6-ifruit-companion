@@ -120,6 +120,45 @@ A notification, ringtone or `vise.phone.call_started` event alone can only creat
 
 To test with a copied save and a disposable VISE profile, copy [phone-actions.luau](tests/phone-actions.luau) into the profile's `.pengvin/data/vise/user-scripts` directory. Open iFruit and stow it with Android in the foreground. Answer the first test call, end it and decline the second. Check the VISE log for one answer, one hangup and one decline.
 
+## Standby previews
+
+If you use PhoneComms, its ordinary notifications already reach the handset. For a custom phone notification, send a [read-only preview](sdk/README.md#standby-previews) once the game displays it.
+
+```luau
+vise.events.emit("ifruit:notice_v1", {
+    id = "harbor", name = "Harbor Club", body = "Dock open",
+})
+```
+
+This event adds no sound and cannot enable buttons. Skip silent inbox updates and general HUD tips. Use the [sound event](#phone-sounds) separately when the game plays an alert.
+
+## Standby requests
+
+For a timed request with three possible replies, bind the optional helper once during setup. Keep the same request table until it expires or is replaced. Call the helper each tick after checking local controls. Pass `false` for the last argument only when the request is eligible and local input is idle.
+
+```luau
+local ok, phone = pcall(require, "ifruit_phone")
+local requests = ok and phone.offer and phone.offer("Harbor Club")
+if requests then vise.on_unload(requests.close) end
+
+local function phoneReply(item, secondsLeft, localBusy)
+    if not requests then return nil end
+    if not item then
+        requests.close()
+        return nil
+    end
+    return requests.step(item, item.sender, item.text, secondsLeft, localBusy)
+end
+```
+
+Send the returned `"accept"`, `"later"` or `"decline"` through the same handler as your menu, then withdraw the item. A nil result means there is no remote reply. Your mod owns the deadline and what happens on **Later**. Call `requests.close()` immediately if you stop polling. Local controls must work when the helper is absent.
+
+Use an app name of 1–24 ASCII letters, digits, spaces, hyphens or underscores with no leading or trailing space. Use plain UTF-8 text of up to 64 bytes for the sender and 240 for the message. Supply 1–3600 whole seconds remaining. Send your usual notification separately if the request should make a sound.
+
+The helper refreshes a live request every 400 ms. The host hides controls after 1.4 seconds without a refresh. It only accepts fresh taps on the same request with the game focused and iFruit put away. Conflicting requests, a call or changing the text invalidate pending taps. A notification by itself never enables these buttons.
+
+To try it, copy [phone-offers.luau](tests/phone-offers.luau) into a disposable profile's `.pengvin/data/vise/user-scripts` directory with PhoneComms enabled. Open iFruit and stow it. Wait for a call to interrupt the first request, decline the call and choose **Later** on the returning card. Accept the second request and decline the third. Check the VISE log for one reply to each.
+
 ## Phone sounds
 
 Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.

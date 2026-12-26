@@ -187,6 +187,14 @@ Leave the paired Android app open after you put iFruit away. For incoming calls 
 
 If you see a message or a call preview without buttons, tap the preview to dismiss it locally. This leaves the message or call untouched in the game. After a brief disconnect, an active preview can return silently for the remainder of its original time. Dismissed previews stay hidden.
 
+On supported versions of The Contractor, job texts also appear on standby once the game displays them. General gameplay tips stay on the PC. The preview follows your vibration setting and adds no message sound.
+
+### Replying to timed requests
+
+On PengVIn, leave the paired Android app open with iFruit put away. When a supported mod sends a request, the card shows the app, sender, message and time left. Scroll to read longer messages. Tap **Accept**, **Later** or **Decline** to send your choice to the mod. In TRAP, **Later** uses VICEHUSTLING’s configured delay.
+
+Incoming calls take priority. If the request is still open after the call, you can reply then. The mod’s timer keeps running during the call. You can also tap the wallpaper to open iFruit and use the normal menus.
+
 ### Phone sounds
 
 Android plays short local effects for navigation, messages, ringing and hanging up. Leave the companion open to hear alerts with iFruit stowed. Use media volume to adjust them or turn off **Phone sounds** in **Setup** and tap **Save and connect**. Vibration has its own switch. Silent and vibrate modes also mute the sounds.

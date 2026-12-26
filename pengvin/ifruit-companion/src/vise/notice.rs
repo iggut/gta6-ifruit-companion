@@ -10,6 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub(super) const NOTIFY: &str = "vise.phone.notify";
+pub(super) const PREVIEW: &str = "ifruit:notice_v1";
 pub(super) const CALL_STARTED: &str = "vise.phone.call_started";
 pub(super) const CALL_ENDED: &str = "vise.phone.call_ended";
 pub(super) const MAX_EVENT: usize = 2048;
@@ -24,9 +25,16 @@ struct Event {
 
 enum Source {
     Message,
-    // Only calls need the original contact ID, to match call_ended.
-    Call(String),
+    Call,
     TitleRing,
+}
+
+// PhoneComms may post a text before call_ended. The visible banner can
+// change, but a text must not make a ringing phone eligible for replies.
+struct Incoming {
+    id: String,
+    name: String,
+    until: Instant,
 }
 
 struct Banner {
@@ -52,6 +60,7 @@ enum TitleRing {
 struct Slot {
     sequence: u32,
     current: Option<Banner>,
+    incoming: Option<Incoming>,
     ring: TitleRing,
 }
 
@@ -60,16 +69,27 @@ impl Slot {
         if self.current.as_ref().is_some_and(|b| now >= b.until) {
             self.current = None;
         }
+        if self.incoming.as_ref().is_some_and(|c| now >= c.until) {
+            self.incoming = None;
+        }
     }
 
     fn active(&self) -> bool {
-        self.current.is_some() || !matches!(self.ring, TitleRing::Idle)
+        self.current.is_some() || self.ringing()
+    }
+
+    fn ringing(&self) -> bool {
+        self.incoming.is_some() || !matches!(self.ring, TitleRing::Idle)
+    }
+
+    fn end_incoming(&mut self) {
+        self.incoming = None;
+        if matches!(self.current.as_ref().map(|b| &b.source), Some(Source::Call)) {
+            self.current = None;
+        }
     }
 
     fn show(&mut self, banner: Banner) {
-        if matches!(banner.source, Source::Call(_)) {
-            self.ring = TitleRing::Idle;
-        }
         self.sequence = self.sequence % i32::MAX as u32 + 1;
         self.current = Some(banner);
     }
@@ -126,10 +146,7 @@ impl Notices {
             ) {
                 slot.current = None;
             }
-        } else if !matches!(
-            slot.current.as_ref().map(|b| &b.source),
-            Some(Source::Call(_))
-        ) {
+        } else if slot.incoming.is_none() {
             if cue == Some(Cue::Ring) && matches!(slot.ring, TitleRing::Idle) {
                 slot.ring = TitleRing::Waiting(now);
             }
@@ -180,22 +197,24 @@ impl Notices {
         let incoming = event.direction.as_deref() == Some("in");
         let (source, body, seconds) = match topic {
             // The public event does not distinguish app notices from SMS.
-            NOTIFY => {
+            NOTIFY | PREVIEW => {
                 let body = plain(event.body.as_deref().unwrap_or_default(), 240);
                 if body.is_empty() {
                     return;
                 }
                 (Source::Message, body, 4)
             }
-            CALL_STARTED if incoming => (Source::Call(event.id), String::new(), 10),
+            CALL_STARTED if incoming => (Source::Call, String::new(), 10),
             CALL_ENDED if incoming => {
                 let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
                 // Contact IDs are local to each script. PhoneComms snapshots
                 // the name at call start and repeats that same name at end.
-                if slot.current.as_ref().is_some_and(|n| {
-                    matches!(&n.source, Source::Call(id) if id == &event.id) && n.name == name
-                }) {
-                    slot.current = None;
+                if slot
+                    .incoming
+                    .as_ref()
+                    .is_some_and(|c| c.id == event.id && c.name == name)
+                {
+                    slot.end_incoming();
                     self.active.store(slot.active(), Ordering::Release);
                 }
                 return;
@@ -203,11 +222,24 @@ impl Notices {
             _ => return,
         };
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.expire(now);
+        let until = now + Duration::from_secs(seconds);
+        if matches!(source, Source::Call) {
+            slot.ring = TitleRing::Idle;
+            slot.incoming = Some(Incoming {
+                id: event.id,
+                name: name.clone(),
+                until,
+            });
+        } else if topic == PREVIEW && slot.ringing() {
+            // Optional previews never cover an incoming call.
+            return;
+        }
         slot.show(Banner {
             source,
             name,
             body,
-            until: now + Duration::from_secs(seconds),
+            until,
         });
         self.active.store(true, Ordering::Release);
     }
@@ -215,12 +247,8 @@ impl Notices {
     /// A live PhoneComms control card replaces that caller's passive preview.
     pub(super) fn claim_call(&self, name: &str) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot
-            .current
-            .as_ref()
-            .is_some_and(|b| matches!(b.source, Source::Call(_)) && b.name == name)
-        {
-            slot.current = None;
+        if slot.incoming.as_ref().is_some_and(|c| c.name == name) {
+            slot.end_incoming();
             self.active.store(slot.active(), Ordering::Release);
         }
     }
@@ -228,6 +256,7 @@ impl Notices {
     pub(super) fn clear(&self) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         // VISE is unloading. A native title ring has its own lifetime.
+        slot.incoming = None;
         if !matches!(
             slot.current.as_ref().map(|b| &b.source),
             Some(Source::TitleRing)
@@ -247,6 +276,16 @@ impl Notices {
         Some(read(slot.sequence, slot.current.as_ref()?))
     }
 
+    pub(super) fn ringing(&self, now: Instant) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.expire(now);
+        self.active.store(slot.active(), Ordering::Release);
+        slot.ringing()
+    }
+
     pub(crate) fn id(&self, now: Instant) -> u32 {
         self.current(now, |id, _| id).unwrap_or(0)
     }
@@ -257,7 +296,7 @@ impl Notices {
                 "id": id,
                 "kind": match n.source {
                     Source::Message => "notice",
-                    Source::Call(_) => "call",
+                    Source::Call => "call",
                     Source::TitleRing => "ring",
                 },
                 "name": n.name,
@@ -274,6 +313,27 @@ mod tests {
 
     const MESSAGE: &str =
         r#"{"id":"contact_one","native_id":1827,"name":"Corner Shop","body":"Open now"}"#;
+
+    #[test]
+    fn optional_previews_never_cover_a_call_and_legacy_guards_expire() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.receive(PREVIEW, MESSAGE, t);
+        assert_eq!(n.json(t)["kind"], "notice");
+        n.receive(CALL_STARTED, CALL, t);
+        n.receive(PREVIEW, MESSAGE, t);
+        assert_eq!(n.json(t)["kind"], "call");
+        n.receive(NOTIFY, MESSAGE, t);
+        assert_eq!(n.json(t)["kind"], "notice");
+        assert!(n.ringing(t + Duration::from_secs(7)));
+        let later = t + Duration::from_secs(10);
+        assert!(!n.ringing(later));
+        n.title_ring(Some(-1), Some(Cue::Ring), later);
+        n.receive(PREVIEW, MESSAGE, later);
+        assert_eq!(n.id(later), 0);
+        n.title_ring(Some(-1), None, later + Duration::from_secs(3));
+        assert!(!n.ringing(later + Duration::from_secs(3)));
+    }
 
     #[test]
     fn native_ring_requires_both_recent_audio_and_a_matching_phone_state() {

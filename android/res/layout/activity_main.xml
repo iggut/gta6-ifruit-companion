@@ -62,6 +62,46 @@
                             android:visibility="gone"/>
                     </LinearLayout>
                 </LinearLayout>
+                <LinearLayout android:id="@+id/offerCard" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_gravity="center"
+                    android:background="@drawable/notice" android:orientation="vertical"
+                    android:padding="12dp" android:clickable="true" android:visibility="gone"
+                    android:saveEnabled="false">
+                    <LinearLayout style="@style/Row" android:gravity="center_vertical"
+                        android:paddingHorizontal="5dp" android:paddingTop="4dp">
+                        <ImageView android:layout_width="42dp" android:layout_height="42dp"
+                            android:src="@drawable/notice_message" android:importantForAccessibility="no"/>
+                        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                            android:layout_height="wrap_content" android:layout_marginHorizontal="12dp"
+                            android:orientation="vertical">
+                            <TextView android:id="@+id/offerApp" style="@style/Label" android:textSize="13sp"
+                                android:textColor="#D3C5FF" android:letterSpacing="0.05"
+                                android:fontFamily="sans-serif-medium" android:ellipsize="end"
+                                android:maxLines="1" android:saveEnabled="false"/>
+                            <TextView android:id="@+id/offerName" style="@style/Label" android:textSize="19sp"
+                                android:fontFamily="sans-serif-medium" android:ellipsize="end"
+                                android:maxLines="1" android:saveEnabled="false"/>
+                        </LinearLayout>
+                        <TextView android:id="@+id/offerTime" style="@style/Label" android:textSize="14sp"
+                            android:textColor="#E0DDF0" android:fontFeatureSettings="tnum"
+                            android:maxLines="1" android:saveEnabled="false"/>
+                    </LinearLayout>
+                    <ScrollView android:id="@+id/offerScroll" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:layout_weight="1"
+                        android:layout_marginVertical="12dp" android:saveEnabled="false">
+                        <TextView android:id="@+id/offerBody" style="@style/Label" android:layout_width="match_parent"
+                            android:paddingHorizontal="6dp" android:lineSpacingExtra="2dp" android:textSize="16sp"
+                            android:accessibilityLiveRegion="polite" android:saveEnabled="false"/>
+                    </ScrollView>
+                    <LinearLayout style="@style/Row">
+                        <Button android:id="@+id/offerDecline" style="@style/CallAction" android:text="Decline"
+                            android:backgroundTint="#542A43" android:textColor="#FFCCD9"/>
+                        <Button android:id="@+id/offerLater" style="@style/CallAction" android:text="Later"
+                            android:backgroundTint="#44405D"/>
+                        <Button android:id="@+id/offerAccept" style="@style/CallAction" android:text="Accept"
+                            android:backgroundTint="#CDB9FF" android:textColor="#22173D"/>
+                    </LinearLayout>
+                </LinearLayout>
             </FrameLayout>
             <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
             <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
