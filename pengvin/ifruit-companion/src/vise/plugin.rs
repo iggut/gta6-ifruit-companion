@@ -85,7 +85,7 @@ unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
-            bridge.phone_sound(cue);
+            bridge.mod_phone_sound(cue);
         }
     });
 }
@@ -252,7 +252,9 @@ mod tests {
             emit,
         });
         let bridge = Arc::new(Bridge::new(Config::test_config()));
-        bridge.window_focused.store(true, Ordering::Release);
+        // A confirmed SMS may arrive before the game allows a phone wake.
+        assert!(!bridge.update_phone_focus(false, true));
+        assert!(!bridge.window_focused.load(Ordering::Acquire));
         let mut received = bridge.sounds.subscribe();
         let start = std::time::Instant::now();
         listen_native(events, &bridge);

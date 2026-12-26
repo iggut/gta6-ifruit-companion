@@ -1440,14 +1440,15 @@ impl NativeMod for Companion {
         drop(watch);
         self.pump_camera(camera_mode, target_every_ms);
 
-        let focused =
-            ready && self.host.input().window_focused() && !self.host.input_ext().focus_held();
+        let focused = self.bridge.update_phone_focus(
+            ready,
+            self.host.input().window_focused() && !self.host.input_ext().focus_held(),
+        );
         let touch_active = visible && interactive_open && !camera_mode && !call_only;
         self.bridge
             .interactive
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
-        self.bridge.window_focused.store(focused, Ordering::Relaxed);
         if let Some(cue) = feedback {
             self.bridge.phone_sound(cue);
         }
@@ -1602,7 +1603,7 @@ impl NativeMod for Companion {
         if let Some(handles) = self.watch.lock().unwrap().take() {
             handles.stop(self.host);
         }
-        self.bridge.window_focused.store(false, Ordering::Relaxed);
+        self.bridge.update_phone_focus(false, false);
         self.bridge.camera_active.store(false, Ordering::Relaxed);
         self.bridge.camera.shutdown();
         phone_touch::disarm();

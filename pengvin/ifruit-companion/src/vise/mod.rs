@@ -6,6 +6,7 @@ mod contractor;
 mod folder;
 mod fruitbridge;
 mod garage;
+mod marv;
 mod notice;
 mod palmshift;
 mod plugin;
@@ -65,6 +66,7 @@ fn read(path: &Path) -> Option<String> {
 // keep its original behavior even if every textual anchor still matches.
 fn supported(path: &str, source: &str) -> bool {
     let digest = match path {
+        marv::CHAT => "d1ad3170954c2f5df8ec949c9806bb75933a6c7f2e37d52c0a0e1e3d124966b9",
         "helpme.luau" => "7d27a3ea34ddb67603fb3c398665dfe46b01c68cccc60c081408bfb8ba7e620c",
         "vise_phone_folder.luau" => {
             "da79bc7cdf69202e27a00592af8a1dac4e15c49791de50fdf6a85ae624a1fe40"
@@ -142,6 +144,7 @@ const APPS: &[(&str, &str, Adapter)] = &[
         "real_garages_phone.luau",
         sunshine::adapt,
     ),
+    ("real-garages-vi", marv::PATH, marv::adapt),
     ("vise-trailer", "vise_trailer.luau", trailer::adapt),
     ("vicehustling", "drug_menu.luau", trap::adapt),
     ("vicehustling", trap_ring::PATH, trap_ring::adapt),
@@ -160,6 +163,13 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
         Some(input.replace("\r\n", "\n"))
     };
     for &(id, path, adapt) in APPS {
+        // Only the verified chat library uses the native SMS sound flag
+        // and reports success after the game accepts the bubble.
+        if path == marv::PATH
+            && !original(id, marv::CHAT).is_some_and(|s| supported(marv::CHAT, &s))
+        {
+            continue;
+        }
         let adapted = original(id, path).and_then(|input| adapt(path, &input));
         let adapted = if id == "palmshift" && stage.join("drug_menu.luau").is_file() {
             adapted.and_then(palmshift::shared_keyboard)
@@ -567,12 +577,22 @@ end"#,
                 "{id}"
             );
             assert!(adapt("unrelated.luau", &original).is_none(), "{id}");
+            if path == marv::PATH {
+                let chat = mods.join(id).join("scripts").join(marv::CHAT);
+                assert!(overlays(&mods, &stage).is_empty());
+                let private = format!("{}\n-- private", read(&chat).unwrap());
+                assert!(!supported(marv::CHAT, &private.replace("\r\n", "\n")));
+                fs::write(stage.join(marv::CHAT), private).unwrap();
+                assert!(overlays(&mods, &stage).is_empty());
+                fs::copy(chat, stage.join(marv::CHAT)).unwrap();
+            }
             let files = overlays(&mods, &stage);
             assert_eq!(files.len(), 1, "{id}");
             let (name, adapted) = &files[0];
             assert_eq!(*name, path);
             let marker = match path {
                 "lib/phone_comms.luau" | trap_ring::PATH => "ifruit:sound_v1",
+                marv::PATH => "ifruit:notice_v1",
                 _ => "ifruit_phone",
             };
             assert!(adapted.contains(marker));
@@ -602,6 +622,9 @@ end"#,
                     Some(include_str!("../../tests/trap-offer.luau"))
                 }
                 "vicehustling" => Some(include_str!("../../tests/trap.luau")),
+                "real-garages-vi" if path == marv::PATH => {
+                    Some(include_str!("../../tests/marv.luau"))
+                }
                 "real-garages-vi" => Some(include_str!("../../tests/sunshine.luau")),
                 _ => None,
             };
@@ -611,11 +634,30 @@ end"#,
                     .replace("-- INSERT SCRIPT", adapted);
                 if id == "real-garages-vi" {
                     let lib = mods.join(id).join("scripts/lib");
+                    if path == marv::PATH {
+                        let section = |start: &str, end: &str| {
+                            &adapted[adapted.find(start).unwrap()..adapted.find(end).unwrap()]
+                        };
+                        exercise = exercise
+                            .replace(
+                                "-- INSERT CARDS",
+                                section("local function card(", "-- Sends a vehicle"),
+                            )
+                            .replace(
+                                "-- INSERT DELIVERY",
+                                section("local function sync_chat()", "-- The next text about"),
+                            );
+                    }
                     for (marker, name) in [
                         ("-- INSERT BUTTONS", "real_garages_buttons.luau"),
                         ("-- INSERT INPUT", "real_garages_input.luau"),
+                        ("-- INSERT CORE", "real_garages_core.luau"),
+                        ("-- INSERT MESSAGES", "real_garages_messages.luau"),
+                        ("-- INSERT CHAT", "real_garages_chat.luau"),
                     ] {
-                        exercise = exercise.replace(marker, &read(&lib.join(name)).unwrap());
+                        if exercise.contains(marker) {
+                            exercise = exercise.replace(marker, &read(&lib.join(name)).unwrap());
+                        }
                     }
                 }
                 fs::write(&file, exercise).unwrap();

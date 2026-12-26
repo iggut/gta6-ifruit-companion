@@ -132,11 +132,15 @@ public final class CompanionClient {
 
         boolean nativeControls() { return !viewOnly && !menuTouch && !managedApp; }
 
-        boolean liveMessage() {
-            return standbyNotices && gameHooked && viewer && phoneVisible && !stowing
+        private boolean plainMessage() {
+            return standbyNotices && viewer && !stowing
                     && !viewOnly && !backOnly && !camera && !promptPresent
                     && notice != null && !notice.call;
         }
+
+        boolean waitingMessage() { return !gameHooked && !phoneVisible && plainMessage(); }
+
+        boolean liveMessage() { return gameHooked && phoneVisible && plainMessage(); }
 
         boolean directional() { return managedApp || (menuTouch && tapSelect); }
 

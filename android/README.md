@@ -14,11 +14,11 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. Tap the handle to read more above the controls while the message is current. The game image and touch targets stay in place.
 
-Previews stay off the camera, protected screens and loading pages. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound.
+Previews stay off the camera, protected screens and menus that are still loading. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound.
 
 ## Standby
 
-After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. Tap the wallpaper to wake iFruit.
+After you put iFruit away, leave the Android app open to see brief message previews and incoming call alerts from PengVIn. Texts can also appear on **Waiting for the game…** before you open iFruit for the first time. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. On standby, tap the wallpaper to wake iFruit.
 
 **Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.
 

@@ -13,7 +13,9 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a preview dismisses it only on Android.
 
-The Contractor also mirrors its job texts once the game accepts the corresponding card or tip. General help tips stay in the game. Other [VISE](VISE.md#standby-previews) and [native mods](sdk/README.md#standby-previews) can send their own previews. These previews add no sound or controls.
+The Contractor mirrors job texts once the game accepts the card or tip. Real Garages VI mirrors Marv’s new messages when the game accepts the bubble or its fallback. Only the SMS bubble triggers a message sound. Restoring a conversation leaves previous messages silent and preserves their read status. General help tips stay in the game.
+
+Android also shows messages beside the live phone picture or in the controls handle. Opening or stowing iFruit keeps the original expiry time. Other [VISE](VISE.md#standby-previews) and [native mods](sdk/README.md#standby-previews) can send their own previews. These previews add no sound or controls.
 
 The authenticated status response advertises `standby_notices` and includes the current `notice` or null. A preview contains a local numeric ID, kind, name, body and remaining lifetime in milliseconds. Clients should display the text as plain text and clear it on disconnect. The subscription does not count as a video viewer.
 

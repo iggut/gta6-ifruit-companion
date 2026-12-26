@@ -66,6 +66,8 @@ struct Recent {
 pub(crate) struct Sounds {
     events: broadcast::Sender<Sound>,
     recent: Mutex<Recent>,
+    #[cfg(unix)]
+    message_focus: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Sounds {
@@ -78,6 +80,8 @@ impl Default for Sounds {
             .as_nanos() as u32;
         Self {
             events: broadcast::channel(16).0,
+            #[cfg(unix)]
+            message_focus: false.into(),
             recent: Mutex::new(Recent {
                 seq,
                 ..Recent::default()
@@ -124,6 +128,27 @@ impl Sounds {
 }
 
 impl Bridge {
+    // A mod can deliver a new text during a loading screen or scripted
+    // idle pose. Only that alert needs window focus without input access.
+    #[cfg(unix)]
+    pub(crate) fn update_phone_focus(&self, ready: bool, focused: bool) -> bool {
+        self.sounds.message_focus.store(focused, Ordering::Relaxed);
+        let input = ready && focused;
+        self.window_focused.store(input, Ordering::Relaxed);
+        input
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn mod_phone_sound(&self, cue: Cue) {
+        if cue != Cue::Message {
+            self.phone_sound(cue);
+        } else if self.sounds.message_focus.load(Ordering::Relaxed)
+            && !self.stopping.load(Ordering::Relaxed)
+        {
+            self.sounds.emit(cue, Instant::now());
+        }
+    }
+
     pub(crate) fn phone_sound(&self, cue: Cue) {
         if self.window_focused.load(Ordering::Relaxed)
             && !self.stopping.load(Ordering::Relaxed)
@@ -178,6 +203,28 @@ mod tests {
     use super::*;
     use crate::server::{Bridge, Config};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn pre_wake_message_never_grants_input_or_replays_other_sounds() {
+        for (focused, stopping) in [(false, false), (true, true), (true, false)] {
+            let bridge = Bridge::new(Config::test_config());
+            let mut client = bridge.sounds.subscribe();
+            bridge.stopping.store(stopping, Ordering::Release);
+            assert!(!bridge.update_phone_focus(false, focused));
+            assert!(!bridge.ready.load(Ordering::Acquire));
+            assert!(!bridge.window_focused.load(Ordering::Acquire));
+            for cue in [Cue::Ring, Cue::End, Cue::Select, Cue::Move, Cue::Back] {
+                bridge.mod_phone_sound(cue);
+            }
+            bridge.phone_sound(Cue::Message);
+            assert!(client.try_recv().is_err());
+            bridge.mod_phone_sound(Cue::Message);
+            if focused && !stopping {
+                assert_eq!(client.try_recv().unwrap().cue, Cue::Message);
+            }
+            assert!(client.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn sounds_are_fresh_events_never_replayed_by_login_or_status() {

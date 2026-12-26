@@ -486,6 +486,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             refreshLiveNotice();
         } else {
             liveNotice.clear();
+            notices.waiting(null, false);
             notices.interruptPromptTap();
             audio.silence();
             cancelGesture();
@@ -789,6 +790,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     wsOpen = open;
                     if (!open) {
                         liveNotice.clear();
+                        notices.waiting(null, false);
                         cancelGesture();
                         scheduleQuickPoll();
                     }
@@ -911,10 +913,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void refreshLiveNotice() {
-        boolean active = !editing && !sleeping && !cameraMode && hasWindowFocus()
-                && standby.getVisibility() != View.VISIBLE && canTouch()
-                && wsClient != null && wsClient.currentStatus(session.status);
-        liveNotice.update(active ? session.status : null, hapticsEnabled);
+        CompanionClient.Status s = session == null ? null : session.status;
+        boolean connected = !editing && !sleeping && !cameraMode && hasWindowFocus()
+                && s != null && wsClient != null && wsClient.currentStatus(s);
+        boolean waiting = standby.getVisibility() == View.VISIBLE;
+        notices.waiting(connected && waiting && session.lastFrame == 0 ? s : null, hapticsEnabled);
+        liveNotice.update(connected && !waiting && canTouch() ? s : null, hapticsEnabled);
     }
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {

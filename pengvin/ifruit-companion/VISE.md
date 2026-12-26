@@ -130,7 +130,7 @@ vise.events.emit("ifruit:notice_v1", {
 })
 ```
 
-This event adds no sound and cannot enable buttons. Skip silent inbox updates and general HUD tips. Use the [sound event](#phone-sounds) separately when the game plays an alert.
+Android shows the same preview on standby or beside an interactive iFruit screen. This event adds no sound and cannot enable buttons. Skip silent inbox updates, restored history and general HUD tips. Use the [sound event](#phone-sounds) separately when the game plays an alert.
 
 ## Standby requests
 

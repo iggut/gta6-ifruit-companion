@@ -42,6 +42,20 @@ public final class NoticeStateTest {
         require(ring != null && ring.call && "iFruit".equals(ring.name)
                 && "Ringing…".equals(ring.body), "ring cannot identify a caller or direction");
         handoff(sms, call);
+        CompanionClient.Status first = snapshot(15, sms);
+        first.standbyNotices = first.ws = true;
+        require(first.waitingMessage() && !first.liveMessage(), "text before first game phone");
+        first.promptPresent = true;
+        require(!first.waitingMessage(), "a pending prompt takes priority");
+        first.promptPresent = false;
+        first.notice = call;
+        require(!first.waitingMessage(), "no call controls while loading");
+        first.notice = sms;
+        first.phoneVisible = true;
+        require(!first.waitingMessage(), "do not show on the first opening frame");
+        first.phoneVisible = false;
+        first.gameHooked = true;
+        require(!first.waitingMessage(), "do not treat a stow as initial loading");
         NoticeState shared = new NoticeState();
         CompanionClient.Status live = snapshot(20, sms);
         live.standbyNotices = live.ws = live.phoneVisible = live.gameHooked = true;

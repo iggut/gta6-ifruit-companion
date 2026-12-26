@@ -999,6 +999,61 @@ def test_standby_prompts(f, sounds, card, empty):
     print('Standby answer, hangup, decline, rotation, held tap, revision, expiry and dismissal passed', flush=True)
 
 
+def test_waiting_notice(f, sounds):
+    """A mod can send a text before the first frame or successful unlock."""
+    before = f.upgrades
+    f.visible = f.ready = False
+    f.viewer = f.standby_notices = True
+    tap(views()['status'])
+    wait_for(lambda: f.upgrades > before)
+    active = f.ws_connection
+
+    def push():
+        push_json(f, dict(Fixture.status(f), t='status'))
+
+    def waiting():
+        ui = views()
+        assert ui['status'].get('text') == 'Waiting for the game…'
+        assert not {'handle', 'callCard', 'offerCard', 'liveCard', 'liveCompact'} & ui.keys()
+        return ui
+
+    def message(id_, body, seconds):
+        f.stow_notice = (time.monotonic() + seconds,
+                         dict(id=id_, kind='notice', name='Marina', body=body))
+        push()
+        ui = waiting()
+        assert ui['noticeName'].get('text') == 'Marina' and ui['noticeBody'].get('text') == body
+        return ui['noticeCard']
+
+    tap(message(301, 'Meet me at the pier.', 4))
+    assert current_notice(f), 'first preview expired before dismissal'
+    push()
+    assert 'noticeCard' not in waiting(), 'duplicate status reopened a dismissed preview'
+    message(302, 'The boat is here.', 10)
+    assert not f.events and not f.visible and f.upgrades == before + 1 and f.ws_connection is active
+    # Keep the second preview valid and delay the recovery poll. Only a
+    # disconnect can hide it here, even if the socket reconnects quickly.
+    f.delay = 2.5
+    try:
+        active.shutdown(socket.SHUT_RDWR)
+        wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
+        assert 'noticeCard' not in waiting() and current_notice(f)
+    finally:
+        f.stow_notice = None
+        f.delay = 0
+    assert not f.events and not f.visible
+    f.ready = True
+    push()
+    wait_for(lambda: f.visible)
+    push()
+    wait_for(lambda: 'handle' in views())
+    sounds.expect()
+    assert f.upgrades == before + 2 and not f.bad_auth
+    assert [path for path, _ in f.events] == ['/api/unlock'], f.events
+    f.events.clear()
+    print('First text while loading, dismissal, disconnect and one automatic wake passed', flush=True)
+
+
 def test_live_notices(f, sounds, card):
     """Alerts must fit around the drawn, route-stamped phone without stealing a gesture."""
     active, streams = f.ws_connection, f.streams
@@ -1186,15 +1241,10 @@ def test_standby_notices(f, launch, sounds):
         return (ui.get('status', {}).get('text') == 'Tap to wake'
                 and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'offerCard', 'handle'} & ui.keys())
 
-    # Reopen the legacy session against a capable host. A push while live
-    # must not cover the phone or replace its current touch targets.
-    before = f.upgrades
+    # Reopen against a capable host, initially waiting on the game.
     f.frame_route = 52
     f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000034' + HOME[2:]
-    f.visible = f.standby_notices = True
-    tap(views()['status'])
-    wait_for(lambda: f.upgrades > before)
-    wait_for(lambda: 'handle' in views())
+    test_waiting_notice(f, sounds)
     test_live_notices(f, sounds, card)
     f.image, f.frame_route = HOME, None
     notice = dict(id=1, kind='notice', name='Test', body='Meet me at the marina', remaining_ms=10000)

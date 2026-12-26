@@ -152,6 +152,28 @@ final class StandbyNotices implements WsClient.Listener {
         NoticeState.Change change = state.update(status, now);
         if (change == NoticeState.Change.IGNORE) return;
         prompts.update(owner, status.phonePrompt, now);
+        render(status, now, change, haptics);
+    }
+
+    // A mod can send a text before the game first draws the phone. Borrow
+    // only the preview view. The opening session still owns the connection.
+    void waiting(CompanionClient.Status status, boolean feedback) {
+        if (socket != null) return;
+        if (status == null || !status.waitingMessage()) {
+            if (preview) clear();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        NoticeState.Change change = state.update(status, now);
+        if (!state.visible(status, now)) {
+            if (preview) clear();
+            return;
+        }
+        render(status, now, change, feedback);
+    }
+
+    private void render(CompanionClient.Status status, long now, NoticeState.Change change,
+                        boolean feedback) {
         if (change == NoticeState.Change.HIDE) {
             if (preview) clear();
             return;
@@ -163,7 +185,7 @@ final class StandbyNotices implements WsClient.Listener {
             icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
             preview = true;
             showPreview();
-            if (change == NoticeState.Change.SHOW && haptics && card.isShown())
+            if (change == NoticeState.Change.SHOW && feedback && card.isShown())
                 card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
         card.removeCallbacks(expire);
