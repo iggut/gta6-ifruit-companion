@@ -1653,3 +1653,238 @@ index cb6314b..9c338ea 100644
              m.begin(shop::Screen::Home);
              show_shop(m);
          } else if !phoneapp::is_open() {
+diff --git a/port/apps/larp/src/visephone.rs b/port/apps/larp/src/visephone.rs
+index 900ae5d..0fb291c 100644
+--- a/port/apps/larp/src/visephone.rs
++++ b/port/apps/larp/src/visephone.rs
+@@ -498,8 +498,6 @@ struct Apps {
+     control: lifecycle::Control,
+     #[cfg(target_os = "linux")]
+     observed: Screen,
+-    #[cfg(target_os = "linux")]
+-    pending: Option<u32>,
+ }
+
+ impl Apps {
+@@ -545,6 +543,9 @@ impl Apps {
+         let screen = self.screen(observed);
+         let ids = [self.mart.id, self.kea.id];
+         let active = (sample.is_some() || self.control.enabled) && menu::phone_page_open();
++        #[cfg(target_os = "linux")]
++        return self.control.poll(api, sample, screen, ids, launch, active, now);
++        #[cfg(windows)]
+         self.control.sync(api, sample, screen, ids, launch, active)
+     }
+
+@@ -584,11 +585,17 @@ pub(super) fn tick(now: u64, observed: Screen) -> (Screen, Option<u32>) {
+     };
+     #[cfg(target_os = "linux")]
+     {
+-        let _ = now;
+         apps.observed = observed;
+         let screen = apps.screen(observed);
+-        let launch = apps.pending.take().filter(|_| screen == Screen::Home);
+-        (screen, launch)
++        // If Home just appeared, let the caller publish it before delivery.
++        // Keep the session guard until the menu marks itself open. The host
++        // uses try_lock and will skip this tick rather than wait for the menu.
++        if (screen != Screen::Home || menu::screen() == Screen::Home)
++            && let Some(id) = apps.control.take_launch(now, screen)
++        {
++            menu::launch_vise_app(id);
++        }
++        (screen, None)
+     }
+     #[cfg(windows)]
+     poll_apps(&mut apps, now, observed)
+@@ -600,11 +607,7 @@ pub(super) fn tick(now: u64, observed: Screen) -> (Screen, Option<u32>) {
+ pub(super) fn host_tick(now: u64) {
+     let Some(Ok(mut apps)) = SESSION.get().map(|s| s.try_lock()) else { return };
+     let observed = apps.observed;
+-    let (screen, launch) = poll_apps(&mut apps, now, observed);
+-    apps.pending = launch.or(apps.pending).filter(|&id| {
+-        screen == Screen::Home && !apps.control.blocked
+-            && [apps.mart.id, apps.kea.id].contains(&Some(id))
+-    });
++    poll_apps(&mut apps, now, observed);
+ }
+
+ fn poll_apps(apps: &mut Apps, now: u64, observed: Screen) -> (Screen, Option<u32>) {
+diff --git a/port/apps/larp/src/visephone_lifecycle.rs b/port/apps/larp/src/visephone_lifecycle.rs
+index 6735233..d1dfe30 100644
+--- a/port/apps/larp/src/visephone_lifecycle.rs
++++ b/port/apps/larp/src/visephone_lifecycle.rs
+@@ -108,8 +108,19 @@ struct Lease {
+     grid: (u64, u64),
+ }
+
++#[cfg(target_os = "linux")]
++const HANDOFF_MS: u64 = 250;
++
++#[cfg(target_os = "linux")]
++struct Pending {
++    id: u32,
++    until: u64,
++}
++
+ #[derive(Default)]
+ pub(super) struct Control {
++    #[cfg(target_os = "linux")]
++    pending: Option<Pending>,
+     lease: Option<Lease>,
+     pub(super) enabled: bool,
+     pub(super) blocked: bool,
+@@ -122,6 +133,47 @@ impl Control {
+         *self = Self::default();
+     }
+
++    // PengVIn reports the launch on the host thread. Only the game's script
++    // thread may open the shop. Keep this one claim alive across that handoff.
++    #[cfg(target_os = "linux")]
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn poll(
++        &mut self,
++        api: &GameUi,
++        sample: Option<Result<State, i32>>,
++        screen: Screen,
++        ids: [Option<u32>; 2],
++        event: Option<u32>,
++        open: bool,
++        now: u64,
++    ) -> Option<u32> {
++        let pending = self
++            .pending
++            .take()
++            .filter(|p| !open && p.until > now && self.enabled == sample.is_some());
++        let active = open || (self.enabled && pending.is_some());
++        let launch = self.sync(api, sample, screen, ids, event, active);
++        self.pending = launch
++            .map(|id| Pending {
++                id,
++                until: now.saturating_add(HANDOFF_MS),
++            })
++            .or(pending)
++            .filter(|p| {
++                screen == Screen::Home
++                    && !self.blocked
++                    && ids.contains(&Some(p.id))
++                    && (!self.enabled || self.lease.is_some_and(|l| l.id == p.id))
++            });
++        launch
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn take_launch(&mut self, now: u64, screen: Screen) -> Option<u32> {
++        let p = self.pending.take()?;
++        (screen == Screen::Home && p.until > now && !self.blocked).then_some(p.id)
++    }
++
+     // No borrowed API pointer or label from the snapshot survives this tick.
+     pub(super) fn sync(
+         &mut self,
+@@ -262,6 +314,9 @@ mod tests {
+         }
+         fn tick(&mut self, c: &mut Control, event: Option<u32>, open: bool) -> Option<u32> {
+             let api = self.table();
++            #[cfg(target_os = "linux")]
++            return c.poll(&api, api.snapshot(), Screen::Home, IDS, event, open, 0);
++            #[cfg(windows)]
+             c.sync(&api, api.snapshot(), Screen::Home, IDS, event, open)
+         }
+     }
+@@ -421,4 +476,95 @@ mod tests {
+         );
+         assert!(!c.enabled && !c.blocked);
+     }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn host_may_poll_again_before_the_script_opens_either_shop() {
++        for (id, peer) in [(MART, KEA), (KEA, MART)] {
++            let mut h = Host::new();
++            let mut c = Control::default();
++            assert_eq!(h.tick(&mut c, Some(id), false), Some(id));
++            for event in [None, Some(peer), None] {
++                assert_eq!(h.tick(&mut c, event, false), None);
++                assert!(h.s.owns(id), "lost overlay before script delivery");
++                assert!(!c.blocked);
++            }
++            assert_eq!(c.take_launch(65, Screen::Home), Some(id));
++            assert_eq!(c.take_launch(66, Screen::Home), None);
++            h.tick(&mut c, None, true);
++            assert!(h.s.owns(id) && !c.blocked);
++            h.tick(&mut c, None, false);
++            assert!(!h.s.owns(id));
++            assert_eq!(h.writes.len(), 2);
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn pending_launch_expires_on_either_thread_without_renewal() {
++        for script_first in [false, true] {
++            let mut h = Host::new();
++            let mut c = Control::default();
++            assert_eq!(h.tick(&mut c, Some(KEA), false), Some(KEA));
++            let api = h.table();
++            c.poll(
++                &api,
++                api.snapshot(),
++                Screen::Home,
++                IDS,
++                None,
++                false,
++                HANDOFF_MS - 1,
++            );
++            assert!(h.s.owns(KEA));
++            if script_first {
++                assert_eq!(c.take_launch(HANDOFF_MS, Screen::Home), None);
++            }
++            c.poll(
++                &api,
++                api.snapshot(),
++                Screen::Home,
++                IDS,
++                None,
++                false,
++                HANDOFF_MS,
++            );
++            assert_eq!(c.take_launch(HANDOFF_MS + 1, Screen::Home), None);
++            assert!(!h.s.owns(KEA));
++            assert_eq!(h.writes.len(), 2);
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn pending_launch_cannot_outlive_a_call_grid_owner_or_registration() {
++        for n in 0..9 {
++            let mut h = Host::new();
++            let mut c = Control::default();
++            h.tick(&mut c, Some(MART), false);
++            let mut ids = IDS;
++            let mut screen = Screen::Home;
++            match n {
++                0 => h.s.home_fill_generation += 1,
++                1 => h.s.home_clear_generation += 1,
++                2 => screen = Screen::App(7),
++                3 => h.s.overlay_token = 99,
++                4 => h.status = 7,
++                5 => ids[0] = None,
++                6 => {
++                    c.reset();
++                    h.s = Host::new().s;
++                }
++                7 => assert_eq!(c.take_launch(1, Screen::Away), None),
++                _ => h.s.home_fill_active = 1,
++            }
++            let api = h.table();
++            c.poll(&api, api.snapshot(), screen, ids, None, false, 16);
++            assert!(c.lease.is_none());
++            assert_eq!(c.take_launch(17, Screen::Home), None);
++            if matches!(n, 0 | 1 | 3 | 6) {
++                assert_eq!(h.writes.len(), 1, "never release a replacement");
++            }
++        }
++    }
+ }

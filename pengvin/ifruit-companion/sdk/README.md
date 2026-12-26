@@ -34,7 +34,9 @@ out=$(mktemp -d)
 python3 build_pandamart.py /path/to/pengvin-community-mods "$out/pandamart"
 ```
 
-The script reads only the pinned Git objects, checks the catalog and SDK, applies the [source patch](pandamart-7.0.1.patch) in a temporary directory and runs the shop and renderer tests. It builds offline and puts the library, default settings, generated catalog and license files in a new folder. The destination must have an existing parent outside Git worktrees. A failed build leaves no partial mod.
+The script reads only the pinned Git objects, checks the catalog and SDK, applies the [source patch](pandamart-7.0.1.patch) in a temporary directory and runs the shop, renderer and VISE launch tests. It builds offline and puts the library, default settings, generated catalog and license files in a new folder. The destination must have an existing parent outside Git worktrees. A failed build leaves no partial mod.
+
+If a shop flashes back to Home on an older touch build, rebuild it with this script. A launch now waits up to 250 ms for the game script to open the shop. A call, a rebuilt grid or another screen taking over cancels the pending launch.
 
 Use this folder as the only `pandamart` in a separate test profile. Enable it with VISE and iFruit Companion and restart the title. Let the two apps register with the phone stowed after loading a save. Then open **Apps** and choose either shop.
 

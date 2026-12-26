@@ -132,6 +132,10 @@ def build(catalog, output):
         env.update(CARGO_TARGET_DIR=str(target), CARGO_NET_OFFLINE="true", RUSTUP_AUTO_INSTALL="0")
         subprocess.run(["cargo", "test", "--offline", "--locked", "--lib",
                         "-p", "phonemod-hle", "-p", "phonemod-gpu"], cwd=source, env=env, check=True)
+        # The VISE host-to-script handoff is part of the mod itself. The HLE
+        # and renderer suites don't exercise ownership or delayed launches.
+        subprocess.run(["cargo", "test", "--offline", "--locked", "--lib", "-p",
+                        "pandamart", "shopphonepage::visephone"], cwd=source, env=env, check=True)
         subprocess.run(["cargo", "build", "--offline", "--locked", "--profile", "quick"],
                        cwd=source, env=env, check=True)
 

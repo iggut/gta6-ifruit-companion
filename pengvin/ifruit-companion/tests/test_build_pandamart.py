@@ -85,6 +85,9 @@ assert not Path("../other-mod").exists()
 assert Path("port/crates/phonemod-hle/src/lib.rs").read_text() == "patched\n"
 assert Path("port/crates/phonemod-hle/src/ifruit_phone.rs").read_text() == "adapter"
 if args[0] == "test":
+    if "pandamart" in args:
+        assert "--lib" in args and "shopphonepage::visephone" in args
+        sys.exit(1 if os.environ["STUB_FAIL"] == "handoff" else 0)
     assert {"phonemod-hle", "phonemod-gpu", "--lib"} <= set(args)
     sys.exit(1 if os.environ["STUB_FAIL"] == "test" else 0)
 assert args[0] == "build" and args[args.index("--profile") + 1] == "quick"
@@ -116,7 +119,8 @@ if os.environ["STUB_FAIL"] != "catalog":
         self.assertTrue((self.out / "catalog/vehicles/car.png").is_file())
         self.assertFalse((self.root / "cache").exists())
         calls = self.log.read_text().splitlines()
-        self.assertEqual([line.split()[1] for line in calls], ["test", "build"])
+        self.assertEqual([line.split()[1] for line in calls], ["test", "test", "build"])
+        self.assertIn("-p pandamart shopphonepage::visephone", calls[1])
         self.assertFalse(Path(calls[0].split()[0]).exists())
 
     def test_wrong_pin_and_missing_commit_fail_before_cargo(self):
@@ -167,12 +171,13 @@ if os.environ["STUB_FAIL"] != "catalog":
 
     def test_failed_tests_or_incomplete_build_leave_no_mod(self):
         for failure, error in [("test", subprocess.CalledProcessError),
+                               ("handoff", subprocess.CalledProcessError),
                                ("catalog", ValueError)]:
             with self.subTest(failure=failure), self.assertRaises(error):
                 os.environ["STUB_FAIL"] = failure
                 builder.build(self.repo, self.out)
             self.assertFalse(self.out.exists())
-        self.assertEqual(len(self.log.read_text().splitlines()), 3)
+        self.assertEqual(len(self.log.read_text().splitlines()), 6)
 
 
 if __name__ == "__main__":
