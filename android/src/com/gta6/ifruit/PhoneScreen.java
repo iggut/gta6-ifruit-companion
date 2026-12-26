@@ -88,6 +88,7 @@ public final class PhoneScreen extends View {
     float screenX(float x, float y) { return viewport.screenX(x, y); }
     float screenY(float x, float y) { return viewport.screenY(x, y); }
     float leftEdge() { return viewport.left(); }
+    int topEdge() { return viewport.top(); }
     float gestureSpan() { return viewport.longEdge(); }
 
     @Override protected void onDraw(Canvas canvas) {

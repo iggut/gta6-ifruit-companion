@@ -19,10 +19,11 @@ final class PhoneViewport {
     }
 
     int left() { return turned ? insetY : insetX; }
+    int top() { return turned ? insetX : insetY; }
     int longEdge() { return height - 2 * insetY; }
 
     boolean contains(float x, float y) {
-        int top = turned ? insetX : insetY;
+        int top = top();
         return x >= left() && x < (turned ? height : width) - left()
                 && y >= top && y < (turned ? width : height) - top;
     }

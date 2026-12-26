@@ -101,7 +101,7 @@ public final class CompanionClient {
         public boolean viewer = true; // Older servers omit the subscription flag.
         public boolean batchInput;
         public boolean ws;
-        boolean standbyNotices;
+        boolean standbyNotices, promptPresent;
         Notice notice;
         PhonePrompt phonePrompt;
         public boolean config;
@@ -131,6 +131,12 @@ public final class CompanionClient {
         public int frames;
 
         boolean nativeControls() { return !viewOnly && !menuTouch && !managedApp; }
+
+        boolean liveMessage() {
+            return standbyNotices && gameHooked && viewer && phoneVisible && !stowing
+                    && !viewOnly && !backOnly && !camera && !promptPresent
+                    && notice != null && !notice.call;
+        }
 
         boolean directional() { return managedApp || (menuTouch && tapSelect); }
 
@@ -236,6 +242,7 @@ public final class CompanionClient {
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
         if (s.standbyNotices) {
             s.notice = Notice.parse(o.optJSONObject("notice"));
+            s.promptPresent = !o.isNull("phone_call") || !o.isNull("phone_offer");
             // Never let an overlapping text offer act through a call, even
             // if the call was malformed or has only a non-interactive preview.
             if (!o.isNull("phone_call")) {

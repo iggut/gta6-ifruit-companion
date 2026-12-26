@@ -1,16 +1,17 @@
 package com.gta6.ifruit;
 
-/** Remember only the lifetime of the current standby alert, never its contents. */
+/** One deadline and dismissal across the live viewer and standby. No message history. */
 final class NoticeState {
     enum Change { HIDE, SHOW, RESTORE, KEEP, IGNORE }
 
     private int id;
     private long until, lastReceipt;
-    private boolean dismissed, disconnected;
+    private boolean dismissed, disconnected, transferring;
 
     void dismiss() { dismissed = true; }
 
     void waking() {
+        transferring = false;
         dismiss();
         // The same socket may serve the next live and standby session.
         lastReceipt = CompanionClient.Status.latestReceipt();
@@ -18,10 +19,25 @@ final class NoticeState {
 
     void disconnected() { disconnected = true; }
 
+    // A local stow can hand the very same snapshot to a second view.
+    // Let that view render once, without extending the deadline or buzzing.
+    void handoff() { transferring = true; }
+
+    boolean visible(CompanionClient.Status s, long now) {
+        return s.receipt == lastReceipt && s.notice != null && id == s.notice.id
+                && !dismissed && now < until;
+    }
+
     long remaining(long now) { return until - now; }
 
     Change update(CompanionClient.Status status, long now) {
-        if (status.receipt <= lastReceipt) return Change.IGNORE;
+        if (status.receipt < lastReceipt) return Change.IGNORE;
+        boolean transfer = transferring;
+        transferring = false;
+        if (status.receipt == lastReceipt) {
+            if (!transfer) return Change.IGNORE;
+            return visible(status, now) ? Change.RESTORE : Change.HIDE;
+        }
         lastReceipt = status.receipt;
         return update(status.notice, status.receivedAt, now);
     }

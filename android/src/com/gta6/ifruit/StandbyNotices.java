@@ -18,9 +18,10 @@ final class StandbyNotices implements WsClient.Listener {
     private final Runnable expire = this::clear;
     private WsClient socket;
     private boolean haptics, waking, preview;
-    private final NoticeState state = new NoticeState();
+    private final NoticeState state;
 
-    StandbyNotices(View standby, PhoneAudio audio, Executor sender) {
+    StandbyNotices(View standby, PhoneAudio audio, Executor sender, NoticeState state) {
+        this.state = state;
         this.audio = audio;
         prompts = new PromptControls(standby, this, sender, () -> {
             resize();
@@ -77,7 +78,7 @@ final class StandbyNotices implements WsClient.Listener {
     }
 
     // Keep receiving alerts during the stow queue and initial status
-    // request. Never show a card over the connecting or live phone.
+    // request. The standby card must stay hidden during the transition.
     void waking() {
         waking = true;
         state.waking();
@@ -102,12 +103,15 @@ final class StandbyNotices implements WsClient.Listener {
         return live;
     }
 
-    void stop() {
+    void stop() { stop(false); }
+
+    void stop(boolean toStandby) {
         prompts.clear();
         audio.stop(socket);
         if (socket != null) socket.stop();
         socket = null;
-        state.dismiss();
+        if (toStandby) state.handoff();
+        else state.dismiss();
         clear();
     }
 
@@ -152,7 +156,7 @@ final class StandbyNotices implements WsClient.Listener {
             if (preview) clear();
             return;
         }
-        if (change != NoticeState.Change.KEEP) {
+        if (!preview || change != NoticeState.Change.KEEP) {
             CompanionClient.Notice notice = status.notice;
             name.setText(notice.name);
             body.setText(notice.body);

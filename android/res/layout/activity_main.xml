@@ -115,6 +115,12 @@
     <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
         android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
         android:contentDescription="Phone controls" android:tooltipText="Phone controls" android:visibility="gone">
+        <TextView android:id="@+id/liveCompact" style="@style/Label"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:layout_marginBottom="16dp" android:background="@drawable/notice"
+            android:paddingHorizontal="9dp" android:gravity="center" android:includeFontPadding="false"
+            android:fontFamily="sans-serif-medium" android:textSize="11sp" android:maxLines="2"
+            android:ellipsize="end" android:visibility="gone" android:saveEnabled="false"/>
         <View android:layout_width="112dp" android:layout_height="5dp" android:elevation="3dp"
             android:layout_gravity="center_horizontal|bottom" android:layout_marginBottom="10dp"
             android:background="@drawable/handle"/>
@@ -170,6 +176,29 @@
             </LinearLayout>
         </ScrollView>
     </FrameLayout>
+
+    <!-- Passive text in an unused margin, or above the controls sheet.
+         No clickable children and no change to the video or its hit area. -->
+    <LinearLayout android:id="@+id/liveCard" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:orientation="horizontal"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp"
+        android:layoutDirection="ltr"
+        android:background="@drawable/notice" android:visibility="gone"
+        android:saveEnabled="false" android:accessibilityLiveRegion="polite">
+        <ImageView android:layout_width="26dp" android:layout_height="26dp"
+            android:src="@drawable/notice_message" android:importantForAccessibility="no"/>
+        <LinearLayout android:id="@+id/liveText" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:layout_marginStart="9dp"
+            android:orientation="vertical" android:gravity="center_vertical">
+            <TextView android:id="@+id/liveName" style="@style/Label"
+                android:fontFamily="sans-serif-medium" android:textColor="#DED4FF"
+                android:includeFontPadding="false" android:textSize="12sp"
+                android:maxLines="1" android:ellipsize="end" android:saveEnabled="false"/>
+            <TextView android:id="@+id/liveBody" style="@style/Label"
+                android:includeFontPadding="false" android:textSize="13sp"
+                android:maxLines="2" android:ellipsize="end" android:saveEnabled="false"/>
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Shown while the phone camera viewfinder is streamed: the app's own camera buttons. -->
     <LinearLayout android:id="@+id/cameraBar" android:layout_width="match_parent"

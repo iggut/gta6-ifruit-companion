@@ -120,6 +120,17 @@ class Fixture(BaseHTTPRequestHandler):
                     self.wfile.write(body)
                     return
                 server.visible = True
+        data = json.dumps(self.status(server)).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_POST = do_GET
+
+    @staticmethod
+    def status(server):
+        # Polls and pushes see the same page, active prompt and decreasing deadline.
         status = dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
                       phone_visible=server.visible, touch=server.touch, viewer=getattr(server, "viewer", True),
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
@@ -133,20 +144,14 @@ class Fixture(BaseHTTPRequestHandler):
             status['back_only'] = True
         if server.standby_notices:
             status['standby_notices'] = True
-            if not server.visible:
-                status['notice'] = current_notice(server)
+            status['notice'] = current_notice(server)
+            status.update(getattr(server, 'live_prompt', {}))
         if server.managed_app:
             status['managed_app'] = True
             status['route_id'] = 4294967295
         if server.frame_route is not None:
             status.update(frame_routes=True, scoped_input=True, route_id=server.frame_route)
-        data = json.dumps(status).encode()
-        self.send_response(200)
-        self.send_header('Content-Length', str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    do_POST = do_GET
+        return status
 
 
 def adb(*args, timeout=20):
@@ -994,6 +999,169 @@ def test_standby_prompts(f, sounds, card, empty):
     print('Standby answer, hangup, decline, rotation, held tap, revision, expiry and dismissal passed', flush=True)
 
 
+def test_live_notices(f, sounds, card):
+    """Alerts must fit around the drawn, route-stamped phone without stealing a gesture."""
+    active, streams = f.ws_connection, f.streams
+    live_ids = {'liveCard', 'liveName', 'liveBody', 'liveCompact'}
+    message = dict(kind='notice', name='Marina', body='By the pier')
+
+    def push():
+        push_json(f, dict(Fixture.status(f), t='status'))
+
+    def show(id_, seconds=10, **values):
+        f.stow_notice = (time.monotonic() + seconds, dict(message, id=id_, **values))
+        push()
+
+    def bounds(node):
+        return tuple(map(int, re.findall(r'-?\d+', node.get('bounds'))))
+
+    def compact(ui, body):
+        if 'liveCompact' not in ui:
+            return False
+        mini = ui['liveCompact']
+        assert 'Marina' in mini.get('text') and body in mini.get('text'), mini.attrib
+        assert mini.get('clickable') == 'false' and 'liveCard' not in ui
+        assert bounds(ui['handle']) == handle
+        x, y, right, bottom = bounds(mini)
+        assert handle[0] <= x < right <= handle[2] and handle[1] <= y < bottom <= handle[3]
+        return True
+
+    def expanded(ui, body, limit):
+        assert ui['liveName'].get('text') == 'Marina' and ui['liveBody'].get('text') == body
+        for key in ('liveCard', 'liveName', 'liveBody'):
+            x, y, right, bottom = bounds(ui[key])
+            assert 0 <= x < right <= 1080 and 0 <= y < bottom <= limit, (key, ui[key].attrib)
+            assert ui[key].get('clickable') == 'false'
+
+    def check_touch():
+        wait_for(lambda: len(f.events) >= 2)
+        assert [(path, cmd.get('t'), cmd.get('down'), cmd.get('route_id')) for path, cmd in f.events] == [
+            ('/api/ws', 'touch', 1, 52), ('/api/ws', 'touch', 0, 52)], f.events
+        assert all('cancel' not in cmd and cmd['x'] == .5 and cmd['y'] == .4 for _, cmd in f.events)
+        f.events.clear()
+
+    initial = views()
+    handle = bounds(initial['handle'])
+    tap(initial['handle'])
+    baseline = views()
+    tap(baseline['closeControls'])
+    wait_for(lambda: 'sheet' not in views())
+    assert not f.events
+    show(201)
+    wait_for(lambda: compact(views(), message['body']))
+    capture('live-compact')
+    tap(views()['liveCompact'])
+    sheet = views()
+    expanded(sheet, message['body'], bounds(sheet['sheet'])[1])
+    for key in ('sheet', 'btnSelect', 'btnBack', 'btnLock', 'closeControls'):
+        assert bounds(sheet[key]) == bounds(baseline[key])
+        assert sheet[key].get('enabled') == 'true'
+    capture('live-controls')
+    tap(sheet['closeControls'])
+    wait_for(lambda: 'sheet' not in views())
+    assert not f.events
+
+    # A message-only push while the finger is down keeps the same touch recipient.
+    shell('input motionevent DOWN 540 864')
+    try:
+        wait_for(lambda: len(f.events) >= 1)
+        show(202, 4, body='On my way')
+        time.sleep(.18)
+    finally:
+        shell('input motionevent UP 540 864')
+    check_touch()
+    assert compact(views(), 'On my way')
+    push()
+    wait_for(lambda: not live_ids.intersection(views()), timeout=5)
+    assert bounds(views()['handle']) == handle
+
+    try:
+        shell('wm size 1080x2520')
+        wait_for(lambda: bounds(views()['handle'])[3] == 2520)
+        tall = views()
+        long_body = 'See you at the pier in five.'
+        show(203, body=long_body)
+        wait_for(lambda: 'liveBody' in views())
+        banner = views()
+        expanded(banner, long_body, 180)
+        assert 'liveCompact' not in banner and bounds(banner['handle']) == bounds(tall['handle'])
+        # Check the camera position reported by the actual AVD. System
+        # images can use different cutout shapes or have no camera hole.
+        camera = re.search(r'boundingRect=\{Bounds=\[Rect\([^)]+\), Rect\((\d+), 0 - (\d+), (\d+)\)',
+                           shell('dumpsys display'))
+        if camera:
+            left, right, bottom = map(int, camera.groups())
+            for key in ('liveName', 'liveBody'):
+                x, y, end, _ = bounds(banner[key])
+                assert y >= bottom or end <= left or x >= right, (key, bounds(banner[key]))
+        capture('live-margin')
+        tap(banner['liveBody'])  # Outside the game rectangle.
+        assert 'liveCard' in views() and not f.events
+        shell('input tap 540 1044')  # (1044 - 180) / 2160 == .4
+        check_touch()
+    finally:
+        shell('wm size 1080x2160')
+    wait_for(lambda: bounds(views()['handle']) == handle)
+    show(204, kind='call', body='')
+    assert not live_ids.intersection(views())
+    f.live_prompt = dict(phone_call=dict(id=501, revision=1, phase='connected',
+                                         name='Test', remaining_ms=1600))
+    show(205)
+    assert not (live_ids | {'callCard'}).intersection(views())
+    f.live_prompt = dict(phone_offer=dict(id=502, revision=1, app='TRAP', name='Test',
+                                          body='Meet?', seconds=30, remaining_ms=1300))
+    show(206)
+    assert not (live_ids | {'offerCard'}).intersection(views())
+    f.live_prompt = {}
+    f.view_only = True
+    show(207)
+    wait_for(lambda: 'View only' in views()['handle'].get('content-desc'))
+    assert not live_ids.intersection(views())
+    f.view_only, f.camera = False, True
+    show(208)
+    wait_for(lambda: 'camPhoto' in views())
+    assert not live_ids.intersection(views())
+    f.camera = False
+    show(209)
+    wait_for(lambda: compact(views(), message['body']))
+    assert f.streams == streams and f.ws_connection is active and not f.events, f.events
+    f.paused = True
+    try:
+        time.sleep(2.4)
+        paused = views()
+        assert 'standbySetup' in paused and not (live_ids | {'noticeCard'}).intersection(paused)
+    finally:
+        f.paused = False
+    wait_for(lambda: 'handle' in views())
+    streams = f.streams  # A stalled video socket can legitimately reconnect.
+    assert f.ws_connection is active and not f.events, f.events
+    sounds.expect()
+
+    # Stow while the alert is still live. Dismissing its standby copy must
+    # also silence both the first wake poll and subsequent duplicate pushes.
+    show(210)
+    wait_for(lambda: compact(views(), message['body']))
+    f.visible = False
+    push()
+    standby = {}
+    wait_for(lambda: card('Marina', message['body'], standby))
+    assert not live_ids.intersection(standby) and f.streams == streams
+    tap(standby['noticeCard'])
+    wait_for(lambda: 'noticeCard' not in views())
+    f.visible = True
+    tap(standby['status'])
+    wait_for(lambda: 'handle' in views())
+    assert current_notice(f), 'alert expired before the same-ID wake test'
+    push()
+    assert not (live_ids | {'noticeCard'}).intersection(views())
+    f.stow_notice = None
+    push()
+    assert f.streams == streams + 1 and f.ws_connection is active and active not in f.ws_closed
+    sounds.expect()
+    assert not f.events, f.events
+    print('Live message layout, touch route, expiry, exclusions and silent handoff passed', flush=True)
+
+
 def test_standby_notices(f, launch, sounds):
     def push(notice):
         status = dict(t='status', ok=True, game_hooked=True, batch_input=True,
@@ -1001,7 +1169,7 @@ def test_standby_notices(f, launch, sounds):
                       standby_notices=True, notice=notice)
         push_json(f, status)
 
-    def card(name, body):
+    def card(name, body, found=None):
         ui = views()
         if ui.get('noticeName', {}).get('text') != name or ui.get('noticeBody', {}).get('text') != body:
             return False
@@ -1009,6 +1177,8 @@ def test_standby_notices(f, launch, sounds):
         for key in ('noticeCard', 'noticeName', 'noticeBody'):
             x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
             assert 0 <= x < right <= 1080 and 0 <= y < bottom <= 2160, (key, ui[key].attrib)
+        if found is not None:
+            found.update(ui)
         return True
 
     def empty():
@@ -1019,10 +1189,14 @@ def test_standby_notices(f, launch, sounds):
     # Reopen the legacy session against a capable host. A push while live
     # must not cover the phone or replace its current touch targets.
     before = f.upgrades
+    f.frame_route = 52
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000034' + HOME[2:]
     f.visible = f.standby_notices = True
     tap(views()['status'])
     wait_for(lambda: f.upgrades > before)
     wait_for(lambda: 'handle' in views())
+    test_live_notices(f, sounds, card)
+    f.image, f.frame_route = HOME, None
     notice = dict(id=1, kind='notice', name='Test', body='Meet me at the marina', remaining_ms=10000)
     push(notice)
     live = views()

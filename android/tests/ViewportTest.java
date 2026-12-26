@@ -10,12 +10,12 @@ public class ViewportTest {
     public static void main(String[] args) {
         PhoneViewport fit = new PhoneViewport();
         fit.measure(1116, 2480, 512, 1024, true);
-        if (fit.turned || fit.contains(500, 123) || fit.contains(500, 2356))
+        if (fit.turned || fit.top() != 124 || fit.contains(500, 123) || fit.contains(500, 2356))
             throw new AssertionError("portrait phone must keep packed pixels");
         point(fit, 279, 682, 128, 256);
 
         fit.measure(2480, 1116, 512, 1024, true);
-        if (!fit.turned || fit.contains(123, 600) || fit.contains(2356, 600)
+        if (!fit.turned || fit.top() != 0 || fit.contains(123, 600) || fit.contains(2356, 600)
                 || fit.contains(650, 1116) || fit.left() != 124 || fit.longEdge() != 2232)
             throw new AssertionError("landscape frame or margins");
         point(fit, 682, 279, 384, 256);
@@ -24,7 +24,7 @@ public class ViewportTest {
         if (fit.screenY(0, 600) >= 0) throw new AssertionError("drag past margin");
 
         fit.measure(1800, 1650, 512, 1024, true);
-        if (fit.contains(10, 374) || fit.contains(10, 1275)) throw new AssertionError("tablet margins");
+        if (fit.top() != 375 || fit.contains(10, 374) || fit.contains(10, 1275)) throw new AssertionError("tablet margins");
         point(fit, 900, 825, 256, 512);
         fit.measure(2480, 1116, 512, 1024, false);
         if (fit.turned || fit.contains(680, 837)) throw new AssertionError("native portrait page");

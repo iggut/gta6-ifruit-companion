@@ -10,6 +10,12 @@ When a PengVIn app opens sideways, turn your Android phone to landscape. With au
 
 If the app supports **Rotate**, turning Android while the page is active also asks the game to turn that app. Opening the app, resuming, resizing a window, using split screen or turning with the controls sheet open leaves it alone. Turning during a drag cancels the gesture. Use **Rotate** in the sheet to switch the app explicitly, including with portrait lock. The game's own controls still work.
 
+## Messages while using iFruit
+
+On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. Tap the handle to read more above the controls while the message is current. The game image and touch targets stay in place.
+
+Previews stay off the camera, protected screens and loading pages. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound.
+
 ## Standby
 
 After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. Tap the wallpaper to wake iFruit.

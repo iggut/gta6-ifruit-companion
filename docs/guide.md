@@ -181,13 +181,17 @@ Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game f
 
 On Android, the 512×1024 picture keeps its proportions. Tall screens extend the page colours into the top and bottom margins. Unfolded displays can have space at the sides. For a sideways PengVIn app, turn the handset to landscape. The handle moves into the right margin when it fits. With portrait lock, hold the handset with its top edge pointing left. See [Android display and rotation](../android/README.md#live-display).
 
+### Reading messages while playing
+
+When a supported mod sends a notification, look above or beside the live iFruit picture. If there’s no room, a short preview appears in the controls handle. **Tap the handle** to read more above the controls. The preview leaves game controls in place and stays off the camera and view-only pages.
+
+On supported versions of The Contractor, job texts appear once the game displays them. General gameplay tips stay on the PC. The preview follows your vibration setting and adds no message sound.
+
 ### Taking calls from standby
 
 Leave the paired Android app open after you put iFruit away. For incoming calls from supported VISE PhoneComms mods, tap **Answer** or **Decline**. Once connected, tap **End call**. Keep the game focused. The buttons work without waking iFruit or starting a video stream. Dialogue still plays in the game.
 
-If you see a message or a call preview without buttons, tap the preview to dismiss it locally. This leaves the message or call untouched in the game. After a brief disconnect, an active preview can return silently for the remainder of its original time. Dismissed previews stay hidden.
-
-On supported versions of The Contractor, job texts also appear on standby once the game displays them. General gameplay tips stay on the PC. The preview follows your vibration setting and adds no message sound.
+On standby, tap a message or call preview without buttons to dismiss it locally. This leaves the message or call untouched in the game. After stowing iFruit or reconnecting, an active preview can return silently for the remainder of its original time. Dismissed previews stay hidden.
 
 ### Replying to timed requests
 

@@ -61,6 +61,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet;
     private StandbyNotices notices;
+    private LiveNotice liveNotice;
     private PhoneAudio audio;
     private boolean standbyCapable;
     private TextView statusText, stats, setupMsg;
@@ -183,7 +184,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
         audio = new PhoneAudio(getWindow().getDecorView());
-        notices = new StandbyNotices(standby, audio, promptSender);
+        NoticeState noticeState = new NoticeState();
+        notices = new StandbyNotices(standby, audio, promptSender, noticeState);
+        liveNotice = new LiveNotice(getWindow().getDecorView(), noticeState);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
         sheet = findViewById(R.id.sheet);
@@ -220,6 +223,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 cancelGesture();
                 positionHandle();
+                liveNotice.position();
             }
         });
         screen.setOnTouchListener((v, ev) -> onStreamTouch(ev));
@@ -479,7 +483,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (focused) {
             immersive();
             if (cameraMode) startGyro();
+            refreshLiveNotice();
         } else {
+            liveNotice.clear();
             notices.interruptPromptTap();
             audio.silence();
             cancelGesture();
@@ -657,6 +663,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void showStandby(String text) {
+        liveNotice.clear();
         if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
         applyCameraMode(false);
         if (standby.getVisibility() != View.VISIBLE) {
@@ -669,7 +676,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void endSession(boolean stow) {
-        notices.stop();
+        liveNotice.clear();
+        notices.stop(sleeping && session != null);
         closeControls();
         cancelGesture();
         cameraMode = false;
@@ -780,6 +788,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
                     if (!open) {
+                        liveNotice.clear();
                         cancelGesture();
                         scheduleQuickPoll();
                     }
@@ -901,6 +910,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
     }
 
+    private void refreshLiveNotice() {
+        boolean active = !editing && !sleeping && !cameraMode && hasWindowFocus()
+                && standby.getVisibility() != View.VISIBLE && canTouch()
+                && wsClient != null && wsClient.currentStatus(session.status);
+        liveNotice.update(active ? session.status : null, hapticsEnabled);
+    }
+
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
         if (current.updateStatus(s, now())) {
             cancelGesture();
@@ -921,6 +937,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             sleepPhone(false); // closed from the game, leave it closed
             return;
         }
+        refreshLiveNotice();
         if (current.needsWake(s, now())) {
             current.wakeSent = true;
             commands.execute(() -> {
@@ -1050,6 +1067,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             main.postDelayed(framePoll, 48);
         }
         if (ready && !current.routePresented()) {
+            liveNotice.clear();
             cancelGesture();
             refreshControls(current);
             applyCameraMode(false);
@@ -1061,6 +1079,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (!wasReady && current.routePresented()) {
                 refreshControls(current);
                 applyCameraMode(current.status.camera && canTouch());
+                refreshLiveNotice();
             }
         });
         fitPage(current.status, next);
@@ -1070,6 +1089,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             standby.setVisibility(View.GONE);
             applyCameraMode(current.status.camera && canTouch());
             if (!cameraMode) handle.setVisibility(View.VISIBLE);
+            refreshLiveNotice();
         }
     }
 
@@ -1081,6 +1101,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 openingFrame = null;
             }
             if (!live && session.status != null && session.status.frameRoutes) {
+                liveNotice.clear();
                 session.videoLost(now());
                 cancelGesture();
                 refreshControls(session);
@@ -1096,6 +1117,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cancelGesture();
         feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
+        liveNotice.position();
         updateStats();
         sheet.setTranslationY(60*density);
         sheet.animate().translationY(0).setDuration(170).start();
@@ -1183,6 +1205,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void closeControls() {
         controls.setVisibility(View.GONE);
+        liveNotice.position();
     }
 
     private void bindKey(int id, String key) {
