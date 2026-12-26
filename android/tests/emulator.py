@@ -661,6 +661,25 @@ def test_landscape(f, tagged, status):
         points = contact('input swipe 1800 432 720 756 350')
         assert len(points) > 2 and points[0] == (.6, .75) and points[-1] == (.3, .25), points
         assert all(abs(x - (.15 + .6*y)) < .003 for x, y in points), points
+        # Start just inside the fitted picture, clear of the system edge.
+        # Reversing or turning down after Back arms must never dispatch a
+        # button or replay a finger in the menu below it.
+        for end in ('253 400', '390 760'):
+            shell('input motionevent DOWN 198 400')
+            try:
+                shell('input motionevent MOVE 390 400')
+                shell('input motionevent MOVE ' + end)
+            finally:
+                shell('input motionevent UP ' + end)
+            time.sleep(.2)
+            assert not f.events, f.events
+        shell('input swipe 198 400 490 400 300')
+        wait_for(lambda: len(f.events) >= 1)
+        time.sleep(.25)
+        assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+            ('/api/input', 'B', '45')], f.events
+        f.events.clear()
+        print('Reversed and interrupted edge swipes cancelled, one complete Back passed', flush=True)
         shell('input keyevent BACK')
         wait_for(lambda: len(f.events) >= 1)
         assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [

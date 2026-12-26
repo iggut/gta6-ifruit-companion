@@ -23,6 +23,8 @@ pub(crate) struct Page {
     tap_select: bool,
     #[serde(default)]
     back_only: bool,
+    #[serde(default)]
+    swipe_pages: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +99,7 @@ impl Session {
                 open: true,
                 tap_select: false,
                 back_only: false,
+                swipe_pages: false,
             },
             now,
         );
@@ -156,6 +159,7 @@ impl Session {
                     p.revision,
                     p.tap_select,
                     p.back_only,
+                    p.swipe_pages,
                     s.conflict,
                 )
             })
@@ -280,6 +284,22 @@ impl Session {
         let (dx, dy) = if landscape { (dy, -dx) } else { (dx, dy) };
         if finger.axis.is_none() && dx.hypot(dy) >= 0.021 {
             finger.axis = Some(usize::from(dy.abs() >= dx.abs()));
+        }
+        if finger.axis == Some(0) && self.owner.as_ref().is_some_and(|p| p.swipe_pages) {
+            // Drag the page with the finger. Commit just one tab on lift,
+            // even if the gesture spans the whole screen. A reversal or
+            // a turn towards vertical can still cancel the change.
+            if down {
+                self.finger = Some(finger);
+            } else if (position[0] - finger.anchor[0]).abs() >= 0.15 && dx.abs() > dy.abs() {
+                self.push(Action {
+                    kind: if dx < 0. { "tab_right" } else { "tab_left" },
+                    x: p[0],
+                    y: p[1],
+                    held_ms: None,
+                });
+            }
+            return;
         }
         if self.provider.is_some()
             && let Some(axis) = finger.axis

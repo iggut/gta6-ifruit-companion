@@ -44,13 +44,27 @@ local function phone_detach()"#,
     edit(
         &mut s,
         "local function phone_detach()",
-        r#"local bound, handset = pcall(function() return require("ifruit_phone").bind("folder") end)
+        r#"local gestures = {swipe_pages = false}
+local bound, handset = pcall(function() return require("ifruit_phone").bind("folder", gestures) end)
 if not bound then handset = { poll = function() end, close = function() end } end
-local content = ""
+local content = 0
 local drawn: string? = nil
 local icons = {}
 local function page_key(): string
-    return content .. ":" .. tostring((state.sel - 1) // PAGE_SIZE)
+    -- Select follows the highlight, even inside a single page.
+    return tostring(content) .. ":" .. tostring(state.sel)
+end
+
+local function same_apps(list)
+    if #list ~= #apps then return false end
+    for i, a in list do
+        local b = apps[i]
+        if a.id ~= b.id or a.name ~= b.name or a.label ~= b.label or a.locked ~= b.locked
+            or a.picture ~= b.picture or a.icon ~= b.icon or a.native_ui ~= b.native_ui then
+            return false
+        end
+    end
+    return true
 end
 
 local function release_handset()
@@ -66,12 +80,9 @@ local function phone_detach()
     edit(
         &mut s,
         "        apps = list",
-        r#"        apps = list
-        local ids = {}
-        for i, app in apps do
-            ids[i] = tostring(app.id) .. (if app.locked then "-" else "+")
-        end
-        content = table.concat(ids, ",")"#,
+        r#"        if not same_apps(list) then content += 1 end
+        gestures.swipe_pages = #list > PAGE_SIZE
+        apps = list"#,
     )?;
     edit(
         &mut s,
@@ -84,8 +95,8 @@ local function phone_detach()
         "        release_handset()\n        hold_select(false)",
     )?;
 
-    // Capture only visible icon circles, in the same coordinate system as
-    // Draw. Ignore gaps, selection rings and apps on the other pages.
+    // Match the icon and its single-line label in the same coordinate
+    // system as Draw. Leave the gaps between neighboring cells inert.
     edit(
         &mut s,
         "        local ix = cx - icon_size / 2\n        local selected = (idx == state.sel)",
@@ -93,7 +104,12 @@ local function phone_detach()
         local selected = (idx == state.sel)
         if state.mode == "phone" and not a.locked then
             local r = icon_size / 2
-            icons[idx] = { x = (cx - X) / W, y = (iy + r - Y) / H, rx = r / W, ry = r / H }
+            local textY = iy + icon_size + 14 * s
+            icons[idx] = {
+                x = (cx - X) / W, y = (iy + r - Y) / H, rx = r / W, ry = r / H,
+                half = (cell_w - 12 * s) / (2 * W),
+                top = (textY - 4 * s - Y) / H, bottom = (textY + 30 * s - Y) / H,
+            }
         end"#,
     )?;
     edit(
@@ -114,22 +130,37 @@ local function phone_detach()
     accept = ACT_ACCEPT, back = ACT_BACK,
 }
 local function read_handset(sig, pressed)
-    if state.mode ~= "phone" or phone.on == nil or phone.rt < 0 or drawn == nil or drawn ~= page_key() then
+    if state.mode ~= "phone" or phone.on == nil or phone.rt < 0
+        or drawn == nil or drawn ~= page_key() or app_on_screen() then
+        release_handset()
         return
     end
-    local action = handset.poll(phone.rt, drawn)
-    if action == nil or app_on_screen() then return end
     for _, down in sig do
-        if down then return end
+        if down then release_handset() return end
     end
+    local action = handset.poll(phone.rt, drawn)
+    if action == nil then return end
     if action.kind == "tap" then
+        if action.held_ms ~= nil or type(action.x) ~= "number" or type(action.y) ~= "number" then return end
+        local hit = nil
         for idx, icon in icons do
             local dx, dy = (action.x - icon.x) / icon.rx, (action.y - icon.y) / icon.ry
-            if dx * dx + dy * dy <= 1 then
-                state.sel = idx
-                pressed[ACT_ACCEPT] = true
-                return
+            local label = math.abs(action.x - icon.x) < icon.half
+                and action.y >= icon.top and action.y < icon.bottom
+            if dx * dx + dy * dy <= 1 or label then
+                if hit ~= nil then return end
+                hit = idx
             end
+        end
+        if hit then
+            state.sel = hit
+            pressed[ACT_ACCEPT] = true
+        end
+    elseif action.kind == "tab_left" or action.kind == "tab_right" then
+        local delta = if action.kind == "tab_left" then -1 else 1
+        local page = (state.sel - 1) // PAGE_SIZE + delta
+        if page >= 0 and page * PAGE_SIZE < #apps then
+            state.sel = math.min(#apps, state.sel + delta * PAGE_SIZE)
         end
     else
         local key = remote_keys[action.kind]

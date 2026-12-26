@@ -92,11 +92,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private float pendingMoveX, pendingMoveY;
     private boolean moveQueued;
     private long moveGeneration, pendingMoveAt;
-    private boolean rawEdge, rawEdgeBack;
+    private boolean rawEdge;
     private float rawX, rawY, rawStartX, rawStartY;
     private static final float EDGE_BACK_DP = 24f;
-    private static final float EDGE_BACK_TRAVEL_DP = 30f;
-    private static final float EDGE_BACK_SLOP_DP = 26f;
 
     // Phone camera viewfinder: the mod streams the game frame's centre square and the app
     // draws its own buttons; gyro aiming sends rotation deltas to /api/look.
@@ -1439,7 +1437,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             // Deliver moves as they arrive. The command queue coalesces them if the link is busy.
             if (action == MotionEvent.ACTION_DOWN) screen.requestUnbufferedDispatch(event);
             for (int i = 0; i < event.getHistorySize(); i++) {
-                touch.trackFirst(event.getHistoricalX(i), event.getHistoricalY(i));
+                float hx = event.getHistoricalX(i), hy = event.getHistoricalY(i);
+                touch.trackFirst(hx, hy);
+                // A turn after crossing the Back threshold can arrive in
+                // one batch. Remember the crossing without replaying moves.
+                if (rawEdge && action != MotionEvent.ACTION_CANCEL) trackRawEdge(hx, hy);
             }
             if (action == MotionEvent.ACTION_MOVE) touch.trackFirst(x, y);
             onRawTouch(event);
@@ -1550,6 +1552,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     // ---- Positional touch (PengVIn phone touch layer) ----
 
+    private TouchController.RawEdge trackRawEdge(float x, float y) {
+        TouchController.RawEdge motion = touch.rawEdgeMove(x, y);
+        if (motion == TouchController.RawEdge.ARM) {
+            // Wait for the lift. Android may cancel and issue system Back.
+            overlay.showBadge("Back");
+            feedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+        return motion;
+    }
+
     private void onRawTouch(MotionEvent event) {
         int action = event.getActionMasked();
         float x = event.getX(), y = event.getY();
@@ -1562,7 +1574,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawY = y;
                 rawDown = false;
                 rawEdge = false;
-                rawEdgeBack = false;
                 if (session.status.backOnly) showOpeningFeedback();
                 if (x - screen.leftEdge() < EDGE_BACK_DP * density) {
                     // Starts in the back strip: hold it until it is a swipe or a tap.
@@ -1573,28 +1584,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (rawEdge) {
-                    float dx = x - rawStartX, dy = y - rawStartY;
-                    if (dx >= EDGE_BACK_TRAVEL_DP * density
-                            && Math.abs(dy) <= EDGE_BACK_SLOP_DP * density) {
-                        // Back once the finger lifts: if Android's own back gesture takes
-                        // this edge swipe the touch is cancelled before that and
-                        // onBackPressed() sends the one Back instead (no double Back).
-                        if (!rawEdgeBack) {
-                            rawEdgeBack = true;
-                            overlay.showBadge("Back");
-                            feedback(HapticFeedbackConstants.LONG_PRESS);
-                        }
-                        return;
-                    }
-                    if (Math.abs(dy) > EDGE_BACK_SLOP_DP * density) {
+                    if (trackRawEdge(x, y) == TouchController.RawEdge.SCROLL) {
                         if (session.status.backOnly) {
-                            rawEdge = rawEdgeBack = false;
+                            rawEdge = false;
                             return;
                         }
                         // Not a back swipe: it is a touch that began at the edge; replay it from there.
                         float sx = rawStartX, sy = rawStartY;
                         rawEdge = false;
-                        rawEdgeBack = false;
                         rawDown = true;
                         rawX = x;
                         rawY = y;
@@ -1615,13 +1612,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         event.getEventTime(), rawEdge);
                 if (rawEdge) {
                     rawEdge = false;
-                    if (lift == TouchController.RawLift.CANCEL) {
-                        rawEdgeBack = false;
-                        return;
-                    }
-                    if (rawEdgeBack || (x - rawStartX >= EDGE_BACK_TRAVEL_DP * density
-                            && Math.abs(y - rawStartY) <= EDGE_BACK_SLOP_DP * density)) {
-                        rawEdgeBack = false;
+                    if (lift == TouchController.RawLift.CANCEL) return;
+                    if (lift == TouchController.RawLift.BACK) {
                         onBack(x, y);
                         return;
                     }
@@ -1650,12 +1642,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 scheduleQuickPoll();
                 break;
             case MotionEvent.ACTION_CANCEL:
-                rawEdge = false;
-                rawEdgeBack = false;
-                if (rawDown) {
-                    rawDown = false;
-                    sendRawTouch(rawX, rawY, false, true);
-                }
+                releaseRaw();
                 break;
         }
     }
@@ -1748,7 +1735,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             sendRawTouch(rawX, rawY, false, true);
         }
         rawEdge = false;
-        rawEdgeBack = false;
     }
 
     private void rawTouchFailed(PhoneSession current, Exception error) {

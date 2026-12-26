@@ -40,6 +40,7 @@ public final class TouchController {
     private static final int AXIS_X = 1;
     private static final int AXIS_Y = 2;
     private static final float EDGE_SLOP_DP = 26f;
+    private static final float RAW_BACK_TRAVEL_DP = 30f;
 
     private final Callbacks callbacks;
     private float density;
@@ -116,7 +117,23 @@ public final class TouchController {
         return distance;
     }
 
-    enum RawLift { TAP, DRAG, CANCEL }
+    enum RawLift { TAP, DRAG, CANCEL, BACK }
+    enum RawEdge { WAIT, ARM, SCROLL }
+
+    private boolean rawBackAt(float x, float y) {
+        return x - downX >= RAW_BACK_TRAVEL_DP * density
+                && Math.abs(y - downY) <= EDGE_SLOP_DP * density;
+    }
+
+    RawEdge rawEdgeMove(float x, float y) {
+        // Once Back owns this contact a turn cannot start a new scroll.
+        if (!active || twoFingers || backArmed) return RawEdge.WAIT;
+        if (rawBackAt(x, y)) {
+            backArmed = true;
+            return RawEdge.ARM;
+        }
+        return Math.abs(y - downY) > EDGE_SLOP_DP * density ? RawEdge.SCROLL : RawEdge.WAIT;
+    }
 
     // Coalescing can discard every intermediate move. If the finger left
     // the tap area and came back, a normal lift would then select the item.
@@ -124,6 +141,12 @@ public final class TouchController {
                     long eventTimeMs, boolean edge) {
         if (!active || twoFingers || phoneHeight <= 0) return RawLift.CANCEL;
         double distance = trackFirst(x, y);
+        if (edge) {
+            // Android can deliver the entire swipe on UP. An armed swipe
+            // ending short or outside the strip cancels like controller Back.
+            if (rawBackAt(x, y)) return RawLift.BACK;
+            if (backArmed) return RawLift.CANCEL;
+        }
         // VISE measures travel against the fitted 2:1 screen (session.rs).
         // A short swipe still needs its final position, even in landscape.
         double radius = menuTouch ? 0.021 * phoneHeight : TAP_SLOP_DP * density;

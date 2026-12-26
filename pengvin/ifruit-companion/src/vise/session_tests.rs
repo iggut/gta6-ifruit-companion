@@ -21,6 +21,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         open: true,
         tap_select: false,
         back_only: false,
+        swipe_pages: false,
     }
 }
 
@@ -272,6 +273,78 @@ fn wide_vise_swipes_follow_the_app_axes_and_keep_wire_coordinates() {
     s.touch(None, Some(1));
     assert_eq!(pending(&s), ["tap", "up"]);
     assert_eq!((s.queue[0].0.x, s.queue[0].0.y), (0.35, 0.62));
+}
+
+#[test]
+fn paged_swipes_commit_once_on_lift_and_respect_the_active_layout() {
+    let (mut s, c, now) = connected();
+    let paged = |revision| {
+        serde_json::from_value(json!({
+            "app":"contractor", "target":SCREEN.id, "challenge":c, "revision":revision,
+            "open":true, "swipe_pages":true,
+        }))
+        .unwrap()
+    };
+    s.touch(Some((0.85, 0.4, true)), None);
+    assert!(s.acknowledge(paged(1), now));
+    s.touch(Some((0.05, 0.4, false)), None);
+    assert!(s.queue.is_empty());
+    for x in [0.9, 0.7, 0.4, 0.1] {
+        s.touch(Some((x, 0.4, true)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.08, 0.43, false)), None);
+    assert_eq!(pending(&s), ["tab_right"]);
+    assert!(s.acknowledge(paged(2), now));
+    // A coalesced swipe works too, and a reversal or turn cancels it.
+    s.touch(Some((0.25, 0.4, true)), None);
+    s.touch(Some((0.8, 0.4, false)), None);
+    assert_eq!(pending(&s), ["tab_left"]);
+    s.cancel();
+    for (x, y) in [(0.79, 0.4), (0.61, 0.75)] {
+        s.touch(Some((0.8, 0.4, true)), None);
+        s.touch(Some((0.5, 0.4, true)), None);
+        s.touch(Some((x, y, false)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.6, 0.52, true)), None);
+    s.touch(Some((0.6, 0.44, false)), None);
+    s.touch(Some((0.6, 0.44, true)), None);
+    s.touch(Some((0.6, 0.44, false)), None);
+    assert!(s.buttons(&[key(0x27)], false));
+    assert_eq!(pending(&s), ["down", "tap", "right"]);
+    s.touch(Some((0.7, 0.4, true)), None);
+    assert!(s.acknowledge(page(c, 3), now));
+    s.touch(Some((0.25, 0.4, false)), None);
+    assert!(s.queue.is_empty());
+    s.touch(Some((0.7, 0.4, true)), None);
+    s.touch(Some((0.25, 0.4, false)), None);
+    assert!(pending(&s).iter().all(|&k| k == "left") && s.queue.len() >= 2);
+}
+
+#[test]
+fn paged_swipes_use_the_wide_apps_own_axes() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    let screen = Display {
+        width: 1206,
+        height: 690,
+        ..SCREEN
+    };
+    let c = probe(&mut s, screen, now);
+    s.acknowledge(
+        Page {
+            swipe_pages: true,
+            ..page(c, 1)
+        },
+        now,
+    );
+    s.touch(Some((0.3, 0.8, true)), None);
+    s.touch(Some((0.3, 0.2, false)), None);
+    // A vertical scroll in app coordinates must still move by rows.
+    s.touch(Some((0.3, 0.5, true)), None);
+    s.touch(Some((0.39, 0.5, false)), None);
+    assert_eq!(pending(&s), ["tab_right", "down"]);
 }
 
 #[test]

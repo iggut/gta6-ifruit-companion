@@ -61,6 +61,12 @@ For wide render targets, `boxes.hit` undoes the clockwise turn that packs a land
 
 Keep this code inside the same optional SDK guard as the binding. For menus where a tap anywhere selects the highlight, bind with `{tap_select = true}` as the second argument and pass a hit function that returns `"accept"`. The option tells the companion which guidance to show. The app still decides what the tap does.
 
+### Swiping between pages
+
+For a folder or gallery, pass `{swipe_pages = true}` as the second argument to `bind`. Allow `tab_right` for the next page and `tab_left` for the previous page. A left swipe advances one page on release. A right swipe goes back one page. A short drag that returns to the starting point does neither. Vertical scrolling and explicit directional buttons keep their usual behavior.
+
+For a changing page count, keep the options table and set `options.swipe_pages = pageCount > 1` before polling. The SDK starts a fresh revision whenever this flag changes. Update your page key whenever the visible items or their actions change, even if the page number stays the same.
+
 For a matched action, `step` also returns a third value, the hold duration in milliseconds or zero. Only stationary releases lasting at least 800 ms and at most 30 seconds can report a hold. The host checks the contact duration against the client. Reserve hold actions for controls that explicitly support them.
 
 ## Reading raw actions

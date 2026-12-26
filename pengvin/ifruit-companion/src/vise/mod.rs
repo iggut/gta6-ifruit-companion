@@ -385,24 +385,38 @@ end"#,
                 .all(|(path, _)| *path != "lib/list_menu_helpers.luau")
         );
         if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
-            let (_, screen) = all
-                .iter()
-                .find(|(path, _)| *path == "lib/contractor_screen.luau")
-                .unwrap();
-            let exercise = include_str!("../../tests/contractor.luau")
-                .replace("-- INSERT SDK", MODULE)
-                .replace(
-                    "-- INSERT SCREEN",
-                    screen.trim_end().strip_suffix("return M").unwrap(),
-                );
-            let file = stage.join("test-screen.luau");
-            fs::write(&file, exercise).unwrap();
-            assert!(
-                std::process::Command::new(luau)
-                    .arg(file)
-                    .status()
+            let adapted = |name| {
+                all.iter()
+                    .find(|(path, _)| *path == name)
                     .unwrap()
-                    .success()
+                    .1
+                    .as_str()
+            };
+            let replay = |file: &str, exercise: String| {
+                let file = stage.join(file);
+                fs::write(&file, exercise.replace("-- INSERT SDK", MODULE)).unwrap();
+                assert!(
+                    std::process::Command::new(&luau)
+                        .arg(file)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            replay(
+                "test-screen.luau",
+                include_str!("../../tests/contractor.luau").replace(
+                    "-- INSERT SCREEN",
+                    adapted("lib/contractor_screen.luau")
+                        .trim_end()
+                        .strip_suffix("return M")
+                        .unwrap(),
+                ),
+            );
+            replay(
+                "test-folder.luau",
+                include_str!("../../tests/folder.luau")
+                    .replace("-- INSERT SCRIPT", adapted("vise_phone_folder.luau")),
             );
         }
         fs::write(stage.join("lib/contractor_screen.luau"), "-- custom").unwrap();

@@ -207,6 +207,28 @@ assert(startup.poll(77, "panel", false).kind == "accept")
 startup.close()
 print("Back-only input, queue isolation and restoration on the same page passed")
 
+local options = {swipe_pages = true}
+local pager = sdk().bind("example.pager", options)
+pager.poll(77, "home")
+probe(77, 19)
+pager.poll(77, "home")
+local multi = sent[#sent]
+assert(multi.swipe_pages == true and multi.open)
+send("tab_right", 1, multi)
+assert(pager.poll(77, "home").kind == "tab_right")
+send("tab_left", 2, multi)
+options.swipe_pages = false
+assert(pager.poll(77, "home") == nil)
+local single = sent[#sent]
+assert(single.revision == multi.revision + 1 and single.swipe_pages == false)
+send("tap", 3, multi, 0.3, 0.5)
+assert(pager.poll(77, "home") == nil)
+options.swipe_pages = true
+pager.poll(77, "home", true)
+assert(sent[#sent].back_only and not sent[#sent].swipe_pages)
+pager.close()
+print("Optional page swipes, changes in page count and held actions passed")
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

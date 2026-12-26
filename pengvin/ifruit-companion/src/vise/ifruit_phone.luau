@@ -45,7 +45,7 @@ function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
-    local repaint, restricted = false, false
+    local repaint, restricted, paging = false, false, false
     -- A static page can need another draw before the first input probe.
     -- Consume the request only when the active menu is ready to repaint.
     local function needs_paint()
@@ -58,13 +58,14 @@ function API.bind(name, options)
             pcall(vise.events.emit, "ifruit:page_v1", {
                 app = name, target = target, challenge = challenge, revision = revision, open = open,
                 tap_select = tapSelect and not restricted, back_only = restricted,
+                swipe_pages = paging,
             })
         end
     end
     local function close()
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
-        repaint, restricted = false, false
+        repaint, restricted, paging = false, false, false
         table.clear(inbox)
     end
     local function receive(d)
@@ -98,9 +99,10 @@ function API.bind(name, options)
         end
         if target ~= rt then close() end
         backOnly = backOnly == true
-        if target ~= rt or token ~= page or restricted ~= backOnly then
+        local pages = not backOnly and type(options) == "table" and options.swipe_pages == true
+        if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages then
             target, page, revision, reply = rt, token, revision + 1, true
-            restricted = backOnly
+            restricted, paging = backOnly, pages
             table.clear(inbox)
         end
         age += 1

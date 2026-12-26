@@ -168,6 +168,7 @@ Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game f
 | Action | Gesture or button |
 | --- | --- |
 | Open an app | Tap its icon. On the upright PengVIn home screen, swipe up for the next row, swipe down to return or use the arrows below the grid. |
+| Browse VISE apps | Open **Apps** and tap an icon or its name. If you see page dots, swipe left for the next page or right for the previous one. Start away from the left edge to avoid Back. |
 | Direct touch | Tap a visible item or drag to scroll. Gestures starting outside the picture send no input. |
 | Directional app | Swipe to move the highlight. Tap anywhere to select the highlighted item. Check the highlight first. |
 | Controller mode | Drag to move and hold for **X**. You can invert vertical swipes in **Setup**. |

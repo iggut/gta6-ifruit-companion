@@ -20,7 +20,41 @@ public class TouchTest implements TouchController.Callbacks {
         actions.clear();
     }
 
+    private void directEdge() {
+        TouchController touch = new TouchController(this, 3f);
+        touch.onDown(15, 300, 0);
+        if (touch.rawEdgeMove(138, 300) != TouchController.RawEdge.ARM
+                || touch.rawEdgeMove(170, 310) != TouchController.RawEdge.WAIT
+                || touch.rawLift(87, 300, 2232, true, 190, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("a partial reversal still triggered Back");
+        touch.onDown(15, 300, 0);
+        if (touch.rawEdgeMove(138, 300) != TouchController.RawEdge.ARM
+                || touch.rawEdgeMove(138, 600) != TouchController.RawEdge.WAIT
+                || touch.rawLift(138, 600, 2232, true, 190, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("a vertical turn replayed a press after arming Back");
+        touch.onDown(15, 300, 0);
+        touch.rawEdgeMove(138, 300);
+        touch.onCancel();
+        if (touch.rawLift(138, 300, 2232, true, 190, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("system cancellation produced a second Back");
+        touch.onDown(15, 300, 0);
+        if (touch.rawEdgeMove(15, 410) != TouchController.RawEdge.SCROLL
+                || touch.rawLift(15, 470, 2232, true, 190, false) != TouchController.RawLift.DRAG)
+            throw new AssertionError("ordinary vertical edge scroll lost");
+        for (boolean menu : new boolean[]{false, true}) {
+            touch.onDown(15, 300, 0);
+            if (touch.rawLift(105, 378, 2232, menu, 190, true) != TouchController.RawLift.BACK)
+                throw new AssertionError("coalesced Back at threshold");
+            touch.onDown(15, 300, 0);
+            if (touch.rawEdgeMove(138, 300) != TouchController.RawEdge.ARM
+                    || touch.rawLift(180, 301, 2232, menu, 190, true) != TouchController.RawLift.BACK)
+                throw new AssertionError("completed Back lost");
+        }
+        expect("raw feedback alone must not dispatch keys");
+    }
+
     private void test() {
+        directEdge();
         TouchController touch = new TouchController(this, 2f);
         touch.onDown(12, 150, 0, true);
         touch.onMove(78, 148, true);
