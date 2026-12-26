@@ -266,7 +266,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             int keyboard = android.os.Build.VERSION.SDK_INT >= 30
                     ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
                     : Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
-            v.setPadding(0, 0, 0, fieldRoute != 0 ? keyboard : 0);
+            boolean typing = fieldRoute != 0 && keyboard > 0;
+            v.setPadding(0, 0, 0, typing ? keyboard : 0);
+            int tools = typing ? View.GONE : View.VISIBLE;
+            findViewById(R.id.btnSetup).setVisibility(tools);
+            findViewById(R.id.btnFps).setVisibility(tools);
+            findViewById(R.id.btnQuality).setVisibility(tools);
+            // Preserve the weighted spacer before the close button.
+            stats.setVisibility(typing ? View.INVISIBLE : View.VISIBLE);
             return insets;
         });
         phoneText.addTextChangedListener(new android.text.TextWatcher() {
@@ -1182,6 +1189,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         updateStats();
         sheet.setTranslationY(60*density);
         sheet.animate().translationY(0).setDuration(170).start();
+        // Only an explicit opening on this rendered field can summon the IME.
+        // A page change while the sheet is open must never steal focus.
+        long route = fieldRoute;
+        PhoneSession current = session;
+        if (route != 0 && current.canEdit(route, now())) {
+            phoneText.post(() -> {
+                if (session != current || fieldRoute != route || !current.canEdit(route, now())
+                        || !phoneText.isShown() || !hasWindowFocus() || !wsOpen) return;
+                if (phoneText.requestFocus()) {
+                    getSystemService(InputMethodManager.class).showSoftInput(phoneText, 0);
+                }
+            });
+        }
     }
 
     private void updateStats() {
@@ -1283,7 +1303,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         accept.setEnabled(empty);
         accept.setAlpha(empty ? 1f : .45f);
         if (fieldRoute != 0) gestureHint.setText(empty ? PhoneSession.ControlPhase.TEXT.hint
-                : valid ? "Insert adds this text. Confirm stays off until the draft is clear."
+                : valid ? "Insert adds text without submitting."
                 : "Use up to 64 characters on one line.");
     }
 

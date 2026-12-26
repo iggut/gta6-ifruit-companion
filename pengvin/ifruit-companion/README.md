@@ -44,7 +44,7 @@ Use in-game controls for view-only apps. Closing a custom page restores native t
 
 ### Typing in registered apps
 
-When **Type** appears, open the controls and tap the text field to use the Android keyboard. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft.
+Tap **Type** to open the Android keyboard. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft. Dismiss the keyboard to see Setup and the stream settings again.
 
 This requires the v6 post-paint helper. A registered app must own the visible page, hold exclusive keyboard focus, request typed input and handle phone buttons. Pages that supply a separate touch layout keep their own controls. The app receives text through its own `drain_typed` call. The helper never types into the desktop, changes the clipboard or sends simulated game keys. Local typing takes priority.
 

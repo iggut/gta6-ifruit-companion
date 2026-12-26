@@ -855,7 +855,7 @@ def phone_editor(f):
     page(46)
     wait_for(lambda: views()['handle'].get('content-desc') == 'Text input. Phone controls')
     press('handle')
-    press('phoneText')
+    assert views()['phoneText'].get('focused') == 'true', 'Type must focus the field directly'
     shell('input text keyboard')
     press('btnAccept')
     assert not f.events, 'Confirm must stay disabled while the draft has text'
@@ -867,13 +867,16 @@ def phone_editor(f):
     wait_for(lambda: len(f.events) == 2)
     assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='accept', route_id=46))
     press('handle')
-    press('phoneText')
+    assert views()['phoneText'].get('focused') == 'true'
     shell('input text stale')
     page(47, False)
     wait_for(lambda: 'phoneText' not in views())
+    assert 'btnSetup' in views()
     page(48)
     wait_for(lambda: 'phoneText' in views())
-    assert views()['phoneText'].get('text') != 'stale'
+    replacement = views()['phoneText']
+    assert replacement.get('text') != 'stale'
+    assert replacement.get('focused') != 'true', 'A new page must not open the keyboard'
     press('btnEditBack')
     wait_for(lambda: len(f.events) == 3)
     assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='back', route_id=48))
