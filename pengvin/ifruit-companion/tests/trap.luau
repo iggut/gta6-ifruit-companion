@@ -73,8 +73,9 @@ local function exercise(scenario)
     end
     local function menu()
 -- INSERT SCRIPT
+        return function() return page end
     end
-    menu()
+    local currentPage = menu()
     local function frame(n)
         for _ = 1, n or 1 do
             clock += 1
@@ -142,6 +143,22 @@ local function exercise(scenario)
             "a route handoff needs one redraw")
     end
     sync()
+    assert(ack.swipe_pages and currentPage() == 1)
+    local orders = ack
+    queue("tab_right") queue("accept") frame()
+    sync()
+    assert(ack.swipe_pages and currentPage() == 2 and #actions == 0)
+    queue("tab_right",nil,nil,orders) frame()
+    assert(currentPage() == 2, "stale swipe")
+    send("tab_left")
+    sync()
+    assert(currentPage() == 1 and #actions == 0)
+    queue("tab_left") key(0x4C) -- a physical next page wins over a swipe
+    sync()
+    assert(currentPage() == 2 and #actions == 0)
+    send("tab_left")
+    sync()
+    assert(currentPage() == 1)
     tap(10,153) tap(237,157) tap(48,83) tap(85,198) tap(36,404)
     tap(34,157) expect("o|deal")
     sync()

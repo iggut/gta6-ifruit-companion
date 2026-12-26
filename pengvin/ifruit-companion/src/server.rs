@@ -1701,6 +1701,10 @@ impl Bridge {
 pub(crate) struct TouchSession<'a> {
     bridge: &'a Bridge,
     id: u64,
+    // The socket reader processes one frame at a time. A rejected contact
+    // belongs to this connection, even when another client owns the pointer.
+    #[cfg(unix)]
+    rejected_route: std::cell::Cell<Option<u32>>,
 }
 
 impl<'a> TouchSession<'a> {
@@ -1709,11 +1713,13 @@ impl<'a> TouchSession<'a> {
         Self {
             bridge,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            #[cfg(unix)]
+            rejected_route: Default::default(),
         }
     }
 
     pub(crate) fn send(&self, event: TouchEvent) -> CommandResult {
-        apply_touch(self.bridge, self.id, event)
+        apply_touch(self.bridge, Some(self), event)
     }
 
     #[cfg(unix)]
@@ -1793,7 +1799,12 @@ pub(crate) struct TouchEvent {
     pub route_id: Option<u32>,
 }
 
-fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
+fn apply_touch(
+    bridge: &Bridge,
+    socket: Option<&TouchSession<'_>>,
+    event: TouchEvent,
+) -> CommandResult {
+    let id = socket.map_or(HTTP_TOUCH, |s| s.id);
     let TouchEvent {
         x,
         y,
@@ -1819,6 +1830,10 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     if cancel == Some(1) {
         if down != Some(0) {
             return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_cancel"));
+        }
+        #[cfg(unix)]
+        if let Some(socket) = socket {
+            socket.rejected_route.set(None);
         }
         bridge.cancel_owned_touch(id);
         return Ok(Json(json!({"ok": true})));
@@ -1862,7 +1877,24 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
         if menu.requires_route() && route_id.is_none() {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
         }
+        // WS drops successful replies, including touch:false. A renewed
+        // lease can have exactly the same route as the rejected DOWN. Do
+        // not let a MOVE start that finger at the end of a swipe.
+        if let (Some(socket), Some(route), Some((_, _, pressed))) = (socket, route_id, point) {
+            let rejected = socket.rejected_route.get() == Some(route);
+            if !pressed || !rejected {
+                socket.rejected_route.set(None);
+            }
+            if rejected {
+                return Ok(Json(json!({"ok":true,"touch":false})));
+            }
+        }
         if !bridge.menu_ready() || !menu.active() || (*owner == Some(id) && !menu.touching()) {
+            if *owner != Some(id)
+                && let (Some(socket), Some(route), Some((_, _, true))) = (socket, route_id, point)
+            {
+                socket.rejected_route.set(Some(route));
+            }
             // A page change discarded the original press. Further moves or
             // the lift may not start or activate an item on the new page.
             if *owner == Some(id) && matches!(point, Some((_, _, false))) {
@@ -1971,7 +2003,7 @@ async fn touch(
     }
     apply_touch(
         &bridge,
-        HTTP_TOUCH,
+        None,
         TouchEvent {
             x: req.x,
             y: req.y,
@@ -2972,6 +3004,74 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn ignored_socket_press_is_local_to_one_contact_and_route() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let open = |page| {
+            bridge.switch_route(Route::Provider(page));
+            assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+            Some(bridge.status_snapshot().route_id)
+        };
+        let renew = |page| {
+            bridge
+                .handset
+                .lock()
+                .unwrap()
+                .refresh_provider(Some((page, false)), Instant::now())
+        };
+        let down = |route_id| TouchEvent {
+            route_id,
+            x: Some(0.2),
+            y: Some(0.3),
+            down: Some(1),
+            ..Default::default()
+        };
+        let cancel = |route_id| TouchEvent {
+            route_id,
+            down: Some(0),
+            cancel: Some(1),
+            ..Default::default()
+        };
+        let owner = || bridge.pointer.lock().unwrap().owner;
+        let first = open(1);
+        assert_eq!(socket.send(down(first)).unwrap().0["touch"], false);
+        // HTTP clients see touch:false and already retire the failed press.
+        assert_eq!(
+            apply_touch(&bridge, None, down(first)).unwrap().0["touch"],
+            false
+        );
+        renew(1);
+        assert_eq!(
+            apply_touch(&bridge, None, down(first)).unwrap().0["touch"],
+            true
+        );
+        assert_eq!(socket.send(down(first)).unwrap().0["touch"], false);
+        assert!(socket.send(cancel(first)).is_ok());
+        assert_eq!(owner(), Some(HTTP_TOUCH));
+        assert!(apply_touch(&bridge, None, cancel(first)).is_ok());
+        assert_eq!(socket.send(down(first)).unwrap().0["touch"], true);
+        assert_eq!(owner(), Some(socket.id));
+        assert!(socket.send(cancel(first)).is_ok());
+
+        let old = open(2);
+        assert_eq!(socket.send(down(old)).unwrap().0["touch"], false);
+        let current = open(3);
+        renew(3);
+        assert!(matches!(
+            socket.send(down(old)),
+            Err(CommandError(_, "stale_route"))
+        ));
+        assert_eq!(socket.send(down(current)).unwrap().0["touch"], true);
+        assert!(socket.send(cancel(old)).is_ok());
+        assert_eq!(owner(), Some(socket.id));
+        assert!(bridge.handset.lock().unwrap().touching());
+        assert!(socket.send(cancel(current)).is_ok());
+        assert_eq!(owner(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn private_surface_never_accepts_unscoped_or_previous_page_input() {
         let bridge = native_phone();
         let _viewer = bridge.latest.subscribe();
@@ -3223,7 +3323,7 @@ mod tests {
         assert!(
             apply_touch(
                 &bridge,
-                HTTP_TOUCH,
+                None,
                 TouchEvent {
                     x: Some(0.2),
                     y: Some(0.6),
@@ -3238,7 +3338,7 @@ mod tests {
         assert!(
             apply_touch(
                 &bridge,
-                HTTP_TOUCH,
+                None,
                 TouchEvent {
                     x: Some(0.2),
                     y: Some(0.6),

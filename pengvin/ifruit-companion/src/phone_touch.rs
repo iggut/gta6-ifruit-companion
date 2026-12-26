@@ -372,6 +372,16 @@ struct Press {
     drag: Drag,
 }
 
+impl Press {
+    /// Only the first successful scroll of a held contact has feedback.
+    fn update_drag(&mut self, next: Drag) -> bool {
+        let moved = |drag| matches!(drag, Drag::On(s) if s.moved);
+        let first = moved(next) && !moved(self.drag);
+        self.drag = next;
+        first
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     /// Not moved far enough yet to know.
@@ -395,6 +405,7 @@ struct Scroll {
     finger: [f32; 2],
     at: u64,
     started: bool,
+    moved: bool,
 }
 
 struct State {
@@ -973,12 +984,15 @@ unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
         let base = base_addr();
         steady(base, regs.rcx);
         point(base, regs.rcx);
-        roll(base, regs.rcx);
+        let moved = roll(base, regs.rcx);
         refill(base, regs.rcx);
         if let Some(epoch) = epoch {
             drain_actions(&mut keys);
             if !keys.is_empty() {
                 enqueue_keys(bridge, &keys, epoch);
+            } else if moved && OUT.load(Ordering::Acquire) {
+                #[cfg(unix)]
+                report_drag(bridge, epoch, &PENDING);
             }
         }
     }));
@@ -1896,15 +1910,26 @@ impl Scroll {
             finger,
             at,
             started: false,
+            moved: false,
         }
     }
 
     /// Called on the UI thread for a visible scroller, including the first drag frame.
-    fn apply(mut self, base: usize, at: [f32; 2], now: u64) -> Drag {
+    fn apply(
+        mut self,
+        at: [f32; 2],
+        now: u64,
+        move_by: impl FnOnce(u64, [f32; 2]) -> Option<bool>,
+    ) -> Drag {
         let step = self.follow(at, now);
-        // SAFETY: drag has resolved the visible widget on this screen.
-        if step != [0.0, 0.0] && unsafe { scroll(base, self.widget, step) } != Some(true) {
-            self.speed = [0.0; 2];
+        if step != [0.0, 0.0] {
+            // SCROLL_TO returns zero when clamped at the current position.
+            // The speed estimator starts even on a blocked drag.
+            if move_by(self.widget, step) == Some(true) {
+                self.moved = true;
+            } else {
+                self.speed = [0.0; 2];
+            }
         }
         Drag::On(self)
     }
@@ -1967,11 +1992,13 @@ fn drag(
     focus: &[(u64, u64)],
     press: Option<Press>,
     fling: Option<Scroll>,
-) {
+) -> bool {
     let now = now_us();
     let there = |w: u64| scrolls(base, w) && shown(base, w) && top(base, w) == view.root;
     let at = view.on_screen(finger);
     if let Some(press) = press {
+        // SAFETY: both callers below have resolved a visible scroller on this screen.
+        let move_by = |widget, step| unsafe { scroll(base, widget, step) };
         let next = match press.drag {
             Drag::Unknown => {
                 let from = view.on_screen(press.from);
@@ -1981,7 +2008,7 @@ fn drag(
                     unsafe { scroller_there(base, view.root, from, focus, Some(across), FOOT) };
                 match found {
                     Some((widget, way)) => {
-                        Scroll::start(widget, way, from, press.at).apply(base, at, now)
+                        Scroll::start(widget, way, from, press.at).apply(at, now, move_by)
                     }
                     // SAFETY: as above.
                     None if across => {
@@ -2016,7 +2043,7 @@ fn drag(
                 }
             }
             Drag::Swipe(item) => Drag::Swipe(item),
-            Drag::On(scroll) if there(scroll.widget) => scroll.apply(base, at, now),
+            Drag::On(scroll) if there(scroll.widget) => scroll.apply(at, now, move_by),
             // It follows again once it is back.
             Drag::On(scroll) if moving_on(scroll.widget) => Drag::On(scroll),
             _ => Drag::Nothing,
@@ -2024,13 +2051,14 @@ fn drag(
         let mut st = state();
         if let Some(p) = &mut st.press
             && p.from == press.from
+            && p.at == press.at
         {
-            p.drag = next;
+            return p.update_drag(next);
         }
     } else if let Some(mut fling) = fling {
         if !there(fling.widget) && moving_on(fling.widget) {
             // It catches up after.
-            return;
+            return false;
         }
         let (step, mut on) = fling.glide(now);
         // SAFETY: as above.
@@ -2041,6 +2069,7 @@ fn drag(
             st.fling = on.then_some(fling);
         }
     }
+    false
 }
 
 /// How far to scroll now of what is `left`, `us` after the last time.
@@ -2077,7 +2106,8 @@ fn refill(base: usize, screens: u64) {
 
 /// On the thread of `screens`, before their update, if they are the phone's: the wheel scrolls what is under the
 /// finger and leaves the selection alone. So does the finger itself ([`drag`]).
-fn roll(base: usize, screens: u64) {
+/// Returns true only on the first direct movement, never on a wheel step or fling.
+fn roll(base: usize, screens: u64) -> bool {
     let now = now_us();
     let (view, finger, focus, notches, rolling) = {
         let mut st = state();
@@ -2085,22 +2115,22 @@ fn roll(base: usize, screens: u64) {
             .press
             .filter(|p| p.far > DRAG && !matches!(p.drag, Drag::Nothing | Drag::Swiped));
         if st.wheel == 0 && st.roll.is_none() && press.is_none() && st.fling.is_none() {
-            return;
+            return false;
         }
         let (Some(view), Some(finger)) = (st.view, st.finger) else {
-            return;
+            return false;
         };
         if !touch() || now.saturating_sub(view.at) > VIEW_LASTS_US {
             (st.wheel, st.roll, st.fling) = (0, None, None);
-            return;
+            return false;
         }
         if !on_screens(screens, view.widget) {
-            return;
+            return false;
         }
         if st.tap.is_some() {
             // A finger put down stops it.
             (st.wheel, st.roll, st.fling, st.hover) = (0, None, None, true);
-            return;
+            return false;
         }
         if st.wheel != 0 && press.is_none() {
             st.fling = None;
@@ -2128,7 +2158,7 @@ fn roll(base: usize, screens: u64) {
     if moving_on(last) && !there(last) && rolling.is_none_or(|r| r.0 == last) {
         // It is back in a frame or two, and catches up.
         state().wheel += notches;
-        return;
+        return false;
     }
     let mut rolling = rolling.filter(|r| there(r.0));
     if notches != 0 {
@@ -2159,7 +2189,7 @@ fn roll(base: usize, screens: u64) {
             if !all {
                 st.arrows = (st.arrows + notches).clamp(-10, 10);
             }
-            return;
+            return false;
         };
         let by = way.map(|v| v * NOTCH * -notches as f32);
         rolling = Some(match rolling {
@@ -2181,6 +2211,7 @@ fn roll(base: usize, screens: u64) {
     st.roll = next;
     // Something else is under the finger.
     st.hover = true;
+    false
 }
 
 /// There may be more to see that way (`down` or up): not all of `places` is on a screen this `high`, and the
@@ -2676,6 +2707,34 @@ pub fn set_active(active: bool) {
     }
 }
 
+// Direct movement never enqueues a key. Drop the click if input dispatch
+// is busy or the contact ended while the screen was updating.
+#[cfg(unix)]
+fn report_drag(bridge: &Bridge, epoch: u64, contact: &Mutex<Pending>) {
+    let Ok(commands) = bridge.commands.try_lock() else {
+        return;
+    };
+    if !commands.ready || commands.call_only || !bridge.accepts_native_touch() {
+        return;
+    }
+    // Home already has feedback from the selected tile changing.
+    if !bridge
+        .grid
+        .try_lock()
+        .is_ok_and(|grid| !grid.tracks_focus())
+    {
+        return;
+    }
+    if let Ok(p) = contact.try_lock()
+        && p.epoch == epoch
+        && p.down
+        && !p.cancelled
+        && !p.interrupted
+    {
+        bridge.phone_sound(server::cues::Cue::Move);
+    }
+}
+
 fn enqueue_keys(bridge: &Bridge, keys: &[u8], epoch: u64) {
     let mut pending = bridge
         .commands
@@ -2958,5 +3017,110 @@ mod touch_tests {
         assert_eq!(scroll.follow([80., 280.], 30_000), [0., 40.]);
         assert!(scroll.started);
         assert!((scroll.speed[1] - 40.0 / 10_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn direct_drag_clicks_only_on_its_first_real_move() {
+        let mut press = Press {
+            at: 10_000,
+            from: [80., 320.],
+            far: 80.,
+            stopped: false,
+            drag: Drag::Unknown,
+        };
+        let mut scroll = Scroll::start(1, [0., 1.], press.from, press.at);
+        for (y, result, expected) in [
+            (320., Some(true), false),  // no displacement
+            (360., Some(false), false), // already at the edge
+            (380., None, false),
+            (300., Some(true), true),
+            (240., Some(true), false),
+            (220., Some(false), false),
+            (280., Some(true), false),
+        ] {
+            let next = scroll.apply([80., y], scroll.at + 20_000, |_, step| {
+                assert_ne!(step, [0.; 2]);
+                result
+            });
+            assert_eq!(press.update_drag(next), expected);
+            let Drag::On(updated) = next else {
+                panic!("lost the active scroll")
+            };
+            scroll = updated;
+        }
+        let mut st = State {
+            press: Some(press),
+            ..EMPTY_STATE
+        };
+        let_go(&mut st, 180_000);
+        assert!(st.press.is_none() && st.fling.is_some());
+        assert!(st.tap.is_none());
+        for next in [Drag::Nothing, Drag::Swipe(1), Drag::Swiped] {
+            assert!(!press.update_drag(next));
+        }
+        let fresh = Scroll::start(1, [0., 1.], press.from, 200_000);
+        press.drag = Drag::Unknown;
+        assert!(press.update_drag(fresh.apply([80., 240.], 230_000, |_, _| Some(true))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_drag_sound_requires_the_current_native_contact() {
+        use pengvin_mod::phone::PhoneState;
+
+        let bridge = Bridge::new(server::Config::test_config());
+        let _viewer = bridge.latest.subscribe();
+        let mut sounds = bridge.sounds.subscribe();
+        bridge.ready.store(true, Ordering::Release);
+        bridge.visible.store(true, Ordering::Release);
+        bridge.interactive.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.commands.lock().unwrap().ready = true;
+        let contact = Mutex::new(Pending::new());
+        let press = || {
+            let mut input = contact.lock().unwrap();
+            input.push([0.2, 0.8], true);
+            assert!(input.sample().1);
+            input.epoch
+        };
+        let old = press();
+        contact.lock().unwrap().cancel();
+        report_drag(&bridge, old, &contact);
+        contact.lock().unwrap().interrupt();
+        let epoch = press();
+        contact.lock().unwrap().interrupted = false;
+        report_drag(&bridge, old, &contact);
+        bridge.commands.lock().unwrap().call_only = true;
+        report_drag(&bridge, epoch, &contact);
+        bridge.commands.lock().unwrap().call_only = false;
+        bridge.window_focused.store(false, Ordering::Release);
+        report_drag(&bridge, epoch, &contact);
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.stow_active.store(true, Ordering::Release);
+        report_drag(&bridge, epoch, &contact);
+        bridge.stow_active.store(false, Ordering::Release);
+        bridge.grid.lock().unwrap().update(
+            PhoneState {
+                flags: PhoneState::HOME | PhoneState::FREE,
+                selected: 42,
+                ..Default::default()
+            },
+            Vec::new,
+        );
+        report_drag(&bridge, epoch, &contact);
+        bridge
+            .grid
+            .lock()
+            .unwrap()
+            .update(Default::default(), Vec::new);
+        assert!(sounds.try_recv().is_err());
+        report_drag(&bridge, epoch, &contact);
+        let event = sounds
+            .try_recv()
+            .unwrap()
+            .message(std::time::Instant::now())
+            .unwrap();
+        assert!(event.contains(r#""cue":"move""#));
+        assert!(bridge.pop_command().is_none());
     }
 }

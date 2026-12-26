@@ -1,7 +1,7 @@
 -- Run each installed provider against a fake display, input and VISE event bus.
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
-    local launch, presses = true, 0
+    local launch, presses, lastPress = true, 0, nil
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
@@ -9,7 +9,7 @@ local function run(mode)
             on = function(event, f) callbacks[event] = f end,
             emit = function(event, value)
                 if event == "ifruit:page_v1" then reply = value end
-                if event == "vicegarage.app.press" then presses += 1 end
+                if event == "vicegarage.app.press" then presses += 1 lastPress = value end
             end,
         },
         gameui = {
@@ -39,7 +39,7 @@ local function run(mode)
             draw = {
                 begin_frame=noop, end_frame=noop, set_screen=noop, rect=noop,
                 image=noop, round_rect=noop, shape=noop, cap_size=noop,
-                measure=function() return 32 end, text=noop, count=function() return 0 end,
+                measure=function() return 32 end, text=function() return 32, 20 end, count=function() return 0 end,
             },
         }
     end
@@ -77,14 +77,95 @@ local function run(mode)
     probe()
     tick(.01)
     assert(reply and reply.open and reply.app == SELF and display == 321, "startup must handle Back")
-    assert(reply.back_only == true, "only Back is available during startup")
+    assert(reply.back_only and not reply.swipe_pages, "only Back is available during startup")
     local first = reply
     for _, key in {"tap", "accept", "left", "up", "down", "right", "tab_left", "tab_right"} do
         send(key)
         tick(.01)
         assert(open and not inside and not asking and presses == 0)
     end
-    if mode == "transition" then
+    if mode == "tabs" then
+        local function sync()
+            tick(.01) -- dispatch and paint
+            tick(.01) -- poll the new page
+            probe()
+            tick(.01)
+            assert(reply.open and not reply.back_only)
+        end
+        local function add(name, order)
+            callbacks["vicegarage.app.section"]({v=1, mod=name, order=order, rows={
+                {label="Parking", change=true, value="Nose out"},
+                {label="Lot", change=true, slider=true, value="$500", select="Claim", ask="Claim it?"},
+            }})
+        end
+        local other = {}
+        for _, name in {"ViceGarage", "ViceGarageBoats", "ViceGaragePics"} do
+            if name ~= MOD then table.insert(other, name) end
+        end
+        add(MOD, 1)
+        tick(1)
+        sync()
+        assert(tab == MOD and not reply.swipe_pages)
+        local single = reply
+        send("right")
+        sync()
+        assert(presses == 1 and lastPress.row == 0 and lastPress.key == "right")
+
+        -- A queued adjustment must not survive the arrival of another tab.
+        send("left")
+        add(other[1], 2)
+        add(other[2], 3)
+        sync()
+        assert(reply.swipe_pages and reply.revision ~= single.revision)
+        send("right", single)
+        local original = reply
+        -- The host sends one tab action at lift. The highlighted option
+        -- must not change, even with a queued accept from the old page.
+        send("tab_right")
+        send("accept")
+        sync()
+        assert(tab == other[1] and reply.swipe_pages and reply.revision ~= original.revision)
+        send("tab_right", original)
+        sync()
+        assert(tab == other[1])
+        send("tab_left")
+        sync()
+        assert(tab == MOD and at[MOD] == 1 and not inside and presses == 1)
+
+        send("tab_right")
+        physical = "down"
+        tick(.01)
+        physical = nil
+        sync()
+        assert(tab == MOD and at[MOD] == 2 and presses == 1, "physical selection wins")
+        local listPage = reply
+        send("accept")
+        sync()
+        assert(inside and not asking and row == 1 and not reply.swipe_pages)
+        send("tab_left", listPage)
+        send("left")
+        sync()
+        assert(tab == MOD and presses == 2 and lastPress.row == 1 and lastPress.key == "left")
+        send("down")
+        send("accept")
+        sync()
+        assert(asking and not yes and not reply.swipe_pages)
+        send("tab_right")
+        send("right")
+        sync()
+        assert(tab == MOD and asking and not yes and presses == 2, "no horizontal confirmation")
+        send("back")
+        sync()
+        assert(inside and not asking and not reply.swipe_pages)
+        send("back")
+        sync()
+        assert(not inside and reply.swipe_pages)
+        send("tab_left")
+        for _, name in other do callbacks["vicegarage.app.gone"]({mod=name}) end
+        sync()
+        assert(tab == MOD and not reply.swipe_pages and presses == 2)
+        return
+    elseif mode == "transition" then
         tick(1) -- splash expires, no provider section yet
         tick(.01)
         assert(reply.open and reply.back_only and reply.revision ~= first.revision, "loading needs a separate token")
@@ -125,5 +206,5 @@ local function run(mode)
     tick(.01)
     assert(not open and not reply.open and display == 35 and presses == 0, "restore phone on Back")
 end
-for _, mode in {"splash", "loading", "transition", "physical", "lost"} do run(mode) end
-print("ViceGarage startup, transitions, physical priority and ownership passed")
+for _, mode in {"splash", "loading", "transition", "tabs", "physical", "lost"} do run(mode) end
+print("ViceGarage startup, tab gestures, sliders, confirmation, physical priority and ownership passed")

@@ -22,7 +22,9 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "-- ---- Drawing ----",
         r#"inbox.ifruit = (function()
-	local ok, phone = pcall(function() return require("ifruit_phone").bind("vicehustling_trap") end)
+	local ok, phone = pcall(function()
+		return require("ifruit_phone").bind("vicehustling_trap", {swipe_pages = true})
+	end)
 	if not ok or type(phone) ~= "table" or type(phone.step) ~= "function"
 		or type(phone.close) ~= "function" then return nil end
 	local t = { tabs = {} }

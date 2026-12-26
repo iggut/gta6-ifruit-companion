@@ -35,7 +35,8 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function giveBack()",
-        r#"local bound, handset = pcall(function() return require("ifruit_phone").bind(SELF) end)
+        r#"local gestures = {swipe_pages = false}
+local bound, handset = pcall(function() return require("ifruit_phone").bind(SELF, gestures) end)
 if not bound then handset = { poll = function() end, close = function() end } end
 local revision = 0
 local layout = nil
@@ -152,6 +153,9 @@ local function remote(s, all, r)
     -- Between startup pages wait for the next paint. Polling the new token
     -- flushes old actions without discarding the live surface challenge.
     if waiting and layout ~= current then return end
+    -- Swipe across tabs only on a multi-section list. Sliders and a lone
+    -- section keep their normal horizontal adjustments.
+    gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1
     local action = handset.poll(surface, layout, waiting)
     if not action then return end
     if waiting then return if action.kind == "back" then "back" else nil end

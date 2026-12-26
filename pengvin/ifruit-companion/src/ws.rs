@@ -864,6 +864,59 @@ mod tests {
     }
 
     #[test]
+    fn rejected_press_cannot_become_a_tap_when_a_direct_page_renews() {
+        use std::time::Instant;
+
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let _viewer = bridge.latest.subscribe();
+        for flag in [&bridge.ready, &bridge.visible, &bridge.window_focused] {
+            flag.store(true, Ordering::Release);
+        }
+        bridge.switch_route(crate::mirror::Route::Direct {
+            app: 43,
+            screen: 6,
+            stamp: 82,
+            landscape: false,
+            ticket: 0,
+        });
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let route = bridge.status_snapshot().route_id;
+        let generation = crate::mirror::DIRECT | 82;
+        let renew = |at| {
+            bridge
+                .handset
+                .lock()
+                .unwrap()
+                .refresh_provider(Some((generation, false)), at)
+        };
+        let poll = || {
+            bridge
+                .handset
+                .lock()
+                .unwrap()
+                .poll_provider(generation, false, Instant::now())
+        };
+        let socket = server::TouchSession::new(&bridge);
+        let finger = |y: f32, down| {
+            let cmd = json!({"t":"touch","x":0.4,"y":y,"down":down,"route_id":route});
+            assert!(handle_command(&bridge, &socket, &cmd.to_string()).is_none());
+        };
+        // During a hitch the input lease can expire while the last frame
+        // is still visible. The next tick renews the same layout stamp.
+        renew(Instant::now() - Duration::from_millis(500));
+        assert!(!bridge.status_snapshot().menu_touch);
+        finger(0.7, 1);
+        renew(Instant::now());
+        assert!(bridge.status_snapshot().menu_touch);
+        finger(0.3, 1); // MOVE uses the same wire format as DOWN.
+        finger(0.3, 0);
+        assert_eq!(poll(), 0, "swipe selected the row under its lift");
+        finger(0.3, 1);
+        finger(0.3, 0);
+        assert_eq!(poll() & 0xff, 1, "fresh tap after the ignored lift");
+    }
+
+    #[test]
     fn app_controls_require_a_scoped_registered_page_and_an_idle_touch() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         let viewer = bridge.latest.subscribe();
