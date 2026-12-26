@@ -1639,6 +1639,28 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         return current != null && current.status != null && current.status.touch;
     }
 
+    private void onEditorTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        float x = event.getX(), y = event.getY();
+        if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                || !screen.contains(x, y) || !screen.acceptsContact(event.getDownTime())
+                || !liveScreen() || !hasWindowFocus() || !wsOpen || !session.canEdit(fieldRoute, now())
+                || !session.acceptsEdit(event.getDownTime()) || controls.isShown()) {
+            cancelGesture();
+            return;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelGesture();
+            touch.onDown(x, y, event.getDownTime());
+            return;
+        }
+        for (int i = 0; i < event.getHistorySize(); i++)
+            touch.trackFirst(event.getHistoricalX(i), event.getHistoricalY(i));
+        if (action == MotionEvent.ACTION_MOVE) touch.trackFirst(x, y);
+        if (action == MotionEvent.ACTION_UP && touch.finishLocalTap(x, y, event.getEventTime()))
+            openControls();
+    }
+
     /** True while the stream view is shown and interactive. */
     private boolean onStreamTouch(MotionEvent event) {
         int action = event.getActionMasked();
@@ -1646,6 +1668,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Reject the whole gesture at its start, including camera drag and pinch.
         // A drag that started inside still needs its final lift outside the frame.
         if (action == MotionEvent.ACTION_DOWN && !screen.contains(x, y)) return false;
+        if (fieldRoute != 0) {
+            onEditorTouch(event);
+            return true;
+        }
         if (session == null || !screen.acceptsContact(event.getDownTime())
                 || !session.acceptsGesture(event.getDownTime())) {
             if (action == MotionEvent.ACTION_DOWN && liveScreen()) showOpeningFeedback();

@@ -856,9 +856,13 @@ def phone_editor(f):
     f.view_only = True
     page(46)
     wait_for(lambda: views()['handle'].get('content-desc') == 'Text input. Phone controls')
-    press('handle')
+    x, y = (n // 2 for n in screenshot().size)
+    shell('input', 'swipe', x, y, x, y + 160, 160)
+    assert 'phoneText' not in views() and not f.events, 'A drag opened the keyboard or sent input'
+    press('stream')
     editor = views()
-    assert editor['phoneText'].get('focused') == 'true', 'Type must focus the field directly'
+    assert editor.get('phoneText', {}).get('focused') == 'true', 'A tap must focus the active field'
+    assert not f.events, 'Opening the keyboard must be local'
     assert 'btnClearSearch' not in editor, 'Unknown field gained a delete action'
     shell('input text keyboard')
     press('btnAccept')

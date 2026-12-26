@@ -117,6 +117,16 @@ public final class TouchController {
         return distance;
     }
 
+    // A focused editor owns the picture. Recognize only a short local tap,
+    // without running the controller callbacks for movement, Select or Back.
+    boolean finishLocalTap(float x, float y, long timeMs) {
+        trackFirst(x, y);
+        long duration = timeMs - downTimeMs;
+        boolean tap = active && !twoFingers && !moved && duration >= 0 && duration < TAP_MAX_MS;
+        onCancel();
+        return tap;
+    }
+
     enum RawLift { TAP, DRAG, CANCEL, BACK }
     enum RawEdge { WAIT, ARM, SCROLL }
 

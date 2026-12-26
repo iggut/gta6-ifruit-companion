@@ -20,6 +20,27 @@ public class TouchTest implements TouchController.Callbacks {
         actions.clear();
     }
 
+    private void editorTap() {
+        TouchController touch = new TouchController(this, 2f);
+        touch.onDown(30, 50, 100);
+        if (!touch.finishLocalTap(32, 54, 200) || touch.finishLocalTap(32, 54, 201))
+            throw new AssertionError("a short tap should open the keyboard once");
+        touch.onDown(30, 50, 100);
+        touch.trackFirst(80, 50);
+        if (touch.finishLocalTap(30, 50, 200)) throw new AssertionError("drag returned");
+        touch.onDown(30, 50, 100);
+        if (touch.finishLocalTap(30, 150, 200)) throw new AssertionError("swipe on lift");
+        touch.onDown(30, 50, 100);
+        if (touch.finishLocalTap(30, 50, 520)) throw new AssertionError("held too long");
+        touch.onDown(30, 50, 100);
+        touch.onCancel();
+        if (touch.finishLocalTap(30, 50, 200)) throw new AssertionError("field changed");
+        touch.onDown(30, 50, 100);
+        touch.onSecondDown(30, 50, 60, 50, 120);
+        if (touch.finishLocalTap(30, 50, 200)) throw new AssertionError("second finger");
+        expect("local taps never send game commands");
+    }
+
     private void directEdge() {
         TouchController touch = new TouchController(this, 3f);
         touch.onDown(15, 300, 0);
@@ -54,6 +75,7 @@ public class TouchTest implements TouchController.Callbacks {
     }
 
     private void test() {
+        editorTap();
         directEdge();
         TouchController touch = new TouchController(this, 2f);
         touch.onDown(12, 150, 0, true);

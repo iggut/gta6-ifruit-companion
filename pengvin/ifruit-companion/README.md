@@ -46,9 +46,9 @@ Use in-game controls for view-only apps. Closing a custom page restores native t
 
 ### Typing in registered apps
 
-Tap **Type** to open the Android keyboard. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft. Dismiss the keyboard to see Setup and the stream settings again.
+When **Type** appears, tap anywhere on the phone picture or tap **Type** to open the Android keyboard. This tap stays on Android. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft. Dismiss the keyboard to see Setup and the stream settings again.
 
-PengTube 1.1.0 starts with a search already in the box. To replace it, select the box, tap **Type** and choose **Clear search** before entering your draft. The keyboard stays open after **Clear search** and **Insert**. Check the search box above the keyboard before tapping **Confirm**. **Back** restores the previous search until you confirm.
+PengTube 1.1.0 starts with a search already in the box. To replace it, select the box, tap it again when **Type** appears and choose **Clear search** before entering your draft. The keyboard stays open after **Clear search** and **Insert**. Check the search box above the keyboard before tapping **Confirm**. **Back** restores the previous search until you confirm.
 
 This requires the v6 post-paint helper. A registered app must own the visible page, hold exclusive keyboard focus, request typed input and handle phone buttons. Pages that supply a separate touch layout keep their own controls. The app receives text through its own `drain_typed` call. The helper never types into the desktop, changes the clipboard or sends simulated game keys. Local typing takes priority.
 
