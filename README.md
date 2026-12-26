@@ -93,6 +93,8 @@ On supported VISE versions you can open **Apps**, tap **ViceGarage** or **The Co
 
 Palmshift, VI-Stance, Trailer Hoes, TRAP and the FruitBridge launcher also support direct touch on the [tested versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). In Sunshine, swipe to move the highlight and tap to select it. Check the highlighted option before tapping.
 
+PandaMart and Pandakea show their pages with the renderer helper. For touch controls, the [optional local builder](pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea) creates a separate PandaMart 7.0.1 build from the community catalog. Tap a listing to browse, and use Select to confirm purchases.
+
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
 For PengVIn phone apps that provide directional controls, swipe to move the highlight and tap anywhere to select it. The controls sheet shows the actions available on the current screen. Wake works in the driver’s seat when the game gives the phone control of D-pad Up.

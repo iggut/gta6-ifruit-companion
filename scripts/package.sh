@@ -29,7 +29,7 @@ tools=${ANDROID_HOME:-$HOME/Android/sdk}/build-tools/${ANDROID_BUILD_TOOLS:-35.0
 cp "$apk" "$out/"
 dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests" "$dest/sdk"
-cp "$mod"/sdk/{README.md,ifruit_phone.rs,REGISTERED.md,ifruit_app.rs,pandamart-7.0.1.patch,LICENSE-PandaMart-MIT.txt} "$dest/sdk/"
+cp "$mod"/sdk/{README.md,ifruit_phone.rs,REGISTERED.md,ifruit_app.rs,build_pandamart.py,pandamart-7.0.1.patch,LICENSE-PandaMart-MIT.txt} "$dest/sdk/"
 (cd "$mod" && cargo build --locked --release)
 cp "$mod"/{LICENSE,README.md,VISE.md,icon.svg,mod.toml,renderer.py,native/LICENSE.go-qrcode,target/release/libpengvin_ifruit_companion.so} "$dest/"
 cp "$mod"/{pengvin-0.3.1-phone.patch,pengvin-post-paint.patch} "$dest/"

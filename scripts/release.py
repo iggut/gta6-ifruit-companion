@@ -200,6 +200,7 @@ def verify():
             "sdk/ifruit_phone.rs",
             "sdk/REGISTERED.md",
             "sdk/ifruit_app.rs",
+            "sdk/build_pandamart.py",
             "sdk/pandamart-7.0.1.patch",
             "sdk/LICENSE-PandaMart-MIT.txt",
             "relay/ifruit-relay.py",

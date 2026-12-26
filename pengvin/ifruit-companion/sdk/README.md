@@ -23,17 +23,27 @@ A new revision cancels the old gesture and all pending presses. A vertical swipe
 
 ## PandaMart and Pandakea
 
-The [source patch](pandamart-7.0.1.patch) targets Leering’s PandaMart 7.0.1 in the PengVIn community catalog at `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Both apps use that mod. The companion does not change an installed PandaMart or ship its assets. Use a clean checkout of that catalog revision and point `sdk` to this directory. From the catalog root run
+Leering’s PandaMart 7.0.1 supplies both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.
+
+### Build a separate copy
+
+Use Linux x86-64, Python 3.10+, Git, Rust 1.100.1 and a local clone of the PengVIn community catalog containing commit `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Cargo needs the locked dependencies cached locally. If needed, run `cargo fetch --locked --manifest-path pandamart/Cargo.toml` from a trusted checkout of that revision before building. Run the following from this SDK directory with your local path to the catalog.
 
 ```sh
-git apply --check --directory=pandamart "$sdk/pandamart-7.0.1.patch" &&
-git apply --directory=pandamart "$sdk/pandamart-7.0.1.patch" &&
-cd pandamart &&
-cp "$sdk/ifruit_phone.rs" port/crates/phonemod-hle/src/ &&
-cargo test --locked -p phonemod-hle -p phonemod-gpu --lib &&
-cargo build --profile quick --locked
+out=$(mktemp -d)
+python3 build_pandamart.py /path/to/pengvin-community-mods "$out/pandamart"
 ```
 
-Use the rebuilt `libpandamart.so` with the matching catalog, configuration, manifest, notices and licenses in a separate test profile. Enable VISE, PandaMart and the companion. Let both apps register with the handset closed after loading a save. Open Apps and choose either shop. Tap a row to browse. For a purchase, setting or waypoint, tapping only highlights the action. Use Select to confirm or Back to leave. The controller-only “The full list” panel is available through the game controls. The shop’s own editor and other gameplay outside the phone still use physical controls.
+The script reads only the pinned Git objects, checks the catalog and SDK, applies the [source patch](pandamart-7.0.1.patch) in a temporary directory and runs the shop and renderer tests. It builds offline and puts the library, default settings, generated catalog and license files in a new folder. The destination must have an existing parent outside Git worktrees. A failed build leaves no partial mod.
 
-The patch includes context from PandaMart, copyright 2026 Leering, under the [PandaMart MIT license](LICENSE-PandaMart-MIT.txt). Keep the upstream notices and licenses with any build. Companion code follows the [project license](../LICENSE).
+Use this folder as the only `pandamart` in a separate test profile. Enable it with VISE and iFruit Companion and restart the title. Let the two apps register with the phone stowed after loading a save. Then open **Apps** and choose either shop.
+
+### On the phone
+
+- Tap a tab, department or listing to browse. Swipe vertically to move by up to five rows or sideways to navigate.
+- In PandaMart’s Vehicles tab, scroll to **The full list**. Tapping it or using the companion’s Select opens a flat list of the current phone listings. Tap an index tab to jump directly to a section. The index uses row numbers for price ordering or titles outside the supported alphabet. Tap Sort to switch order. Back returns through item details, the list and the shop.
+- Actions belonging to an item stay on its detail page. Tapping a purchase, setting or waypoint highlights it. Open the controls sheet and use **Select** to confirm. Back leaves without confirming.
+- If the shop changes a category, the price setting, or an offer while you select it, the phone refreshes the page. Check the updated selection and price before confirming again.
+- Physical controls keep their original behavior, including opening the desktop text panel from Vehicles. That panel, furniture placement and gameplay outside the handset use the game controls.
+
+Keep the original notices, GPL and MIT licenses with local builds. The patch includes context from Leering’s PandaMart and its VODKA base. See the [PandaMart MIT license](LICENSE-PandaMart-MIT.txt), the catalog’s `NOTICE.txt` and the [companion license](../LICENSE). The companion archive includes no PandaMart library or shop assets.

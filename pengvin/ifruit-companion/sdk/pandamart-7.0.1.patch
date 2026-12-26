@@ -1,11 +1,24 @@
+diff --git a/port/crates/larp-gpu/src/phonescreen/mod.rs b/port/crates/larp-gpu/src/phonescreen/mod.rs
+index 2fa4ad1..61794e4 100644
+--- a/port/crates/larp-gpu/src/phonescreen/mod.rs
++++ b/port/crates/larp-gpu/src/phonescreen/mod.rs
+@@ -14,7 +14,7 @@ mod page;
+ mod png;
+ mod text;
+
+-pub use page::{Page, Row, RowKind, Showroom, panda_icon_png};
++pub use page::{Offer, Page, Row, RowKind, Showroom, panda_icon_png};
+ static FURNITURE_PHOTOS: &[&[u8]] = &[];
+
+ use std::sync::Mutex;
 diff --git a/port/crates/larp-gpu/src/phonescreen/page.rs b/port/crates/larp-gpu/src/phonescreen/page.rs
-index 413b829..9a76ce8 100644
+index 413b829..b2b38f5 100644
 --- a/port/crates/larp-gpu/src/phonescreen/page.rs
 +++ b/port/crates/larp-gpu/src/phonescreen/page.rs
 @@ -14,6 +14,34 @@ use super::text::{Font, Surface};
  #[path = "pandakea.rs"]
  mod pandakea;
- 
+
 +/// Indices are absolute within the painted Page, before scrolling.
 +#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 +pub enum Hit {
@@ -37,7 +50,42 @@ index 413b829..9a76ce8 100644
  /// The ids select illustrations without using translated names or prices.
  #[derive(Debug, Clone, PartialEq)]
  pub enum Showroom {
-@@ -395,6 +423,10 @@ pub fn draw(page: &Page, width: u32, height: u32) -> Vec<[u8; 4]> {
+@@ -73,6 +101,16 @@ impl Row {
+     }
+ }
+
++/// Untranslated identity of a live button, before the review prompt.
++#[derive(Debug, Clone, PartialEq)]
++pub struct Offer {
++    pub key: u32,
++    pub link: bool,
++    pub furniture: bool,
++    pub label: String,
++    pub value: Option<String>,
++}
++
+ /// A page: its title, its rows (all of them; the page scrolls to keep the
+ /// chosen one in view), the chosen row, an optional picture above the
+ /// rows, an optional notice, and a line at the bottom.
+@@ -82,6 +120,17 @@ pub struct Page {
+     pub title: String,
+     pub back: bool,
+     pub rows: Vec<Row>,
++    /// Stable shop identities, in list order, excluding the sort row.
++    pub listing_keys: Vec<u32>,
++    pub group_names: Vec<String>,
++    pub free: Option<bool>,
++    pub item_key: Option<u32>,
++    pub offers: Vec<Offer>,
++    pub review: Option<u64>,
++    /// Position of the entry that would normally open the desktop text panel.
++    pub full_list_row: Option<usize>,
++    /// Full-list index tabs point to rows of this exact paint.
++    pub jump_rows: Vec<usize>,
+     pub chosen: Option<usize>,
+     pub picture: Option<PathBuf>,
+     /// A second picture, drawn under the rows (a home's inside).
+@@ -395,6 +444,10 @@ pub fn draw(page: &Page, width: u32, height: u32) -> Vec<[u8; 4]> {
  /// As [`draw`], over `base` (RGBA rows of the same size) where the page
  /// leaves the picture as it is (the home-screen icon's surroundings).
  pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -> Vec<[u8; 4]> {
@@ -48,14 +96,14 @@ index 413b829..9a76ce8 100644
      let mut c = Canvas::new(width, height);
      if let Some(base) = base.filter(|b| b.len() == (width * height) as usize) {
          c.fill_from(base);
-@@ -444,12 +476,13 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
+@@ -444,12 +497,13 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
              }
          }
      }
 -    px
 +    (px, c.targets)
  }
- 
+
  /// The picture (32-bit, top-down) the page is drawn into.
  struct Canvas {
      surface: Surface,
@@ -63,7 +111,7 @@ index 413b829..9a76ce8 100644
      lang: larp_i18n::Lang,
      w: i32,
      h: i32,
-@@ -471,7 +504,11 @@ struct Canvas {
+@@ -471,7 +525,11 @@ struct Canvas {
  impl Canvas {
      fn new(width: u32, height: u32) -> Canvas {
          let (w, h) = (width.max(1) as i32, height.max(1) as i32);
@@ -74,9 +122,9 @@ index 413b829..9a76ce8 100644
 +    fn target(&mut self, rect: [i32; 4], hit: Hit) {
 +        self.targets.push(Target { rect, radius: 0.0, hit: Some(hit) });
      }
- 
+
      /// The bitmap takes `base`'s pixels (RGBA, w x h).
-@@ -710,7 +747,10 @@ impl Canvas {
+@@ -710,7 +768,10 @@ impl Canvas {
                  Some(to) => format!("\u{2039}  {to}"),
                  None => "\u{2039}".to_owned(),
              };
@@ -88,7 +136,7 @@ index 413b829..9a76ce8 100644
          }
          // The kicker (green) and the title (serif). A long name gets smaller
          // (to 60 %) before it is cut.
-@@ -733,6 +773,8 @@ impl Canvas {
+@@ -733,6 +794,8 @@ impl Canvas {
              self.text(self.px(4.0), top + self.px(8.0), 8.5, 400, SANS, DIM, "LB", hint, 0);
              self.text(w - self.px(4.0), top + self.px(8.0), 8.5, 400, SANS, DIM, "RB", hint, 2);
              let (x0, x1) = (self.px(18.0), w - self.px(18.0));
@@ -97,7 +145,7 @@ index 413b829..9a76ce8 100644
              // The largest type at which all the names fit with a gap between
              // them; each name's cell as wide as the name, the room left shared.
              let gap = self.px(6.0);
-@@ -753,6 +795,9 @@ impl Canvas {
+@@ -753,6 +816,9 @@ impl Canvas {
                  let cell = widths[i] + spare;
                  let cx = x + cell / 2;
                  let chosen = i == page.tab;
@@ -107,7 +155,7 @@ index 413b829..9a76ce8 100644
                  self.text(cx, top + self.px(14.0 - size * 0.55), size, 400, SANS, if chosen { TEXT } else { DIM }, name, cell + gap, 1);
                  if chosen {
                      self.round_rect(cx - widths[i] / 2, top + row_h - self.px(2.5), cx + widths[i] / 2, top + row_h, 0.0, ACCENT);
-@@ -823,11 +868,33 @@ impl Canvas {
+@@ -823,11 +889,33 @@ impl Canvas {
              self.text(w / 2, y + ph / 2 - self.px(10.0), 15.0, 400, SERIF, DIM, none, w - 2 * margin, 1);
          }
          y += lead;
@@ -141,7 +189,7 @@ index 413b829..9a76ce8 100644
              }
              last_hair = matches!(row.kind, RowKind::Item | RowKind::State | RowKind::Bar).then_some(y + rh);
              y += rh;
-@@ -844,7 +911,6 @@ impl Canvas {
+@@ -844,7 +932,6 @@ impl Canvas {
              }
          }
          // The fades: above when scrolled, below when more follows.
@@ -149,7 +197,7 @@ index 413b829..9a76ce8 100644
          if off > 0 {
              for k in 0..fade {
                  for x in 0..w {
-@@ -876,6 +942,8 @@ impl Canvas {
+@@ -876,6 +963,8 @@ impl Canvas {
              let nh = self.px(22.0 + 19.0 * lines.len().min(4) as f32);
              // (Under the title, so the page's name stays readable.)
              let y0 = self.px(TITLE_Y + TITLE_SIZE + 10.0);
@@ -167,13 +215,13 @@ index cb5a5a3..a79749f 100644
  //! the same texture and input as the other phone apps.
 -use super::{Canvas, Page, SANS, Showroom, Source, scaled_photo};
 +use super::{Canvas, Hit, Page, RowKind, SANS, Showroom, Source, Target, scaled_photo};
- 
+
  const NAVY: u32 = 0x092b54;
  const BLUE: u32 = 0x0055b8;
 @@ -17,6 +17,28 @@ impl Shop<'_> {
          c.round_rect(c.px(x), c.px(y), c.px(x + w), c.px(y + h), r * c.u, color);
      }
- 
+
 +    fn control(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: u32, hit: Option<Hit>) {
 +        self.block(x, y, w, h, r, color);
 +        let c = &mut self.0;
@@ -266,7 +314,7 @@ index cb5a5a3..a79749f 100644
              558.,
 @@ -216,16 +232,7 @@ impl Shop<'_> {
      }
- 
+
      fn product(&mut self, p: &Page, id: u16) {
 -        self.print(
 -            15.,
@@ -298,7 +346,7 @@ index 521d692..ba56b01 100644
 +++ b/port/crates/larp-hle/src/settings/lotpage.rs
 @@ -44,6 +44,19 @@ const SORT: usize = 1;
  const FIRST: usize = 2;
- 
+
  impl Browser {
 +    #[cfg(target_os = "linux")]
 +    pub(super) fn touch(&mut self, page: &Page, i: usize, allow_confirm: bool) -> Option<(u32, bool)> {
@@ -319,7 +367,7 @@ index 521d692..ba56b01 100644
 @@ -218,6 +231,27 @@ mod tests {
          assert_eq!(b.found(&inv)[0].number(), 100);
      }
- 
+
 +    #[cfg(target_os = "linux")]
 +    #[test]
 +    fn touch_selects_a_bay_without_setting_a_waypoint_or_typing_blindly() {
@@ -349,7 +397,7 @@ index 7fe6816..4e6f3c5 100644
 --- a/port/crates/larp-hle/src/settings/pandakea.rs
 +++ b/port/crates/larp-hle/src/settings/pandakea.rs
 @@ -7,6 +7,8 @@ use shop::furniture::{self, Product, Store};
- 
+
  #[derive(Default)]
  pub(super) struct Browser {
 +    #[cfg(target_os = "linux")]
@@ -359,7 +407,7 @@ index 7fe6816..4e6f3c5 100644
      item: usize,
 @@ -794,6 +796,46 @@ fn actions(store: &Store, p: &Product) -> Vec<(Row, Action)> {
  }
- 
+
  impl Browser {
 +    #[cfg(target_os = "linux")]
 +    pub(super) fn current(&self, page: &Page, store: &Store) -> bool {
@@ -406,7 +454,7 @@ index 7fe6816..4e6f3c5 100644
              self.screen = match self.screen {
 @@ -861,6 +903,8 @@ impl Browser {
      }
- 
+
      pub(super) fn page(&mut self, store: &Store, money: Option<String>) -> Page {
 +        #[cfg(target_os = "linux")]
 +        { self.shown_home = store.home; }
@@ -416,7 +464,7 @@ index 7fe6816..4e6f3c5 100644
 @@ -1023,6 +1067,54 @@ mod browse_tests {
          assert_eq!(b.act(CONFIRM, &s), Action::Stay);
      }
- 
+
 +    #[cfg(target_os = "linux")]
 +    #[test]
 +    fn direct_browse_never_previews_from_a_tap_or_a_stale_quote() {
@@ -469,11 +517,11 @@ index 7fe6816..4e6f3c5 100644
      fn buying_an_extra_copy_is_a_separate_choice_and_requires_space() {
          let mut b = Browser::default();
 diff --git a/port/crates/larp-hle/src/settings/phoneapp.rs b/port/crates/larp-hle/src/settings/phoneapp.rs
-index 7fb4785..fa8ad4e 100644
+index 7fb4785..0848b4d 100644
 --- a/port/crates/larp-hle/src/settings/phoneapp.rs
 +++ b/port/crates/larp-hle/src/settings/phoneapp.rs
 @@ -73,6 +73,8 @@ enum Level {
- 
+
  #[derive(Default)]
  struct App {
 +    #[cfg(target_os = "linux")]
@@ -481,17 +529,125 @@ index 7fb4785..fa8ad4e 100644
      lot: lotpage::Browser,
      pandakea: Option<pandakea::Browser>,
      open: bool,
-@@ -451,6 +453,8 @@ fn open_app(browser: Option<pandakea::Browser>) {
+@@ -85,6 +87,8 @@ struct App {
+     list_at: usize,
+     item_at: usize,
+     group: usize,
++    /// A flat view of the phone listings. Only remote navigation starts it.
++    full_list: bool,
+     item: u32,
+     /// The exact offer being reviewed. Only a second press at this price may submit it.
+     acquisition: Option<u64>,
+@@ -194,6 +198,62 @@ fn groups(by_price: bool) -> Vec<Group> {
+     groups
+ }
+
++// Keep each action on its parent page. Flattening the raw text panel
++// would turn child action keys into stand-alone offers.
++fn full_group(groups: Vec<Group>, by_price: bool) -> Group {
++    let mut items: Vec<_> = groups.into_iter().flat_map(|g| g.items).collect();
++    items.sort_by_cached_key(|(key, name)| {
++        let price = if by_price { shop::price(*key).unwrap_or(u64::MAX) } else { 0 };
++        (price, tr(name).to_lowercase(), *key)
++    });
++    Group { name: "The full list".into(), icon: ' ', items }
++}
++
++fn visible_groups() -> Vec<Group> {
++    let (by_price, full) = with(|a| (a.by_price, a.full_list));
++    let grouped = groups(by_price && !full);
++    if full { vec![full_group(grouped, by_price)] } else { grouped }
++}
++
++// Six jumps use the existing touchable tab strip. For prices and
++// non-Latin titles use actual row numbers instead of guessing letters.
++fn index_list(page: &mut Page, by_price: bool) {
++    let n = page.listing_keys.len();
++    if n == 0 { return; }
++    let mut previous = None;
++    if !by_price {
++        for (i, row) in page.rows.iter().skip(1).take(n).enumerate() {
++            let bucket = match row.label.chars().next().map(|c| c.to_ascii_uppercase()) {
++                Some('A'..='D') => 0,
++                Some('E'..='H') => 1,
++                Some('I'..='L') => 2,
++                Some('M'..='P') => 3,
++                Some('Q'..='T') => 4,
++                Some('U'..='Z') => 5,
++                Some(c) if c.is_ascii() && c < 'A' => 0,
++                _ => { page.jump_rows.clear(); page.tabs.clear(); break; }
++            };
++            if previous.is_some_and(|last| last > bucket) {
++                page.jump_rows.clear();
++                page.tabs.clear();
++                break;
++            }
++            if previous != Some(bucket) {
++                page.tabs.push(["#–D", "E–H", "I–L", "M–P", "Q–T", "U–Z"][bucket].into());
++                page.jump_rows.push(i + 1);
++                previous = Some(bucket);
++            }
++        }
++    }
++    if page.tabs.is_empty() {
++        for at in (1..=n).step_by(n.div_ceil(6)) {
++            page.tabs.push(at.to_string());
++            page.jump_rows.push(at);
++        }
++    }
++    page.tab = page.jump_rows.partition_point(|&at| at <= page.chosen.unwrap_or(0)).saturating_sub(1);
++}
++
+ /// The buttons of entry `key`'s page: its own, then its actions'.
+ fn buttons(key: u32) -> Vec<u32> {
+     let mut v = vec![key];
+@@ -271,6 +331,34 @@ struct Action {
+     detail: Option<String>,
+ }
+
++fn is_link(item: u32, x: &Action) -> bool {
++    x.target == Target::Link || (x.target == Target::Item && x.key != item && opens(x.key))
++}
++
++fn offers(item: u32, all: &[Action]) -> Vec<screen::Offer> {
++    all.iter().filter(|x| x.enabled).map(|x| screen::Offer {
++        key: x.key, link: is_link(item, x), furniture: x.target == Target::Furniture,
++        label: x.label.clone(), value: x.value.clone(),
++    }).collect()
++}
++
++#[cfg(target_os = "linux")]
++fn same_home<'a>(page: &Page, tab: usize, names: impl Iterator<Item = &'a str>, free: Option<bool>) -> bool {
++    page.tab == tab && page.free == free && page.group_names.iter().map(String::as_str).eq(names)
++}
++
++#[cfg(target_os = "linux")]
++fn same_buttons(page: &Page, app: &App, live: &[Action], tapped: bool) -> bool {
++    if page.item_key != Some(app.item) || page.review != app.acquisition
++        || page.offers.get(app.item_at).is_none() || page.offers != offers(app.item, live) {
++        return false;
++    }
++    // A tap may open another page. Only Select can act on the selected button.
++    if tapped { return page.offers[app.item_at].link; }
++    page.rows.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Button && !r.disabled)
++        .nth(app.item_at).is_some_and(|(i, _)| page.chosen == Some(i))
++}
++
+ /// Whether row `key` has actions of its own: its button opens its page (a
+ /// home's Customize) instead of asking.
+ fn opens(key: u32) -> bool {
+@@ -451,6 +539,9 @@ fn open_app(browser: Option<pandakea::Browser>) {
              return false;
          }
          a.pandakea = browser;
++        a.full_list = false;
 +        #[cfg(target_os = "linux")]
 +        { a.remote = RemoteState::default(); }
          a.open = true;
          a.acquisition = None;
          a.lot = Default::default();
-@@ -478,6 +482,8 @@ fn open_app(browser: Option<pandakea::Browser>) {
- 
+@@ -478,6 +569,8 @@ fn open_app(browser: Option<pandakea::Browser>) {
+
  pub(super) fn close() {
      let was = with(|a| {
 +        #[cfg(target_os = "linux")]
@@ -499,7 +655,7 @@ index 7fb4785..fa8ad4e 100644
          if shop::vise_managed() {
              // Invalidate the worker's frame before the script releases the token.
              screen::hide();
-@@ -811,6 +817,8 @@ fn follow_screen(now: shop::Screen) {
+@@ -811,6 +904,8 @@ fn follow_screen(now: shop::Screen) {
  /// claim the phone without a screen transition or another controller poll.
  pub(super) fn interrupt() {
      let was_open = with(|a| {
@@ -508,7 +664,7 @@ index 7fb4785..fa8ad4e 100644
          PANEL.store(false, std::sync::atomic::Ordering::Release);
          shop::set_phone_page(false);
          a.pandakea = None;
-@@ -834,6 +842,8 @@ pub(crate) fn screen_changed() {
+@@ -834,6 +929,8 @@ pub(crate) fn screen_changed() {
          interrupt();
      } else if s != shop::Screen::Home && with(|a| a.open) {
          with(|a| {
@@ -517,10 +673,55 @@ index 7fb4785..fa8ad4e 100644
              shop::set_phone_page(false);
              a.open = false;
              a.pandakea = None;
-@@ -928,6 +938,57 @@ impl App {
+@@ -928,6 +1025,174 @@ impl App {
  mod navigation_tests {
      use super::*;
- 
+
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn confirm_checks_home_groups_and_the_price_switch() {
++        let mut page = Page { group_names: vec!["Cars".into(), "Boats".into()], free: Some(false), ..Page::default() };
++        let cases = ["Cars", "Boats"];
++        assert!(same_home(&page, 0, cases.into_iter(), Some(false)));
++        assert!(!same_home(&page, 0, ["Cars"].into_iter(), Some(false)));
++        assert!(!same_home(&page, 0, ["Trucks", "Boats"].into_iter(), Some(false)));
++        assert!(!same_home(&page, 0, cases.into_iter(), Some(true)));
++        page.tab = 2;
++        assert!(!same_home(&page, 0, cases.into_iter(), Some(false)));
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn confirm_checks_exact_button_and_quote_before_clamping() {
++        let action = |key, value: &str| Action {
++            key, label: "Buy".into(), value: Some(value.into()), enabled: true,
++            target: Target::Item, detail: None,
++        };
++        let mut live = vec![action(1, "$2"), action(2, "$3")];
++        let mut app = App { item: 1, item_at: 1, ..App::default() };
++        let page = Page {
++            item_key: Some(1), offers: offers(1, &live), chosen: Some(2),
++            rows: vec![Row::item(None, "name"), Row::of(RowKind::Button, None, "Buy"),
++                       Row::of(RowKind::Button, None, "Buy")], ..Page::default()
++        };
++        assert!(same_buttons(&page, &app, &live, false));
++        assert!(!same_buttons(&page, &app, &live, true));
++        app.acquisition = Some(3);
++        assert!(!same_buttons(&page, &app, &live, false));
++        app.acquisition = None;
++        app.item_at = 0;
++        assert!(!same_buttons(&page, &app, &live, false));
++        app.item_at = 1;
++        live[1].target = Target::Link;
++        assert!(!same_buttons(&page, &app, &live, false));
++        live[1] = action(2, "$4");
++        assert!(!same_buttons(&page, &app, &live, false));
++        live[1] = action(3, "$3");
++        assert!(!same_buttons(&page, &app, &live, false));
++        live.pop();
++        assert!(!same_buttons(&page, &app, &live, false));
++    }
++
 +    #[cfg(target_os = "linux")]
 +    #[test]
 +    fn touch_uses_real_rows_and_never_submits_a_setting_on_repeat() {
@@ -537,6 +738,7 @@ index 7fb4785..fa8ad4e 100644
 +                ],
 +                chosen: Some(0),
 +                tabs: vec!["Vehicles".into(), "Homes".into()],
++                full_list_row: Some(3),
 +                ..Page::default()
 +            },
 +        };
@@ -553,8 +755,13 @@ index 7fb4785..fa8ad4e 100644
 +        assert_eq!(touch.prepare(&mut app, true), Some(CONFIRM));
 +        assert!(!app.remote.hint);
 +        touch.page.chosen = Some(3);
++        assert_eq!(touch.prepare(&mut app, false), None);
++        assert!(!app.full_list);
 +        assert_eq!(touch.prepare(&mut app, true), Some(0));
-+        assert!(app.remote.hint);
++        assert!(!app.remote.hint && app.full_list);
++        assert_eq!(app.level, Level::List);
++        assert_eq!(app.home_at, 2);
++        app = App { open: true, home_at: 1, ..App::default() };
 +        touch.page.chosen = Some(2);
 +        touch.page.rows[2].disabled = true;
 +        assert_eq!(touch.prepare(&mut app, true), None);
@@ -572,13 +779,79 @@ index 7fb4785..fa8ad4e 100644
 +        assert_eq!(touch.prepare(&mut app, true), None);
 +    }
 +
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn full_list_tap_stays_in_the_phone_and_indexes_only_visible_rows() {
++        use screen::Hit;
++        let mut app = App { open: true, ..App::default() };
++        let mut remote = Remote {
++            number: 14, hit: Hit::Row(2), key: 0, steps: 1,
++            page: Page {
++                rows: vec![Row::item(None, "Boats"), Row::item(None, "Price"), Row::item(None, "All")],
++                tabs: vec!["Vehicles".into()], full_list_row: Some(2), ..Page::default()
++            },
++        };
++        assert_eq!(remote.prepare(&mut app, true), Some(0));
++        assert_eq!((app.level, app.home_at, app.list_at), (Level::List, 2, 1));
++        assert!(app.open && app.full_list && app.remote.confirmed.is_some());
++        let mut group = full_group(vec![
++            Group { name: "1".into(), icon: ' ', items: vec![(8, "Wave".into()), (7, "Boat".into())] },
++            Group { name: "2".into(), icon: ' ', items: vec![(9, "Kit".into()), (3, "Boat".into())] },
++        ], false);
++        let mut page = Page { chosen: Some(3), ..Page::default() };
++        page.rows.push(Row::item(None, "Sort"));
++        for (key, label) in &group.items {
++            page.listing_keys.push(*key);
++            page.rows.push(Row::item(None, label.clone()));
++        }
++        index_list(&mut page, false);
++        assert_eq!(page.listing_keys, [3, 7, 9, 8]);
++        assert_eq!(page.tabs, ["#–D", "I–L", "U–Z"]);
++        assert_eq!(page.jump_rows, [1, 3, 4]);
++        assert_eq!(page.tab, 1);
++        remote.page = page;
++        remote.hit = Hit::Tab(2);
++        assert_eq!(remote.prepare(&mut app, true), Some(0));
++        assert_eq!(app.list_at, 4);
++        remote.hit = Hit::Tab(3);
++        assert_eq!(remote.prepare(&mut app, true), None);
++        remote.hit = Hit::Row(2);
++        assert_eq!(remote.prepare(&mut app, true), Some(CONFIRM));
++        assert_eq!(app.list_at, 2);
++        assert!(remote.same_list(&group));
++        group.items.swap(0, 1);
++        assert!(!remote.same_list(&group));
++        group.items.pop();
++        assert!(!remote.same_list(&group));
++        assert_eq!(app.item, 0);
++    }
++
++    #[test]
++    fn full_list_price_and_translated_indexes_have_no_empty_targets() {
++        for by_price in [true, false] {
++            let mut page = Page::default();
++            index_list(&mut page, by_price);
++            assert!(page.tabs.is_empty());
++            page.rows.push(Row::item(None, "Sort"));
++            for i in 1..=170 {
++                page.listing_keys.push(i);
++                page.rows.push(Row::item(None, "船"));
++            }
++            page.chosen = Some(170);
++            index_list(&mut page, by_price);
++            assert_eq!(page.jump_rows, [1, 30, 59, 88, 117, 146]);
++            assert_eq!(page.tab, 5);
++            assert_eq!(page.tabs[5], "146");
++        }
++    }
++
      #[test]
      fn layout_editor_is_an_explicit_non_purchase_action_on_the_owned_page() {
          let mut buttons = Vec::new();
-@@ -1040,9 +1101,153 @@ mod navigation_tests {
+@@ -1040,9 +1305,184 @@ mod navigation_tests {
      }
  }
- 
+
 +#[cfg(target_os = "linux")]
 +#[derive(Default)]
 +struct RemoteState {
@@ -644,7 +917,7 @@ index 7fb4785..fa8ad4e 100644
 +        let page = screen::phone_page(number)?;
 +        // A shop update can precede the next paint. Never apply a row or a
 +        // Select to a changed catalogue, sort order, inventory or quote.
-+        if page.showroom.is_none() && matches!(hit, Hit::Row(_) | Hit::Accept) {
++        if page.showroom.is_none() && matches!(hit, Hit::Row(_) | Hit::Accept | Hit::Tab(_)) {
 +            redraw();
 +        }
 +        Some(Self { number, page, hit, key, steps })
@@ -659,16 +932,49 @@ index 7fb4785..fa8ad4e 100644
 +        self.page.rows.get(at).filter(|r| !r.disabled && matches!(r.kind, RowKind::Item | RowKind::Button))
 +    }
 +
-+    fn physical_panel(page: &Page, index: usize) -> bool {
-+        page.showroom.is_none() && !page.tabs.is_empty() && page.tab == 0
-+            && page.rows.iter().rposition(|row| row.kind == RowKind::Item) == Some(index)
++    fn same_list(&self, group: &Group) -> bool {
++        self.page.listing_keys.iter().copied().eq(group.items.iter().map(|item| item.0))
++    }
++
++    fn full_row(&self, app: &App, index: usize) -> bool {
++        app.level == Level::Home && app.tab == 0 && app.pandakea.is_none() && !app.lot.open
++            && self.page.showroom.is_none() && !self.page.tabs.is_empty() && self.page.tab == 0
++            && self.page.full_list_row == Some(index)
 +    }
 +
 +    // Some(0) redraws a focus change without invoking any game action.
 +    fn prepare(&self, a: &mut App, allow_confirm: bool) -> Option<u32> {
 +        use screen::Hit;
 +        let page = &self.page;
++        // The old text panel is outside the phone. Enter a browse-only
++        // list instead, keeping the original VISE ownership and Back stack.
++        let selected = match self.hit {
++            Hit::Row(i) => Some(i),
++            Hit::Accept => page.chosen,
++            _ => None,
++        };
++        if let Some(i) = selected.filter(|&i| self.full_row(a, i)) {
++            self.row(i)?;
++            if !allow_confirm { return None; }
++            a.home_at = page.rows[..i].iter().filter(|r| r.kind == RowKind::Item).count();
++            a.group = 0;
++            a.list_at = 1;
++            a.full_list = true;
++            a.level = Level::List;
++            a.came_from.clear();
++            a.remote.confirmed = Some(Instant::now());
++            a.remote.hint = false;
++            return Some(0);
++        }
 +        let (act, hint) = match self.hit {
++            Hit::Tab(i) if a.full_list && a.level == Level::List && !a.lot.open => {
++                let at = *page.jump_rows.get(i)?;
++                if at == 0 || at > page.listing_keys.len() || self.row(at)?.kind != RowKind::Item {
++                    return None;
++                }
++                a.list_at = at;
++                (0, false)
++            }
 +            Hit::Tab(i) => {
 +                if a.level != Level::Home || a.pandakea.is_some() || a.lot.open
 +                    || page.tab != a.tab || i >= TABS.len() || i >= page.tabs.len() { return None; }
@@ -692,12 +998,14 @@ index 7fb4785..fa8ad4e 100644
 +                            (if extra { 0 } else { CONFIRM }, extra)
 +                        }
 +                        Level::List if row.kind == RowKind::Item && allow_confirm => {
-+                            a.list_at = at;
++                            if i > page.listing_keys.len() { return None; }
++                            // Disabled offers still occupy their own position.
++                            a.list_at = i;
 +                            (CONFIRM, false)
 +                        }
 +                        Level::Item if row.kind == RowKind::Button => {
 +                            let x = actions(a.item).into_iter().filter(|x| x.enabled).nth(at)?;
-+                            let link = (x.target == Target::Link || (x.target == Target::Item && x.key != a.item && opens(x.key)))
++                            let link = is_link(a.item, &x)
 +                                && !(a.item == shop::lotlist::LOT && at == 0);
 +                            if link && !allow_confirm { return None; }
 +                            a.item_at = at;
@@ -709,10 +1017,6 @@ index 7fb4785..fa8ad4e 100644
 +            }
 +            Hit::Accept => {
 +                self.row(page.chosen?)?;
-+                if a.level == Level::Home && !a.lot.open && Self::physical_panel(page, page.chosen?) {
-+                    a.remote.hint = true;
-+                    return Some(0);
-+                }
 +                if !allow_confirm { return None; }
 +                (CONFIRM, false)
 +            }
@@ -730,7 +1034,7 @@ index 7fb4785..fa8ad4e 100644
      // A second A within this of the last is taken as the pad's chatter, not
      // a press: the owner's first play, 2026-12-12, had three asks for one
      // lounge table 50 and 44 ms apart from a real controller (a person
-@@ -1050,7 +1255,8 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1050,7 +1490,8 @@ pub(super) fn input(held: u32) -> bool {
      const CONFIRM_GAP: Duration = Duration::from_millis(250);
      static LAST_CONFIRM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
      let now = Instant::now();
@@ -740,7 +1044,7 @@ index 7fb4785..fa8ad4e 100644
          let mut act = a.pressed(held);
          if act & CONFIRM != 0 {
              let mut last = LAST_CONFIRM.lock().unwrap_or_else(|e| e.into_inner());
-@@ -1061,10 +1267,39 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1061,10 +1502,39 @@ pub(super) fn input(held: u32) -> bool {
                  *last = Some(now);
              }
          }
@@ -783,10 +1087,10 @@ index 7fb4785..fa8ad4e 100644
          redraw();
      } else if with(|a| a.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE_FOR)) {
          with(|a| a.notice = None);
-@@ -1092,8 +1327,17 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
+@@ -1092,18 +1562,30 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
      }
  }
- 
+
 -fn act_on(act: u32) {
 -    let action = with(|a| a.pandakea.as_mut().map(|browser| browser.act(act, &shop::furniture::store())));
 +fn act_on(act: u32, #[cfg(target_os = "linux")] remote: Option<&Remote>) {
@@ -803,7 +1107,11 @@ index 7fb4785..fa8ad4e 100644
      if let Some(action) = action {
          if !shop::vise_blocked() && action.execute() { close(); }
          return;
-@@ -1104,6 +1348,12 @@ fn act_on(act: u32) {
+     }
+-    let by_price = with(|a| a.by_price);
+-    let groups = groups(by_price);
++    let groups = visible_groups();
+     let mut close_now = false;
      let moves = UP | DOWN | LEFT | RIGHT | PREV_PAGE | NEXT_PAGE;
      with(|a| {
          // Ownership can change between reading the pad and building the list.
@@ -811,47 +1119,176 @@ index 7fb4785..fa8ad4e 100644
 +        if remote.is_some_and(|r| !r.current(a)) { return; }
 +        #[cfg(target_os = "linux")]
 +        let tapped = remote.is_some_and(|r| matches!(r.hit, screen::Hit::Row(_)));
-+        #[cfg(not(target_os = "linux"))]
-+        let tapped = false;
          if !a.open || shop::vise_blocked() || lotpage::act(a, act) { return; }
          let at_text;
          match a.level {
-@@ -1120,6 +1370,9 @@ fn act_on(act: u32) {
+@@ -1120,13 +1602,25 @@ fn act_on(act: u32) {
                  let shown = on_tab(&groups, a.tab);
                  // (The price switch and the text list: on the Vehicles tab only.)
                  let extra = if a.tab == 0 { 2 } else { 0 };
-+                // The groups can change during list construction. A tap on
-+                // a vanished group must not toggle prices or open the panel.
-+                if tapped && a.home_at >= shown.len() { return; }
++                // A group can vanish just before refresh acquires the app lock.
++                // Reject both a tap and Select before a row can become Price.
++                let free = (a.tab == 0).then(shop::free);
++                #[cfg(target_os = "linux")]
++                if act == CONFIRM && remote.is_some_and(|r| {
++                    !same_home(&r.page, a.tab, shown.iter().map(|&i| groups[i].name.as_str()), free)
++                        || (tapped && a.home_at >= shown.len())
++                }) { return; }
                  let n = (shown.len() + extra).max(1);
                  a.home_at = a.home_at.min(n - 1);
                  if act & (UP | DOWN) != 0 {
-@@ -1172,6 +1425,8 @@ fn act_on(act: u32) {
+                     a.home_at = moved(a.home_at, n, act & (UP | DOWN));
+                 } else if act & CONFIRM != 0 && extra > 0 && a.home_at == shown.len() {
+-                    shop::set_free(!shop::free());
++                    if let Some(was_free) = free { shop::set_free(!was_free); }
+                 } else if act & CONFIRM != 0 && extra > 0 && a.home_at == shown.len() + 1 {
++                    // Remote callers may only reach the phone browser, even
++                    // if the available groups changed between two polls.
++                    #[cfg(target_os = "linux")]
++                    if remote.is_some() { return; }
+                     PANEL.store(true, std::sync::atomic::Ordering::Release);
+                     close_now = true;
+                 } else if act & CONFIRM != 0 && a.home_at < shown.len() {
+@@ -1145,6 +1639,8 @@ fn act_on(act: u32) {
+                     return;
+                 };
+                 // Row 0 sorts; the items follow.
++                #[cfg(target_os = "linux")]
++                if act == CONFIRM && remote.is_some_and(|r| !r.same_list(g)) { return; }
+                 let n = g.items.len() + 1;
+                 a.list_at = a.list_at.min(n - 1);
+                 if act & moves != 0 {
+@@ -1160,9 +1656,16 @@ fn act_on(act: u32) {
+                 } else if act & BACK != 0 {
+                     a.level = Level::Home;
+                 }
++                if a.level == Level::Home { a.full_list = false; }
+                 at_text = if a.list_at == 0 { "sort".to_owned() } else { g.items.get(a.list_at - 1).map_or(String::new(), |i| i.1.clone()) };
+             }
+             Level::Item => {
++                let live: Vec<Action> = actions(a.item).into_iter().filter(|x| x.enabled).collect();
++                #[cfg(target_os = "linux")]
++                if act == CONFIRM && remote.is_some_and(|r| !same_buttons(&r.page, a, &live, tapped)) {
++                    a.acquisition = None;
++                    return;
++                }
+                 let act = if a.item == shop::PANDAMART {
+                     let next = a.review_acquisition(act, acquisition_price());
+                     if next == 0 { return; }
+@@ -1171,10 +1674,14 @@ fn act_on(act: u32) {
+                     act
                  };
                  // The cursor moves over the buttons only.
-                 let live: Vec<Action> = actions(a.item).into_iter().filter(|x| x.enabled).collect();
-+                if tapped && !live.get(a.item_at).is_some_and(|x| x.target == Target::Link
-+                    || (x.target == Target::Item && x.key != a.item && opens(x.key))) { return; }
+-                let live: Vec<Action> = actions(a.item).into_iter().filter(|x| x.enabled).collect();
                  if !live.is_empty() {
                      a.item_at = a.item_at.min(live.len() - 1);
                  }
-@@ -1545,6 +1800,14 @@ fn publish(page: Page) {
++                let link = || {
++                    #[cfg(target_os = "linux")]
++                    if let Some(r) = remote { return r.page.offers.get(a.item_at).is_some_and(|x| x.link); }
++                    live.get(a.item_at).is_some_and(|x| is_link(a.item, x))
++                };
+                 if act & (UP | DOWN) != 0 && !live.is_empty() {
+                     a.item_at = moved(a.item_at, live.len(), act & (UP | DOWN));
+                 } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Furniture) {
+@@ -1182,7 +1689,7 @@ fn act_on(act: u32) {
+                         shop::furniture::request(a.item);
+                         close_now = true;
+                     }
+-                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Link || (x.key != a.item && opens(x.key))) {
++                } else if act & CONFIRM != 0 && link() {
+                     // A link only opens the other listing, even if it has no child buttons.
+                     let to = live[a.item_at].key;
+                     a.came_from.push((a.item, a.item_at));
+@@ -1279,8 +1786,7 @@ fn redraw() {
+         }
+         return;
+     }
+-    let by_price = with(|a| a.by_price);
+-    let groups = groups(by_price);
++    let groups = visible_groups();
+     let details = shop::details();
+     let cash = shop::money_now().map(|m| money(m.max(0) as u64));
+     let page = with(|a| {
+@@ -1338,10 +1844,11 @@ fn redraw() {
+                         rows.push(Row { detail: Some(tr(line)), ..Row::of(RowKind::Note, None, "") });
+                     }
+                 }
+-                if a.tab == 0 {
++                let free = (a.tab == 0).then(shop::free);
++                if let Some(was_free) = free {
+                     rows.push(Row {
+                         detail: Some(tr("Press A to switch")),
+-                        value: Some(if shop::free() { tr("Free") } else { tr("Game's price") }),
++                        value: Some(if was_free { tr("Free") } else { tr("Game's price") }),
+                         ..Row::item(None, tr("Price"))
+                     });
+                     rows.push(Row { detail: Some(tr("Every listing on one plain page")), more: true, ..Row::item(None, tr("The full list")) });
+@@ -1359,6 +1866,9 @@ fn redraw() {
+                     })),
+                     footer: Some(tr(FOOT)),
+                     chosen: Some(chosen.min(rows.len() - 1)),
++                    group_names: shown.iter().map(|&i| groups[i].name.clone()).collect(),
++                    free,
++                    full_list_row: (a.tab == 0).then(|| rows.len() - 1),
+                     rows,
+                     notice,
+                     notice_refused,
+@@ -1371,6 +1881,7 @@ fn redraw() {
+             }
+             Level::List => {
+                 let g = groups.get(a.group)?;
++                if a.full_list { a.list_at = a.list_at.min(g.items.len()); }
+                 let mut rows = vec![Row { value: Some(if a.by_price { tr("By price") } else { tr("A to Z") }), ..Row::item(None, tr("Sort")) }];
+                 rows.extend(g.items.iter().map(|(key, name)| {
+                     let live = shop::live(*key);
+@@ -1394,7 +1905,14 @@ fn redraw() {
+                     tr_args("{0} of {1}", &[at.as_str(), of.as_str()])
+                 });
+                 let kicker = Some(tr_n("1 listing", "{0} listings", n as u64, &[]));
+-                Page { title: group_word(&g.name), back: true, back_to: Some("PandaMart".into()), kicker, chosen: Some(a.list_at.min(rows.len() - 1)), rows, notice, notice_refused, footer, money: cash, ..Page::default() }
++                let mut list = Page {
++                    title: group_word(&g.name), back: true, back_to: Some("PandaMart".into()),
++                    kicker, chosen: Some(a.list_at.min(rows.len() - 1)), rows, notice, notice_refused,
++                    footer, money: cash, listing_keys: g.items.iter().map(|i| i.0).collect(),
++                    ..Page::default()
++                };
++                if a.full_list { index_list(&mut list, a.by_price); }
++                list
+             }
+             Level::Item => {
+                 let name = groups.iter().flat_map(|g| &g.items).find(|i| i.0 == a.item).map_or_else(|| title_of(a.item), |i| i.1.clone());
+@@ -1424,6 +1942,7 @@ fn redraw() {
+                 }
+                 let price = price_text(a.item);
+                 let mut all = actions(a.item);
++                let offers = offers(a.item, &all);
+                 if a.item == shop::PANDAMART && let Some(quote) = a.acquisition {
+                     if acquisition_price() == Some(quote)
+                         && let Some(button) = all.iter_mut().find(|x| x.key == shop::PANDAMART && x.enabled)
+@@ -1509,6 +2028,9 @@ fn redraw() {
+                     .or_else(|| Some(tr("Back")));
+                 Page {
+                     title: tr(&name),
++                    item_key: Some(a.item),
++                    offers,
++                    review: a.acquisition,
+                     back: true,
+                     back_to,
+                     kicker,
+@@ -1545,6 +2067,10 @@ fn publish(page: Page) {
              a.open && a.pandakea.is_some() == page.showroom.is_some()
          };
          if matches && !shop::vise_blocked() {
 +            #[cfg(target_os = "linux")]
 +            let page = if a.remote.hint && !page.home_icon {
-+                let text = if a.level == Level::Home && !a.lot.open
-+                    && page.chosen.is_some_and(|i| Remote::physical_panel(&page, i)) {
-+                    "Use game controls for the full list."
-+                } else { "Press Select to confirm." };
-+                Page { footer: Some(tr(text)), ..page }
++                Page { footer: Some(tr("Press Select to confirm.")), ..page }
 +            } else { page };
              screen::show(page);
          }
      });
 diff --git a/port/crates/phonemod-gpu/src/phonescreen.rs b/port/crates/phonemod-gpu/src/phonescreen.rs
-index 6253f44..8e0a27e 100644
+index 6253f44..d1a45c1 100644
 --- a/port/crates/phonemod-gpu/src/phonescreen.rs
 +++ b/port/crates/phonemod-gpu/src/phonescreen.rs
 @@ -13,7 +13,7 @@ pub mod text;
@@ -859,10 +1296,10 @@ index 6253f44..8e0a27e 100644
  #[cfg(target_os = "linux")]
  pub use png::icon_rgba;
 -pub use page::{Page, Row, RowKind, Showroom, panda_icon_png};
-+pub use page::{Hit, Page, Row, RowKind, Showroom, panda_icon_png};
- 
++pub use page::{Hit, Offer, Page, Row, RowKind, Showroom, panda_icon_png};
+
  static FURNITURE_PHOTOS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/furniture_photos.rs"));
- 
+
 @@ -36,17 +36,19 @@ const TEXTURE_TIMEOUT: Duration = Duration::from_millis(600);
  #[derive(Default)]
  struct Display {
@@ -870,7 +1307,7 @@ index 6253f44..8e0a27e 100644
 +    targets: Vec<page::Target>,
      last_texture: Option<Instant>,
  }
- 
+
  impl Display {
 -    fn publish(&mut self, frame: Frame, now: Instant) {
 +    fn publish(&mut self, frame: Frame, targets: Vec<page::Target>, now: Instant) {
@@ -882,12 +1319,12 @@ index 6253f44..8e0a27e 100644
          self.frame = Some(Arc::new(frame));
 +        self.targets = targets;
      }
- 
+
      fn copied(&mut self, n: u64, now: Instant) {
 @@ -65,7 +67,7 @@ impl Display {
      }
  }
- 
+
 -static DISPLAY: Mutex<Display> = Mutex::new(Display { frame: None, last_texture: None });
 +static DISPLAY: Mutex<Display> = Mutex::new(Display { frame: None, targets: Vec::new(), last_texture: None });
  static NUMBER: AtomicU64 = AtomicU64::new(0);
@@ -896,7 +1333,7 @@ index 6253f44..8e0a27e 100644
 @@ -86,6 +88,35 @@ pub fn current() -> Option<Arc<Frame>> {
      DISPLAY.lock().unwrap_or_else(|e| e.into_inner()).frame.clone()
  }
- 
+
 +// A previous paint may still be visible while its successor is queued.
 +// Read both generations together, in the same lock order as show and hide.
 +fn with_page<T>(expected: u64, read: impl FnOnce(&Page, &[page::Target]) -> Option<T>) -> Option<T> {
@@ -945,11 +1382,11 @@ index 6253f44..8e0a27e 100644
 +        if number() == n { out.publish(frame, targets, Instant::now()); }
      }
  }
- 
+
 @@ -140,13 +172,139 @@ mod tests {
          Frame { number, icon, rgba: vec![], regions: vec![] }
      }
- 
+
 +    // Install exactly one paint synchronously, without starting the background thread.
 +    static TEST_PAINT: Mutex<()> = Mutex::new(());
 +    fn render(p: &Page) -> impl Fn(u32, u32) -> Option<Hit> + use<> {
