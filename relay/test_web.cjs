@@ -299,6 +299,151 @@ test('switching to view-only discards gestures without replaying them on return'
 const menu = {t:'status', phone_visible:true, menu_touch:true, touch:true, view_only:false};
 const normal = {t:'status', phone_visible:true, touch:true};
 const managed = {t:'status', phone_visible:true, managed_app:true, touch:false};
+const scoped = (base, route_id) => ({...base, scoped_input:true, route_id});
+
+for (const socket of [true, false]) {
+  const transport = socket ? 'WebSocket' : 'HTTP';
+  const values = p => socket ? p.sent : p.requests.map(({url}) => {
+    const [path, query] = url.split('?');
+    return {t:path.slice(5), ...Object.fromEntries(new URLSearchParams(query))};
+  });
+  test(transport + ' scopes native keys, menu gestures, wheels, holds and cancellations', async () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    for (const status of [scoped(normal,37), scoped(menu,4294967295)]) {
+      p.message(status);
+      p.buttons.B.click();
+      s.wheel({deltaY:-1});
+      s.pointerdown(first);
+      s.pointermove({...first,clientY:230});
+      await p.advance(20);
+      await new Promise(setImmediate); // Let HTTP send this move before cancellation.
+      s.pointercancel(first);
+      s.pointerdown({...first,timeStamp:120});
+      p.message(status);
+      s.pointerup({...first,timeStamp:940});
+      await new Promise(setImmediate);
+      const sent = values(p).slice(-7);
+      assert.deepEqual(sent.map(a => a.btn ?? (a.wheel ? 'wheel' : a.cancel ? 'cancel' : String(a.down))),
+        ['B','wheel','1','1','cancel','1','0']);
+      assert.ok(sent.every(a => Number(a.route_id) === status.route_id));
+      assert.equal(sent.at(-1).held_ms?.toString(), status.menu_touch ? '820' : undefined);
+    }
+    p.ids['btn-fps'].click();
+    assert.equal(values(p).at(-1).route_id, undefined);
+  });
+  test(transport + ' same-mode handover discards held buttons, movement, edge Back and old lifts', async () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    p.message(scoped(menu,11));
+    p.buttons.A.pointerdown(first);
+    s.pointerdown(first);
+    s.pointermove({...first,clientY:230});
+    p.message(scoped(menu,12));
+    s.pointerup(first);
+    p.buttons.A.click();
+    s.pointerdown({...first,clientX:6});
+    p.message(scoped(menu,13));
+    s.pointerup(first);
+    await p.advance(20);
+    await new Promise(setImmediate);
+    s.pointerdown(first);
+    s.pointerup(first);
+    await new Promise(setImmediate);
+    assert.deepEqual(values(p).map(a => [Number(a.route_id), a.cancel ? 'cancel' : Number(a.down)]),
+      [[11,1],[11,'cancel'],[13,1],[13,0]]);
+  });
+}
+
+test('delayed HTTP cancellation retains its original route across multiple handovers', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const p = page(() => pending);
+  const s = p.ids.screen;
+  p.message(scoped(normal,41));
+  s.pointerdown(first);
+  s.pointermove({...first,clientY:220});
+  await p.advance(20);
+  s.pointerup(first);
+  p.message(scoped(menu,42));
+  s.pointerdown(second);
+  p.message(scoped(menu,43));
+  s.pointerup(second);
+  finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(p.requests.map(r => r.url), [
+    '/api/touch?x=0.2500&y=0.2500&down=1&route_id=41',
+    '/api/touch?x=0&y=0&down=0&cancel=1&route_id=41'
+  ]);
+});
+
+test('directional VISE menus explain tap selection while keeping the menu touch transport', () => {
+  const p = page(); p.open();
+  p.message({...scoped(menu,45),tap_select:true});
+  assert.ok(!p.ids['managed-hint'].hidden && p.buttons.LB.disabled && p.buttons.RB.disabled);
+  const s = p.ids.screen;
+  s.pointerdown(first);
+  s.pointerup(first);
+  assert.deepEqual(p.sent.map(a => [a.t,a.down,a.route_id]), [['touch',1,45],['touch',0,45]]);
+  p.message(scoped(menu,46));
+  assert.ok(p.ids['managed-hint'].hidden && !p.buttons.LB.disabled && !p.buttons.RB.disabled);
+});
+
+test('invalid advertised routes never downgrade to an unscoped tap or button', () => {
+  const p = page(); p.open();
+  for (const id of [undefined,0,-1,'12',1.5,0x100000000]) {
+    p.message(scoped(normal,id));
+    p.ids.screen.pointerdown(first);
+    p.ids.screen.pointerup(first);
+    p.ids.screen.wheel({deltaY:1});
+    p.buttons.A.click();
+  }
+  assert.deepEqual([...p.sent,...p.requests], []);
+});
+
+for (const socket of [true, false]) {
+  const transport = socket ? 'WebSocket' : 'HTTP';
+  test(transport + ' sends local menu hold time only on the stationary lift', async () => {
+    const p = page(); p.open(); p.message(menu);
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    for (const ms of [799, 800, 930.75, 30001]) {
+      s.pointerdown({...first, timeStamp:10});
+      s.pointerup({...first, timeStamp:10 + ms});
+    }
+    await new Promise(setImmediate);
+    if (socket) {
+      assert.deepEqual(p.sent.map(x => x.down), [1,0,1,0,1,0,1,0]);
+      assert.deepEqual(p.sent.map(x => x.held_ms),
+        [undefined,undefined,undefined,800,undefined,930,undefined,undefined]);
+    } else {
+      assert.deepEqual(p.requests.map(r => r.url), ['', '', '', '&held_ms=800', '', '&held_ms=930', '', '']
+        .map((suffix,i) => '/api/touch?x=0.2500&y=0.2500&down=' + (1-i%2) + suffix));
+    }
+  });
+  test(transport + ' never reports holds after travel, cancel, handoff or another action', async () => {
+    for (const reason of ['motion', 'coalesced', 'lift', 'cancel', 'second', 'handoff', 'button', 'wheel', 'native']) {
+      const p = page(); p.open(); p.message(reason === 'native' ? normal : menu);
+      if (!socket) p.close();
+      const s = p.ids.screen;
+      s.pointerdown({...first, timeStamp:50});
+      const moved = {...first, clientY:208};
+      if (reason === 'motion') { s.pointermove(moved); s.pointermove(first); }
+      if (reason === 'coalesced') s.pointermove({...first, getCoalescedEvents:() => [moved]});
+      if (reason === 'cancel') s.pointercancel(first);
+      if (reason === 'second') s.pointerdown({...second,timeStamp:920});
+      if (reason === 'handoff') { p.message(normal); p.message(menu); }
+      if (reason === 'button') p.buttons.A.click();
+      if (reason === 'wheel') s.wheel({deltaY:1});
+      s.pointerup({...(reason === 'lift' ? moved : first), timeStamp:1020});
+      await new Promise(setImmediate);
+      assert.ok(p.sent.every(x => !('held_ms' in x)), reason);
+      assert.ok(p.requests.every(r => !r.url.includes('held_ms')), reason);
+    }
+  });
+}
 
 for (const socket of [true, false]) {
   test('managed ' + (socket ? 'WebSocket' : 'HTTP') + ' inputs belong to the app that received the press', () => {

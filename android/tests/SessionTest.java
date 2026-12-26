@@ -20,7 +20,7 @@ public class SessionTest {
         if (!session.acceptsFrame() || session.allowsKeys(List.of("A"), 119, 0))
             throw new AssertionError("old controller key crossed to managed app");
         if (session.updateStatus(managed, 145)) throw new AssertionError("spurious mode change");
-        if (session.acceptTouch(true, 146, 147)) throw new AssertionError("managed app received raw touch");
+        if (session.acceptTouch(true, 146, 147, 0)) throw new AssertionError("managed app received raw touch");
         for (String key : List.of("A", "B", "LEFT", "RIGHT", "UP", "DOWN")) {
             if (!session.allowsKeys(List.of(key), 140, 0)) throw new AssertionError("blocked managed key " + key);
         }
@@ -42,7 +42,7 @@ public class SessionTest {
         PhoneSession session = new PhoneSession("", "", "");
         session.updateStatus(first, 100);
         session.lastFrame = 110;
-        long expected = first.managedRoute();
+        long expected = first.inputRoute();
         if (expected != 4294967295L || session.updateStatus(first, 120))
             throw new AssertionError("managed route truncated or reset");
         CompanionClient.Status second = new CompanionClient.Status();
@@ -60,7 +60,7 @@ public class SessionTest {
         if (session.allowsKeys(List.of("A"), 110, expected)) throw new AssertionError("old input replayed");
         CompanionClient.Status home = new CompanionClient.Status();
         home.routeId = 2;
-        if (home.managedRoute() != 0) throw new AssertionError("native controls got managed route");
+        if (home.inputRoute() != 0) throw new AssertionError("native controls got managed route");
     }
 
     private static void menuInput() throws Exception {
@@ -74,35 +74,103 @@ public class SessionTest {
         session.wake(home); // queued before menu opened, must not contact the server
         session.updateStatus(home, 120);
         session.lastFrame = 125;
-        if (!session.acceptTouch(true, 130, 130)) throw new AssertionError("home contact");
+        if (!session.acceptTouch(true, 130, 130, 0)) throw new AssertionError("home contact");
         menu.phoneVisible = true;
         session.updateStatus(menu, 140);
         if (!session.acceptsFrame()) throw new AssertionError("missing menu video");
-        if (session.acceptTouch(true, 139, 145) || session.allowsKeys(List.of("A"), 140, 0))
+        if (session.acceptTouch(true, 139, 145, 0) || session.allowsKeys(List.of("A"), 140, 0))
             throw new AssertionError("home input crossed into menu");
-        if (!session.acceptTouch(false, 145, 145) || !session.cancelLift(145))
+        if (!session.acceptTouch(false, 145, 145, 0) || !session.cancelLift(145))
             throw new AssertionError("home release selected menu item");
         for (String key : List.of("A", "B", "LB", "RB")) {
             if (!session.allowsKeys(List.of(key), 150, 0)) throw new AssertionError("blocked menu key " + key);
         }
         if (session.allowsKeys(List.of("X"), 150, 0) || session.allowsKeys(List.of("Y"), 150, 0)
                 || session.allowsKeys(List.of("LEFT", "A"), 150, 0)) throw new AssertionError("unsupported keys");
-        if (!session.acceptTouch(true, 160, 160)) throw new AssertionError("menu tap");
+        if (!session.acceptTouch(true, 160, 160, 0)) throw new AssertionError("menu tap");
         session.updateStatus(menu, 165);
-        if (!session.acceptTouch(false, 170, 170) || session.cancelLift(170))
+        if (!session.acceptTouch(false, 170, 170, 0) || session.cancelLift(170))
             throw new AssertionError("same-menu refresh interrupted tap");
         session.stow(); // no lock request on pause
-        if (!session.acceptTouch(true, 180, 180)) throw new AssertionError("menu drag");
+        if (!session.acceptTouch(true, 180, 180, 0)) throw new AssertionError("menu drag");
         session.updateStatus(home, 190);
-        if (session.allowsKeys(List.of("B"), 185, 0) || session.acceptTouch(true, 185, 195)
-                || !session.acceptTouch(false, 188, 195) || !session.cancelLift(188))
+        if (session.allowsKeys(List.of("B"), 185, 0) || session.acceptTouch(true, 185, 195, 0)
+                || !session.acceptTouch(false, 188, 195, 0) || !session.cancelLift(188))
             throw new AssertionError("menu input crossed into home");
         if (!home.nativeControls() || !session.allowsKeys(List.of("X"), 200, 0)
-                || !session.acceptTouch(true, 200, 200) || !session.acceptTouch(false, 205, 205)
+                || !session.acceptTouch(true, 200, 200, 0) || !session.acceptTouch(false, 205, 205, 0)
                 || session.cancelLift(205)) throw new AssertionError("native controls not restored");
     }
 
+    private static void scopedRoutes() throws Exception {
+        long route = 0xffff_ffffL;
+        CompanionClient.Status nativePage = new CompanionClient.Status();
+        nativePage.routeId = route;
+        nativePage.scopedInput = nativePage.batchInput = nativePage.touch = nativePage.phoneVisible = true;
+        nativePage.normalizeControls();
+        PhoneSession session = new PhoneSession("", "", "");
+        session.lastFrame = 100;
+        session.updateStatus(nativePage, 100);
+        List<String> steps = List.of("RIGHT", "A");
+        if (nativePage.inputRoute() != route || !session.allowsKeys(steps, 105, route)
+                || session.allowsKeys(steps, 105, 0) || session.acceptTouch(true, 105, 106, 0))
+            throw new AssertionError("unscoped native controls");
+        session.input(steps, 105, 2); // wrong recipient is rejected before transport
+        if (!session.acceptTouch(true, 110, 111, route)
+                || !session.acceptTouch(true, 112, 113, route)) throw new AssertionError("native drag");
+
+        CompanionClient.Status menu = new CompanionClient.Status();
+        menu.scopedInput = menu.batchInput = menu.touch = menu.menuTouch = menu.phoneVisible = true;
+        menu.routeId = 1;
+        menu.normalizeControls();
+        if (!session.updateStatus(menu, 120) || session.allowsKeys(steps, 113, route)
+                || session.acceptTouch(true, 125, 125, route) || session.acceptTouch(true, 125, 125, 1)
+                || session.acceptTouch(false, 126, 126, 1)
+                || !session.acceptTouch(false, 126, 126, route) || session.touchRoute() != route
+                || !session.cancelLift(126)) throw new AssertionError("old lift changed route");
+        if (!session.allowsKeys(List.of("LB"), 130, 1) || !session.acceptTouch(true, 130, 130, 1))
+            throw new AssertionError("menu input rejected");
+
+        CompanionClient.Status another = new CompanionClient.Status();
+        another.scopedInput = another.batchInput = another.touch = another.menuTouch = another.phoneVisible = true;
+        another.routeId = 2;
+        if (!session.updateStatus(another, 135) || session.allowsKeys(List.of("A"), 140, 1)
+                || session.acceptTouch(true, 140, 140, 1)
+                || !session.acceptTouch(false, 145, 145, 1) || !session.cancelLift(145)
+                || session.touchRoute() != 1) throw new AssertionError("same-mode VISE handoff");
+
+        CompanionClient.Status directional = new CompanionClient.Status();
+        directional.scopedInput = directional.batchInput = directional.menuTouch = directional.touch = true;
+        directional.tapSelect = true;
+        directional.routeId = 2;
+        directional.normalizeControls();
+        if (!session.updateStatus(directional, 150) || !directional.directional()
+                || session.allowsKeys(List.of("LB"), 155, 2) || session.allowsKeys(List.of("RB"), 155, 2)
+                || !session.allowsKeys(List.of("UP"), 155, 2) || !session.allowsKeys(List.of("A"), 155, 2)
+                || !session.acceptTouch(true, 155, 155, 2) || !session.acceptTouch(false, 158, 158, 2)
+                || session.cancelLift(158) || session.touchRoute() != 2)
+            throw new AssertionError("highlight mode lost raw input or advertised tabs");
+
+        for (long invalid : new long[] {-1, 0, 0x1_0000_0000L}) {
+            CompanionClient.Status bad = new CompanionClient.Status();
+            bad.scopedInput = bad.touch = true;
+            bad.routeId = invalid;
+            bad.normalizeControls();
+            if (!bad.viewOnly || bad.touch || bad.nativeControls())
+                throw new AssertionError("accepted malformed scoped route");
+        }
+        CompanionClient.Status legacy = new CompanionClient.Status();
+        legacy.menuTouch = legacy.touch = true;
+        legacy.routeId = 17;
+        legacy.normalizeControls();
+        session.updateStatus(legacy, 160);
+        if (legacy.inputRoute() != 0 || !session.acceptTouch(true, 165, 165, 0)
+                || !session.acceptTouch(false, 170, 170, 0) || session.touchRoute() != 0)
+            throw new AssertionError("legacy VISE unexpectedly scoped");
+    }
+
     public static void main(String[] args) throws Exception {
+        scopedRoutes();
         managedInput();
         managedHandoff();
         menuInput();
@@ -121,19 +189,19 @@ public class SessionTest {
         // A passive app may open mid-gesture. Its video stays live while input,
         // including commands queued just before the transition, stays blocked.
         paired.lastFrame = 100;
-        if (!paired.acceptTouch(true, 101, 102)) throw new AssertionError("initial press");
+        if (!paired.acceptTouch(true, 101, 102, 0)) throw new AssertionError("initial press");
         CompanionClient.Status mirror = new CompanionClient.Status();
         mirror.batchInput = mirror.phoneVisible = mirror.viewOnly = true;
         paired.updateStatus(mirror, 105);
         if (!paired.acceptsFrame() || !paired.live(110)) throw new AssertionError("passive frame");
         if (paired.allowsInput(104) || paired.allowsInput(108)) throw new AssertionError("passive keys");
-        if (paired.acceptTouch(true, 105, 110)) throw new AssertionError("passive drag");
-        if (!paired.acceptTouch(false, 105, 110)) throw new AssertionError("previous press cleanup");
-        if (paired.acceptTouch(true, 120, 120)) throw new AssertionError("passive tap");
+        if (paired.acceptTouch(true, 105, 110, 0)) throw new AssertionError("passive drag");
+        if (!paired.acceptTouch(false, 105, 110, 0)) throw new AssertionError("previous press cleanup");
+        if (paired.acceptTouch(true, 120, 120, 0)) throw new AssertionError("passive tap");
         paired.stow(); // no network contact, even if the activity is paused
         paired.updateStatus(game, 125);
         if (paired.allowsInput(104) || paired.allowsInput(120)) throw new AssertionError("stale key");
-        if (!paired.acceptTouch(true, 130, 130)) throw new AssertionError("native input restored");
+        if (!paired.acceptTouch(true, 130, 130, 0)) throw new AssertionError("native input restored");
         game.phoneVisible = false;
         PhoneSession session = new PhoneSession("", "", "");
         if (session.needsWake(game, 500)) throw new AssertionError("wake during loading");
@@ -164,18 +232,18 @@ public class SessionTest {
         if (session.needsWake(game,12000)) throw new AssertionError("never toggle to recover video");
         if (session.live(12000)) throw new AssertionError("no input on frozen screen");
         if (!session.live(4700)) throw new AssertionError("fresh input");
-        if (session.acceptTouch(true, 4000, 4700)) throw new AssertionError("late movement");
-        if (session.acceptTouch(false, 4000, 4700)) throw new AssertionError("orphan lift");
-        if (!session.acceptTouch(true, 4700, 4700)) throw new AssertionError("fresh press");
-        if (session.acceptTouch(true, 7000, 7000)) throw new AssertionError("stale video move");
-        if (!session.acceptTouch(false, 4700, 7000)) throw new AssertionError("lost stall cleanup");
-        if (session.acceptTouch(false, 4700, 7001)) throw new AssertionError("duplicate lift");
+        if (session.acceptTouch(true, 4000, 4700, 0)) throw new AssertionError("late movement");
+        if (session.acceptTouch(false, 4000, 4700, 0)) throw new AssertionError("orphan lift");
+        if (!session.acceptTouch(true, 4700, 4700, 0)) throw new AssertionError("fresh press");
+        if (session.acceptTouch(true, 7000, 7000, 0)) throw new AssertionError("stale video move");
+        if (!session.acceptTouch(false, 4700, 7000, 0)) throw new AssertionError("lost stall cleanup");
+        if (session.acceptTouch(false, 4700, 7001, 0)) throw new AssertionError("duplicate lift");
         session.lastFrame = 7050;
-        if (!session.acceptTouch(true, 7050, 7050)) throw new AssertionError("press after resume");
-        if (!session.acceptTouch(false, 7050, 7700)) throw new AssertionError("lost finger lift");
-        if (!session.acceptTouch(true, 7700, 7700)) throw new AssertionError("press before teardown");
+        if (!session.acceptTouch(true, 7050, 7050, 0)) throw new AssertionError("press after resume");
+        if (!session.acceptTouch(false, 7050, 7700, 0)) throw new AssertionError("lost finger lift");
+        if (!session.acceptTouch(true, 7700, 7700, 0)) throw new AssertionError("press before teardown");
         session.active = false;
-        if (session.acceptTouch(false, 4700, 4701)) throw new AssertionError("old session lift");
+        if (session.acceptTouch(false, 4700, 4701, 0)) throw new AssertionError("old session lift");
         if (session.live(4701)) throw new AssertionError("discard old session");
         session = new PhoneSession("", "", "");
         session.wakeSent = true;

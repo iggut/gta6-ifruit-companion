@@ -47,7 +47,7 @@ public final class TouchController {
     private float downX, downY, lastX, lastY;
     private float accX, accY;
     private long downTimeMs;
-    private boolean twoFingers, moved;
+    private boolean twoFingers, moved, movedForHold;
     private float secondX, secondY;
     private int lockedAxis;
     private int stepsSent;
@@ -72,7 +72,7 @@ public final class TouchController {
         downY = lastY = y;
         accX = accY = 0f;
         downTimeMs = timeMs;
-        twoFingers = moved = false;
+        twoFingers = moved = movedForHold = false;
         lockedAxis = AXIS_NONE;
         stepsSent = 0;
         longPressFired = false;
@@ -81,7 +81,17 @@ public final class TouchController {
     // Raw and controller gestures share the same Back recognizer. A finger
     // that moved out and back before the second landed was still a drag.
     void trackFirst(float x, float y) {
-        if (Math.hypot(x - downX, y - downY) >= TAP_SLOP_DP * density) moved = true;
+        double distance = Math.hypot(x - downX, y - downY);
+        if (distance >= TAP_SLOP_DP * density) moved = true;
+        if (distance >= 8 * density) movedForHold = true;
+    }
+
+    // Measure the actual stationary contact before the release enters the command queue.
+    long menuHoldMs(float x, float y, long eventTimeMs, boolean menuTouch) {
+        if (!menuTouch || !active || twoFingers || longPressFired) return 0;
+        trackFirst(x, y);
+        long duration = eventTimeMs - downTimeMs;
+        return !movedForHold && duration >= 800 && duration <= 30_000 ? duration : 0;
     }
 
     void onSecondDown(float x, float y, float x2, float y2, long timeMs) {

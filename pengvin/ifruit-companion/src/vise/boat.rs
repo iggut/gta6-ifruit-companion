@@ -12,12 +12,13 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         "local function giveBack()",
         r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes") end)
 if not okHandset or not handset or not handset.step then handset = nil end
-local layout, snapshot, version, hits = nil, nil, 0, {}
+local layout, snapshot, version, hits, verified = nil, nil, 0, {}, false
 local function release()
     if handset then handset.close() end
     layout = nil
 end
 local function giveBack()
+    verified = false
     release()"#,
     )?;
     // The plugin republishes the list twice per second, even when unchanged.
@@ -105,10 +106,11 @@ local function remote()
         return nil
     end
     local shown = call("shown", "h,i32->i32", phone, 0)
-    if shown ~= surface and (before < 0 or shown ~= before) then
+    if shown ~= surface and (verified or before < 0 or shown ~= before) then
         release()
         return nil
     end
+    if shown == surface then verified = true end
     local blocked = false
     for key in pairs(allowed) do
         if Input.held(key) or Input.pressed(key) then blocked = true break end

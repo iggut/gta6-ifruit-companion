@@ -48,7 +48,9 @@ public final class CompanionClient {
         public boolean touch;
         public boolean viewOnly;
         public boolean menuTouch;
+        public boolean tapSelect;
         public boolean managedApp;
+        public boolean scopedInput;
         public long routeId;
         public boolean camera;
         public boolean thirdPersonPhone;
@@ -64,12 +66,16 @@ public final class CompanionClient {
 
         boolean nativeControls() { return !viewOnly && !menuTouch && !managedApp; }
 
-        long managedRoute() { return managedApp ? routeId : 0L; }
+        boolean directional() { return managedApp || (menuTouch && tapSelect); }
+
+        long inputRoute() { return scopedInput || managedApp ? routeId : 0L; }
 
         void normalizeControls() {
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
+            if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
             if (viewOnly) touch = menuTouch = managedApp = false;
+            if (!menuTouch) tapSelect = false;
             if (!nativeControls()) camera = false;
         }
     }
@@ -141,8 +147,14 @@ public final class CompanionClient {
         s.viewOnly = o.optBoolean("view_only", false);
         s.touch = o.optBoolean("touch", false);
         s.menuTouch = o.optBoolean("menu_touch", false);
+        s.tapSelect = o.optBoolean("tap_select", false);
         s.managedApp = o.optBoolean("managed_app", false);
+        s.scopedInput = o.optBoolean("scoped_input", false);
         s.routeId = o.optLong("route_id", 0L);
+        // optLong would silently truncate a fractional route.
+        if (s.scopedInput && !(o.opt("route_id") instanceof Integer || o.opt("route_id") instanceof Long)) {
+            s.routeId = 0;
+        }
         s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
         s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
         s.firstPerson = o.optBoolean("first_person", false);
@@ -221,21 +233,35 @@ public final class CompanionClient {
                 + (routeId == 0 ? "" : ",\"route_id\":" + routeId) + "}";
     }
 
-    String inputSeq(List<String> keys, int ms, boolean replace) throws Exception {
-        StringBuilder joined = new StringBuilder();
-        for (int i = 0; i < keys.size(); i++) {
-            if (i > 0) joined.append(',');
-            joined.append(keys.get(i));
-        }
-        String extra = "keys=" + enc(joined.toString()) + "&ms=" + ms + (replace ? "&replace=1" : "");
+    static String inputSeqJson(List<String> keys, int ms, boolean replace, long routeId) {
+        return "{\"t\":\"seq\",\"keys\":[\"" + String.join("\",\"", keys) + "\"],\"ms\":" + ms
+                + (replace ? ",\"replace\":1" : "") + (routeId == 0 ? "" : ",\"route_id\":" + routeId) + "}";
+    }
+
+    String inputSeq(List<String> keys, int ms, boolean replace, long routeId) throws Exception {
+        String extra = "keys=" + enc(String.join(",", keys)) + "&ms=" + ms + (replace ? "&replace=1" : "")
+                + (routeId == 0 ? "" : "&route_id=" + routeId);
         return execute(CONTROL_CONN, url("/api/input/seq", extra), "POST", true);
     }
 
     /** Positional touch for the PengVIn phone touch layer. x,y are normalized 0..1 on the 512x1024 screen. */
-    String touch(float x, float y, boolean down, boolean cancel) throws Exception {
+    static String touchJson(float x, float y, boolean down, boolean cancel, long heldMs, long routeId) {
+        return String.format(Locale.US, "{\"t\":\"touch\",\"x\":%.4f,\"y\":%.4f,\"down\":%d%s%s}",
+                x, y, down ? 1 : 0, cancel ? ",\"cancel\":1" :
+                !down && heldMs > 0 ? ",\"held_ms\":" + heldMs : "",
+                routeId == 0 ? "" : ",\"route_id\":" + routeId);
+    }
+
+    static String touchQuery(float x, float y, boolean down, boolean cancel, long heldMs, long routeId) {
         String extra = String.format(Locale.US, "x=%.4f&y=%.4f&down=%d", x, y, down ? 1 : 0);
         if (cancel) extra += "&cancel=1";
-        return execute(CONTROL_CONN, url("/api/touch", extra), "POST", false);
+        else if (!down && heldMs > 0) extra += "&held_ms=" + heldMs;
+        if (routeId != 0) extra += "&route_id=" + routeId;
+        return extra;
+    }
+
+    String touch(float x, float y, boolean down, boolean cancel, long heldMs, long routeId) throws Exception {
+        return execute(CONTROL_CONN, url("/api/touch", touchQuery(x, y, down, cancel, heldMs, routeId)), "POST", false);
     }
 
     /** Gyro aiming in the phone camera: moves the host look mouse by dx,dy counts. */
@@ -252,14 +278,14 @@ public final class CompanionClient {
         return execute(LOOK_CONN, url("/api/aim", extra), "POST", false);
     }
 
-    String fruitBowlCameraAction(String action) throws Exception {
+    String fruitBowlCameraAction(String action, long routeId) throws Exception {
         switch (action) {
-            case "take": return input("X", 150);
-            case "selfie": return input("R3", 110);
-            case "light": return input("LB", 110);
-            case "zoom_in": return input("UP", 140);
-            case "zoom_out": return input("DOWN", 140);
-            case "exit": return input("B", 60);
+            case "take": return input("X", 150, routeId);
+            case "selfie": return input("R3", 110, routeId);
+            case "light": return input("LB", 110, routeId);
+            case "zoom_in": return input("UP", 140, routeId);
+            case "zoom_out": return input("DOWN", 140, routeId);
+            case "exit": return input("B", 60, routeId);
             default: throw new IllegalArgumentException("Unknown camera action");
         }
     }

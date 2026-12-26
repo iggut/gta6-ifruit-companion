@@ -22,6 +22,41 @@ public class TouchTest implements TouchController.Callbacks {
 
     private void test() {
         TouchController touch = new TouchController(this, 2f);
+        touch.onDown(100, 100, 1000);
+        if (touch.menuHoldMs(100, 100, 1799, true) != 0
+                || touch.menuHoldMs(101, 101, 1800, true) != 800
+                || touch.menuHoldMs(101, 101, 1928, true) != 928
+                || touch.menuHoldMs(101, 101, 1928, false) != 0
+                || touch.menuHoldMs(100, 100, 31_001, true) != 0)
+            throw new AssertionError("only deliberate menu holds carry duration");
+        touch.trackFirst(116, 100);
+        if (touch.menuHoldMs(100, 100, 2000, true) != 0)
+            throw new AssertionError("motion returning to origin became a hold");
+        touch.onDown(100, 100, 2000);
+        if (touch.menuHoldMs(100, 120, 3000, true) != 0)
+            throw new AssertionError("movement on release became a hold");
+        touch.onDown(100, 100, 3000);
+        touch.onCancel();
+        if (touch.menuHoldMs(100, 100, 4000, true) != 0)
+            throw new AssertionError("cancelled hold");
+        touch.onDown(100, 100, 4000);
+        touch.onSecondDown(100, 100, 200, 200, 4100);
+        if (touch.menuHoldMs(100, 100, 5000, true) != 0)
+            throw new AssertionError("multi-touch hold");
+        expect("menu holds never fire controller buttons");
+        if (!CompanionClient.touchJson(.25f, .5f, false, false, 928, 0)
+                .equals("{\"t\":\"touch\",\"x\":0.2500,\"y\":0.5000,\"down\":0,\"held_ms\":928}")
+                || !CompanionClient.touchQuery(.25f, .5f, false, false, 928, 0)
+                .equals("x=0.2500&y=0.5000&down=0&held_ms=928"))
+            throw new AssertionError("hold wire formats");
+        for (boolean down : new boolean[]{true, false}) {
+            for (boolean cancel : new boolean[]{true, false}) {
+                long duration = down || cancel ? 900 : 0;
+                if (CompanionClient.touchQuery(0, 0, down, cancel, duration, 0).contains("held_ms")
+                        || CompanionClient.touchJson(0, 0, down, cancel, duration, 0).contains("held_ms"))
+                    throw new AssertionError("duration on press, cancel or short tap");
+            }
+        }
         touch.onDown(0,0,0);
         touch.onUp(0,80,180,0,0,true);
         expect("last segment of swipe", "DOWN");

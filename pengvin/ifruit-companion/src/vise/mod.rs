@@ -3,11 +3,16 @@
 mod boat;
 mod contractor;
 mod folder;
+mod fruitbridge;
 mod garage;
+mod palmshift;
 mod plugin;
 mod session;
-use session::Page;
-pub(crate) use session::Session;
+mod stance;
+mod sunshine;
+mod trailer;
+mod trap;
+pub(crate) use session::{Page, Session};
 
 use crate::server::Bridge;
 use pengvin_mod::{
@@ -116,6 +121,23 @@ local function tile_back_pressed(): boolean"#,
     Some(s)
 }
 
+type Adapter = fn(&str, &str) -> Option<String>;
+
+// Each independent provider checks the exact upstream script in adapt().
+// Share the manifest across staging, cleanup and the installed-source test.
+const APPS: &[(&str, &str, Adapter)] = &[
+    ("palmshift", "palmshift_rt.luau", palmshift::adapt),
+    ("fruitbridge", "fruitbridge.luau", fruitbridge::adapt),
+    ("vi-stance", "lib/vise_stance_app.luau", stance::adapt),
+    (
+        "real-garages-vi",
+        "real_garages_phone.luau",
+        sunshine::adapt,
+    ),
+    ("vise-trailer", "vise_trailer.luau", trailer::adapt),
+    ("vicehustling", "drug_menu.luau", trap::adapt),
+];
+
 fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
     let mut files = vec![];
     // Only adapt files actually staged by enabled mods. A same-name file
@@ -125,9 +147,20 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
         if input != read(&mods.join(id).join("scripts").join(path))? {
             return None;
         }
-        let normalized = input.replace("\r\n", "\n");
-        supported(path, &normalized).then_some(normalized)
+        Some(input.replace("\r\n", "\n"))
     };
+    for &(id, path, adapt) in APPS {
+        let adapted = original(id, path).and_then(|input| adapt(path, &input));
+        let adapted = if id == "palmshift" && stage.join("drug_menu.luau").is_file() {
+            adapted.and_then(palmshift::shared_keyboard)
+        } else {
+            adapted
+        };
+        if let Some(s) = adapted {
+            files.push((path, s));
+        }
+    }
+    let known = |id: &str, path: &str| original(id, path).filter(|s| supported(path, s));
     for (id, path, adapt) in [
         (
             "vise",
@@ -152,7 +185,7 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             garage::adapt,
         ),
     ] {
-        if let Some(s) = original(id, path).and_then(|input| adapt(path, &input)) {
+        if let Some(s) = known(id, path).and_then(|input| adapt(path, &input)) {
             files.push((path, s));
         }
     }
@@ -167,9 +200,9 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
         .into_iter()
         .map(|path| {
             let s = if path == LIST {
-                original("vise", "lib/list_menu_helpers.luau")?
+                known("vise", "lib/list_menu_helpers.luau")?
             } else {
-                original("the-contractor", path)?
+                known("the-contractor", path)?
             };
             Some((path, contractor::adapt(path, &s)?))
         })
@@ -263,6 +296,9 @@ pub(crate) fn shutdown(host: Host) {
     }
     // Remove only the private session's own generated sources.
     let temp = PathBuf::from(host.data_dir()).join(format!("phone-input-{}", std::process::id()));
+    for &(_, path, _) in APPS {
+        let _ = fs::remove_file(temp.join(path));
+    }
     for p in [
         "lib/ifruit_phone.luau",
         "helpme.luau",
@@ -432,6 +468,102 @@ end"#,
         assert!(!supported(delivery, &format!("{boat}\n-- changed")));
         fs::write(stage.join(delivery), "-- custom").unwrap();
         assert_eq!(overlays(&mods, &stage), remaining);
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn unknown_private_menus_are_never_adapted() {
+        for &(_, path, adapt) in APPS {
+            assert!(adapt(path, "-- private changes").is_none());
+            assert!(adapt("unrelated.luau", MODULE).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires IFRUIT_VISE_TEST_MODS with the extended catalog apps"]
+    fn installed_catalog_apps() {
+        use std::os::unix::fs::DirBuilderExt;
+        let mods = PathBuf::from(std::env::var_os("IFRUIT_VISE_TEST_MODS").unwrap());
+        let stage = std::env::temp_dir().join(format!("ifruit-apps-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        fs::create_dir(stage.join("lib")).unwrap();
+        for &(id, path, adapt) in APPS {
+            let src = mods.join(id).join("scripts").join(path);
+            let original = read(&src).unwrap().replace("\r\n", "\n");
+            let file = stage.join(path);
+            fs::copy(&src, &file).unwrap();
+            assert!(
+                adapt(path, &format!("{original}\n-- private")).is_none(),
+                "{id}"
+            );
+            assert!(adapt("unrelated.luau", &original).is_none(), "{id}");
+            let files = overlays(&mods, &stage);
+            assert_eq!(files.len(), 1, "{id}");
+            let (name, adapted) = &files[0];
+            assert_eq!(*name, path);
+            assert!(adapted.contains("ifruit_phone"));
+            if id == "palmshift" {
+                assert!(adapted.contains("press(0xDB,"));
+            }
+            assert!(adapt(path, adapted).is_none());
+            fs::write(&file, adapted).unwrap();
+            if let Some(compiler) = std::env::var_os("IFRUIT_LUAU_COMPILE") {
+                let result = std::process::Command::new(compiler)
+                    .arg(&file)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{id} {path}: {}{}",
+                    String::from_utf8_lossy(&result.stderr),
+                    String::from_utf8_lossy(&result.stdout)
+                );
+            }
+            let harness = match id {
+                "vi-stance" => Some(include_str!("../../tests/stance.luau")),
+                "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
+                "vicehustling" => Some(include_str!("../../tests/trap.luau")),
+                _ => None,
+            };
+            if let (Some(harness), Some(luau)) = (harness, std::env::var_os("IFRUIT_LUAU")) {
+                let exercise = harness
+                    .replace("-- INSERT SDK", MODULE)
+                    .replace("-- INSERT SCRIPT", adapted);
+                fs::write(&file, exercise).unwrap();
+                let status = std::process::Command::new(luau)
+                    .arg(&file)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{id} controller");
+            }
+            assert!(overlays(&mods, &stage).is_empty());
+            assert_eq!(read(&src).unwrap().replace("\r\n", "\n"), original);
+            fs::remove_file(file).unwrap();
+        }
+        for &(id, path, _) in APPS {
+            fs::copy(mods.join(id).join("scripts").join(path), stage.join(path)).unwrap();
+        }
+        let together = overlays(&mods, &stage);
+        assert_eq!(together.len(), APPS.len());
+        let (_, palm) = together
+            .iter()
+            .find(|(path, _)| *path == "palmshift_rt.luau")
+            .unwrap();
+        assert!(!palm.contains("0xDB,") && !palm.contains(",219}"));
+        if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
+            let exercise = include_str!("../../tests/palmshift.luau")
+                .replace("-- INSERT SDK", MODULE)
+                .replace("-- INSERT SCRIPT", palm);
+            let file = stage.join("together.luau");
+            fs::write(&file, format!("local sharedKeys = true\n{exercise}")).unwrap();
+            assert!(
+                std::process::Command::new(luau)
+                    .arg(file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         fs::remove_dir_all(stage).unwrap();
     }
 }

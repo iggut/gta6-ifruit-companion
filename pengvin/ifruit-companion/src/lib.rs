@@ -1019,7 +1019,7 @@ impl NativeMod for Companion {
             .store(fp_cam, Ordering::Relaxed);
 
         let now_ms = mono_ms();
-        let was_visible = self.bridge.visible.swap(visible, Ordering::Relaxed);
+        let was_visible = self.bridge.set_visible(visible);
         if visible && self.bridge.has_viewer() {
             self.bridge.suppress_latch.store(true, Ordering::Relaxed);
             self.bridge
@@ -1171,7 +1171,8 @@ impl NativeMod for Companion {
         }
         let painted = self.capture.paint.screen();
         let composed = watch.as_ref().is_some_and(|w| w.composed);
-        let route = mirror::Route::select(display, phone, painted, composed);
+        let route = mirror::Route::select(display, phone, painted, composed)
+            .guard_overlay(watching && self.bridge.vise_overlay.load(Ordering::Acquire));
         let app = route != mirror::Route::Native;
         let mut previous = self.route.lock().unwrap();
         let changed = *previous != route;

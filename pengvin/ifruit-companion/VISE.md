@@ -40,6 +40,25 @@ Use the numeric render target ID. Compare the drawn page key to the current menu
 
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
+## Drawing touch targets
+
+You can build a hit test while drawing instead of maintaining another set of coordinates. Create one layout per menu. Begin each paint with its actual canvas size. Add only visible, enabled controls in that coordinate system. Pass `boxes.hit` to `step` once the paint succeeds. Gaps and overlaps produce no selection.
+
+```luau
+local boxes = require("ifruit_phone").layout()
+-- During the paint
+boxes.begin(width, height)
+for _, row in ipairs(visibleRows) do
+    if row.enabled then
+        boxes.add(row.x, row.y, row.width, row.height, "accept", row.id)
+    end
+end
+```
+
+Keep this code inside the same optional SDK guard as the binding. For menus where a tap anywhere selects the highlight, bind with `{tap_select = true}` as the second argument and pass a hit function that returns `"accept"`. The option tells the companion which guidance to show. The app still decides what the tap does.
+
+For a matched action, `step` also returns a third value, the hold duration in milliseconds or zero. Only stationary releases lasting at least 800 ms and at most 30 seconds can report a hold. The host checks the contact duration against the client. Reserve hold actions for controls that explicitly support them.
+
 ## Reading raw actions
 
 For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It returns an action table or `nil`. Check `action.kind` and handle physical input priority, layout validity and hit testing in your app. Call `phone.close()` when blocked to discard pending input.
@@ -48,7 +67,7 @@ Each poll returns at most one action. Ignore unknown kinds. Use the same code pa
 
 | Kind | What the app should do |
 | --- | --- |
-| `tap` | Multiply normalized `x` and `y` by the painted width and height. Hit-test visible items from the last completed layout. Ignore gaps. |
+| `tap` | Multiply normalized `x` and `y` by the painted width and height. Hit-test visible items from the last completed layout. Ignore gaps. `held_ms` is optional. |
 | `up`, `down`, `left`, `right` | Move the selection or adjust the current value. A vertical swipe scrolls the list and a horizontal swipe follows the finger. |
 | `accept`, `back` | Confirm the current selection or return one level. |
 | `tab_left`, `tab_right` | Change tabs if available. |
@@ -72,6 +91,12 @@ To exercise the built-in adapters with locally installed sources, run the follow
 IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_adapters -- --ignored
 ```
 
-With ViceGarage Boats and Pics installed too, change the filter to `vise::tests::installed_` to check the shared menu and separate boat delivery app. The test copies only the required sources into a temporary directory and simulates a changed module there. The repository contains no copies of the installed apps.
+With ViceGarage Boats and Pics installed too, run the same command with the filter `installed_vicegarage_family` to check the shared menu and separate boat delivery app. The tests copy only the required sources into a temporary directory and simulate a changed module there. The repository contains no copies of the installed apps.
+
+For the six additional [catalog apps](README.md#third-party-phone-apps), use a directory containing those versions. The optional interpreter runs interactive replays for Palmshift, TRAP and VI-Stance. Set `IFRUIT_LUAU_COMPILE` to an executable accepting a script path to compile all six.
+
+```sh
+IFRUIT_LUAU=/path/to/luau IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_catalog_apps -- --ignored
+```
 
 With a Luau interpreter on your path, run `tests/test-vise-protocol.sh` from the source tree to test an unlisted menu without launching the game. Set `LUAU` to choose another interpreter.

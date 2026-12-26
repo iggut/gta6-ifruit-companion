@@ -1,5 +1,5 @@
-//! The VISE ABI 1.3 event prefix. Only the page acknowledgement travels
-//! back through this plugin. PengVIn's event bus handles the other direction.
+//! The VISE ABI 1.3 event prefix. Only page acknowledgements and native
+//! overlay state travel back. PengVIn's event bus handles the other direction.
 use crate::server::Bridge;
 use pengvin_mod::{Host, Utf8, events::EVENT_EXCLUDE_SELF};
 use std::panic::catch_unwind;
@@ -10,6 +10,13 @@ use std::sync::{
 
 static RECEIVER: Mutex<Weak<Bridge>> = Mutex::new(Weak::new());
 pub(super) static READY: AtomicBool = AtomicBool::new(false);
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Report {
+    Page(super::Page),
+    Overlay { overlay_busy: bool },
+}
 
 #[repr(C)]
 struct Header {
@@ -46,15 +53,16 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
         let Some(body) = (unsafe { payload.text(512) }) else {
             return;
         };
-        let Ok(page) = serde_json::from_str::<super::Page>(body) else {
+        let Ok(report) = serde_json::from_str::<Report>(body) else {
             return;
         };
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
-            bridge
-                .handset
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .acknowledge(page, std::time::Instant::now());
+            match report {
+                Report::Page(page) => bridge.acknowledge_page(page),
+                Report::Overlay { overlay_busy } => {
+                    bridge.vise_overlay.store(overlay_busy, Ordering::Release)
+                }
+            }
         }
     });
 }
@@ -93,6 +101,9 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
 unsafe extern "C" fn stop(_: *const Api) {
     // VISE disposes of this plugin's subscriptions with its session.
     READY.store(false, Ordering::Release);
+    if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+        bridge.vise_overlay.store(false, Ordering::Release);
+    }
 }
 pub(super) fn register(host: Host, bridge: &Arc<Bridge>) {
     *RECEIVER.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(bridge);

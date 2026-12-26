@@ -19,6 +19,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         challenge,
         revision,
         open: true,
+        tap_select: false,
     }
 }
 
@@ -75,6 +76,30 @@ fn only_the_probed_target_can_enable_input() {
         s.touch(Some((0.2, 0.3, true)), Some(2));
         assert!(s.queue.is_empty() && s.finger.is_none());
     }
+}
+
+#[test]
+fn highlight_selection_belongs_only_to_the_current_page() {
+    let (mut s, c, now) = connected();
+    assert!(!s.tap_select());
+    s.acknowledge(
+        Page {
+            tap_select: true,
+            ..page(c, 2)
+        },
+        now,
+    );
+    assert!(s.tap_select());
+    s.acknowledge(page(c, 3), now);
+    assert!(!s.tap_select());
+    s.acknowledge(
+        Page {
+            tap_select: true,
+            ..page(c, 2)
+        },
+        now,
+    );
+    assert!(!s.tap_select());
 }
 
 #[test]
@@ -356,4 +381,31 @@ fn probes_and_rate_limit_preserve_order_but_expired_actions_are_dropped() {
     let fresh = probe(&mut s, SCREEN, now + TIMEOUT);
     assert_ne!(fresh, c);
     assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+}
+
+#[test]
+fn a_hold_needs_both_a_stationary_client_release_and_enough_host_time() {
+    let (mut s, _, _) = connected();
+    let down = Some((0.22, 0.24, true));
+    let up = Some((0.22, 0.24, false));
+    s.contact(down, None, None);
+    s.contact(up, None, Some(950)); // forged or coalesced long press
+    assert!(s.queue.is_empty());
+
+    s.contact(down, None, None);
+    s.finger.as_mut().unwrap().start -= Duration::from_millis(980);
+    s.contact(up, None, None); // slow transport cannot turn a tap into Save
+    assert_eq!(s.queue.pop_front().unwrap().0.held_ms, None);
+
+    s.contact(down, None, None);
+    s.finger.as_mut().unwrap().start -= Duration::from_millis(980);
+    s.contact(up, None, Some(930));
+    let msg = s.tick(Some(SCREEN), Instant::now()).unwrap();
+    assert_eq!(msg["held_ms"], 930);
+    assert_eq!(msg["kind"], "tap");
+    s.contact(down, None, None);
+    s.finger.as_mut().unwrap().start -= Duration::from_millis(980);
+    s.contact(Some((0.22, 0.20, true)), None, None);
+    s.contact(up, None, Some(930));
+    assert!(s.queue.is_empty());
 }

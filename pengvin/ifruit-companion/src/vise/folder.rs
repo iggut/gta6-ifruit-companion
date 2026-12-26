@@ -13,6 +13,34 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         return None;
     }
     let mut s = source.to_owned();
+    // Some native apps own the home surface without attaching a separate
+    // display. Observe the existing folder tick, even after it hands off.
+    // Don't claim the overlay, request focus or allocate another tick.
+    edit(
+        &mut s,
+        "local function phone_detach()",
+        r#"local overlayKnown = nil
+local function observeOverlay()
+    local ph = phone_api()
+    if not ph or type(ph.screen_state) ~= "function" or type(ph.is_open) ~= "function" then return end
+    local ok, shown = pcall(ph.is_open)
+    if not ok or (not shown and overlayKnown == false) then return end
+    local read, screen = pcall(ph.screen_state)
+    if not read or type(screen) ~= "table" then return end
+    local busy = screen.native_overlay_busy
+    if type(busy) == "boolean" and busy ~= overlayKnown then
+        if pcall(vise.events.emit, "ifruit:page_v1", {overlay_busy=busy}) then
+            overlayKnown = busy
+        end
+    end
+end
+local function phone_detach()"#,
+    )?;
+    edit(
+        &mut s,
+        "        local launched = step_registration()",
+        "        if bound then observeOverlay() end\n        local launched = step_registration()",
+    )?;
     edit(
         &mut s,
         "local function phone_detach()",

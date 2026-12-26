@@ -14,6 +14,7 @@ final class PhoneSession {
     // Only the serialized command executor advances this flag.
     private boolean pressed;
     private long pressedAt;
+    private long pressedRoute;
     boolean touchOverHttp;
     private float lastHttpX, lastHttpY;
     volatile boolean active = true;
@@ -47,6 +48,7 @@ final class PhoneSession {
         CompanionClient.Status prev = status;
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
+                || prev.tapSelect != next.tapSelect || prev.scopedInput != next.scopedInput
                 || prev.camera != next.camera || prev.routeId != next.routeId;
         if (changed) inputBarrier = now;
         status = next;
@@ -59,13 +61,13 @@ final class PhoneSession {
 
     boolean allowsKeys(List<String> keys, long queuedAt, long expectedRoute) {
         CompanionClient.Status s = status;
-        if (s == null || s.managedRoute() != expectedRoute || !allowsInput(queuedAt)) return false;
+        if (s == null || s.inputRoute() != expectedRoute || !allowsInput(queuedAt)) return false;
         if (s.nativeControls()) return true;
         if (keys.size() != 1) return false;
         switch (keys.get(0)) {
             case "A": case "B": return true;
-            case "LB": case "RB": return s.menuTouch;
-            case "LEFT": case "RIGHT": case "UP": case "DOWN": return s.managedApp;
+            case "LB": case "RB": return s.menuTouch && !s.tapSelect;
+            case "LEFT": case "RIGHT": case "UP": case "DOWN": return s.directional();
             default: return false;
         }
     }
@@ -112,13 +114,13 @@ final class PhoneSession {
     void wake(CompanionClient.Status s) throws Exception {
         CompanionClient.Status current = status;
         if (!active || lastFrame != 0 || !s.nativeControls()
-                || (current != null && !current.nativeControls())) return;
+                || (current != null && (!current.nativeControls() || current.inputRoute() != s.inputRoute()))) return;
         // PengVIn's unlock is conditional. Already-unlocked FruitBowl requires one Up.
         if (s.batchInput || !s.unlocked) {
             check(client.unlock());
             if (!s.batchInput) fruitBowlUnlockAcknowledged(SystemClock.elapsedRealtime());
         } else {
-            check(client.input("UP", 65));
+            check(client.input("UP", 65, s.inputRoute()));
         }
     }
 
@@ -131,7 +133,7 @@ final class PhoneSession {
         long now = SystemClock.elapsedRealtime();
         if (!live(now) || now - queuedAt > 500) return;
         if (keys.size() > 1 && status != null && status.batchInput) {
-            check(client.inputSeq(keys, 55, true));
+            check(client.inputSeq(keys, 55, true, expectedRoute));
             return;
         }
         for (String key : keys) {
@@ -142,29 +144,36 @@ final class PhoneSession {
     }
 
     // A stalled picture must block new input but must not strand an existing press.
-    boolean acceptTouch(boolean down, long queuedAt, long now) {
+    boolean acceptTouch(boolean down, long queuedAt, long now, long expectedRoute) {
         if (!active || (!down && !pressed)) return false;
+        if (pressed && expectedRoute != pressedRoute) return false;
         CompanionClient.Status s = status;
-        if (down && ((s != null && s.managedApp) || !allowsInput(queuedAt)
+        if (down && (s == null || s.managedApp || s.inputRoute() != expectedRoute
+                || !allowsInput(queuedAt) || (pressed && !allowsInput(pressedAt))
                 || !live(now) || now - queuedAt > 350)) return false;
         if (!pressed) {
             touchOverHttp = false;
             pressedAt = queuedAt;
+            pressedRoute = expectedRoute;
         }
         pressed = down;
         return true;
     }
 
-    // A lift can reach the queue after the mode changed, even if the press did not.
+    // The final lift and any cancellation belong to the original press, even
+    // when a new route is already visible by the time the queue drains.
+    long touchRoute() { return pressedRoute; }
+
     boolean cancelLift(long queuedAt) {
-        return !allowsInput(pressedAt) || !allowsInput(queuedAt);
+        CompanionClient.Status s = status;
+        return s == null || s.inputRoute() != pressedRoute || !allowsInput(pressedAt) || !allowsInput(queuedAt);
     }
 
-    void touch(float x, float y, boolean down, boolean cancel) throws Exception {
+    void touch(float x, float y, boolean down, boolean cancel, long heldMs) throws Exception {
         touchOverHttp = down;
         lastHttpX = x;
         lastHttpY = y;
-        check(client.touch(x, y, down, cancel));
+        check(client.touch(x, y, down, cancel, heldMs, pressedRoute));
     }
 
     // Teardown invalidates queued moves/lifts immediately. Close only this session's
@@ -172,7 +181,7 @@ final class PhoneSession {
     void cancelHttpTouch() {
         if (!pressed || !touchOverHttp) return;
         pressed = false;
-        try { touch(lastHttpX, lastHttpY, false, true); }
+        try { touch(lastHttpX, lastHttpY, false, true, 0); }
         catch (Exception ignored) {}
     }
 
@@ -207,7 +216,7 @@ final class PhoneSession {
             check(client.cameraAction(action));
         } else {
             stopLook();
-            check(client.fruitBowlCameraAction(action));
+            check(client.fruitBowlCameraAction(action, s.inputRoute()));
         }
     }
 
@@ -239,6 +248,7 @@ final class PhoneSession {
                 after = poll();
             }
             if (!after.phoneVisible || after.frames <= before.frames) return;
+            if (!after.nativeControls() || after.inputRoute() != s.inputRoute()) return;
             if (level == 0) {
                 String response = client.lock();
                 JSONObject body = check(response);
@@ -247,7 +257,7 @@ final class PhoneSession {
                     return;
                 }
             } else {
-                check(client.input("B", 55));
+                check(client.input("B", 55, s.inputRoute()));
             }
             Thread.sleep(280);
             before = poll();

@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -92,7 +93,7 @@ public final class TransportTest {
             new CompanionClient(url, "token", "", true).fruitBowlAim(30, 6);
             new CompanionClient(url, "token", "", true).fruitBowlAim(0, 0);
             for (String action : new String[] {"take", "selfie", "light", "exit"}) {
-                new CompanionClient(url, "token", "", true).fruitBowlCameraAction(action);
+                new CompanionClient(url, "token", "", true).fruitBowlCameraAction(action, 0);
             }
             camera.get(2, TimeUnit.SECONDS);
         } finally {
@@ -307,6 +308,49 @@ public final class TransportTest {
         }
     }
 
+    private static void scopedControls() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try (Socket peer = server.accept()) {
+                    for (String scope : List.of("", "&route_id=4294967295")) {
+                        for (String path : List.of(
+                                "/api/input/seq?keys=RIGHT%2CA&ms=55&replace=1",
+                                "/api/touch?x=0.2500&y=0.5000&down=1",
+                                "/api/touch?x=0.2500&y=0.5000&down=0&held_ms=940",
+                                "/api/touch?x=0.2500&y=0.5000&down=1",
+                                "/api/touch?x=0.2500&y=0.5000&down=0&cancel=1")) {
+                            String line = readRequest(peer);
+                            assert ("POST " + path + scope + " HTTP/1.1").equals(line) : line;
+                            peer.getOutputStream().write(OK.getBytes(US_ASCII));
+                        }
+                    }
+                }
+                return null;
+            });
+            new Thread(task).start();
+            CompanionClient client = new CompanionClient(url, "tok", "", false);
+            for (long route : new long[]{0, 0xffff_ffffL}) {
+                List<String> keys = List.of("RIGHT", "A");
+                String scope = route == 0 ? "" : ",\"route_id\":4294967295";
+                client.inputSeq(keys, 55, true, route);
+                String seq = CompanionClient.inputSeqJson(keys, 55, true, route);
+                assert seq.equals("{\"t\":\"seq\",\"keys\":[\"RIGHT\",\"A\"],\"ms\":55,\"replace\":1" + scope + "}") : seq;
+                for (boolean cancel : new boolean[]{false, true}) {
+                    for (boolean down : new boolean[]{true, false}) {
+                        client.touch(.25f, .5f, down, !down && cancel, 940, route);
+                        String event = CompanionClient.touchJson(.25f, .5f, down, !down && cancel, 940, route);
+                        String fields = down ? "1" : cancel ? "0,\"cancel\":1" : "0,\"held_ms\":940";
+                        assert event.equals("{\"t\":\"touch\",\"x\":0.2500,\"y\":0.5000,\"down\":" + fields + scope + "}") : event;
+                    }
+                }
+            }
+            task.get(2, TimeUnit.SECONDS);
+        } finally {
+            CompanionClient.closeAll();
+        }
+    }
+
     private static void configHeaderAuth() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             String url = "http://127.0.0.1:" + server.getLocalPort();
@@ -501,6 +545,7 @@ public final class TransportTest {
         tlsHostname();
         fruitBowlCamera();
         managedRoute();
+        scopedControls();
         configHeaderAuth();
         webSocketTransport();
         uncertainDelivery();

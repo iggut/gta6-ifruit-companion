@@ -126,7 +126,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     noticeTimer = setTimeout(() => notice.classList.add('hidden'), 3000);
   }
   let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
-  const managedRoute = s => s.managed_app ? (s.route_id ?? 0) : 0;
+  // Older hosts scope only registered apps. New hosts scope every keyboard
+  // and touch command, including the final release of an interrupted drag.
+  const inputRoute = s => (s.scoped_input === true || s.managed_app) ? (s.route_id ?? 0) : 0;
+  const withRoute = (query, route) => route ? `${query}${query ? '&' : ''}route_id=${route}` : query;
   let inputGeneration = 0;
   let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
   let edgeBack = false, edgeBackReady = false, gesture = null;
@@ -146,9 +149,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     sendingTouch = true;
     try {
       while (touchQueue.length) {
-        const {extra, headers, down} = touchQueue.shift();
-        httpPress = down ? headers : null;
-        await api('/api/touch', extra, headers);
+        const item = touchQueue.shift();
+        httpPress = item.down ? item : null;
+        await api('/api/touch', item.extra, item.headers);
       }
     } finally { sendingTouch = false; }
   }
@@ -157,10 +160,16 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     if (st.view_only) return false;
     if (st.managed_app) return type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn);
     if (!st.menu_touch) return true;
-    return type === 'touch' || (type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B','LB','RB'].includes(btn));
+    return type === 'touch' || (type === 'input' && (['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn)
+      || (!st.tap_select && ['LB','RB'].includes(btn))));
   }
-  const sendOrHttp = (obj, path, extra='') => {
+  const sendOrHttp = (obj, path, extra='', route=inputRoute(st)) => {
     if (!allowed(obj.t, obj.btn)) return;
+    if (obj.t === 'input' || obj.t === 'seq' || obj.t === 'touch') {
+      if (route !== inputRoute(st)) return;
+      if (route) obj = {...obj, route_id:route};
+      extra = withRoute(extra, route);
+    }
     if (obj.t !== 'touch' || obj.down === undefined) {
       if (!send(obj)) {
         const owner = creds;
@@ -178,15 +187,12 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const move = httpContact && !!obj.down;
     httpContact = !!obj.down;
     if (touchQueue.at(-1)?.move) touchQueue.pop();
-    touchQueue.push({move, extra, down:obj.down, headers:authHeaders()});
+    touchQueue.push({move, extra, route, down:obj.down, headers:authHeaders()});
     drainTouches();
   };
-  function press(btn) {
-    const route = managedRoute(st);
-    const msg = {t:'input', btn};
-    if (route) msg.route_id = route;
-    const scope = route ? `&route_id=${route}` : '';
-    sendOrHttp(msg, '/api/input', `btn=${encodeURIComponent(btn)}&ms=55${scope}`);
+  function press(btn, route=inputRoute(st)) {
+    if (st.menu_touch && gesture) cancelTouches();
+    sendOrHttp({t:'input', btn}, '/api/input', `btn=${encodeURIComponent(btn)}&ms=55`, route);
   }
   const scheduleFlush = () => {
     if (rafId) return;
@@ -200,8 +206,8 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
         }
       }
       if (pendingTouch) {
-        const pt = pendingTouch; pendingTouch = null;
-        sendOrHttp({t:'touch', x:pt[0], y:pt[1], down:1}, '/api/touch', `x=${pt[0].toFixed(4)}&y=${pt[1].toFixed(4)}&down=1`);
+        const {point:[x,y], route} = pendingTouch; pendingTouch = null;
+        sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`, route);
       }
     });
   };
@@ -256,19 +262,22 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }
   function applyStatus(s) {
     // During a handover a camera flag from the outgoing app can linger.
-    const route = managedRoute(s);
-    if (s.managed_app && (s.touch || s.menu_touch || s.view_only
-        || !Number.isInteger(route) || route < 0 || route > 0xffffffff)) {
+    const route = inputRoute(s);
+    if (!Number.isInteger(route) || route < 0 || route > 0xffffffff
+        || (s.scoped_input === true && !route)
+        || (s.managed_app && (s.touch || s.menu_touch || s.view_only))) {
       s = {...s, managed_app:false, view_only:true};
     }
     if (s.view_only || s.menu_touch || s.managed_app) s = {...s, camera:false};
     if (!!s.view_only !== !!st.view_only || !!s.menu_touch !== !!st.menu_touch
-        || !!s.managed_app !== !!st.managed_app || managedRoute(s) !== managedRoute(st)) {
+        || !!s.managed_app !== !!st.managed_app || !!s.tap_select !== !!st.tap_select
+        || !!s.scoped_input !== !!st.scoped_input || inputRoute(s) !== inputRoute(st)) {
       // Drop queued events. Finish only a contact already handed to the transport,
       // so the host can distinguish the next press from this interrupted drag.
       touchQueue.length = 0;
       if (httpPress) {
-        touchQueue.push({extra:'x=0&y=0&down=0&cancel=1', headers:httpPress});
+        const {headers, route} = httpPress;
+        touchQueue.push({extra:withRoute('x=0&y=0&down=0&cancel=1', route), headers});
         drainTouches();
       }
       if (httpContact) pointerDown = false;
@@ -283,11 +292,12 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
     $('view-only').classList.toggle('hidden', !(vis && st.view_only));
     $('btn-stow').disabled = !allowed('lock');
-    $('btn-stow').classList.toggle('hidden', !!st.managed_app);
-    $('managed-hint').classList.toggle('hidden', !st.managed_app);
+    const directional = st.managed_app || (st.menu_touch && st.tap_select);
+    $('btn-stow').classList.toggle('hidden', !!directional);
+    $('managed-hint').classList.toggle('hidden', !directional);
     document.querySelectorAll('[data-btn]').forEach(b => {
       b.disabled = !allowed('input', b.dataset.btn);
-      b.classList.toggle('hidden', !!st.managed_app && b.disabled);
+      b.classList.toggle('hidden', !!directional && b.disabled);
     });
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
@@ -365,14 +375,18 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   const tapSlop = 18;
   function trackMotion(ev) {
     const anchor = ev.pointerId === gesture.id ? gesture : gesture.second;
-    if (Math.hypot(ev.clientX - anchor.x, ev.clientY - anchor.y) >= tapSlop) gesture.moved = true;
+    const distance = Math.hypot(ev.clientX - anchor.x, ev.clientY - anchor.y);
+    if (distance >= tapSlop) gesture.moved = true;
+    if (distance >= 8) gesture.hold = false;
   }
-  function releaseAt([x,y], cancel = false) {
+  function releaseAt([x,y], cancel = false, heldMs = 0, route = gesture?.route) {
     pointerDown = false;
     pendingTouch = null;
     const msg = {t:'touch', x, y, down:0};
     if (cancel) msg.cancel = 1;
-    sendOrHttp(msg, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0` + (cancel ? '&cancel=1' : ''));
+    else if (heldMs >= 800 && heldMs <= 30000) msg.held_ms = heldMs;
+    const suffix = cancel ? '&cancel=1' : msg.held_ms ? `&held_ms=${msg.held_ms}` : '';
+    sendOrHttp(msg, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0` + suffix, route);
   }
   function releasePrimary() {
     if (pointerDown && activeTouches.size) {
@@ -412,7 +426,8 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       else gesture.second = {x:ev.clientX, y:ev.clientY};
       return;
     }
-    gesture = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, start:eventTime(ev), moved:false};
+    gesture = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, start:eventTime(ev), moved:false,
+      route:inputRoute(st), hold:st.menu_touch && st.touch && st.phone_visible};
     edgeBack = ev.clientX - screen.getBoundingClientRect().left < 24;
     edgeBackReady = false;
     if (edgeBack || st.managed_app) return;
@@ -442,6 +457,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       return;
     }
     if (!gesture) return;
+    if (gesture.hold) {
+      for (const sample of ev.getCoalescedEvents?.() ?? []) trackMotion(sample);
+    }
     trackMotion(ev);
     if (gesture.second || st.managed_app) return;
     if (edgeBack) {
@@ -450,13 +468,13 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       if (Math.abs(dy) > 26) {
         edgeBack = edgeBackReady = false;
         pointerDown = true;
-        pendingTouch = norm(ev);
+        pendingTouch = {point:norm(ev), route:gesture.route};
         scheduleFlush();
       }
       return;
     }
     if (!pointerDown) return;
-    pendingTouch = norm(ev);
+    pendingTouch = {point:norm(ev), route:gesture.route};
     scheduleFlush();
   });
   const endPointer = ev => {
@@ -478,22 +496,26 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     gesture = null;
     const dt = eventTime(ev) - start.start;
     if (start.second) {
-      if (!start.moved && dt < 350) press('B');
+      if (!start.moved && dt < 350) press('B', start.route);
       return;
     }
     const dx = ev.clientX - start.x, dy = ev.clientY - start.y;
     if (edgeBack && (edgeBackReady || (dx >= 32 && Math.abs(dy) <= 26))) {
-      press('B');
+      press('B', start.route);
     } else if (st.managed_app) {
       // Registered apps accept a direction or Select, never a screen position.
       if (Math.hypot(dx, dy) >= tapSlop) {
-        press(Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : (dy > 0 ? 'DOWN' : 'UP'));
-      } else if (!start.moved && dt < 420) press('A');
+        press(Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : (dy > 0 ? 'DOWN' : 'UP'), start.route);
+      } else if (!start.moved && dt < 420) press('A', start.route);
     } else if (edgeBack) {
       const [x, y] = norm({clientX:start.x, clientY:start.y});
-      sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
-      releaseAt([x,y]);
-    } else if (pointerDown) releaseAt(norm(ev));
+      sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`, start.route);
+      releaseAt([x,y], false, 0, start.route);
+    } else if (pointerDown) {
+      // Only the original pointer events measure the press. Network delays never extend it.
+      const heldMs = start.hold && st.menu_touch && st.touch ? Math.floor(dt) : 0;
+      releaseAt(norm(ev), false, heldMs, start.route);
+    }
     edgeBack = edgeBackReady = false;
   };
   screen.addEventListener('pointerup', endPointer);
@@ -503,6 +525,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   screen.addEventListener('pointercancel', cancelPointer);
   screen.addEventListener('lostpointercapture', cancelPointer);
   screen.addEventListener('wheel', ev => {
+    if (st.menu_touch && gesture) cancelTouches();
     if (st.managed_app) {
       if (ev.deltaY) press(ev.deltaY < 0 ? 'UP' : 'DOWN');
       return;
@@ -522,7 +545,11 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     statusText.textContent = 'Waking up…';
   });
   $('standby-setup').addEventListener('click', ev => { ev.stopPropagation(); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
-  handle.addEventListener('click', () => { updateConfigUI(); sheetBg.classList.remove('hidden'); });
+  handle.addEventListener('click', () => {
+    if (st.menu_touch && gesture) cancelTouches();
+    updateConfigUI();
+    sheetBg.classList.remove('hidden');
+  });
   sheetBg.addEventListener('click', ev => { if (ev.target === sheetBg) sheetBg.classList.add('hidden'); });
   $('close-sheet').addEventListener('click', () => sheetBg.classList.add('hidden'));
   $('btn-setup').addEventListener('click', () => { sheetBg.classList.add('hidden'); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });

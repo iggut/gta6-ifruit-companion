@@ -13,12 +13,14 @@ const TIMEOUT: Duration = Duration::from_millis(450);
 const LIMIT: usize = 12;
 
 #[derive(Deserialize, Debug, PartialEq, Eq)]
-pub(super) struct Page {
+pub(crate) struct Page {
     app: String,
     target: i32,
     challenge: u32,
     revision: u32,
     open: bool,
+    #[serde(default)]
+    tap_select: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +28,7 @@ struct Action {
     kind: &'static str,
     x: f32,
     y: f32,
+    held_ms: Option<u32>,
 }
 
 fn button(c: &Control) -> Option<Action> {
@@ -47,11 +50,13 @@ fn button(c: &Control) -> Option<Action> {
         kind,
         x: 0.0,
         y: 0.0,
+        held_ms: None,
     })
 }
 
 #[derive(Clone, Copy)]
 struct Finger {
+    start: Instant,
     origin: [f32; 2],
     anchor: [f32; 2],
     axis: Option<usize>,
@@ -84,6 +89,7 @@ impl Session {
                 challenge: self.challenge,
                 revision,
                 open: true,
+                tap_select: false,
             },
             now,
         );
@@ -109,10 +115,25 @@ impl Session {
     pub(crate) fn active(&self) -> bool {
         !self.conflict && self.owner.is_some() && !self.expired(Instant::now())
     }
+    pub(crate) fn tap_select(&self) -> bool {
+        self.owner.as_ref().is_some_and(|page| page.tap_select)
+    }
     pub(crate) fn touching(&self) -> bool {
         self.finger.is_some()
     }
-    pub(super) fn acknowledge(&mut self, page: Page, now: Instant) {
+    pub(crate) fn acknowledge(&mut self, page: Page, now: Instant) -> bool {
+        // Another app on the same challenge causes a conflict. A successful
+        // handoff always gets a fresh challenge, even on a reused target.
+        let identity = |s: &Self| {
+            s.owner
+                .as_ref()
+                .map(|p| (p.challenge, p.revision, p.tap_select, s.conflict))
+        };
+        let before = identity(self);
+        self.apply_page(page, now);
+        before != identity(self)
+    }
+    fn apply_page(&mut self, page: Page, now: Instant) {
         // Callbacks can run before the next game tick after a long pause.
         if self.expired(now) {
             self.reset();
@@ -172,7 +193,16 @@ impl Session {
         }
         true
     }
+    #[cfg(test)]
     pub(crate) fn touch(&mut self, point: Option<(f32, f32, bool)>, wheel: Option<i32>) {
+        self.contact(point, wheel, None);
+    }
+    pub(crate) fn contact(
+        &mut self,
+        point: Option<(f32, f32, bool)>,
+        wheel: Option<i32>,
+        held_ms: Option<u32>,
+    ) {
         if !self.active() {
             return;
         }
@@ -186,6 +216,7 @@ impl Session {
                     kind: if w > 0 { "up" } else { "down" },
                     x: 0.,
                     y: 0.,
+                    held_ms: None,
                 });
             }
         }
@@ -194,6 +225,7 @@ impl Session {
         let Some(mut finger) = self.finger.take() else {
             if down {
                 self.finger = Some(Finger {
+                    start: Instant::now(),
                     origin: p,
                     anchor: p,
                     axis: None,
@@ -225,14 +257,27 @@ impl Session {
                     kind,
                     x: p[0],
                     y: p[1],
+                    held_ms: None,
                 });
                 finger.anchor[axis] += step * amount.signum();
             }
         } else if !down {
+            // A late lift must never promote an ordinary tap to a hold.
+            // Require an explicit client duration and a matching contact here.
+            if let Some(ms) = held_ms {
+                let elapsed = finger.start.elapsed().as_millis();
+                if !(800..=30_000).contains(&ms)
+                    || elapsed < 680
+                    || elapsed.abs_diff(ms.into()) > 350
+                {
+                    return;
+                }
+            }
             self.push(Action {
                 kind: "tap",
                 x: p[0],
                 y: p[1],
+                held_ms,
             });
         }
         if down {
@@ -284,10 +329,12 @@ impl Session {
             }
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
-            return Some(
-                json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
-                "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y}),
-            );
+            let mut event = json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
+                "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y});
+            if let Some(ms) = a.held_ms {
+                event["held_ms"] = ms.into();
+            }
+            return Some(event);
         }
         None
     }

@@ -31,6 +31,7 @@ struct WsCommand {
     y: Option<f32>,
     down: Option<u8>,
     cancel: Option<u8>,
+    held_ms: Option<u32>,
     wheel: Option<i32>,
     dx: Option<f32>,
     dy: Option<f32>,
@@ -304,7 +305,15 @@ fn handle_command(
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
-        "touch" => touch.apply(cmd.x, cmd.y, cmd.down, cmd.wheel, cmd.cancel),
+        "touch" => touch.send(server::TouchEvent {
+            x: cmd.x,
+            y: cmd.y,
+            down: cmd.down,
+            wheel: cmd.wheel,
+            cancel: cmd.cancel,
+            held_ms: cmd.held_ms,
+            route_id: cmd.route_id,
+        }),
         "look" => {
             // Continuous gyro updates should never flood clients with errors.
             if let (Some(dx), Some(dy)) = (cmd.dx, cmd.dy)

@@ -201,17 +201,31 @@ def test_menu_touch(f, launch, pages):
         assert [(path, a.get('down')) for path, a in f.events] == [
             ('/api/touch', '1'), ('/api/touch', '0')], f.events
         assert all(float(a['x']) == .5 and float(a['y']) == (y-180)/2160
-                   and 'cancel' not in a for _, a in f.events), f.events
+                   and 'cancel' not in a and 'held_ms' not in a for _, a in f.events), f.events
         f.events.clear()
         shell('input swipe 540 1476 540 828 350')
         wait_for(lambda: any(a.get('down') == '0' for _, a in f.events))
-        assert all(p == '/api/touch' and 'cancel' not in a for p, a in f.events), f.events
+        assert all(p == '/api/touch' and 'cancel' not in a and 'held_ms' not in a
+                   for p, a in f.events), f.events
         assert all(a['down'] == '1' for _, a in f.events[:-1])
         assert float(f.events[0][1]['y']) == .6 and float(f.events[-1][1]['y']) == .3, f.events
         f.events.clear()
         shell('input keyevent BACK')
         wait_for(lambda: len(f.events) >= 1)
         assert [(path, a.get('btn')) for path, a in f.events] == [('/api/input', 'B')], f.events
+
+    # A stationary press carries its local duration only on the final lift.
+    for end in (828, 1476):
+        f.events.clear()
+        shell('input', 'swipe', 540, 828, 540, end, 950)
+        wait_for(lambda: any(a.get('down') == '0' for _, a in f.events))
+        assert all(p == '/api/touch' and 'cancel' not in a for p, a in f.events), f.events
+        assert all('held_ms' not in a for _, a in f.events[:-1]), f.events
+        release = f.events[-1][1]
+        if end == 828:
+            assert 800 <= int(release.get('held_ms', '0')) <= 30000, release
+        else:
+            assert 'held_ms' not in release, release
 
     # Leaving the Android app must leave the in-game menu alone.
     f.events.clear()
@@ -235,6 +249,7 @@ def test_menu_touch(f, launch, pages):
     show_page(f, 'menu-return-home', HOME)
     shell('input tap 540 1260')
     wait_for(lambda: len(f.events) >= 4)
+    assert all('held_ms' not in a for _, a in f.events), f.events
     assert [(p, a.get('down'), a.get('cancel')) for p, a in f.events] == [
         ('/api/touch', '1', None), ('/api/touch', '0', '1'),
         ('/api/touch', '1', None), ('/api/touch', '0', None)], f.events

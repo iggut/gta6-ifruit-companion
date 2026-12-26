@@ -23,6 +23,20 @@ LUA
     cat <<'LUA'
 end
 
+local layout = sdk().layout()
+layout.begin(600, 1080)
+layout.add(15, 130, 140, 60, "accept", 1)
+layout.add(175, 130, 140, 60, "accept", 2)
+local action, item = layout.hit(0.3, 0.15)
+assert(action == "accept" and item == 2)
+assert(layout.hit(0.275, 0.15) == nil) -- gap
+layout.add(175, 130, 140, 60, "back")
+assert(layout.hit(0.3, 0.15) == nil) -- overlap
+layout.begin(600, 1080)
+assert(layout.hit(0.05, 0.15) == nil) -- previous frame
+layout.add(0, 0, 600, 1080, "accept", 7)
+assert(layout.hit(-1, 0.5) == nil and layout.hit(0/0, 0.5) == nil)
+
 local app = sdk().bind("example.weather")
 local function probe(target, challenge)
     listener({target = target, challenge = challenge, kind = "probe"})
@@ -122,7 +136,11 @@ assert(hits == 3)
 send("tap", 6, second, 0.2, 0.3)
 assert(step(false, "confirm", hit) == nil and hits == 3 and not sent[#sent].open)
 local third = connect(7)
-send("accept", 1, third)
+listener({target = third.target, challenge = third.challenge, app = third.app,
+    revision = third.revision, seq = 1, kind = "tap", x = 0.3, y = 0.4, held_ms = 875})
+local k, index, duration = step(false, nil, layout.hit)
+assert(k == "accept" and index == 7 and duration == 875)
+send("accept", 2, third)
 assert(menu.step(nil, "books", "books", false, allowed) == nil and not sent[#sent].open)
 print("Menu actions, physical holds, stale input, visible hits and handoff passed")
 LUA

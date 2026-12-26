@@ -40,7 +40,9 @@ if not bound then handset = { poll = function() end, close = function() end } en
 local revision = 0
 local layout = nil
 local hits = {}
+local verified = false
 local function giveBack()
+    verified = false
     handset.close()
     layout = nil"#,
     )?;
@@ -128,11 +130,17 @@ local function remote(s, all, r)
         handset.close()
         return
     end
+    for _, key in ipairs(keys) do
+        if Input.held(key) or Input.pressed(key) then handset.close() return end
+    end
+    local shown = call("shown", "h,i32->i32", phone, 0)
+    if shown ~= surface and (verified or before < 0 or shown ~= before) then
+        handset.close()
+        return
+    end
+    if shown == surface then verified = true end
     local action = handset.poll(surface, layout)
     if not action then return end
-    for _, key in ipairs(keys) do
-        if Input.held(key) or Input.pressed(key) then return end
-    end
     if action.kind ~= "tap" then return action.kind end
     local x, y = action.x * (1080 * W / H), action.y * 1080
     -- A control painted inside a card takes priority over the card.

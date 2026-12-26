@@ -44,6 +44,15 @@ impl Route {
         }
         Self::Native
     }
+    // A separate VISE target still has its own ownership handshake. A
+    // native overlay may not appear in Screens paints at all.
+    pub fn guard_overlay(self, busy: bool) -> Self {
+        if busy && !matches!(self, Self::Attached(_)) {
+            Self::Protected
+        } else {
+            self
+        }
+    }
     pub fn managed(self) -> u32 {
         if let Self::Managed { app, .. } = self {
             app
@@ -301,6 +310,13 @@ mod tests {
             readable: true,
         };
         assert_eq!(Route::select(Some(d), custom, 9, true), Route::Attached(d));
+        assert_eq!(Route::Native.guard_overlay(true), Route::Protected);
+        assert_eq!(Route::Native.guard_overlay(false), Route::Native);
+        assert_eq!(Route::Attached(d).guard_overlay(true), Route::Attached(d));
+        assert_eq!(
+            Route::select(None, custom, 9, true).guard_overlay(true),
+            Route::Protected
+        );
     }
 
     #[test]

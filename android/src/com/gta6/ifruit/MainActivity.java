@@ -79,6 +79,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private int firstPointerId;
     private boolean edgeBack;
     private boolean rawDown;
+    private long rawRoute;
     private final Object moveLock = new Object();
     private float pendingMoveX, pendingMoveY;
     private boolean moveQueued;
@@ -650,13 +651,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 button.setPressed(false);
                 boolean hide = (s.menuTouch || s.managedApp)
                         && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
-                if (s.managedApp && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
+                if (s.directional() && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
                 button.setVisibility(hide ? View.GONE : View.VISIBLE);
                 button.setEnabled(!s.viewOnly && !hide);
                 button.setAlpha(s.viewOnly ? 0.45f : 1f);
             }
             gestureHint.setText(s.viewOnly ? "View only. Use the game controls for this app."
-                    : s.managedApp ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
+                    : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
                     : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
                     : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
                     : "Drag to move. Hold for X. Tap with two fingers to go back.");
@@ -1112,6 +1113,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (rawTouchMode()) {
             // Deliver moves as they arrive. The command queue coalesces them if the link is busy.
             if (action == MotionEvent.ACTION_DOWN) screen.requestUnbufferedDispatch(event);
+            if (session.status.menuTouch) {
+                for (int i = 0; i < event.getHistorySize(); i++) {
+                    touch.trackFirst(event.getHistoricalX(i), event.getHistoricalY(i));
+                }
+            }
             if (action == MotionEvent.ACTION_MOVE) touch.trackFirst(x, y);
             onRawTouch(event);
             if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) touch.onCancel();
@@ -1242,6 +1248,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         float x = event.getX(), y = event.getY();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                rawRoute = session.status.inputRoute();
                 rawStartX = x;
                 rawStartY = y;
                 rawX = x;
@@ -1315,7 +1322,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawDown = false;
                 rawX = x;
                 rawY = y;
-                sendRawTouch(x, y, false);
+                sendRawTouch(x, y, false, false,
+                        touch.menuHoldMs(x, y, event.getEventTime(), session.status.menuTouch));
                 scheduleQuickPoll();
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -1348,6 +1356,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         final float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
         final float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
         PhoneSession current = session;
+        long route = rawRoute;
         synchronized (moveLock) {
             pendingMoveAt = now();
             pendingMoveX = nx;
@@ -1365,7 +1374,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     my = pendingMoveY;
                     moveQueued = false;
                 }
-                deliverTouch(current, mx, my, true, false, queuedAt);
+                deliverTouch(current, mx, my, true, false, queuedAt, 0, route);
             });
         }
     }
@@ -1375,6 +1384,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void sendRawTouch(float x, float y, boolean down, boolean cancel) {
+        sendRawTouch(x, y, down, cancel, 0);
+    }
+
+    private void sendRawTouch(float x, float y, boolean down, boolean cancel, long heldMs) {
         // A lift contains the final position. Do not let an earlier queued
         // move consume a sample belonging to the following gesture.
         synchronized (moveLock) {
@@ -1388,21 +1401,24 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
         PhoneSession current = session;
         long queuedAt = now();
-        commands.execute(() -> deliverTouch(current, nx, ny, down, cancel, queuedAt));
+        long route = rawRoute;
+        commands.execute(() -> deliverTouch(current, nx, ny, down, cancel, queuedAt, heldMs, route));
     }
 
-    private void deliverTouch(PhoneSession current, float x, float y, boolean down, boolean cancel, long queuedAt) {
-        if (!current.acceptTouch(down, queuedAt, now())) return;
+    private void deliverTouch(PhoneSession current, float x, float y, boolean down, boolean cancel,
+                              long queuedAt, long heldMs, long route) {
+        if (!current.acceptTouch(down, queuedAt, now(), route)) return;
         // Only cancel the old contact. A normal lift could select a hidden icon.
         if (!down && current.cancelLift(queuedAt)) cancel = true;
         CompanionClient.Status s = current.status;
+        if (heldMs > 0 && (s == null || !s.menuTouch || !current.live(now()) || now() - queuedAt > 350)) {
+            cancel = true;
+        }
         WsClient ws = wsClient;
         // A socket opening mid-drag cannot cancel a press owned by HTTP.
         if (!current.touchOverHttp && wsOpen && ws != null && s != null && s.batchInput
-                && ws.dispatch(String.format(Locale.US,
-                    "{\"t\":\"touch\",\"x\":%.4f,\"y\":%.4f,\"down\":%d%s}", x, y, down ? 1 : 0,
-                    cancel ? ",\"cancel\":1" : ""))) return;
-        try { current.touch(x, y, down, cancel); }
+                && ws.dispatch(CompanionClient.touchJson(x, y, down, cancel, heldMs, current.touchRoute()))) return;
+        try { current.touch(x, y, down, cancel, heldMs); }
         catch (Exception e) { main.post(() -> rawTouchFailed(current, e)); }
     }
 
@@ -1480,11 +1496,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void dispatch(List<String> keys) {
         if (!canTouch()) return;
+        // A hardware Back or another menu action interrupts a held contact.
+        if (session.status.menuTouch && (rawDown || rawEdge)) cancelGesture();
         feedback(keys.size() == 1 && "X".equals(keys.get(0))
                 ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.CLOCK_TICK);
         PhoneSession current = session;
         // Keep the owner the user saw, even across a delayed HTTP fallback.
-        long expectedRoute = current.status.managedRoute();
+        long expectedRoute = current.status.inputRoute();
         long queuedAt = now();
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
@@ -1492,18 +1510,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
                 WsClient ws = wsClient;
                 if (ws != null) {
-                    String json;
-                    if (keys.size() == 1) {
-                        json = CompanionClient.inputJson(keys.get(0), 55, expectedRoute);
-                    } else {
-                        StringBuilder sb = new StringBuilder("{\"t\":\"seq\",\"keys\":[");
-                        for (int i = 0; i < keys.size(); i++) {
-                            if (i > 0) sb.append(',');
-                            sb.append('"').append(keys.get(i)).append('"');
-                        }
-                        sb.append("],\"ms\":55,\"replace\":1}");
-                        json = sb.toString();
-                    }
+                    String json = keys.size() == 1
+                            ? CompanionClient.inputJson(keys.get(0), 55, expectedRoute)
+                            : CompanionClient.inputSeqJson(keys, 55, true, expectedRoute);
                     if (ws.dispatch(json)) return;
                 }
             }

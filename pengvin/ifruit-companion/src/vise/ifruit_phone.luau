@@ -8,13 +8,42 @@ local buttons = {
 local function normalized(n)
     return type(n) == "number" and n >= 0 and n <= 1
 end
-function API.bind(name)
+-- Rebuild alongside the artwork, using the app's own drawing coordinates.
+-- A gap or an overlapping pair never resolves to a default selection.
+function API.layout()
+    local regions, width, height = {}, 0, 0
+    local function begin(w, h)
+        table.clear(regions)
+        width, height = w, h
+    end
+    local function add(x, y, w, h, kind, item)
+        if w > 0 and h > 0 and buttons[kind] then
+            table.insert(regions, {x, y, x + w, y + h, kind, item})
+        end
+    end
+    local function hit(x, y)
+        if not normalized(x) or not normalized(y) or width <= 0 or height <= 0 then return nil end
+        x, y = x * width, y * height
+        local found
+        for _, r in ipairs(regions) do
+            if x >= r[1] and y >= r[2] and x < r[3] and y < r[4] then
+                if found then return nil end
+                found = r
+            end
+        end
+        if found then return found[5], found[6] end
+        return nil
+    end
+    return { begin = begin, add = add, hit = hit }
+end
+function API.bind(name, options)
+    local tapSelect = type(options) == "table" and options.tap_select == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
     local function report(open)
         if challenge ~= 0 then
             pcall(vise.events.emit, "ifruit:page_v1", {
-                app = name, target = target, challenge = challenge, revision = revision, open = open,
+                app = name, target = target, challenge = challenge, revision = revision, open = open, tap_select = tapSelect,
             })
         end
     end
@@ -72,14 +101,16 @@ function API.bind(name)
         end
         local action = poll(rt, drawn)
         if not action then return nil end
-        local kind, item = action.kind, nil
+        local kind, item, held = action.kind, nil, 0
         if kind == "tap" then
             if type(hit) ~= "function" or not normalized(action.x) or not normalized(action.y) then
                 return nil
             end
             kind, item = hit(action.x, action.y)
+            if type(action.held_ms) == "number" and action.held_ms >= 800
+                and action.held_ms <= 30000 then held = action.held_ms end
         end
-        if buttons[kind] and allowed[kind] == true then return kind, item end
+        if buttons[kind] and allowed[kind] == true then return kind, item, held end
         return nil
     end
     return { poll = poll, close = close, step = step }

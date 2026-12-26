@@ -18,20 +18,38 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 | Full-screen paint with no registered app | Composed image with the helper | View only |
 | VISE Apps, ViceGarage, Boat Hoes, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
 | Other separate render targets attached to the handheld phone | A matching render target scaled to the companion canvas | View only |
+| Native overlay reported by the supported VISE folder without a separate display | Capture pauses while it covers the grid | Use in-game controls |
 
 Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch`, `menu_touch` and `managed_app` separately.
 
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
-For PengVIn apps with `managed_app` set, swipe to move the highlight and tap anywhere to select it. Back returns one level. The companion hides unsupported buttons. Custom clients must copy the current numeric `route_id` into each managed button or sequence request and discard unfinished gestures when it changes. An outdated or missing ID returns `stale_route`. Omit it for stock and direct-touch menus.
+For PengVIn apps with `managed_app` set and VISE menus with `tap_select` set, swipe to move the highlight and tap anywhere to select it. Back returns one level. The companion hides unsupported buttons.
+
+When status reports `scoped_input`, copy its numeric `route_id` into every button, sequence and touch request over HTTP or WebSocket. Keep the original ID for the entire gesture, including release or cancellation. Discard pending gestures when the ID changes. A stale request returns `stale_route`. A late cancellation succeeds without affecting the new screen. Managed apps require the ID even on older hosts. Other menus still accept clients that omit the ID, with less protection against delayed requests.
 
 On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
 
 The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, ViceGarage Boats 0.1.4-pengvin.2, ViceGarage Pics 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.
 
+The same version checks apply to these additional menus.
+
+| Mod | Phone controls |
+| --- | --- |
+| Palmshift 2.0.0-beta.1 | Tap vehicle cards, category arrows, filters, the search keyboard and menu buttons. Swipe between pages. |
+| VI-Stance 0.8.7 | Tap controls and swipe to adjust. Tap a preset to apply it or hold for at least 0.8 seconds to save. |
+| Trailer Hoes 0.5.1 | Tap rows, scroll lists and use Back. |
+| VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. |
+| FruitBridge 0.2.2 | Navigate the launcher. External providers handle their own input. |
+| Real Garages VI 0.17.2-pengvin.1 | In Sunshine, a tap selects the highlighted option. Swipe to change it first. |
+
+With VICEHUSTLING present, Palmshift Search skips its `[` shortcut because VICEHUSTLING interprets a read of that key as a request to block game controls. Type normally, tap a letter, or use controller X. Palmshift alone keeps its original shortcut.
+
 At startup the companion registers temporary copies of matching enabled scripts through VISE. Installed mod files stay intact. VISE runs the copies in its normal staging directory, so edits to the adapted originals during play require a restart. Changed scripts without their own input support fall back to view only. To skip the built-in adapters for live script development, create an empty `disable-vise-adapters` file next to `companion.json` and restart. Remove the file and restart to enable them again.
 
 The direct attachment observer checks the phone entity, slot zero and the stock target reported by the HUD. It watches the attached dimensions while a viewer is present. Screens identifies images by size, so a unique size and a draw while observed are needed. The companion withholds ambiguous, oversized (above 4096 per side) or native-sized overrides. It can reuse the last captured image when reconnecting to the same allocation. Unrelated UI drawn only to the desktop and custom renderers outside these paths can be invisible. On an unpatched host, native and direct attachment capture remain available. A registered app awaiting a composed picture blocks input to the grid underneath.
+
+Launching a native app from Apps does not give the companion access to its controls. PandaMart and Pandakea use a separate texture layer. The folder adapter blocks the grid while VISE reports a native overlay. A mod drawing outside all observed paths without reporting ownership cannot be detected reliably.
 
 ## Loading and reconnects
 

@@ -89,6 +89,8 @@ Version 0.6.0 can show apps that paint through PengVIn’s phone API with the op
 
 On supported VISE versions you can open **Apps**, tap **ViceGarage** or **The Contractor**, and use the menu right on the stream. Tap a row, swipe to scroll and use Android Back or a two-finger tap to go back. The mod still presents its own confirmations. No renderer patch is required for these menus.
 
+Palmshift, VI-Stance, Trailer Hoes, TRAP and the FruitBridge launcher also support direct touch on the [tested versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). In Sunshine, swipe to move the highlight and tap to select it. Check the highlighted option before tapping.
+
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
 For PengVIn phone apps that provide directional controls, swipe to move the highlight and tap anywhere to select it. The controls sheet shows the actions available on the current screen. Wake works in the driver’s seat when the game gives the phone control of D-pad Up.

@@ -147,6 +147,7 @@ struct Request {
     y: Option<f32>,
     down: Option<u8>,
     cancel: Option<u8>,
+    held_ms: Option<u32>,
     wheel: Option<i32>,
     action: Option<String>,
     dx: Option<f32>,
@@ -342,6 +343,13 @@ pub struct PendingControls {
     pub opening_until: Option<Instant>,
 }
 
+#[cfg(unix)]
+impl PendingControls {
+    fn next_route(&mut self) {
+        self.route_id = self.route_id.wrapping_add(1).max(1);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusSnapshot {
     pub visible: bool,
@@ -355,6 +363,7 @@ pub struct StatusSnapshot {
     pub touch: bool,
     pub view_only: bool,
     pub menu_touch: bool,
+    pub tap_select: bool,
     pub managed_app: bool,
     pub route_id: u32,
     pub stream_fps: u32,
@@ -397,6 +406,8 @@ pub struct Bridge {
     // positively identified phone app may receive scoped menu presses.
     pub app_screen: AtomicBool,
     #[cfg(unix)]
+    pub(crate) vise_overlay: AtomicBool,
+    #[cfg(unix)]
     managed_app: AtomicU32,
     #[cfg(unix)]
     pub(crate) handset: Mutex<crate::vise::Session>,
@@ -437,8 +448,9 @@ impl Bridge {
             touch: false,
             view_only: false,
             menu_touch: false,
+            tap_select: false,
             managed_app: false,
-            route_id: 0,
+            route_id: 1,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -450,7 +462,7 @@ impl Bridge {
             #[cfg(unix)]
             grid: Mutex::default(),
             commands: Mutex::new(PendingControls {
-                route_id: 0,
+                route_id: 1,
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
@@ -462,6 +474,8 @@ impl Bridge {
             visible: Arc::new(AtomicBool::new(false)),
             interactive: AtomicBool::new(false),
             app_screen: AtomicBool::new(false),
+            #[cfg(unix)]
+            vise_overlay: AtomicBool::new(false),
             #[cfg(unix)]
             managed_app: AtomicU32::new(0),
             #[cfg(unix)]
@@ -512,14 +526,15 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let menu_touch = self.menu_ready()
-            && self
-                .handset
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .active();
+        let (menu_touch, tap_select) = if self.menu_ready() {
+            let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+            let active = menu.active();
+            (active, active && menu.tap_select())
+        } else {
+            (false, false)
+        };
         #[cfg(windows)]
-        let menu_touch = false;
+        let (menu_touch, tap_select) = (false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app && self.managed_app.load(Ordering::Acquire) != 0;
@@ -536,6 +551,7 @@ impl Bridge {
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing: self.stow_active.load(Ordering::Relaxed),
             menu_touch,
+            tap_select,
             managed_app,
             route_id: pending.route_id,
             touch: menu_touch || (crate::phone_touch::available() && !app),
@@ -580,6 +596,8 @@ impl Bridge {
             "touch": snap.touch,
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
+            "tap_select": snap.tap_select,
+            "scoped_input": cfg!(unix),
             "managed_app": snap.managed_app,
             "route_id": snap.route_id,
             "camera": snap.camera,
@@ -645,13 +663,47 @@ impl Bridge {
         self.try_enqueue(controls, replace).into_response()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn set_visible(&self, visible: bool) -> bool {
+        // A stowed handset and a native app can have the same display.
+        // Retire old gestures without disturbing explicit wake/stow retries.
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let was_visible = self.visible.swap(visible, Ordering::Relaxed);
+        if was_visible != visible {
+            pending.next_route();
+            if !visible {
+                let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(old) = pointer.owner.take() {
+                    pointer.interrupted = Some(old);
+                    cancel_touch();
+                }
+            }
+        }
+        was_visible
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn acknowledge_page(&self, page: crate::vise::Page) {
+        // Serialize page changes with both button and pointer dispatch.
+        // A confirmation can replace the list on exactly the same display.
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+        if menu.acknowledge(page, Instant::now()) {
+            pending.next_route();
+            if let Some(old) = pointer.owner.take() {
+                pointer.interrupted = Some(old);
+            }
+        }
+    }
+
     /// Drop work from the previous owner before accepting input for the
     /// new one. A command arriving during the transition is never replayed
     /// onto the hidden home screen.
     #[cfg(unix)]
     pub(crate) fn switch_route(&self, app: bool, managed: u32) {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
-        pending.route_id = pending.route_id.wrapping_add(1).max(1);
+        pending.next_route();
         pending.queue.clear();
         pending.opening_until = None;
         pending.ready = false;
@@ -687,7 +739,12 @@ impl Bridge {
         let managed = self.managed_app.load(Ordering::Acquire) != 0;
         #[cfg(windows)]
         let managed = false;
-        if route_id != managed.then_some(pending.route_id) {
+        // Legacy native and VISE clients omit the field. A scoped request
+        // must always match, even when the new target is the stock grid.
+        if route_id
+            .is_some_and(|id| id != pending.route_id || !self.visible.load(Ordering::Relaxed))
+            || (managed && route_id.is_none())
+        {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
         }
         #[cfg(unix)]
@@ -699,6 +756,10 @@ impl Bridge {
                 .buttons(controls, replace)
         {
             return Ok(Json(json!({"ok":true,"menu_touch":true})));
+        }
+        #[cfg(unix)]
+        if self.vise_overlay.load(Ordering::Acquire) {
+            return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
         }
         #[cfg(unix)]
         if self.app_screen.load(Ordering::Acquire)
@@ -1102,6 +1163,7 @@ impl Bridge {
             && self.interactive.load(Ordering::Acquire)
             && self.window_focused.load(Ordering::Acquire)
             && !self.app_screen.load(Ordering::Acquire)
+            && !self.vise_overlay.load(Ordering::Acquire)
             && !self.camera_active.load(Ordering::Acquire)
             && !self.stow_active.load(Ordering::Acquire)
             && self.has_viewer()
@@ -1142,15 +1204,29 @@ impl<'a> TouchSession<'a> {
         }
     }
 
-    pub(crate) fn apply(
+    pub(crate) fn send(&self, event: TouchEvent) -> CommandResult {
+        apply_touch(self.bridge, self.id, event)
+    }
+
+    #[cfg(test)]
+    fn apply(
         &self,
         x: Option<f32>,
         y: Option<f32>,
         down: Option<u8>,
         wheel: Option<i32>,
         cancel: Option<u8>,
+        held_ms: Option<u32>,
     ) -> CommandResult {
-        apply_touch(self.bridge, self.id, x, y, down, wheel, cancel)
+        self.send(TouchEvent {
+            x,
+            y,
+            down,
+            wheel,
+            cancel,
+            held_ms,
+            route_id: None,
+        })
     }
 }
 
@@ -1168,15 +1244,45 @@ impl Drop for TouchSession<'_> {
 
 // HTTP requests may span multiple connections. Only an active WebSocket has
 // a nonzero owner ID and a meaningful disconnect event for the whole gesture.
-fn apply_touch(
-    bridge: &Bridge,
-    id: u64,
-    x: Option<f32>,
-    y: Option<f32>,
-    down: Option<u8>,
-    wheel: Option<i32>,
-    cancel: Option<u8>,
-) -> CommandResult {
+#[derive(Default)]
+pub(crate) struct TouchEvent {
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub down: Option<u8>,
+    pub wheel: Option<i32>,
+    pub cancel: Option<u8>,
+    pub held_ms: Option<u32>,
+    pub route_id: Option<u32>,
+}
+
+fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
+    let TouchEvent {
+        x,
+        y,
+        down,
+        wheel,
+        cancel,
+        held_ms,
+        route_id,
+    } = event;
+    // Hold the route lock through dispatch, including cancellation. Lock
+    // order is the same as switch_route (commands, pointer, handset).
+    let _route = if let Some(sent) = route_id {
+        let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if sent != pending.route_id {
+            // The switch already cancelled this contact. Acknowledge its
+            // cleanup without touching the new owner's pointer.
+            if cancel == Some(1) && down == Some(0) {
+                return Ok(Json(json!({"ok":true,"touch":false})));
+            }
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
+        Some(pending)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let _ = held_ms;
     if cancel == Some(1) {
         if down != Some(0) {
             return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_cancel"));
@@ -1199,7 +1305,18 @@ fn apply_touch(
     // changes. A request may have waited here while the phone lost focus.
     let mut pointer = bridge.pointer.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
-    if pointer.interrupted == Some(id) {
+    if pointer.interrupted == Some(id) && route_id.is_some() && matches!(point, Some((_, _, true)))
+    {
+        // The old lift can no longer reach us. This client pins the whole
+        // contact to one route and has explicitly started on the new one.
+        pointer.interrupted = None;
+    }
+    #[cfg(unix)]
+    if pointer.interrupted == Some(id)
+        && !(route_id.is_some() && point.is_none() && wheel.is_some())
+    {
+        // A scoped wheel is independent. Keep ignoring legacy moves until
+        // their lift, even when the new page has already scrolled.
         if matches!(point, Some((_, _, false))) {
             pointer.interrupted = None;
         }
@@ -1232,7 +1349,7 @@ fn apply_touch(
         if let Some((_, _, down)) = point {
             *owner = down.then_some(id)
         }
-        menu.touch(point, wheel);
+        menu.contact(point, wheel, held_ms);
         return Ok(Json(json!({"ok":true,"touch":true,"menu_touch":true})));
     }
     #[cfg(unix)]
@@ -1303,7 +1420,17 @@ async fn touch(
         return rejected();
     }
     apply_touch(
-        &bridge, HTTP_TOUCH, req.x, req.y, req.down, req.wheel, req.cancel,
+        &bridge,
+        HTTP_TOUCH,
+        TouchEvent {
+            x: req.x,
+            y: req.y,
+            down: req.down,
+            wheel: req.wheel,
+            cancel: req.cancel,
+            held_ms: req.held_ms,
+            route_id: req.route_id,
+        },
     )
     .into_response()
 }
@@ -1528,13 +1655,190 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn native_overlay_blocks_the_grid_before_the_next_display_sample() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(bridge.accepts_native_touch());
+        let id = Some(bridge.status_snapshot().route_id);
+        let select = [Control::Button(0x0d, Duration::from_millis(55))];
+        bridge.vise_overlay.store(true, Ordering::Release);
+        assert!(!bridge.accepts_native_touch());
+        assert!(bridge.try_routed(&select, false, id).is_err());
+        assert!(bridge.try_enqueue(&[Control::Stow], false).is_err());
+        assert!(bridge.pop_command().is_none());
+        bridge.switch_route(true, 0);
+        assert!(bridge.status_snapshot().view_only);
+        bridge.vise_overlay.store(false, Ordering::Release);
+        assert!(!bridge.accepts_native_touch());
+        bridge.switch_route(false, 0);
+        assert!(bridge.accepts_native_touch());
+        assert!(bridge.try_routed(&select, false, id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delayed_scoped_up_cannot_reopen_a_stowed_native_phone() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        bridge.commands.lock().unwrap().ready = true;
+        let route = || bridge.status_snapshot().route_id;
+        let up = [Control::Button(0x26, Duration::from_millis(55))];
+        let shown = route();
+        bridge.set_visible(false);
+        let hidden = route();
+        assert_ne!(shown, hidden);
+        assert!(bridge.try_routed(&up, false, Some(shown)).is_err());
+        assert!(bridge.try_routed(&up, false, Some(hidden)).is_err());
+        assert!(bridge.pop_command().is_none());
+        assert!(bridge.try_enqueue(&up, false).is_ok());
+        assert_eq!(bridge.pop_command(), Some(Control::Open));
+        bridge.set_visible(true);
+        assert!(bridge.try_routed(&up, false, Some(shown)).is_err());
+        assert!(bridge.try_routed(&up, false, Some(route())).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delayed_select_cannot_answer_a_new_dialog_on_the_same_display() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        bridge.switch_route(true, 0);
+        let probe = bridge
+            .handset
+            .lock()
+            .unwrap()
+            .tick(Some(screen), Instant::now())
+            .unwrap();
+        let page = |revision| {
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"shop","target":screen.id,"challenge":probe["challenge"],
+                    "revision":revision,"open":true
+                }))
+                .unwrap(),
+            );
+        };
+        let route = || bridge.status_snapshot().route_id;
+        let down = |id| TouchEvent {
+            route_id: Some(id),
+            x: Some(0.2),
+            y: Some(0.4),
+            down: Some(1),
+            ..Default::default()
+        };
+        let select = [Control::Button(0x0d, Duration::from_millis(55))];
+        page(1);
+        let list = route();
+        assert!(socket.send(down(list)).is_ok());
+        page(1);
+        assert_eq!(list, route());
+        assert!(bridge.handset.lock().unwrap().touching());
+        page(2);
+        let dialog = route();
+        assert_ne!(list, dialog);
+        page(1);
+        assert_eq!(dialog, route());
+        assert!(socket.send(down(list)).is_err());
+        assert!(bridge.try_routed(&select, false, Some(list)).is_err());
+        assert!(!bridge.handset.lock().unwrap().touching());
+        assert!(bridge.try_routed(&select, false, Some(dialog)).is_ok());
+        assert!(socket.send(down(dialog)).is_ok());
+        assert!(bridge.handset.lock().unwrap().touching());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delayed_vise_requests_cannot_act_on_a_different_app_or_cancel_a_new_touch() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let active = || bridge.status_snapshot().route_id;
+        let event = |id, down| TouchEvent {
+            route_id: Some(id),
+            x: Some(0.2),
+            y: Some(0.3),
+            down: Some(down),
+            ..Default::default()
+        };
+        let select = [Control::Button(0x0d, Duration::from_millis(55))];
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let native = active();
+        assert!(native > 0);
+        assert_eq!(bridge.status_json()["scoped_input"], true);
+        bridge.switch_route(true, 0);
+        bridge.handset.lock().unwrap().test_page(screen, 1);
+        let old = active();
+        assert!(socket.send(event(native, 1)).is_err());
+        assert!(bridge.try_routed(&select, false, Some(native)).is_err());
+        assert!(socket.send(event(old, 1)).is_ok());
+        bridge.switch_route(true, 0);
+        bridge.handset.lock().unwrap().test_page(screen, 2);
+        for d in [1, 0] {
+            assert!(matches!(
+                socket.send(event(old, d)),
+                Err(CommandError(StatusCode::CONFLICT, "stale_route"))
+            ));
+        }
+        assert!(bridge.try_routed(&select, true, Some(old)).is_err());
+        let cancel_old = || TouchEvent {
+            cancel: Some(1),
+            ..event(old, 0)
+        };
+        assert!(socket.send(cancel_old()).is_ok());
+        let wheel = TouchEvent {
+            wheel: Some(1),
+            route_id: Some(active()),
+            ..Default::default()
+        };
+        assert_eq!(socket.send(wheel).unwrap().0["menu_touch"], true);
+        assert!(socket.send(event(active(), 1)).is_ok());
+        assert!(socket.send(cancel_old()).is_ok());
+        assert!(bridge.handset.lock().unwrap().touching());
+        let current = active();
+        bridge.switch_route(false, 0);
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(bridge.try_routed(&select, false, Some(current)).is_err());
+        assert!(bridge.pop_command().is_none());
+        assert!(socket.send(event(active(), 1)).is_ok());
+        let request: Request = serde_json::from_value(json!({
+            "t":bridge.config.token,"pin":bridge.config.pin,
+            "route_id":current,"wheel":1
+        }))
+        .unwrap();
+        assert_eq!(
+            touch(State(bridge.clone()), HeaderMap::new(), Query(request))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
+        assert!(bridge.try_routed(&select, false, Some(active())).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_held_contact_cannot_activate_the_next_page_or_the_native_grid() {
         let bridge = native_phone();
         let viewer = bridge.latest.subscribe();
         let socket = TouchSession::new(&bridge);
         let point = |down| {
             socket
-                .apply(Some(0.25), Some(0.33), Some(down), None, None)
+                .apply(Some(0.25), Some(0.33), Some(down), None, None, None)
                 .unwrap()
                 .0
         };
@@ -1561,7 +1865,9 @@ mod tests {
         assert_eq!(bridge.pointer.lock().unwrap().owner, None);
         point(1);
         assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
-        let _ = socket.apply(None, None, Some(0), None, Some(1)).unwrap();
+        let _ = socket
+            .apply(None, None, Some(0), None, Some(1), None)
+            .unwrap();
         bridge.switch_route(true, 0);
         page(3);
         drop(viewer);
@@ -1575,8 +1881,8 @@ mod tests {
         let bridge = native_phone();
         let old = TouchSession::new(&bridge);
         let current = TouchSession::new(&bridge);
-        let press = || current.apply(Some(0.2), Some(0.5), Some(1), Some(2), None);
-        let wheel = || old.apply(None, None, None, Some(1), None);
+        let press = || current.apply(Some(0.2), Some(0.5), Some(1), Some(2), None, None);
+        let wheel = || old.apply(None, None, None, Some(1), None, None);
         assert!(press().is_ok());
         assert_eq!(bridge.pointer.lock().unwrap().owner, None);
         let viewer = bridge.latest.subscribe();
@@ -1596,7 +1902,11 @@ mod tests {
         ] {
             flag.store(blocked, Ordering::Release);
             assert!(wheel().is_ok());
-            assert!(current.apply(None, None, Some(0), None, Some(1)).is_ok());
+            assert!(
+                current
+                    .apply(None, None, Some(0), None, Some(1), None)
+                    .is_ok()
+            );
             assert!(press().is_ok());
             assert_eq!(bridge.pointer.lock().unwrap().owner, None);
             flag.store(!blocked, Ordering::Release);
@@ -1616,14 +1926,14 @@ mod tests {
         assert!(!bridge.status_snapshot().touch);
         assert!(
             socket
-                .apply(Some(0.5), Some(0.5), Some(1), None, None)
+                .apply(Some(0.5), Some(0.5), Some(1), None, None, None)
                 .is_ok()
         );
         assert!(bridge.pointer.lock().unwrap().owner.is_none());
         bridge.app_screen.store(false, Ordering::Relaxed);
         assert!(
             socket
-                .apply(Some(0.5), Some(0.5), Some(1), None, None)
+                .apply(Some(0.5), Some(0.5), Some(1), None, None, None)
                 .is_ok()
         );
         assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
@@ -1636,18 +1946,19 @@ mod tests {
         let old = TouchSession::new(&bridge);
         let current = TouchSession::new(&bridge);
         let owner = || bridge.pointer.lock().unwrap().owner;
-        let press =
-            |session: &TouchSession<'_>| session.apply(Some(0.2), Some(0.5), Some(1), None, None);
+        let press = |session: &TouchSession<'_>| {
+            session.apply(Some(0.2), Some(0.5), Some(1), None, None, None)
+        };
         assert!(press(&old).is_ok());
         assert_eq!(owner(), Some(old.id));
         assert!(press(&current).is_ok());
         assert!(
-            old.apply(Some(0.2), Some(0.5), Some(0), None, None)
+            old.apply(Some(0.2), Some(0.5), Some(0), None, None, None)
                 .is_err()
         );
         assert!(press(&old).is_err());
         assert!(
-            old.apply(Some(0.2), Some(0.5), Some(0), None, Some(1))
+            old.apply(Some(0.2), Some(0.5), Some(0), None, Some(1), None)
                 .is_ok()
         );
         assert_eq!(owner(), Some(current.id));
@@ -1662,11 +1973,12 @@ mod tests {
             apply_touch(
                 &bridge,
                 HTTP_TOUCH,
-                Some(0.2),
-                Some(0.6),
-                Some(1),
-                None,
-                None
+                TouchEvent {
+                    x: Some(0.2),
+                    y: Some(0.6),
+                    down: Some(1),
+                    ..Default::default()
+                }
             )
             .is_ok()
         );
@@ -1676,11 +1988,12 @@ mod tests {
             apply_touch(
                 &bridge,
                 HTTP_TOUCH,
-                Some(0.2),
-                Some(0.6),
-                Some(0),
-                None,
-                None
+                TouchEvent {
+                    x: Some(0.2),
+                    y: Some(0.6),
+                    down: Some(0),
+                    ..Default::default()
+                }
             )
             .is_ok()
         );
@@ -1723,11 +2036,14 @@ mod tests {
         assert_eq!(owner(), None);
         let viewer = viewer().await;
         let ws = TouchSession::new(&bridge);
-        assert!(ws.apply(Some(0.2), Some(0.3), Some(1), None, None).is_ok());
+        assert!(
+            ws.apply(Some(0.2), Some(0.3), Some(1), None, None, None)
+                .is_ok()
+        );
         drop(viewer);
         assert_eq!(owner(), Some(ws.id));
         assert!(
-            ws.apply(Some(0.2), Some(0.3), Some(0), None, Some(1))
+            ws.apply(Some(0.2), Some(0.3), Some(0), None, Some(1), None)
                 .is_ok()
         );
         assert_eq!(owner(), None);
