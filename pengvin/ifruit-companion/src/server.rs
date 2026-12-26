@@ -352,12 +352,14 @@ pub struct StatusSnapshot {
     pub stowing: bool,
     pub touch: bool,
     pub view_only: bool,
+    pub menu_touch: bool,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
     pub has_frames: bool,
 }
 
 /// One command result serves both the HTTP route and the WebSocket error reply.
+#[derive(Debug)]
 pub(crate) struct CommandError(StatusCode, pub &'static str);
 pub(crate) type CommandResult = Result<Json<Value>, CommandError>;
 
@@ -367,11 +369,20 @@ impl IntoResponse for CommandError {
     }
 }
 
+#[derive(Default)]
+struct Pointer {
+    owner: Option<u64>,
+    // A dragged finger sends down=1 repeatedly, with no separate move opcode.
+    // After a handoff, wait for its lift before considering a fresh press.
+    #[cfg(unix)]
+    interrupted: Option<u64>,
+}
+
 pub struct Bridge {
     pub(crate) config: Config,
     pub commands: Mutex<PendingControls>,
     // The HTTP fallback can take over a gesture before the old socket closes.
-    touch_owner: Mutex<Option<u64>>,
+    pointer: Mutex<Pointer>,
     pub ready: AtomicBool,
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
@@ -381,6 +392,8 @@ pub struct Bridge {
     pub app_screen: AtomicBool,
     #[cfg(unix)]
     managed_app: AtomicU32,
+    #[cfg(unix)]
+    pub(crate) handset: Mutex<crate::vise::Session>,
     pub cell_cam_active: AtomicBool,
     pub camera_active: AtomicBool,
     pub camera: crate::camera::Controller,
@@ -417,6 +430,7 @@ impl Bridge {
             stowing: false,
             touch: false,
             view_only: false,
+            menu_touch: false,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -424,7 +438,7 @@ impl Bridge {
         let (status_tx, _) = watch::channel(initial_status);
         Self {
             config,
-            touch_owner: Mutex::new(None),
+            pointer: Mutex::default(),
             commands: Mutex::new(PendingControls {
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
@@ -439,6 +453,8 @@ impl Bridge {
             app_screen: AtomicBool::new(false),
             #[cfg(unix)]
             managed_app: AtomicU32::new(0),
+            #[cfg(unix)]
+            handset: Mutex::default(),
             cell_cam_active: AtomicBool::new(false),
             camera_active: AtomicBool::new(false),
             camera: crate::camera::Controller::new(),
@@ -481,6 +497,15 @@ impl Bridge {
     }
 
     pub fn status_snapshot(&self) -> StatusSnapshot {
+        #[cfg(unix)]
+        let menu_touch = self.menu_ready()
+            && self
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active();
+        #[cfg(windows)]
+        let menu_touch = false;
         StatusSnapshot {
             visible: self.visible.load(Ordering::Relaxed),
             camera: self.camera_active.load(Ordering::Relaxed),
@@ -491,9 +516,12 @@ impl Bridge {
             third_person_phone: self.stay_third_person.load(Ordering::Relaxed)
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing: self.stow_active.load(Ordering::Relaxed),
-            touch: crate::phone_touch::available() && !self.app_screen.load(Ordering::Relaxed),
+            menu_touch,
+            touch: menu_touch
+                || (crate::phone_touch::available() && !self.app_screen.load(Ordering::Relaxed)),
             #[cfg(unix)]
-            view_only: self.app_screen.load(Ordering::Acquire)
+            view_only: !menu_touch
+                && self.app_screen.load(Ordering::Acquire)
                 && self.managed_app.load(Ordering::Acquire) == 0,
             #[cfg(windows)]
             view_only: false,
@@ -533,6 +561,7 @@ impl Bridge {
             "header_auth": true,
             "touch": snap.touch,
             "view_only": snap.view_only,
+            "menu_touch": snap.menu_touch,
             "camera": snap.camera,
             "viewer": snap.viewer,
             "unlocked": true,
@@ -606,22 +635,31 @@ impl Bridge {
         pending.opening_until = None;
         pending.ready = false;
         self.stow_active.store(false, Ordering::Relaxed);
-        self.managed_app.store(managed, Ordering::Release);
-        self.app_screen.store(app, Ordering::Release);
-        drop(pending);
-        if self
-            .touch_owner
+        let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+        self.handset
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .is_some()
-        {
+            .reset();
+        if let Some(old) = pointer.owner.take() {
+            pointer.interrupted = Some(old);
             cancel_touch();
         }
+        self.managed_app.store(managed, Ordering::Release);
+        self.app_screen.store(app, Ordering::Release);
     }
 
     pub(crate) fn try_enqueue(&self, controls: &[Control], replace: bool) -> CommandResult {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
+        if self.menu_ready()
+            && self
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .buttons(controls, replace)
+        {
+            return Ok(Json(json!({"ok":true,"menu_touch":true})));
+        }
         #[cfg(unix)]
         if self.app_screen.load(Ordering::Acquire)
             && (self.managed_app.load(Ordering::Acquire) == 0
@@ -717,6 +755,12 @@ impl Drop for ViewerCleanup {
     fn drop(&mut self) {
         if !self.0.has_viewer() {
             self.0.cancel_owned_touch(HTTP_TOUCH);
+            #[cfg(unix)]
+            self.0
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset();
         }
     }
 }
@@ -975,6 +1019,38 @@ const HTTP_TOUCH: u64 = 0;
 
 impl Bridge {
     #[cfg(unix)]
+    fn menu_ready(&self) -> bool {
+        self.app_screen.load(Ordering::Acquire)
+            && self.managed_app.load(Ordering::Acquire) == 0
+            && self.ready.load(Ordering::Acquire)
+            && self.visible.load(Ordering::Acquire)
+            && self.window_focused.load(Ordering::Acquire)
+            && !self.camera_active.load(Ordering::Acquire)
+            && self.has_viewer()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn pump_handset(
+        &self,
+        host: pengvin_mod::Host,
+        display: Option<crate::phone_display::Display>,
+    ) {
+        let command = {
+            let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+            menu.tick(display.filter(|_| self.menu_ready()), Instant::now())
+        };
+        // Never call another mod under the gesture or command lock.
+        if let Some(payload) = command {
+            let message = json!({"name":"ifruit:handset_v1","payload":payload});
+            host.events().emit(
+                "vise:emit_event",
+                &message.to_string(),
+                pengvin_mod::events::EVENT_EXCLUDE_SELF,
+            );
+        }
+    }
+
+    #[cfg(unix)]
     pub(crate) fn accepts_native_touch(&self) -> bool {
         self.ready.load(Ordering::Acquire)
             && self.visible.load(Ordering::Acquire)
@@ -987,9 +1063,18 @@ impl Bridge {
     }
 
     fn cancel_owned_touch(&self, id: u64) {
-        let mut owner = self.touch_owner.lock().unwrap_or_else(|e| e.into_inner());
-        if *owner == Some(id) {
-            *owner = None;
+        let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
+        if pointer.interrupted == Some(id) {
+            pointer.interrupted = None;
+        }
+        if pointer.owner == Some(id) {
+            pointer.owner = None;
+            #[cfg(unix)]
+            self.handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancel();
             cancel_touch();
         }
     }
@@ -1052,10 +1137,6 @@ fn apply_touch(
         bridge.cancel_owned_touch(id);
         return Ok(Json(json!({"ok": true})));
     }
-    if bridge.app_screen.load(Ordering::Relaxed) {
-        // Ignore positional events in flight during the switch to menu input.
-        return Ok(Json(json!({"ok": true, "touch": false})));
-    }
     if bridge.camera_active.load(Ordering::Relaxed) {
         return Ok(Json(json!({"ok": true, "camera": true})));
     }
@@ -1069,8 +1150,44 @@ fn apply_touch(
     };
     // Serialize the entire event (including wheel-only input) with route
     // changes. A request may have waited here while the phone lost focus.
+    let mut pointer = bridge.pointer.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
-    let mut owner = bridge.touch_owner.lock().unwrap_or_else(|e| e.into_inner());
+    if pointer.interrupted == Some(id) {
+        if matches!(point, Some((_, _, false))) {
+            pointer.interrupted = None;
+        }
+        return Ok(Json(json!({"ok":true,"touch":false})));
+    }
+    let owner = &mut pointer.owner;
+    #[cfg(unix)]
+    if bridge.app_screen.load(Ordering::Acquire) {
+        let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());
+        if !bridge.menu_ready() || !menu.active() || (*owner == Some(id) && !menu.touching()) {
+            // A page change discarded the original press. Further moves or
+            // the lift may not start or activate an item on the new page.
+            if *owner == Some(id) && matches!(point, Some((_, _, false))) {
+                *owner = None;
+                menu.cancel();
+            }
+            return Ok(Json(json!({"ok":true,"touch":false})));
+        }
+        if let Some(old) = *owner
+            && old != id
+        {
+            if id != HTTP_TOUCH && old != HTTP_TOUCH && id < old {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
+            }
+            if !matches!(point, Some((_, _, true))) {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
+            }
+            menu.cancel();
+        }
+        if let Some((_, _, down)) = point {
+            *owner = down.then_some(id)
+        }
+        menu.touch(point, wheel);
+        return Ok(Json(json!({"ok":true,"touch":true,"menu_touch":true})));
+    }
     #[cfg(unix)]
     if !bridge.accepts_native_touch() {
         return Ok(Json(json!({"ok": true, "touch": false})));
@@ -1080,8 +1197,6 @@ fn apply_touch(
         return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
     }
     if let Some((x, y, down)) = point {
-        #[cfg(windows)]
-        let mut owner = bridge.touch_owner.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
         if bridge.app_screen.load(Ordering::Acquire) {
             return Ok(Json(json!({"ok":true,"touch":false})));
@@ -1298,6 +1413,50 @@ mod tests {
         bridge
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_held_contact_cannot_activate_the_next_page_or_the_native_grid() {
+        let bridge = native_phone();
+        let viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let point = |down| {
+            socket
+                .apply(Some(0.25), Some(0.33), Some(down), None, None)
+                .unwrap()
+                .0
+        };
+        let screen = crate::phone_display::Display {
+            id: 9,
+            generation: 3,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let page = |revision| bridge.handset.lock().unwrap().test_page(screen, revision);
+        bridge.switch_route(true, 0);
+        page(1);
+        assert!(bridge.status_snapshot().menu_touch);
+        assert!(bridge.command(Control::Stow).status() == StatusCode::CONFLICT);
+        assert_eq!(point(1)["menu_touch"], true);
+        page(2);
+        assert_eq!(point(1)["touch"], false);
+        assert_eq!(point(0)["touch"], false);
+        assert_eq!(point(1)["menu_touch"], true);
+        bridge.switch_route(false, 0);
+        assert_eq!(point(1)["touch"], false);
+        assert_eq!(point(0)["touch"], false);
+        assert_eq!(bridge.pointer.lock().unwrap().owner, None);
+        point(1);
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
+        let _ = socket.apply(None, None, Some(0), None, Some(1)).unwrap();
+        bridge.switch_route(true, 0);
+        page(3);
+        drop(viewer);
+        assert!(!bridge.status_snapshot().menu_touch);
+        assert_eq!(point(1)["touch"], false);
+        assert!(bridge.pop_command().is_none());
+    }
+
     #[test]
     fn pointer_and_wheel_require_a_focused_native_phone_with_a_viewer() {
         let bridge = native_phone();
@@ -1306,10 +1465,10 @@ mod tests {
         let press = || current.apply(Some(0.2), Some(0.5), Some(1), Some(2), None);
         let wheel = || old.apply(None, None, None, Some(1), None);
         assert!(press().is_ok());
-        assert_eq!(*bridge.touch_owner.lock().unwrap(), None);
+        assert_eq!(bridge.pointer.lock().unwrap().owner, None);
         let viewer = bridge.latest.subscribe();
         assert!(press().is_ok());
-        assert_eq!(*bridge.touch_owner.lock().unwrap(), Some(current.id));
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(current.id));
         // A stale socket is rejected only if the wheel would otherwise be
         // routed. Inactive events must be ignored before touching ownership.
         assert!(matches!(wheel(), Err(CommandError(_, "stale_touch"))));
@@ -1326,10 +1485,10 @@ mod tests {
             assert!(wheel().is_ok());
             assert!(current.apply(None, None, Some(0), None, Some(1)).is_ok());
             assert!(press().is_ok());
-            assert_eq!(*bridge.touch_owner.lock().unwrap(), None);
+            assert_eq!(bridge.pointer.lock().unwrap().owner, None);
             flag.store(!blocked, Ordering::Release);
             assert!(press().is_ok());
-            assert_eq!(*bridge.touch_owner.lock().unwrap(), Some(current.id));
+            assert_eq!(bridge.pointer.lock().unwrap().owner, Some(current.id));
         }
         drop(viewer);
         assert!(wheel().is_ok());
@@ -1347,14 +1506,14 @@ mod tests {
                 .apply(Some(0.5), Some(0.5), Some(1), None, None)
                 .is_ok()
         );
-        assert!(bridge.touch_owner.lock().unwrap().is_none());
+        assert!(bridge.pointer.lock().unwrap().owner.is_none());
         bridge.app_screen.store(false, Ordering::Relaxed);
         assert!(
             socket
                 .apply(Some(0.5), Some(0.5), Some(1), None, None)
                 .is_ok()
         );
-        assert_eq!(*bridge.touch_owner.lock().unwrap(), Some(socket.id));
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
     }
 
     #[test]
@@ -1363,7 +1522,7 @@ mod tests {
         let _viewer = bridge.latest.subscribe();
         let old = TouchSession::new(&bridge);
         let current = TouchSession::new(&bridge);
-        let owner = || *bridge.touch_owner.lock().unwrap();
+        let owner = || bridge.pointer.lock().unwrap().owner;
         let press =
             |session: &TouchSession<'_>| session.apply(Some(0.2), Some(0.5), Some(1), None, None);
         assert!(press(&old).is_ok());
@@ -1430,7 +1589,7 @@ mod tests {
         };
         let viewer = || stream(State(Arc::clone(&bridge)), HeaderMap::new(), request());
         let press = || touch(State(Arc::clone(&bridge)), HeaderMap::new(), request());
-        let owner = || *bridge.touch_owner.lock().unwrap();
+        let owner = || bridge.pointer.lock().unwrap().owner;
         let old = viewer().await;
         let current = viewer().await;
         assert_eq!(press().await.status(), StatusCode::OK);

@@ -1,0 +1,298 @@
+//! A gesture belongs to exactly one acknowledged menu page. Its events
+//! never enter the title's key queue, including when the receiver vanishes.
+use crate::{phone_display::Display, server::Control};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+const PROBE: Duration = Duration::from_millis(95);
+const TIMEOUT: Duration = Duration::from_millis(450);
+const LIMIT: usize = 12;
+
+#[derive(Deserialize, Debug, PartialEq, Eq)]
+pub(super) struct Page {
+    app: String,
+    target: i32,
+    challenge: u32,
+    revision: u32,
+    open: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Action {
+    kind: &'static str,
+    x: f32,
+    y: f32,
+}
+
+fn button(c: &Control) -> Option<Action> {
+    let Control::Button(code, _) = *c else {
+        return None;
+    };
+    let kind = match code {
+        0x26 => "up",
+        0x28 => "down",
+        0x25 => "left",
+        0x27 => "right",
+        0x0d => "accept",
+        0x1b => "back",
+        b'Q' => "tab_left",
+        b'E' => "tab_right",
+        _ => return None,
+    };
+    Some(Action {
+        kind,
+        x: 0.0,
+        y: 0.0,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Finger {
+    origin: [f32; 2],
+    anchor: [f32; 2],
+    axis: Option<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    display: Option<Display>,
+    challenge: u32,
+    last_probe: Option<Instant>,
+    // The first probe starts a deadline. Only a matching page response may
+    // extend it, even if we keep retrying the probe while waiting for a reply.
+    deadline: Option<Instant>,
+    owner: Option<Page>,
+    conflict: bool,
+    seq: u32,
+    finger: Option<Finger>,
+    queue: VecDeque<(Action, Instant)>,
+    sent: Option<Instant>,
+}
+impl Session {
+    #[cfg(test)]
+    pub(crate) fn test_page(&mut self, screen: Display, revision: u32) {
+        let now = Instant::now();
+        self.tick(Some(screen), now);
+        self.acknowledge(
+            Page {
+                app: "test".to_owned(),
+                target: screen.id,
+                challenge: self.challenge,
+                revision,
+                open: true,
+            },
+            now,
+        );
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.queue.clear();
+        self.finger = None;
+    }
+    pub(crate) fn reset(&mut self) {
+        self.cancel();
+        self.owner = None;
+        self.conflict = false;
+        self.display = None;
+        self.last_probe = None;
+        self.deadline = None;
+        self.sent = None;
+        self.seq = 0;
+    }
+    fn expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|until| now >= until)
+    }
+    pub(crate) fn active(&self) -> bool {
+        !self.conflict && self.owner.is_some() && !self.expired(Instant::now())
+    }
+    pub(crate) fn touching(&self) -> bool {
+        self.finger.is_some()
+    }
+    pub(super) fn acknowledge(&mut self, page: Page, now: Instant) {
+        // Callbacks can run before the next game tick after a long pause.
+        if self.expired(now) {
+            self.reset();
+            return;
+        }
+        if page.challenge != self.challenge
+            || self.display.is_none_or(|d| d.id != page.target)
+            || page.app.is_empty()
+            || page.app.len() > 96
+            || page.revision == 0
+            || self.conflict
+        {
+            return;
+        }
+        if let Some(old) = &self.owner {
+            if old.app != page.app {
+                if page.open {
+                    self.cancel();
+                    self.conflict = true;
+                }
+                return;
+            }
+            if old.revision > page.revision {
+                return;
+            }
+        }
+        if !page.open {
+            // Discard this challenge too. A delayed open with the same
+            // revision must not re-arm a closed page on a reused surface.
+            self.reset();
+            return;
+        }
+        if self.owner.as_ref() != Some(&page) {
+            self.cancel();
+            self.owner = Some(page);
+        }
+        self.deadline = Some(now + TIMEOUT);
+    }
+    fn push(&mut self, a: Action) {
+        if self.queue.len() < LIMIT {
+            self.queue.push_back((a, Instant::now()))
+        }
+    }
+    pub(crate) fn buttons(&mut self, controls: &[Control], replace: bool) -> bool {
+        if !self.active()
+            || controls.is_empty()
+            || controls.iter().any(|c| button(c).is_none())
+            || controls.len() + if replace { 0 } else { self.queue.len() } > LIMIT
+        {
+            return false;
+        }
+        if replace {
+            self.cancel()
+        }
+        for c in controls {
+            self.push(button(c).unwrap())
+        }
+        true
+    }
+    pub(crate) fn touch(&mut self, point: Option<(f32, f32, bool)>, wheel: Option<i32>) {
+        if !self.active() {
+            return;
+        }
+        if point.is_some_and(|(x, y, _)| !x.is_finite() || !y.is_finite()) {
+            self.finger = None;
+            return;
+        }
+        if let Some(w) = wheel {
+            for _ in 0..w.unsigned_abs().min(5) {
+                self.push(Action {
+                    kind: if w > 0 { "up" } else { "down" },
+                    x: 0.,
+                    y: 0.,
+                });
+            }
+        }
+        let Some((x, y, down)) = point else { return };
+        let p = [x.clamp(0., 1.), y.clamp(0., 1.)];
+        let Some(mut finger) = self.finger.take() else {
+            if down {
+                self.finger = Some(Finger {
+                    origin: p,
+                    anchor: p,
+                    axis: None,
+                })
+            }
+            return;
+        };
+        let dx = (p[0] - finger.origin[0]) * 0.5;
+        let dy = p[1] - finger.origin[1];
+        if finger.axis.is_none() && dx.hypot(dy) >= 0.021 {
+            finger.axis = Some(usize::from(dy.abs() >= dx.abs()));
+        }
+        if let Some(axis) = finger.axis {
+            // Drag the list with the finger. Horizontal movement follows
+            // the direction of the gesture (folder navigation and steppers).
+            let step = if axis == 1 { 0.067 } else { 0.15 };
+            for _ in 0..5 {
+                let amount = p[axis] - finger.anchor[axis];
+                if amount.abs() < step {
+                    break;
+                }
+                let kind = match (axis, amount > 0.) {
+                    (1, true) => "up",
+                    (1, false) => "down",
+                    (_, true) => "right",
+                    (_, false) => "left",
+                };
+                self.push(Action {
+                    kind,
+                    x: p[0],
+                    y: p[1],
+                });
+                finger.anchor[axis] += step * amount.signum();
+            }
+        } else if !down {
+            self.push(Action {
+                kind: "tap",
+                x: p[0],
+                y: p[1],
+            });
+        }
+        if down {
+            self.finger = Some(finger)
+        }
+    }
+
+    pub(crate) fn tick(&mut self, display: Option<Display>, now: Instant) -> Option<Value> {
+        let display = display.filter(|d| d.readable && d.id >= 0);
+        if self.display != display || self.expired(now) {
+            self.reset();
+            self.display = display;
+            if display.is_some() {
+                self.challenge = self.challenge.wrapping_add(1).max(1);
+                self.deadline = Some(now + TIMEOUT);
+            }
+        }
+        let d = display?;
+        if self.conflict {
+            return None;
+        }
+        if let Some(last) = self.last_probe {
+            if now.duration_since(last) < PROBE {
+                return self.next_action(d.id, now);
+            }
+            // At low frame rates every tick can be probe-due. Give one
+            // pending action a turn between probes instead of starving input.
+            if self.sent.is_none_or(|sent| sent < last)
+                && let Some(action) = self.next_action(d.id, now)
+            {
+                return Some(action);
+            }
+        }
+        self.last_probe = Some(now);
+        Some(json!({"target":d.id,"challenge":self.challenge,"kind":"probe"}))
+    }
+
+    fn next_action(&mut self, target: i32, now: Instant) -> Option<Value> {
+        let owner = self.owner.as_ref()?;
+        if self
+            .sent
+            .is_some_and(|sent| now.duration_since(sent) < Duration::from_millis(42))
+        {
+            return None;
+        }
+        while let Some((a, queued)) = self.queue.pop_front() {
+            if now.duration_since(queued) > Duration::from_millis(350) {
+                continue;
+            }
+            self.seq = self.seq.wrapping_add(1);
+            self.sent = Some(now);
+            return Some(
+                json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
+                "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y}),
+            );
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

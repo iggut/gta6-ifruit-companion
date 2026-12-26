@@ -93,9 +93,12 @@ class Fixture(BaseHTTPRequestHandler):
                     self.wfile.write(body)
                     return
                 server.visible = True
-        data = json.dumps(dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
-                               phone_visible=server.visible, touch=server.touch, viewer=getattr(server, "viewer", True),
-                               view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)).encode()
+        status = dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
+                      phone_visible=server.visible, touch=server.touch, viewer=getattr(server, "viewer", True),
+                      view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
+        if server.menu_touch:  # Older servers omit the field entirely.
+            status['menu_touch'] = True
+        data = json.dumps(status).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
@@ -150,6 +153,94 @@ def capture(name):
         folder = Path(output)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f'android-{name}.png').write_bytes(adb('exec-out', 'screencap', '-p'))
+
+
+def show_page(f, name, image):
+    f.image = image
+    expected = Image.open(io.BytesIO(image)).convert('L').resize((128, 256))
+
+    def complete_page():
+        actual = screenshot().crop((0, 180, 1080, 2340)).convert('L').resize(expected.size)
+        # Compare the scrollable body, excluding controls and the top bar.
+        diff = ImageChops.difference(expected, actual).crop((6, 25, 122, 210))
+        return sum(diff.histogram()[30:]) < 200
+
+    wait_for(complete_page)
+    capture(name)
+    print(f'Android page body matched {name}', flush=True)
+
+
+def test_menu_touch(f, launch, pages):
+    f.image = pages[0][1]
+    f.touch = f.menu_touch = True
+    f.view_only = False
+    before = len(f.polls)
+    wait_for(lambda: len(f.polls) >= before + 2)
+    shell('input tap 540 2460')
+    sheet = views()
+    hint = sheet['gestureHint'].get('text')
+    assert 'Tap a menu item' in hint and 'scroll' in hint and 'two fingers' in hint, hint
+    assert not {'btnAction', 'btnY', 'btnLock'} & sheet.keys()
+    for key in ('btnBack', 'btnSelect', 'btnLb', 'btnRb', 'btnSetup'):
+        assert sheet[key].get('enabled') == 'true', key
+    capture('menu-controls')
+    tap(sheet['btnSelect'])
+    wait_for(lambda: len(f.events) >= 1)
+    assert [(path, a.get('btn')) for path, a in f.events] == [('/api/input', 'A')], f.events
+
+    for name, image in pages:
+        show_page(f, name, image)
+        f.events.clear()
+        # The 512x1024 display occupies y=180..2340. Touch a visible row on each page.
+        y = 828 if name == 'contractor' else 612
+        shell('input', 'tap', 540, y)
+        wait_for(lambda: len(f.events) >= 2)
+        assert [(path, a.get('down')) for path, a in f.events] == [
+            ('/api/touch', '1'), ('/api/touch', '0')], f.events
+        assert all(float(a['x']) == .5 and float(a['y']) == (y-180)/2160
+                   and 'cancel' not in a for _, a in f.events), f.events
+        f.events.clear()
+        shell('input swipe 540 1476 540 828 350')
+        wait_for(lambda: any(a.get('down') == '0' for _, a in f.events))
+        assert all(p == '/api/touch' and 'cancel' not in a for p, a in f.events), f.events
+        assert all(a['down'] == '1' for _, a in f.events[:-1])
+        assert float(f.events[0][1]['y']) == .6 and float(f.events[-1][1]['y']) == .3, f.events
+        f.events.clear()
+        shell('input keyevent BACK')
+        wait_for(lambda: len(f.events) >= 1)
+        assert [(path, a.get('btn')) for path, a in f.events] == [('/api/input', 'B')], f.events
+
+    # Leaving the Android app must leave the in-game menu alone.
+    f.events.clear()
+    shell('input keyevent HOME')
+    time.sleep(.6)
+    before = len(f.polls)
+    shell(*launch)
+    wait_for(lambda: len(f.polls) >= before + 2)
+    assert f.visible and not f.events and 'handle' in views(), f.events
+
+    # Both screens advertise touch. Changing only menu_touch must cancel the
+    # old contact, and its physical lift must never select a home icon.
+    shell('input motionevent DOWN 540 828')
+    try:
+        wait_for(lambda: len(f.events) >= 1)
+        f.menu_touch = False
+        f.image = HOME
+        wait_for(lambda: len(f.events) >= 2)
+    finally:
+        shell('input motionevent UP 540 828')
+    show_page(f, 'menu-return-home', HOME)
+    shell('input tap 540 1260')
+    wait_for(lambda: len(f.events) >= 4)
+    assert [(p, a.get('down'), a.get('cancel')) for p, a in f.events] == [
+        ('/api/touch', '1', None), ('/api/touch', '0', '1'),
+        ('/api/touch', '1', None), ('/api/touch', '0', None)], f.events
+    shell('input tap 540 2460')
+    sheet = views()
+    assert 'Touch the screen directly' in sheet['gestureHint'].get('text')
+    assert all(sheet[key].get('enabled') == 'true' for key in ('btnAction', 'btnY', 'btnLock'))
+    shell('input keyevent BACK')
+    print('Menu touch, scroll, Back, backgrounding and safe return to home passed', flush=True)
 
 
 def test_relay(f, scratch):
@@ -274,20 +365,17 @@ def test_app(f, port, code, local, apk):
             for page in ('buckme', 'news', 'comments'):
                 name = f'{port}-{page}'
                 pages.append((name, Path(replay) / f'{name}.jpg'))
+    menus = [('menu', LIGHT)]
     if mirror := os.getenv('IFRUIT_PHONE_APP_REPLAY'):
-        pages.extend((name, Path(mirror) / f'{name}.jpg')
-                     for name in ('pattern', 'turned', 'folder', 'vice', 'contractor'))
+        folder = Path(mirror)
+        pages.extend((name, folder / f'{name}.jpg') for name in ('pattern', 'turned', 'folder')
+                     if (folder / f'{name}.jpg').is_file())
+        menus = []
+        for name, latest in (('vice', 'inVice.jpg'), ('contractor', 'inCon.jpg')):
+            path = folder / latest
+            menus.append((name, (path if path.is_file() else folder / f'{name}.jpg').read_bytes()))
     for name, path in pages:
-        f.image = path.read_bytes()
-        expected = Image.open(io.BytesIO(f.image)).convert('L').resize((128, 256))
-        def complete_page():
-            actual = screenshot().crop((0, 180, 1080, 2340)).convert('L').resize(expected.size)
-            # Compare the scrollable body, excluding controls and the top bar.
-            diff = ImageChops.difference(expected, actual).crop((6, 25, 122, 210))
-            return sum(diff.histogram()[30:]) < 200
-        wait_for(complete_page)
-        capture(name)
-        print(f'Android page body matched {name}', flush=True)
+        show_page(f, name, path.read_bytes())
     f.image = HOME
     shell('input tap 120 50')
     shell('input tap 900 2440')
@@ -309,8 +397,8 @@ def test_app(f, port, code, local, apk):
     f.events.clear()
     tap(sheet['btnSelect'])
     shell('input keyevent 4')
-    if mirror:
-        f.image = (Path(mirror) / 'vice.jpg').read_bytes()
+    if mirror and (folder / 'pattern.jpg').is_file():
+        f.image = (folder / 'pattern.jpg').read_bytes()
     time.sleep(.5)
     assert 'View only' in views()['handle'].get('content-desc', '')
     capture('view-only')
@@ -318,11 +406,8 @@ def test_app(f, port, code, local, apk):
     shell('input swipe 500 900 500 1200 300')
     time.sleep(.5)
     assert not f.events, 'view-only gesture reached the title'
-    f.view_only = False
-    f.image = HOME
     print('View-only sheet and input suppression passed', flush=True)
-    f.touch = True
-    time.sleep(.8)
+    test_menu_touch(f, launch, menus)
     print('Display fit, margin hit testing and mode-specific controls passed', flush=True)
 
     f.events.clear()
@@ -449,7 +534,7 @@ def main():
     with tempfile.TemporaryDirectory() as avds, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as f:
         f.events, f.polls, f.image = [], [], HOME
         f.delay, f.touch, f.visible = 0, True, True
-        f.ws = f.paused = f.camera = f.bad_auth = f.view_only = False
+        f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = False
         f.ready, f.interrupt_wake = True, False
         f.upgrades = 0
         threading.Thread(target=f.serve_forever, daemon=True).start()

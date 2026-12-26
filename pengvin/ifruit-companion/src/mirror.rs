@@ -294,6 +294,7 @@ mod tests {
             Route::Managed { app: 77, screen: 9 }
         );
         let d = Display {
+            id: 36,
             generation: 1,
             width: 380,
             height: 700,
@@ -324,6 +325,7 @@ mod tests {
         let latest = Arc::new(LatestRgba::new());
         let target = Target {
             display: Display {
+                id: 36,
                 generation: 8,
                 width: 7,
                 height: 11,

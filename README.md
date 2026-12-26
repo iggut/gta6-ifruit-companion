@@ -87,7 +87,9 @@ PengVIn starts the native helper through its network-enabled programs API. The t
 
 Version 0.6.0 can show apps that paint through PengVIn’s phone API with the optional [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch). The companion observes the finished picture after mods paint. When PengVIn identifies the active app, directional controls, Select and Back go to that app. No app name or icon list is needed.
 
-Apps such as ViceGarage and The Contractor can attach a separate image to the handset. The companion follows the attachment and shows **View only**. Use the app’s normal in-game controls. Direct touches on the home grid stay disabled until the app closes. See [supported paths and limits](pengvin/ifruit-companion/README.md#third-party-phone-apps).
+On supported VISE versions you can open **Apps**, tap **ViceGarage** or **The Contractor**, and use the menu right on the stream. Tap a row, swipe to scroll and use Android Back or a two-finger tap to go back. The mod still presents its own confirmations. No renderer patch is required for these menus.
+
+Other apps that attach a separate image to the handset can [opt in to touch](pengvin/ifruit-companion/VISE.md). The companion shows **View only** when it cannot identify a safe input path. Use the app’s in-game controls in that case. The covered home grid stays disabled until the app closes. See [supported versions and limits](pengvin/ifruit-companion/README.md#third-party-phone-apps).
 
 ## Installation
 

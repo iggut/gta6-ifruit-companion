@@ -22,6 +22,7 @@ struct Targets {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Display {
+    pub id: i32,
     pub generation: u64,
     pub width: u32,
     pub height: u32,
@@ -87,6 +88,7 @@ impl Targets {
                 .iter()
                 .any(|s| s.id != active.id && (s.width, s.height) == (width, height));
         Some(Display {
+            id: active.id,
             generation: active.generation,
             width,
             height,

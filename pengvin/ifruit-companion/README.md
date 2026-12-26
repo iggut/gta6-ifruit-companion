@@ -16,9 +16,14 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 | Native handset | The normal 512×1024 phone UI | Normal touch and phone controls |
 | PengVIn phone API | Final pixels after painting with the optional renderer helper | Directions, Select and Back go directly to the app after a matching full-screen paint |
 | Full-screen paint with no registered app | Composed image with the helper | View only |
-| Separate render target attached to the handheld phone, including VISE menus | A matching render target scaled to the companion canvas | View only |
+| VISE Apps, ViceGarage, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
+| Other separate render targets attached to the handheld phone | A matching render target scaled to the companion canvas | View only |
 
-Use the in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only` and `touch` separately.
+Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch` and `menu_touch` separately.
+
+The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. Help Me keeps native touch and receives a Back notification to release its 911 screen.
+
+At startup the companion registers temporary copies of matching enabled scripts through VISE. Installed mod files stay intact. VISE runs the copies in its normal staging directory, so edits to the adapted originals during play require a restart. Changed scripts without their own input support fall back to view only. To skip the built-in adapters for live script development, create an empty `disable-vise-adapters` file next to `companion.json` and restart. Remove the file and restart to enable them again.
 
 The direct attachment observer checks the phone entity, slot zero and the stock target reported by the HUD. It watches the attached dimensions while a viewer is present. Screens identifies images by size, so a unique size and a draw while observed are needed. The companion withholds ambiguous, oversized (above 4096 per side) or native-sized overrides. It can reuse the last captured image when reconnecting to the same allocation. Unrelated UI drawn only to the desktop and custom renderers outside these paths can be invisible. On an unpatched host, native and direct attachment capture remain available. A registered app awaiting a composed picture blocks input to the grid underneath.
 

@@ -1,7 +1,49 @@
 package com.gta6.ifruit;
 
+import java.util.List;
+
 public class SessionTest {
+    private static void menuInput() throws Exception {
+        CompanionClient.Status home = new CompanionClient.Status();
+        home.batchInput = home.phoneVisible = home.touch = true;
+        CompanionClient.Status menu = new CompanionClient.Status();
+        menu.batchInput = menu.gameHooked = menu.menuTouch = menu.touch = true;
+        PhoneSession session = new PhoneSession("", "", "");
+        session.updateStatus(menu, 100);
+        if (session.needsWake(menu, 110)) throw new AssertionError("global wake in menu");
+        session.wake(home); // queued before menu opened, must not contact the server
+        session.updateStatus(home, 120);
+        session.lastFrame = 125;
+        if (!session.acceptTouch(true, 130, 130)) throw new AssertionError("home contact");
+        menu.phoneVisible = true;
+        session.updateStatus(menu, 140);
+        if (!session.acceptsFrame()) throw new AssertionError("missing menu video");
+        if (session.acceptTouch(true, 139, 145) || session.allowsKeys(List.of("A"), 140))
+            throw new AssertionError("home input crossed into menu");
+        if (!session.acceptTouch(false, 145, 145) || !session.cancelLift(145))
+            throw new AssertionError("home release selected menu item");
+        for (String key : List.of("A", "B", "LB", "RB")) {
+            if (!session.allowsKeys(List.of(key), 150)) throw new AssertionError("blocked menu key " + key);
+        }
+        if (session.allowsKeys(List.of("X"), 150) || session.allowsKeys(List.of("Y"), 150)
+                || session.allowsKeys(List.of("LEFT", "A"), 150)) throw new AssertionError("unsupported keys");
+        if (!session.acceptTouch(true, 160, 160)) throw new AssertionError("menu tap");
+        session.updateStatus(menu, 165);
+        if (!session.acceptTouch(false, 170, 170) || session.cancelLift(170))
+            throw new AssertionError("same-menu refresh interrupted tap");
+        session.stow(); // no lock request on pause
+        if (!session.acceptTouch(true, 180, 180)) throw new AssertionError("menu drag");
+        session.updateStatus(home, 190);
+        if (session.allowsKeys(List.of("B"), 185) || session.acceptTouch(true, 185, 195)
+                || !session.acceptTouch(false, 188, 195) || !session.cancelLift(188))
+            throw new AssertionError("menu input crossed into home");
+        if (!home.nativeControls() || !session.allowsKeys(List.of("X"), 200)
+                || !session.acceptTouch(true, 200, 200) || !session.acceptTouch(false, 205, 205)
+                || session.cancelLift(205)) throw new AssertionError("native controls not restored");
+    }
+
     public static void main(String[] args) throws Exception {
+        menuInput();
         CompanionClient.Status game = new CompanionClient.Status();
         game.batchInput = true;
         // The first MJPEG part and the initial WebSocket snapshot race on

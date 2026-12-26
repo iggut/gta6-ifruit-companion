@@ -1,0 +1,344 @@
+//! Optional VISE handshake. The phone display can be mirrored independently;
+//! only an attached menu which responds to a live probe gets controls.
+mod contractor;
+mod folder;
+mod garage;
+mod plugin;
+mod session;
+use session::Page;
+pub(crate) use session::Session;
+
+use crate::server::Bridge;
+use pengvin_mod::{
+    Host, LogLevel, Utf8,
+    events::{EVENT_DEFERRED, EVENT_EXCLUDE_SELF},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const MODULE: &str = include_str!("ifruit_phone.luau");
+const STAGE: &str = "ifruit:stage_v1";
+static CREATED: AtomicBool = AtomicBool::new(false);
+static STAGED: AtomicBool = AtomicBool::new(false);
+
+/// Every adapter is applied as a whole or skipped. Never guess at duplicate
+/// anchors after an upstream change.
+fn edit(text: &mut String, from: &str, to: &str) -> Option<()> {
+    let i = text.find(from)?;
+    if text[i + from.len()..].contains(from) {
+        return None;
+    }
+    text.replace_range(i..i + from.len(), to);
+    Some(())
+}
+
+fn read(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+// Existing scripts have no formal API for touch. Only overlay the exact
+// revisions tested with the title. An upstream change or a local edit must
+// keep its original behavior even if every textual anchor still matches.
+fn supported(path: &str, source: &str) -> bool {
+    let digest = match path {
+        "helpme.luau" => "7d27a3ea34ddb67603fb3c398665dfe46b01c68cccc60c081408bfb8ba7e620c",
+        "vise_phone_folder.luau" => {
+            "da79bc7cdf69202e27a00592af8a1dac4e15c49791de50fdf6a85ae624a1fe40"
+        }
+        "lib/list_menu_helpers.luau" => {
+            "630ca43af3e818f151d338968dbd1f93d5e53d34ee76d043fae9bd88d9da4e5a"
+        }
+        "vicegarage_app_vicegarage.luau" => {
+            "93eff651f7c604f12093b5753ce1042f672d3e469f977ee00ecb7f97913a54e1"
+        }
+        "contractor.luau" => "3bd80ddecbc50d7d58b166401ef08c5db7d491ceb2b01860e647f08c1915946e",
+        "lib/contractor_screen.luau" => {
+            "2af79214a3ee6e6eb708218f14c927f94786f8acc801d5e57d598cdf87a1b8fb"
+        }
+        "lib/contractor_carlist.luau" => {
+            "ac9b2fc9213ed1404b5b9c436332e61407466baca12a96c843a5016d253660b4"
+        }
+        _ => return false,
+    };
+    format!("{:x}", Sha256::digest(source.as_bytes())) == digest
+}
+
+/// Native screen replacements see the game's Back but do not necessarily
+/// see it in their own physical keyboard/gamepad polling. Notify them once
+/// after a successful native Back. This is never a synthetic VISE key.
+pub(crate) fn native_back(host: Host) {
+    if plugin::READY.load(Ordering::Acquire) {
+        host.events().emit(
+            "vise:emit_event",
+            r#"{"name":"ifruit:native_back_v1","payload":{"kind":"back"}}"#,
+            EVENT_EXCLUDE_SELF,
+        );
+    }
+}
+
+fn help_me(_: &str, source: &str) -> Option<String> {
+    // Help Me reuses Settings and watches Backspace/gamepad B to disarm
+    // its service handlers. A companion Back must also end that same call.
+    let mut s = source.to_owned();
+    edit(
+        &mut s,
+        "local function tile_back_pressed(): boolean",
+        r#"local phone_back = false
+pcall(vise.events.on, "ifruit:native_back_v1", function(action)
+    if screen_up and type(action) == "table" and action.kind == "back" then
+        phone_back = true
+    end
+end)
+local function tile_back_pressed(): boolean"#,
+    )?;
+    edit(
+        &mut s,
+        "screen_up, screen_at = true, clock",
+        "screen_up, screen_at, phone_back = true, clock, false",
+    )?;
+    edit(
+        &mut s,
+        "elseif clock - screen_at > 0.4 and tile_back_pressed() then",
+        "elseif phone_back or (clock - screen_at > 0.4 and tile_back_pressed()) then",
+    )?;
+    Some(s)
+}
+
+fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
+    let mut files = vec![];
+    // Only adapt files actually staged by enabled mods. A same-name file
+    // from another provider must be left alone.
+    let original = |id: &str, path: &str| {
+        let input = read(&stage.join(path))?;
+        if input != read(&mods.join(id).join("scripts").join(path))? {
+            return None;
+        }
+        let normalized = input.replace("\r\n", "\n");
+        supported(path, &normalized).then_some(normalized)
+    };
+    for (id, path, adapt) in [
+        (
+            "vise",
+            "vise_phone_folder.luau",
+            folder::adapt as fn(&str, &str) -> Option<String>,
+        ),
+        ("help-me", "helpme.luau", help_me),
+        (
+            "vicegarage",
+            "vicegarage_app_vicegarage.luau",
+            garage::adapt,
+        ),
+    ] {
+        if let Some(s) = original(id, path).and_then(|input| adapt(path, &input)) {
+            files.push((path, s));
+        }
+    }
+    const LIST: &str = "lib/ifruit_contractor_list.luau";
+    if !stage.join(LIST).exists() {
+        let group: Option<Vec<_>> = [
+            "contractor.luau",
+            "lib/contractor_screen.luau",
+            "lib/contractor_carlist.luau",
+            LIST,
+        ]
+        .into_iter()
+        .map(|path| {
+            let s = if path == LIST {
+                original("vise", "lib/list_menu_helpers.luau")?
+            } else {
+                original("the-contractor", path)?
+            };
+            Some((path, contractor::adapt(path, &s)?))
+        })
+        .collect();
+        files.extend(group.into_iter().flatten());
+    }
+    files
+}
+
+fn stage_scripts(host: Host) -> std::io::Result<()> {
+    let data = Path::new(host.data_dir());
+    let Some((mods, parent)) = Path::new(host.mod_dir()).parent().zip(data.parent()) else {
+        return Ok(());
+    };
+    let stage = parent.join("vise/scripts");
+    let module = "lib/ifruit_phone.luau";
+    if !stage.is_dir() || stage.join(module).exists() {
+        return Ok(());
+    }
+    let files = if data.join("disable-vise-adapters").exists() {
+        Vec::new()
+    } else {
+        overlays(mods, &stage)
+    };
+    // Register a new directory last, never write into the installed add-ons
+    // or VISE's scripts tree. A fresh directory avoids shadowing disabled mods.
+    let temp = data.join(format!("phone-input-{}", std::process::id()));
+    fs::create_dir(&temp)?;
+    CREATED.store(true, Ordering::Release);
+    fs::create_dir(temp.join("lib"))?;
+    fs::write(temp.join(module), MODULE)?;
+    let mut names = vec![];
+    for (name, content) in files {
+        names.push(name);
+        fs::write(temp.join(name), content)?;
+    }
+    let msg = serde_json::json!({"name":host.mod_id(),"dir":temp});
+    if host.events().emit(
+        "vise:register_scripts",
+        &msg.to_string(),
+        EVENT_EXCLUDE_SELF,
+    ) {
+        host.log(
+            LogLevel::Info,
+            &format!("iFruit registered VISE phone input v1, adapted {names:?}"),
+        );
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn stage(_: usize, _: Utf8, payload: Utf8) {
+    let _ = std::panic::catch_unwind(|| {
+        let Some(host) = crate::host_handle() else {
+            return;
+        };
+        // The first drain registers the VISE bridge. Subsequent drains
+        // finish child discovery before the first Luau tick.
+        match unsafe { payload.text(8) } {
+            Some("0") => {
+                host.events().emit(STAGE, "1", EVENT_DEFERRED);
+            }
+            Some("1") => {
+                host.events().emit(STAGE, "2", EVENT_DEFERRED);
+            }
+            Some("2")
+                if plugin::READY.load(Ordering::Acquire)
+                    && !STAGED.swap(true, Ordering::Relaxed) =>
+            {
+                if let Err(e) = stage_scripts(host) {
+                    host.log(
+                        LogLevel::Warn,
+                        &format!("iFruit VISE input unavailable: {e}"),
+                    );
+                }
+            }
+            _ => (),
+        }
+    });
+}
+
+pub(crate) fn register(host: Host, bridge: &Arc<Bridge>) {
+    plugin::register(host, bridge);
+    if host.events().subscribe(STAGE, stage, 0).is_some() {
+        host.events().emit(STAGE, "0", EVENT_DEFERRED);
+    }
+}
+
+pub(crate) fn shutdown(host: Host) {
+    if !CREATED.swap(false, Ordering::Acquire) {
+        return;
+    }
+    // Remove only the private session's own generated sources.
+    let temp = PathBuf::from(host.data_dir()).join(format!("phone-input-{}", std::process::id()));
+    for p in [
+        "lib/ifruit_phone.luau",
+        "helpme.luau",
+        "vise_phone_folder.luau",
+        "vicegarage_app_vicegarage.luau",
+        "contractor.luau",
+        "lib/contractor_screen.luau",
+        "lib/contractor_carlist.luau",
+        "lib/ifruit_contractor_list.luau",
+    ] {
+        let _ = fs::remove_file(temp.join(p));
+    }
+    let _ = fs::remove_dir(temp.join("lib"));
+    let _ = fs::remove_dir(temp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_and_missing_anchors_fail_without_edits() {
+        for text in ["", "menu menu"] {
+            let mut s = text.to_owned();
+            assert!(edit(&mut s, "menu", "other").is_none());
+            assert_eq!(s, text);
+        }
+        assert!(!supported("helpme.luau", "-- edited"));
+        assert!(!supported("another_mod.luau", MODULE));
+    }
+
+    #[test]
+    fn native_back_is_confined_to_an_open_911_call() {
+        let edited = help_me(
+            "helpme.luau",
+            r#"local function tile_back_pressed(): boolean
+    return vise.input.just_pressed("BACKSPACE")
+end
+screen_up, screen_at = true, clock
+if not open then
+    screen_up = false
+elseif clock - screen_at > 0.4 and tile_back_pressed() then
+    hang_up()
+end"#,
+        )
+        .unwrap();
+        assert!(edited.contains("if screen_up and type(action)"));
+        assert!(edited.contains("screen_at, phone_back = true, clock, false"));
+        assert!(edited.contains("phone_back or (clock - screen_at > 0.4 and tile_back_pressed())"));
+        assert_eq!(edited.matches("hang_up()").count(), 1);
+    }
+
+    // The third-party sources stay outside this repository. Use a disposable
+    // staging folder so this check never updates an installation or its data.
+    #[test]
+    #[ignore = "requires IFRUIT_VISE_TEST_MODS with the supported mods installed"]
+    fn installed_adapters_and_unknown_revision_fallback() {
+        let mods = PathBuf::from(std::env::var_os("IFRUIT_VISE_TEST_MODS").unwrap());
+        let stage = std::env::temp_dir().join(format!("ifruit-overlay-{}", std::process::id()));
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(stage.join("lib")).unwrap();
+        assert!(overlays(&mods, &stage).is_empty());
+        for (id, path) in [
+            ("vise", "vise_phone_folder.luau"),
+            ("vise", "lib/list_menu_helpers.luau"),
+            ("vicegarage", "vicegarage_app_vicegarage.luau"),
+            ("help-me", "helpme.luau"),
+            ("the-contractor", "contractor.luau"),
+            ("the-contractor", "lib/contractor_screen.luau"),
+            ("the-contractor", "lib/contractor_carlist.luau"),
+        ] {
+            let original = mods.join(id).join("scripts").join(path);
+            fs::copy(original, stage.join(path)).unwrap();
+        }
+        let all = overlays(&mods, &stage);
+        assert_eq!(all.len(), 7);
+        assert!(
+            all.iter()
+                .all(|(path, _)| *path != "lib/list_menu_helpers.luau")
+        );
+        fs::write(stage.join("lib/contractor_screen.luau"), "-- custom").unwrap();
+        let remaining = overlays(&mods, &stage);
+        assert_eq!(remaining.len(), 3);
+        assert!(
+            remaining
+                .iter()
+                .all(|(path, _)| !path.contains("contractor"))
+        );
+        fs::remove_dir_all(stage).unwrap();
+    }
+}

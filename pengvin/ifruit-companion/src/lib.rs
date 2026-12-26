@@ -8,6 +8,7 @@ mod phone_display;
 mod phone_state;
 mod phone_touch;
 mod server;
+mod vise;
 mod ws;
 
 use std::cell::Cell;
@@ -937,6 +938,7 @@ impl NativeMod for Companion {
         // Real positional touch for the phone apps (fwuiWidget focus), ported from
         // jf-pc-native-controls. Optional: everything else works without it.
         let _ = HOST_HANDLE.set(self.host);
+        vise::register(host, &self.bridge);
         let touch_hooked =
             unsafe { phone_touch::install_phone(self.host, Arc::clone(&self.bridge)) };
         if !touch_hooked {
@@ -1238,6 +1240,7 @@ impl NativeMod for Companion {
         }
         *previous = route;
         let managed = route.managed();
+        let backs = self.bridge.back_presses.load(Ordering::Relaxed);
         input.tick(
             Instant::now(),
             |key, down| {
@@ -1257,10 +1260,23 @@ impl NativeMod for Companion {
         );
         drop(input);
         drop(previous);
+        if !app
+            && !camera_mode
+            && visible
+            && focused
+            && watching
+            && self.bridge.back_presses.load(Ordering::Relaxed) != backs
+        {
+            vise::native_back(self.host);
+        }
+        let can_control = watching && focused && self.bridge.latest.borrow().is_some();
+        self.bridge
+            .pump_handset(self.host, display.filter(|d| d.readable && can_control));
         self.bridge.notify_status();
     }
 
     fn shutdown(&self) {
+        vise::shutdown(self.host);
         if let Some(display) = &self.phone_display {
             display.remove(self.host);
         }

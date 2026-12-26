@@ -147,8 +147,14 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       }
     } finally { sendingTouch = false; }
   }
+  function allowed(type, btn) {
+    if (type === 'config') return true;
+    if (st.view_only) return false;
+    if (!st.menu_touch) return true;
+    return type === 'touch' || (type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B','LB','RB'].includes(btn));
+  }
   const sendOrHttp = (obj, path, extra='') => {
-    if (st.view_only && obj.t !== 'config') return;
+    if (!allowed(obj.t, obj.btn)) return;
     if (obj.t !== 'touch' || obj.down === undefined) {
       if (!send(obj)) api(path, extra);
       return;
@@ -228,7 +234,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
   }
   function applyStatus(s) {
-    if (s.view_only && !st.view_only) {
+    // During a handover a camera flag from the outgoing app can linger.
+    if (s.view_only || s.menu_touch) s = {...s, camera:false};
+    if (!!s.view_only !== !!st.view_only || !!s.menu_touch !== !!st.menu_touch) {
       // The host cancelled the previous app's contact when the owner changed.
       // Never replay a queued press or release onto the new screen.
       touchQueue.length = 0;
@@ -240,10 +248,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     updateConfigUI();
   }
   function renderStatus() {
-    const vis = !!st.phone_visible && streamLive, cam = !!st.camera && !st.view_only;
+    const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
     $('view-only').classList.toggle('hidden', !(vis && st.view_only));
-    $('btn-stow').disabled = !!st.view_only;
-    document.querySelectorAll('[data-btn]').forEach(b => b.disabled = !!st.view_only);
+    $('btn-stow').disabled = !allowed('lock');
+    document.querySelectorAll('[data-btn]').forEach(b => b.disabled = !allowed('input', b.dataset.btn));
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
     handle.classList.toggle('hidden', !(vis && !cam));
@@ -471,7 +479,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }, {passive:true});
   standby.addEventListener('click', () => {
     if (!creds.t) { setup.classList.remove('hidden'); return; }
-    if (st.phone_visible || st.stowing || st.view_only) return;
+    if (st.phone_visible || st.stowing || !allowed('unlock')) return;
     sendOrHttp({t:'unlock'}, '/api/unlock');
     statusText.textContent = 'Waking up…';
   });
@@ -480,8 +488,13 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   sheetBg.addEventListener('click', ev => { if (ev.target === sheetBg) sheetBg.classList.add('hidden'); });
   $('close-sheet').addEventListener('click', () => sheetBg.classList.add('hidden'));
   $('btn-setup').addEventListener('click', () => { sheetBg.classList.add('hidden'); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
-  $('btn-stow').addEventListener('click', () => { sheetBg.classList.add('hidden'); sendOrHttp({t:'lock'}, '/api/lock'); });
+  $('btn-stow').addEventListener('click', () => {
+    if (!allowed('lock')) return;
+    sheetBg.classList.add('hidden');
+    sendOrHttp({t:'lock'}, '/api/lock');
+  });
   document.querySelectorAll('[data-btn]').forEach(b => b.addEventListener('click', () => {
+    if (b.disabled) return;
     if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
     sendOrHttp({t:'input', btn:b.dataset.btn}, '/api/input', `btn=${encodeURIComponent(b.dataset.btn)}&ms=55`);
   }));

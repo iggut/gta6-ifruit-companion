@@ -290,24 +290,115 @@ test('switching to view-only discards gestures without replaying them on return'
   assert.deepEqual(p.sent.at(-1), {t:'input', btn:'A'});
 });
 
-test('a delayed HTTP press cannot replay queued moves across a view-only app', async () => {
-  let finish;
-  const pending = new Promise(resolve => { finish = resolve; });
-  const p = page(() => pending);
+const menu = {t:'status', phone_visible:true, menu_touch:true, touch:true, view_only:false};
+const normal = {t:'status', phone_visible:true, touch:true};
+test('touch menus keep navigation, settings, taps and scrolling while blocking X, Y and Stow', () => {
+  const p = page(); p.open();
+  // A stale camera bit must not consume menu gestures or hide the controls.
+  p.message({...menu, camera:true});
+  assert.ok(!p.ids.handle.hidden && p.ids['cam-bar'].hidden && p.ids['view-only'].hidden);
+  p.ids.handle.click();
+  for (const b of [p.buttons.X, p.buttons.Y, p.ids['btn-stow']]) {
+    assert.equal(b.disabled, true);
+    b.click();
+    assert.equal(p.ids['sheet-bg'].hidden, false);
+  }
+  p.ids['btn-fps'].click();
+  const allowed = ['LEFT','UP','DOWN','RIGHT','LB','RB','B','A'];
+  for (const btn of allowed) {
+    p.ids.handle.click();
+    assert.equal(p.buttons[btn].disabled, false);
+    p.buttons[btn].click();
+  }
   const s = p.ids.screen;
   s.pointerdown(first);
-  s.pointermove({...first, clientX:160});
-  await p.advance(20);
-  p.open();
-  p.message({t:'status', phone_visible:true, view_only:true});
-  p.message({t:'status', phone_visible:true, view_only:false});
+  p.message(menu);
   s.pointerup(first);
-  finish();
-  await new Promise(setImmediate);
-  assert.equal(p.requests.length, 1);
-  assert.match(p.requests[0].url, /down=1/);
-  assert.deepEqual(p.sent, []);
+  s.wheel({deltaY:1});
+  assert.deepEqual(p.sent, [
+    {t:'config', fps:30}, ...allowed.map(btn => ({t:'input',btn})),
+    {t:'touch',x:.25,y:.25,down:1}, {t:'touch',x:.25,y:.25,down:0}, {t:'touch',wheel:-1}
+  ]);
+  p.message(normal);
+  for (const b of [p.buttons.X, p.buttons.Y, p.ids['btn-stow']]) {
+    assert.equal(b.disabled, false);
+    b.click();
+  }
+  assert.deepEqual(p.sent.slice(-3), [{t:'input',btn:'X'}, {t:'input',btn:'Y'}, {t:'lock'}]);
+});
+
+test('menu changes discard pending touch, edge and two-finger gestures in both directions', async () => {
+  const p = page(); p.open();
+  const s = p.ids.screen;
+  for (const [from,to] of [[normal,menu], [menu,normal], [menu,{...normal,view_only:true}]]) {
+    p.message(from);
+    p.sent.length = 0;
+    s.pointerdown(first);
+    s.pointermove({...first, clientX:160});
+    p.message(to);
+    s.pointerup(first);
+    await p.advance(20);
+    assert.deepEqual(p.sent, [{t:'touch', x:.25, y:.25, down:1}]);
+    p.message(from);
+    s.pointerdown({...first,clientX:8});
+    p.message(to);
+    s.pointerup(first);
+    assert.equal(p.sent.length, 1);
+    p.message(from);
+    s.pointerdown(first);
+    s.pointerdown(second);
+    p.sent.length = 0;
+    p.message(to);
+    s.pointerup(first);
+    s.pointerup(second);
+    assert.deepEqual(p.sent, []);
+  }
+});
+
+test('menu controls also constrain HTTP fallback and drop queued releases on exit', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const p = page(() => pending); p.open();
+  const s = p.ids.screen;
+  p.message(menu);
+  p.close();
+  p.buttons.X.click();
+  p.buttons.Y.click();
+  p.ids['btn-stow'].click();
+  p.buttons.LB.click();
   s.pointerdown(first);
   s.pointerup(first);
-  assert.deepEqual(p.sent.map(m => m.down), [1, 0]);
+  s.pointerdown(second);
+  s.pointerup(second);
+  p.open();
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(p.requests.length, 2);
+  assert.match(p.requests[0].url, /btn=LB/);
+  assert.match(p.requests[1].url, /down=1/);
+  assert.deepEqual(p.sent, []);
 });
+
+for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch menu',menu]]) {
+  test('a delayed HTTP press cannot replay queued moves across a ' + app + ' app', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const p = page(() => pending);
+    const s = p.ids.screen;
+    s.pointerdown(first);
+    s.pointermove({...first, clientX:160});
+    await p.advance(20);
+    p.open();
+    p.message(status);
+    p.message(normal);
+    s.pointerup(first);
+    finish();
+    await new Promise(setImmediate);
+    assert.equal(p.requests.length, 1);
+    assert.match(p.requests[0].url, /down=1/);
+    assert.deepEqual(p.sent, []);
+    s.pointerdown(first);
+    s.pointerup(first);
+    assert.deepEqual(p.sent.map(m => m.down), [1, 0]);
+  });
+}

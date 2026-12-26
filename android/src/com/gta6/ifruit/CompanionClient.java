@@ -47,6 +47,7 @@ public final class CompanionClient {
         public boolean headerAuth;
         public boolean touch;
         public boolean viewOnly;
+        public boolean menuTouch;
         public boolean camera;
         public boolean thirdPersonPhone;
         public boolean firstPerson;
@@ -58,6 +59,8 @@ public final class CompanionClient {
         public int width;
         public int height;
         public int frames;
+
+        boolean nativeControls() { return !viewOnly && !menuTouch; }
     }
 
     public static long lastRttMs() {
@@ -124,8 +127,12 @@ public final class CompanionClient {
         s.ws = o.optBoolean("ws", false);
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
-        s.viewOnly = o.optBoolean("view_only", false);
-        s.touch = !s.viewOnly && o.optBoolean("touch", false);
+        boolean touch = o.optBoolean("touch", false);
+        boolean menu = o.optBoolean("menu_touch", false);
+        // A menu without a working touch channel must not fall back to game controls.
+        s.viewOnly = o.optBoolean("view_only", false) || (menu && !touch);
+        s.touch = !s.viewOnly && touch;
+        s.menuTouch = s.touch && menu;
         s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
         s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
         s.firstPerson = o.optBoolean("first_person", false);
@@ -137,7 +144,7 @@ public final class CompanionClient {
         if (!s.batchInput && s.phoneVisible && s.unlocked) {
             s.camera |= "camera".equals(s.app) || "waink".equals(s.app) || "waink".equals(s.mode);
         }
-        if (s.viewOnly) s.camera = false;
+        if (!s.nativeControls()) s.camera = false;
         s.width = o.optInt("width", 0);
         s.height = o.optInt("height", 0);
         s.frames = o.optInt("frames", 0);

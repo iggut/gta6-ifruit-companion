@@ -227,6 +227,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindKey(R.id.btnAction, "X");
         bindKey(R.id.btnY, "Y");
         findViewById(R.id.btnLock).setOnClickListener(v -> {
+            if (session == null || session.status == null || !session.status.nativeControls()) return;
             feedback(HapticFeedbackConstants.LONG_PRESS);
             sleepPhone(true);
         });
@@ -638,17 +639,23 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
         CompanionClient.Status prior = current.status;
         current.updateStatus(s, now());
-        if (prior == null || prior.touch != s.touch || prior.viewOnly != s.viewOnly) {
+        if (prior == null || prior.touch != s.touch || prior.viewOnly != s.viewOnly
+                || prior.menuTouch != s.menuTouch) {
             cancelGesture();
             viewOnlyLabel.setVisibility(s.viewOnly ? View.VISIBLE : View.GONE);
             handle.setContentDescription(s.viewOnly ? "View only. Phone controls" : "Phone controls");
             for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                     R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
                 View button = findViewById(id);
-                button.setEnabled(!s.viewOnly);
+                button.cancelPendingInputEvents();
+                button.setPressed(false);
+                boolean hide = s.menuTouch && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
+                button.setVisibility(hide ? View.GONE : View.VISIBLE);
+                button.setEnabled(!s.viewOnly && !hide);
                 button.setAlpha(s.viewOnly ? 0.45f : 1f);
             }
             gestureHint.setText(s.viewOnly ? "View only. Use the game controls for this app."
+                    : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
                     : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
                     : "Drag to move. Hold for X. Tap with two fingers to go back.");
         }
@@ -1243,7 +1250,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 }
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
-                if (event.getPointerCount() == 2) {
+                if (event.getPointerCount() == 2 && (rawDown || rawEdge)) {
                     rawMulti = true;
                     rawMultiMoved = false;
                     rawMultiAt = now();
@@ -1251,12 +1258,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     secondY = event.getY(1);
                     rawEdge = false;
                     rawEdgeBack = false;
-                    // Lift the phone finger so a two-finger gesture does not leave it pressed.
+                    // Cancel before Back. A normal lift would tap the item under the first finger.
                     if (rawDown) {
                         rawDown = false;
                         sendRawTouch(rawX, rawY, false, true);
                     }
-                }
+                } else releaseRaw();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (rawMulti) {
@@ -1415,7 +1422,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void deliverTouch(PhoneSession current, float x, float y, boolean down, boolean cancel, long queuedAt) {
         if (!current.acceptTouch(down, queuedAt, now())) return;
         // Only cancel the old contact. A normal lift could select a hidden icon.
-        if (!down && !current.allowsInput(queuedAt)) cancel = true;
+        if (!down && current.cancelLift(queuedAt)) cancel = true;
         CompanionClient.Status s = current.status;
         WsClient ws = wsClient;
         // A socket opening mid-drag cannot cancel a press owned by HTTP.
@@ -1506,7 +1513,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         long queuedAt = now();
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
-            if (!current.allowsInput(queuedAt)) return;
+            if (!current.allowsKeys(keys, queuedAt)) return;
             if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
                 WsClient ws = wsClient;
                 if (ws != null) {

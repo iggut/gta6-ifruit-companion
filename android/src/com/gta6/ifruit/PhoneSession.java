@@ -13,6 +13,7 @@ final class PhoneSession {
     long pushedStatus;
     // Only the serialized command executor advances this flag.
     private boolean pressed;
+    private long pressedAt;
     boolean touchOverHttp;
     private float lastHttpX, lastHttpY;
     volatile boolean active = true;
@@ -43,12 +44,23 @@ final class PhoneSession {
 
     // Keep old commands from crossing an app boundary, even on a fast return home.
     void updateStatus(CompanionClient.Status next, long now) {
-        if (viewOnly() != next.viewOnly) inputBarrier = now;
+        CompanionClient.Status prev = status;
+        if ((prev != null && prev.viewOnly) != next.viewOnly
+                || (prev != null && prev.menuTouch) != next.menuTouch) inputBarrier = now;
         status = next;
     }
 
     boolean allowsInput(long queuedAt) {
         return !viewOnly() && queuedAt > inputBarrier;
+    }
+
+    boolean allowsKeys(List<String> keys, long queuedAt) {
+        CompanionClient.Status s = status;
+        if (!allowsInput(queuedAt)) return false;
+        if (s == null || !s.menuTouch) return true;
+        // Scrolling goes through direct touch. Only the four menu buttons are shared.
+        return keys.size() == 1 && ("A".equals(keys.get(0)) || "B".equals(keys.get(0))
+                || "LB".equals(keys.get(0)) || "RB".equals(keys.get(0)));
     }
 
     boolean live(long now) {
@@ -68,7 +80,7 @@ final class PhoneSession {
 
     // Called on the UI thread. A video timeout after the first frame is never a wake command.
     boolean needsWake(CompanionClient.Status s, long now) {
-        if (!active || lastFrame != 0 || s.stowing || s.viewOnly || !s.gameHooked) return false;
+        if (!active || lastFrame != 0 || s.stowing || !s.nativeControls() || !s.gameHooked) return false;
         if (!s.batchInput && s.frames != lastCounter) {
             fruitBowlFramesAdvancing = lastCounter >= 0 && s.frames > lastCounter;
             lastCounter = s.frames;
@@ -91,7 +103,9 @@ final class PhoneSession {
     }
 
     void wake(CompanionClient.Status s) throws Exception {
-        if (!active || lastFrame != 0 || s.viewOnly || viewOnly()) return;
+        CompanionClient.Status current = status;
+        if (!active || lastFrame != 0 || !s.nativeControls()
+                || (current != null && !current.nativeControls())) return;
         // PengVIn's unlock is conditional. Already-unlocked FruitBowl requires one Up.
         if (s.batchInput || !s.unlocked) {
             check(client.unlock());
@@ -107,7 +121,7 @@ final class PhoneSession {
 
     void input(List<String> keys, long queuedAt) throws Exception {
         long now = SystemClock.elapsedRealtime();
-        if (!allowsInput(queuedAt) || !live(now) || now - queuedAt > 500) return;
+        if (!allowsKeys(keys, queuedAt) || !live(now) || now - queuedAt > 500) return;
         if (keys.size() > 1 && status != null && status.batchInput) {
             check(client.inputSeq(keys, 55, true));
             return;
@@ -122,9 +136,17 @@ final class PhoneSession {
     // A stalled picture must block new input but must not strand an existing press.
     boolean acceptTouch(boolean down, long queuedAt, long now) {
         if (!active || (down ? !allowsInput(queuedAt) || !live(now) || now - queuedAt > 350 : !pressed)) return false;
-        if (!pressed) touchOverHttp = false;
+        if (!pressed) {
+            touchOverHttp = false;
+            pressedAt = queuedAt;
+        }
         pressed = down;
         return true;
+    }
+
+    // A lift can reach the queue after the mode changed, even if the press did not.
+    boolean cancelLift(long queuedAt) {
+        return !allowsInput(pressedAt) || !allowsInput(queuedAt);
     }
 
     void touch(float x, float y, boolean down, boolean cancel) throws Exception {
@@ -182,7 +204,7 @@ final class PhoneSession {
         CompanionClient.Status s = status;
         if (s == null && lastFrame == 0) return;
         if (s == null) s = poll();
-        if (s.viewOnly) return;
+        if (!s.nativeControls()) return;
         if (s.batchInput) {
             if (wakeSent || lastFrame != 0 || s.phoneVisible) {
                 check(client.lock());

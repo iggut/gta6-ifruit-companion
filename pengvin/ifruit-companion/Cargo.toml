@@ -29,3 +29,6 @@ lto = "thin"
 
 [profile.quick]
 inherits = "release"
+
+[target."cfg(unix)".dependencies]
+sha2 = "0.10.9"

@@ -30,7 +30,7 @@ cp "$apk" "$out/"
 dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests"
 (cd "$mod" && cargo build --locked --release)
-cp "$mod"/{LICENSE,README.md,icon.svg,mod.toml,renderer.py,native/LICENSE.go-qrcode,target/release/libpengvin_ifruit_companion.so} "$dest/"
+cp "$mod"/{LICENSE,README.md,VISE.md,icon.svg,mod.toml,renderer.py,native/LICENSE.go-qrcode,target/release/libpengvin_ifruit_companion.so} "$dest/"
 cp "$mod"/{pengvin-0.3.1-phone.patch,pengvin-post-paint.patch} "$dest/"
 cp "$mod"/tests/{e2e,test_e2e}.py "$dest/tests/"
 cp "$mod"/relay/{ifruit-relay.py,install-relay.sh} "$dest/relay/"

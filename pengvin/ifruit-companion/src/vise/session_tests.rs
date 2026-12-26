@@ -1,0 +1,359 @@
+use super::*;
+
+const SCREEN: Display = Display {
+    id: 37,
+    generation: 7,
+    width: 690,
+    height: 1206,
+    readable: true,
+};
+
+fn key(code: u8) -> Control {
+    Control::Button(code, Duration::from_millis(55))
+}
+
+fn page(challenge: u32, revision: u32) -> Page {
+    Page {
+        app: "contractor".into(),
+        target: SCREEN.id,
+        challenge,
+        revision,
+        open: true,
+    }
+}
+
+fn probe(session: &mut Session, display: Display, now: Instant) -> u32 {
+    let message = session.tick(Some(display), now).expect("expected probe");
+    assert_eq!(message["kind"], "probe");
+    assert_eq!(message["target"], display.id);
+    let nonce = message["challenge"].as_u64().unwrap() as u32;
+    assert_ne!(nonce, 0);
+    nonce
+}
+
+fn connected() -> (Session, u32, Instant) {
+    let now = Instant::now();
+    let mut session = Session::default();
+    let challenge = probe(&mut session, SCREEN, now);
+    session.acknowledge(page(challenge, 1), now);
+    assert!(session.active());
+    (session, challenge, now)
+}
+
+fn pending(session: &Session) -> Vec<&'static str> {
+    session.queue.iter().map(|(a, _)| a.kind).collect()
+}
+
+#[test]
+fn only_the_probed_target_can_enable_input() {
+    let now = Instant::now();
+    let mut s = Session::default();
+    let c = probe(&mut s, SCREEN, now);
+    for invalid in [
+        page(c + 1, 1),
+        page(c, 0),
+        Page {
+            target: SCREEN.id + 1,
+            ..page(c, 1)
+        },
+        Page {
+            app: String::new(),
+            ..page(c, 1)
+        },
+        Page {
+            app: "x".repeat(97),
+            ..page(c, 1)
+        },
+        Page {
+            open: false,
+            ..page(c, 1)
+        },
+    ] {
+        s.acknowledge(invalid, now);
+        assert!(!s.active());
+        assert!(!s.buttons(&[key(0x0d)], false));
+        s.touch(Some((0.2, 0.3, true)), Some(2));
+        assert!(s.queue.is_empty() && s.finger.is_none());
+    }
+}
+
+#[test]
+fn tap_only_fires_on_release_and_carries_the_acknowledged_page() {
+    let (mut s, c, now) = connected();
+    s.touch(Some((0.25, 0.5, true)), None);
+    assert!(s.tick(Some(SCREEN), now).is_none());
+    s.touch(Some((0.26, 0.51, false)), None);
+    s.touch(Some((0.26, 0.51, false)), None);
+    assert_eq!(
+        s.tick(Some(SCREEN), now).unwrap(),
+        json!({"app":"contractor","target":SCREEN.id,"challenge":c,"revision":1,
+               "seq":1,"kind":"tap","x":0.26_f32,"y":0.51_f32})
+    );
+    assert!(s.queue.is_empty());
+}
+
+#[test]
+fn drags_lock_to_one_axis_reverse_and_never_turn_into_taps() {
+    let (mut s, _, _) = connected();
+    s.touch(Some((0.50, 0.70, true)), None);
+    s.touch(Some((0.51, 0.49, true)), None);
+    s.touch(Some((0.95, 0.49, true)), None);
+    s.touch(Some((0.95, 0.64, false)), None);
+    assert_eq!(pending(&s), ["down", "down", "down", "up", "up"]);
+    s.cancel();
+    s.touch(Some((0.1, 0.5, true)), None);
+    s.touch(Some((0.42, 0.5, true)), None);
+    s.touch(Some((0.05, 0.5, false)), None);
+    assert_eq!(pending(&s), ["right", "right", "left", "left"]);
+    s.cancel();
+    // A short drag crosses tap slop but stays below the first scroll step.
+    s.touch(Some((0.2, 0.3, true)), None);
+    s.touch(Some((0.2, 0.34, false)), None);
+    assert!(s.queue.is_empty());
+}
+
+#[test]
+fn wheel_is_bounded_and_cancel_drops_both_scroll_and_press() {
+    let (mut s, _, _) = connected();
+    s.touch(None, Some(2));
+    s.touch(Some((0.2, 0.3, true)), Some(i32::MIN));
+    assert_eq!(
+        pending(&s),
+        ["up", "up", "down", "down", "down", "down", "down"]
+    );
+    s.cancel();
+    s.touch(Some((0.2, 0.3, false)), None);
+    assert!(s.queue.is_empty() && s.finger.is_none());
+    assert!(s.active());
+}
+
+#[test]
+fn only_supported_keys_are_queued_and_replacement_is_atomic() {
+    let (mut s, _, _) = connected();
+    let keys = [0x26, 0x28, 0x25, 0x27, 0x0d, 0x1b, b'Q', b'E'].map(key);
+    assert!(s.buttons(&keys, false));
+    assert_eq!(
+        pending(&s),
+        [
+            "up",
+            "down",
+            "left",
+            "right",
+            "accept",
+            "back",
+            "tab_left",
+            "tab_right"
+        ]
+    );
+    let original = pending(&s);
+    for invalid in [Control::Open, Control::Stow, key(b'Z')] {
+        assert!(!s.buttons(&[key(0x0d), invalid], true));
+    }
+    assert!(!s.buttons(&[], true));
+    assert!(!s.buttons(&[key(0x26); LIMIT], false));
+    assert!(!s.buttons(&[key(0x26); LIMIT + 1], true));
+    assert_eq!(pending(&s), original);
+    s.touch(Some((0.5, 0.5, true)), None);
+    assert!(s.buttons(&[key(0x1b)], true));
+    s.touch(Some((0.5, 0.5, false)), None);
+    assert_eq!(pending(&s), ["back"]);
+}
+
+#[test]
+fn page_change_invalidates_old_actions_and_a_late_release() {
+    let (mut s, c, now) = connected();
+    s.touch(Some((0.25, 0.5, true)), Some(1));
+    s.acknowledge(page(c, 1), now);
+    assert!(s.touching());
+    assert_eq!(pending(&s), ["up"]);
+    s.acknowledge(page(c, 2), now);
+    assert!(!s.touching());
+    s.touch(Some((0.25, 0.5, false)), None);
+    assert!(s.queue.is_empty());
+    assert!(s.buttons(&[key(0x0d)], false));
+    s.acknowledge(
+        Page {
+            open: false,
+            ..page(c, 1)
+        },
+        now,
+    );
+    let message = s.tick(Some(SCREEN), now).unwrap();
+    assert_eq!(message["revision"], 2);
+    assert_eq!(message["kind"], "accept");
+    s.touch(Some((0.25, 0.5, true)), Some(1));
+    s.acknowledge(
+        Page {
+            open: false,
+            ..page(c, 2)
+        },
+        now,
+    );
+    assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+}
+
+#[test]
+fn delayed_open_cannot_reclaim_a_closed_page_even_if_close_arrived_first() {
+    for opened in [false, true] {
+        let mut s = Session::default();
+        let now = Instant::now();
+        let old = probe(&mut s, SCREEN, now);
+        if opened {
+            s.acknowledge(page(old, 1), now);
+        }
+        s.acknowledge(
+            Page {
+                open: false,
+                ..page(old, 1)
+            },
+            now,
+        );
+        s.acknowledge(page(old, 1), now);
+        assert!(!s.active());
+        let fresh = probe(&mut s, SCREEN, now);
+        assert_ne!(old, fresh);
+        s.acknowledge(page(old, 2), now);
+        assert!(!s.active());
+        s.acknowledge(page(fresh, 2), now);
+        assert!(s.active());
+    }
+}
+
+#[test]
+fn unreadable_display_revokes_delivery_and_does_not_send_probes() {
+    let (mut s, old, now) = connected();
+    s.touch(Some((0.5, 0.5, true)), Some(2));
+    let hidden = Display {
+        readable: false,
+        ..SCREEN
+    };
+    assert!(s.tick(Some(hidden), now).is_none());
+    assert!(s.tick(Some(hidden), now + PROBE).is_none());
+    assert!(
+        s.tick(Some(Display { id: -1, ..SCREEN }), now + PROBE)
+            .is_none()
+    );
+    s.acknowledge(page(old, 1), now + PROBE);
+    assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+    assert_ne!(probe(&mut s, SCREEN, now + PROBE), old);
+}
+
+#[test]
+fn a_heartbeat_at_expiry_cannot_resurrect_ownership_between_ticks() {
+    let (mut s, old, now) = connected();
+    let refreshed = now + TIMEOUT - Duration::from_millis(1);
+    s.acknowledge(page(old, 1), refreshed);
+    assert_eq!(probe(&mut s, SCREEN, now + TIMEOUT), old);
+    s.touch(Some((0.5, 0.5, true)), Some(1));
+    assert_eq!(pending(&s), ["up"]);
+    let expired = refreshed + TIMEOUT;
+    s.acknowledge(page(old, 1), expired);
+    assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+    assert_ne!(probe(&mut s, SCREEN, expired), old);
+}
+
+#[test]
+fn repeated_unanswered_probes_do_not_keep_an_old_challenge_alive() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    let old = probe(&mut s, SCREEN, now);
+    assert_eq!(probe(&mut s, SCREEN, now + PROBE), old);
+    let fresh = probe(&mut s, SCREEN, now + TIMEOUT);
+    assert_ne!(fresh, old);
+    s.acknowledge(page(old, 1), now + TIMEOUT);
+    assert!(!s.active());
+}
+
+#[test]
+fn malformed_coordinates_discard_a_press_without_tapping_or_scrolling() {
+    let (mut s, _, _) = connected();
+    for (x, y) in [(f32::NAN, 0.2), (0.2, f32::INFINITY)] {
+        s.touch(Some((0.2, 0.2, true)), None);
+        s.touch(Some((x, y, true)), Some(1));
+        s.touch(Some((0.2, 0.2, false)), None);
+        assert!(s.finger.is_none() && s.queue.is_empty());
+    }
+}
+
+#[test]
+fn disconnect_or_reused_target_id_requires_a_new_challenge() {
+    for disconnect in [false, true] {
+        let (mut s, old, now) = connected();
+        s.touch(Some((0.25, 0.5, true)), Some(1));
+        let next = if disconnect {
+            assert!(s.tick(None, now).is_none());
+            SCREEN
+        } else {
+            Display {
+                generation: SCREEN.generation + 1,
+                ..SCREEN
+            }
+        };
+        let fresh = probe(&mut s, next, now);
+        assert_ne!(fresh, old);
+        s.acknowledge(page(old, 1), now);
+        assert!(!s.active());
+        s.acknowledge(page(fresh, 1), now);
+        s.touch(Some((0.25, 0.5, false)), None);
+        assert!(s.active() && s.tick(Some(next), now).is_none());
+    }
+}
+
+#[test]
+fn two_claimants_disable_delivery_instead_of_choosing_one() {
+    let (mut s, c, now) = connected();
+    s.touch(Some((0.5, 0.5, true)), Some(1));
+    s.acknowledge(
+        Page {
+            app: "garage".into(),
+            ..page(c, 1)
+        },
+        now,
+    );
+    s.acknowledge(page(c, 2), now);
+    assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+    assert!(!s.buttons(&[key(0x0d)], false));
+    assert!(s.tick(Some(SCREEN), now).is_none());
+    let fresh = probe(&mut s, SCREEN, now + TIMEOUT);
+    assert_ne!(fresh, c);
+    s.acknowledge(page(fresh, 1), now + TIMEOUT);
+    assert!(s.active() && s.queue.is_empty());
+}
+
+#[test]
+fn slow_frames_leave_room_for_both_commands_and_probes() {
+    let (mut s, c, now) = connected();
+    let frame = Duration::from_millis(110);
+    assert!(s.buttons(&[key(0x28), key(0x0d)], false));
+    assert_eq!(s.tick(Some(SCREEN), now + frame).unwrap()["kind"], "down");
+    assert_eq!(probe(&mut s, SCREEN, now + frame * 2), c);
+    s.acknowledge(page(c, 1), now + frame * 2);
+    assert_eq!(
+        s.tick(Some(SCREEN), now + frame * 3).unwrap()["kind"],
+        "accept"
+    );
+}
+
+#[test]
+fn probes_and_rate_limit_preserve_order_but_expired_actions_are_dropped() {
+    let (mut s, c, now) = connected();
+    assert!(s.buttons(&[key(0x26), key(0x28), key(0x0d)], false));
+    let first = s.tick(Some(SCREEN), now).unwrap();
+    assert_eq!(first["kind"], "up");
+    assert_eq!(first["seq"], 1);
+    assert!(s.tick(Some(SCREEN), now).is_none());
+    assert_eq!(probe(&mut s, SCREEN, now + PROBE), c);
+    let second = s.tick(Some(SCREEN), now + PROBE).unwrap();
+    assert_eq!(second["kind"], "down");
+    assert_eq!(second["seq"], 2);
+    // Advance the virtual tick clock without sleeping or relying on scheduler timing.
+    let expired = now + Duration::from_millis(400);
+    s.queue.front_mut().unwrap().1 = now;
+    assert_eq!(probe(&mut s, SCREEN, expired), c);
+    assert!(s.tick(Some(SCREEN), expired).is_none());
+    assert!(s.queue.is_empty());
+    s.touch(Some((0.1, 0.1, true)), Some(1));
+    let fresh = probe(&mut s, SCREEN, now + TIMEOUT);
+    assert_ne!(fresh, c);
+    assert!(!s.active() && s.queue.is_empty() && s.finger.is_none());
+}
