@@ -341,7 +341,19 @@ pub fn enqueue_controls(
     true
 }
 
+#[cfg(unix)]
+struct EditorRequest {
+    owner: u64,
+    action: u8,
+    text: String,
+    at: Instant,
+}
+
 pub struct PendingControls {
+    #[cfg(unix)]
+    editor: Option<Route>,
+    #[cfg(unix)]
+    insertion: Option<EditorRequest>,
     route_id: Arc<AtomicU32>,
     #[cfg(unix)]
     pub(crate) call_only: bool,
@@ -365,6 +377,7 @@ impl PendingControls {
     #[cfg(unix)]
     fn next_route(&mut self) {
         self.app_action = None;
+        self.insertion = None;
         // Writers hold commands. The capture callbacks only need the ID.
         self.route_id
             .store(self.route().wrapping_add(1).max(1), Ordering::Release);
@@ -390,6 +403,7 @@ pub struct StatusSnapshot {
     pub managed_app: bool,
     pub landscape: bool,
     pub app_controls: u8,
+    pub text_input: bool,
     pub route_id: u32,
     #[cfg(unix)]
     notice_id: u32,
@@ -509,6 +523,7 @@ impl Bridge {
             swipe_pages: false,
             back_only: false,
             managed_app: false,
+            text_input: false,
             landscape: false,
             app_controls: 0,
             route_id: 1,
@@ -535,6 +550,10 @@ impl Bridge {
                 landscape: false,
                 #[cfg(unix)]
                 app_ticket: 0,
+                #[cfg(unix)]
+                editor: None,
+                #[cfg(unix)]
+                insertion: None,
                 #[cfg(unix)]
                 app_action: None,
                 #[cfg(unix)]
@@ -695,6 +714,10 @@ impl Bridge {
             visible,
             camera,
             cell_cam,
+            #[cfg(unix)]
+            text_input: self.editor_available(&pending),
+            #[cfg(windows)]
+            text_input: false,
             landscape: app && visible && !camera && !cell_cam && pending.landscape,
             #[cfg(unix)]
             app_controls: if (managed_app || menu_touch) && self.app_available(&pending) {
@@ -775,6 +798,7 @@ impl Bridge {
             "managed_app": snap.managed_app,
             "landscape": snap.landscape,
             "app_controls": snap.app_controls,
+            "text_input": snap.text_input,
             "route_id": snap.route_id,
             "camera": snap.camera,
             "viewer": snap.viewer,
@@ -976,6 +1000,7 @@ impl Bridge {
         pending.next_route();
         pending.landscape = route.landscape();
         pending.app_ticket = route.ticket();
+        pending.editor = matches!(route, Route::Editor { .. }).then_some(route);
         pending.queue.clear();
         pending.opening_until = None;
         pending.ready = false;
@@ -993,6 +1018,32 @@ impl Bridge {
         self.app_screen
             .store(route != Route::Native, Ordering::Release);
         left_list
+    }
+
+    // Exclusive mod focus deliberately keeps the normal key gate closed.
+    // The renderer checks the window, text client and exclusive owner again.
+    #[cfg(unix)]
+    fn editor_available(&self, p: &PendingControls) -> bool {
+        p.editor.is_some()
+            && self.has_viewer()
+            && self.ready.load(Ordering::Acquire)
+            && self.visible.load(Ordering::Acquire)
+            && !self.stow_active.load(Ordering::Acquire)
+            && !self.camera_active.load(Ordering::Acquire)
+            && !self.cell_cam_active.load(Ordering::Acquire)
+            && !self.vise_overlay.load(Ordering::Acquire)
+            && !p.call_only
+            && self.picture_current(p.route()) == Some(true)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn take_editor(&self, route: Route) -> Option<(u8, String)> {
+        let mut p = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let req = p.insertion.take()?;
+        (p.editor == Some(route)
+            && req.at.elapsed() < Duration::from_millis(250)
+            && self.editor_available(&p))
+        .then_some((req.action, req.text))
     }
 
     #[cfg(unix)]
@@ -1730,6 +1781,47 @@ impl<'a> TouchSession<'a> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn phone_text(
+        &self,
+        route: Option<u32>,
+        action: &str,
+        text: Option<String>,
+    ) -> CommandResult {
+        let (action, text) = match (action, text) {
+            ("insert", Some(s))
+                if !s.is_empty()
+                    && s.len() <= 256
+                    && s.chars().count() <= 64
+                    && !s.contains(char::is_control)
+                    && !s.contains(['\u{2028}', '\u{2029}']) =>
+            {
+                (1, s)
+            }
+            ("accept", None) => (2, String::new()),
+            ("back", None) => (3, String::new()),
+            _ => return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_edit")),
+        };
+        let mut p = self
+            .bridge
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if route != Some(p.route()) || !self.bridge.editor_available(&p) {
+            return Err(CommandError(StatusCode::CONFLICT, "field_unavailable"));
+        }
+        if p.insertion.is_some() {
+            return Err(CommandError(StatusCode::CONFLICT, "busy"));
+        }
+        p.insertion = Some(EditorRequest {
+            owner: self.id,
+            action,
+            text,
+            at: Instant::now(),
+        });
+        Ok(Json(json!({"ok":true})))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn phone_offer(&self, id: u32, revision: u32, action: &str) -> CommandResult {
         let now = Instant::now();
         if self.bridge.offer_available(now)
@@ -1789,6 +1881,17 @@ impl Drop for TouchSession<'_> {
         self.bridge.calls.disconnect(self.id);
         #[cfg(unix)]
         self.bridge.offers.disconnect(self.id);
+        #[cfg(unix)]
+        {
+            let mut p = self
+                .bridge
+                .commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if p.insertion.as_ref().is_some_and(|req| req.owner == self.id) {
+                p.insertion = None;
+            }
+        }
         self.bridge.cancel_owned_touch(self.id);
     }
 }

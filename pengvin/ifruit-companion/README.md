@@ -42,6 +42,14 @@ For [timed requests](VISE.md#standby-requests), `phone_offer` contains `id`, `re
 
 Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch`, `menu_touch` and `managed_app` separately.
 
+### Typing in registered apps
+
+When **Type** appears, open the controls and tap the text field to use the Android keyboard. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft.
+
+This requires the v6 post-paint helper. A registered app must own the visible page, hold exclusive keyboard focus, request typed input and handle phone buttons. Pages that supply a separate touch layout keep their own controls. The app receives text through its own `drain_typed` call. The helper never types into the desktop, changes the clipboard or sends simulated game keys. Local typing takes priority.
+
+While `text_input` is true, `view_only` stays true for ordinary gestures. Use the authenticated WebSocket only after presenting the matching frame. For example, send `{"t":"phone_text","route_id":71,"action":"insert","text":"café"}` with the current route ID. Send `accept` or `back` without a `text` property. Never replay edits on reconnect or after a change of focus.
+
 When a registered phone app turns sideways or the phone displays a wide attached render target, status reports `landscape: true`. The wire image remains 512×1024, with the page packed clockwise. On a landscape display, rotate the image 90 degrees counterclockwise and map a touch at normalized display coordinates `(u, v)` to `(1 - v, u)` within the stream. Send directional buttons in the app's own orientation. Use the flag only with the corresponding frame route. A rotation in the game changes that route.
 
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.

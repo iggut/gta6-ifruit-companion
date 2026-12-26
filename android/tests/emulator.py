@@ -146,6 +146,8 @@ class Fixture(BaseHTTPRequestHandler):
             status['app_controls'] = server.app_controls
         if getattr(server, 'back_only', False):
             status['back_only'] = True
+        if getattr(server, 'text_input', False):
+            status['text_input'] = True
         if server.standby_notices:
             status['standby_notices'] = True
             status['notice'] = current_notice(server)
@@ -830,6 +832,54 @@ def push_json(f, event):
     data = json.dumps(event).encode()
     length = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
     f.ws_connection.sendall(b'\x81' + length + data)
+
+
+def phone_editor(f):
+    def page(route, editable=True):
+        f.text_input = editable
+        f.frame_route = route
+        f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:%08X' % route + HOME[2:]
+        refresh()
+
+    def refresh():
+        push_json(f, dict(Fixture.status(f), t='status'))
+
+    def press(name):
+        refresh()
+        tap(views()[name])
+        time.sleep(.4)
+
+    f.events.clear()
+    f.touch = f.menu_touch = f.managed_app = False
+    f.view_only = True
+    page(46)
+    wait_for(lambda: views()['handle'].get('content-desc') == 'Text input. Phone controls')
+    press('handle')
+    press('phoneText')
+    shell('input text keyboard')
+    press('btnAccept')
+    assert not f.events, 'Confirm must stay disabled while the draft has text'
+    press('btnInsert')
+    wait_for(lambda: f.events)
+    assert f.events == [('/api/ws', dict(t='phone_text', action='insert', route_id=46, text='keyboard'))]
+    press('handle')
+    press('btnAccept')
+    wait_for(lambda: len(f.events) == 2)
+    assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='accept', route_id=46))
+    press('handle')
+    press('phoneText')
+    shell('input text stale')
+    page(47, False)
+    wait_for(lambda: 'phoneText' not in views())
+    page(48)
+    wait_for(lambda: 'phoneText' in views())
+    assert views()['phoneText'].get('text') != 'stale'
+    press('btnEditBack')
+    wait_for(lambda: len(f.events) == 3)
+    assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='back', route_id=48))
+    f.view_only = f.text_input = False
+    f.touch = True
+    print('Phone keyboard, separate confirmation and draft cancellation passed', flush=True)
 
 
 def current_notice(f):
@@ -1822,6 +1872,7 @@ def test_app(f, port, code, local, apk):
     assert f.upgrades == 1 and not f.bad_auth
     assert all(1.85 < b-a < 2.8 for a, b in zip(ticks, ticks[1:])), ticks
     print('Authenticated WebSocket and single two-second heartbeat passed', flush=True)
+    phone_editor(f)
 
     def push_route(route, camera=False):
         data = json.dumps(dict(t='status', batch_input=True, phone_visible=True,

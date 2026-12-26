@@ -69,6 +69,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private EditText host, token, pin;
     private CheckBox natural, haptics, sounds, hints, portrait, legacy;
     private TextView gestureHint, viewOnlyLabel;
+    private EditText phoneText;
+    private long fieldRoute;
     private long openingSince = -1;
     private Button connect;
     private boolean resumed, editing, sleeping, hapticsEnabled;
@@ -257,6 +259,24 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindKey(R.id.btnRb, "RB");
         bindKey(R.id.btnAction, "X");
         bindKey(R.id.btnY, "Y");
+        phoneText = findViewById(R.id.phoneText);
+        // Immersive windows may draw behind the IME even with adjustResize.
+        // Move only the controls, keeping the video and touch mapping fixed.
+        controls.setOnApplyWindowInsetsListener((v, insets) -> {
+            int keyboard = android.os.Build.VERSION.SDK_INT >= 30
+                    ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                    : Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
+            v.setPadding(0, 0, 0, fieldRoute != 0 ? keyboard : 0);
+            return insets;
+        });
+        phoneText.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable s) { updateFieldButtons(); }
+        });
+        bindSheetAction(R.id.btnInsert, true, () -> editField("insert"));
+        bindSheetAction(R.id.btnAccept, true, () -> editField("accept"));
+        bindSheetAction(R.id.btnEditBack, true, () -> editField("back"));
         bindAppKey(R.id.btnAppFirst, "APP_FIRST");
         bindAppKey(R.id.btnAppSecond, "APP_SECOND");
         bindAppKey(R.id.btnAppWheelUp, "APP_WHEEL_UP");
@@ -779,6 +799,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         case "loading": message = "Game still loading"; break;
                         case "unfocused": message = "Bring the game into focus"; break;
                         case "stale_route": message = "Phone app changed. Input cancelled."; break;
+                        case "field_unavailable": message = "The text field changed. Check the phone."; break;
                         case "camera_inactive": message = "Open the phone camera first"; break;
                         case "uinput_unavailable": message = "Camera input unavailable on the PC"; break;
                         default: message = "Game declined the command";
@@ -791,6 +812,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
                     if (!open) {
+                        clearDraft();
                         audio.silence();
                         liveNotice.clear();
                         notices.waiting(null, false);
@@ -881,6 +903,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (openingSince < 0) openingSince = now();
         } else openingSince = -1;
         updateControlFeedback(false);
+        long nextField = !waiting && s.textInput ? s.routeId : 0;
+        if (fieldRoute != nextField) {
+            fieldRoute = nextField;
+            clearDraft();
+            controls.requestApplyInsets();
+        }
+        if (fieldRoute != 0) updateFieldButtons();
+        for (int id : new int[]{R.id.phoneText, R.id.btnEditBack, R.id.btnInsert, R.id.btnAccept}) {
+            View item = findViewById(id);
+            item.cancelPendingInputEvents();
+            item.setPressed(false);
+            item.setVisibility(nextField != 0 ? View.VISIBLE : View.GONE);
+        }
         for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                 R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
             Button button = findViewById(id);
@@ -895,7 +930,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             boolean hide = (s.menuTouch || s.managedApp)
                     && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
             if ((s.directional() || s.appControls != 0) && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
-            if (s.backOnly && id != R.id.btnBack) hide = true;
+            if (s.textInput || (s.backOnly && id != R.id.btnBack)) hide = true;
             button.setVisibility(hide ? View.GONE : View.VISIBLE);
             button.setEnabled(!waiting && !s.viewOnly && !hide);
             button.setAlpha(waiting || s.viewOnly ? 0.45f : 1f);
@@ -1142,6 +1177,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cancelGesture();
         feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
+        controls.requestApplyInsets();
         liveNotice.position();
         updateStats();
         sheet.setTranslationY(60*density);
@@ -1228,7 +1264,55 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
+    private void clearDraft() {
+        if (phoneText == null) return;
+        if (phoneText.hasFocus()) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(phoneText.getWindowToken(), 0);
+            phoneText.clearFocus();
+        }
+        if (phoneText.length() != 0) phoneText.setText("");
+    }
+
+    private void updateFieldButtons() {
+        String draft = phoneText.getText().toString();
+        boolean valid = PhoneSession.validInsert(draft);
+        boolean empty = draft.isEmpty();
+        View insert = findViewById(R.id.btnInsert), accept = findViewById(R.id.btnAccept);
+        insert.setEnabled(valid);
+        insert.setAlpha(valid ? 1f : .45f);
+        accept.setEnabled(empty);
+        accept.setAlpha(empty ? 1f : .45f);
+        if (fieldRoute != 0) gestureHint.setText(empty ? PhoneSession.ControlPhase.TEXT.hint
+                : valid ? "Insert adds this text. Confirm stays off until the draft is clear."
+                : "Use up to 64 characters on one line.");
+    }
+
+    private void editField(String action) {
+        PhoneSession current = session;
+        WsClient ws = wsClient;
+        long route = fieldRoute, at = now();
+        if (current == null || !current.canEdit(route, at) || ws == null || !wsOpen) return;
+        CompanionClient.Status page = current.status;
+        String draft = phoneText.getText().toString();
+        if ("insert".equals(action) && !PhoneSession.validInsert(draft)) return;
+        if ("accept".equals(action) && !draft.isEmpty()) return;
+        String text = "insert".equals(action) ? ",\"text\":" + org.json.JSONObject.quote(draft) : "";
+        String message = "{\"t\":\"phone_text\",\"action\":\"" + action
+                + "\",\"route_id\":" + route + text + "}";
+        closeControls();
+        commands.execute(() -> {
+            if (!ws.sendEdit(route, page, message, () -> current.canEdit(route, now())
+                    && now() - at < 250 && wsClient == ws)) {
+                main.post(() -> {
+                    if (session == current) Toast.makeText(this,
+                            "Check the phone before retrying", Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
     private void closeControls() {
+        clearDraft();
         controls.setVisibility(View.GONE);
         liveNotice.position();
     }
@@ -1250,6 +1334,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // The sheet stays open through page changes. Check where a press began
     // before closing the sheet, stowing, or resolving a button's command.
     private void bindSheetAction(int id, Runnable action) {
+        bindSheetAction(id, false, action);
+    }
+
+    private void bindSheetAction(int id, boolean field, Runnable action) {
         View button = findViewById(id);
         button.setSoundEffectsEnabled(false);
         button.setOnTouchListener((v, event) -> {
@@ -1270,10 +1358,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         button.setOnClickListener(v -> {
             SheetPress down = (SheetPress) v.getTag();
             v.setTag(null);
-            if (!canTouch() || !hasWindowFocus() || !v.isShown() || !v.isEnabled()
+            boolean allowed = field ? liveScreen() && session.canEdit(fieldRoute, now()) : canTouch();
+            if (!allowed || !hasWindowFocus() || !v.isShown() || !v.isEnabled()
                     || controls.getVisibility() != View.VISIBLE) return;
             // Accessibility clicks have no preceding touch or key event.
-            if (down != null && (down.generation != appGeneration || !session.acceptsGesture(down.at))) return;
+            if (down != null && (down.generation != appGeneration
+                    || !(field ? session.acceptsEdit(down.at) : session.acceptsGesture(down.at)))) return;
             action.run();
         });
     }

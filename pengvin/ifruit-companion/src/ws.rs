@@ -37,6 +37,8 @@ struct WsCommand {
     dy: Option<f32>,
     action: Option<String>,
     #[cfg(unix)]
+    text: Option<String>,
+    #[cfg(unix)]
     call_id: Option<u32>,
     #[cfg(unix)]
     offer_id: Option<u32>,
@@ -311,6 +313,12 @@ fn handle_command(
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
+        #[cfg(unix)]
+        "phone_text" => touch.phone_text(
+            cmd.route_id,
+            cmd.action.as_deref().unwrap_or_default(),
+            cmd.text,
+        ),
         #[cfg(unix)]
         "phone_offer" => touch.phone_offer(
             cmd.offer_id.unwrap_or_default(),
@@ -914,6 +922,66 @@ mod tests {
         finger(0.3, 1);
         finger(0.3, 0);
         assert_eq!(poll() & 0xff, 1, "fresh tap after the ignored lift");
+    }
+
+    #[test]
+    fn editor_requires_visible_field_and_owns_only_one_insertion() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        // A registered app holds exclusive focus. Normal title input stays off.
+        let socket = server::TouchSession::new(&bridge);
+        let send = |command: Value| handle_command(&bridge, &socket, &command.to_string());
+        let insert = |route, text: &str| json!({"t":"phone_text","action":"insert","route_id":route,"text":text});
+        let status = || serde_json::from_str::<Value>(&status_message(&bridge)).unwrap();
+        assert!(send(insert(1, "wrong app")).is_some());
+        let page = crate::mirror::Route::Editor {
+            app: 43,
+            screen: 6,
+            landscape: false,
+            ticket: 91,
+        };
+        bridge.switch_route(page);
+        let route = bridge.status_snapshot().route_id;
+        assert!(send(insert(route, "waiting")).is_some());
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert_eq!(status()["text_input"], true);
+        assert_eq!(status()["view_only"], true);
+        for command in [
+            insert(route - 1, "stale"),
+            insert(route, "a\nb"),
+            insert(route, &"a".repeat(65)),
+            json!({"t":"phone_text","action":"insert","text":"no route"}),
+            json!({"t":"phone_text","action":"submit","route_id":route,"text":"two actions"}),
+            json!({"t":"phone_text","action":"accept","route_id":route,"text":"two actions"}),
+            json!({"t":"phone_text","action":"back","route_id":route,"text":"two actions"}),
+            json!({"t":"input","btn":"A","route_id":route}),
+            json!({"t":"input","btn":"APP_FIRST","route_id":route}),
+        ] {
+            assert!(send(command).is_some());
+        }
+        assert!(send(insert(route, "café 水")).is_none());
+        assert!(send(insert(route, "overwrite")).is_some());
+        assert_eq!(bridge.take_editor(page), Some((1, "café 水".to_owned())));
+        assert_eq!(bridge.take_editor(page), None);
+        let accept = json!({"t":"phone_text","action":"accept","route_id":route});
+        assert!(send(accept.clone()).is_none());
+        assert_eq!(bridge.take_editor(page), Some((2, String::new())));
+        assert!(send(accept).is_none());
+        drop(socket);
+        assert_eq!(bridge.take_editor(page), None);
+        let socket = server::TouchSession::new(&bridge);
+        let cancel = json!({"t":"phone_text","action":"back","route_id":route}).to_string();
+        assert!(handle_command(&bridge, &socket, &cancel).is_none());
+        assert_eq!(bridge.take_editor(page), Some((3, String::new())));
+        assert!(handle_command(&bridge, &socket, &cancel).is_none());
+        bridge.switch_route(crate::mirror::Route::Native);
+        assert_eq!(bridge.take_editor(page), None);
+        assert_eq!(status()["text_input"], false);
+        assert!(handle_command(&bridge, &socket, &cancel).is_some());
+        drop(viewer);
+        assert_eq!(bridge.pop_command(), None);
     }
 
     #[test]

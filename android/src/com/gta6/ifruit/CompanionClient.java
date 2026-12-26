@@ -114,6 +114,7 @@ public final class CompanionClient {
         public boolean backOnly;
         public boolean landscape;
         public boolean managedApp;
+        boolean textInput;
         static final int APP_BUTTONS = 1, APP_WHEEL = 2, APP_ROTATE = 4;
         int appControls;
         public boolean scopedInput;
@@ -164,6 +165,11 @@ public final class CompanionClient {
         }
 
         void normalizeControls() {
+            // A focused app field is separate from ordinary touch and buttons.
+            textInput &= ws && batchInput && gameHooked && viewer && phoneVisible && viewOnly
+                    && frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
+                    && !camera && !stowing && !touch && !menuTouch && !managedApp
+                    && !tapSelect && !backOnly && !promptPresent && !swipePages && appControls == 0;
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
             if (backOnly && (!menuTouch || !frameRoutes || tapSelect)) viewOnly = true;
@@ -273,6 +279,7 @@ public final class CompanionClient {
         s.swipePages = Boolean.TRUE.equals(o.opt("swipe_pages"));
         s.backOnly = o.optBoolean("back_only", false);
         s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
+        s.textInput = Boolean.TRUE.equals(o.opt("text_input"));
         s.managedApp = o.optBoolean("managed_app", false);
         s.appControls = Status.parseAppControls(o.opt("app_controls"));
         s.scopedInput = o.optBoolean("scoped_input", false);

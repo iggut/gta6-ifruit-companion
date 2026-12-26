@@ -61,6 +61,7 @@ final class PhoneSession {
         LOADING("Loading…", "Loading. Phone controls", "Loading… Wait for the new screen."),
         BACK_ONLY("Loading… · Back", "Loading. Back available. Phone controls", "Loading… Only Back is available."),
         VIEW_ONLY("View only", "View only. Phone controls", "View only. Use the game controls for this app."),
+        TEXT("Type", "Text input. Phone controls", "Insert adds text to the current field. Check the screen before you press Confirm."),
         READY("", "Phone controls", "");
 
         final String label, description, hint;
@@ -73,6 +74,7 @@ final class PhoneSession {
 
     ControlPhase controlPhase(long elapsed) {
         if (!routePresented()) return ControlPhase.LOADING;
+        if (status.textInput) return ControlPhase.TEXT;
         if (status.backOnly) return ControlPhase.BACK_ONLY;
         if (!status.viewOnly) return ControlPhase.READY;
         return status.frameRoutes && elapsed < VIEW_ONLY_MS
@@ -91,7 +93,7 @@ final class PhoneSession {
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages
-                || prev.backOnly != next.backOnly
+                || prev.backOnly != next.backOnly || prev.textInput != next.textInput
                 || prev.landscape != next.landscape || prev.appControls != next.appControls
                 || prev.scopedInput != next.scopedInput
                 || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;
@@ -101,6 +103,27 @@ final class PhoneSession {
         }
         status = next;
         return changed;
+    }
+
+    boolean canEdit(long route, long now) {
+        CompanionClient.Status s = status;
+        return s != null && s.textInput && s.routeId == route && drawnRoute == route
+                && live(now) && now - lastStatusAt < STATUS_TIMEOUT_MS;
+    }
+
+    boolean acceptsEdit(long downUptime) {
+        return readyUptime >= 0 && downUptime > readyUptime;
+    }
+
+    static boolean validInsert(String value) {
+        if (value.isEmpty() || value.codePointCount(0, value.length()) > 64) return false;
+        for (int i = 0; i < value.length();) {
+            int c = value.codePointAt(i);
+            if (Character.isISOControl(c) || c == 0x2028 || c == 0x2029
+                    || Character.getType(c) == Character.SURROGATE) return false;
+            i += Character.charCount(c);
+        }
+        return true;
     }
 
     boolean allowsInput(long queuedAt) {

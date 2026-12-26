@@ -144,6 +144,15 @@
                         android:contentDescription="Close controls" android:textColor="#FFFFFF" android:textSize="22sp"/>
                 </LinearLayout>
                 <LinearLayout style="@style/Row">
+                    <EditText android:id="@+id/phoneText" style="@style/Field" android:hint="Text to insert"
+                        android:visibility="gone" android:saveEnabled="false" android:importantForAutofill="no"
+                        android:inputType="text|textNoSuggestions" android:singleLine="true"
+                        android:imeOptions="actionDone|flagNoExtractUi|flagNoPersonalizedLearning"/>
+                </LinearLayout>
+                <LinearLayout style="@style/Row">
+                    <Button android:id="@+id/btnEditBack" style="@style/Action" android:text="Back" android:visibility="gone"/>
+                    <Button android:id="@+id/btnInsert" style="@style/Primary" android:text="Insert" android:visibility="gone"/>
+                    <Button android:id="@+id/btnAccept" style="@style/Action" android:text="Confirm" android:visibility="gone"/>
                     <Button android:id="@+id/btnBack" style="@style/Action" android:text="Back"/>
                     <Button android:id="@+id/btnSelect" style="@style/Action" android:text="Select"/>
                     <Button android:id="@+id/btnAction" style="@style/Action" android:text="X"/>

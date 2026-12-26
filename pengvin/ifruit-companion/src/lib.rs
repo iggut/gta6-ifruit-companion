@@ -1492,6 +1492,17 @@ impl NativeMod for Companion {
         }
         *previous = route;
         let managed = route.managed();
+        if matches!(route, mirror::Route::Editor { .. })
+            && let Some((action, text)) = self.bridge.take_editor(route)
+            && ready
+            && watching
+            && !changed
+            && !disconnect
+            && self.host.input().window_focused()
+            && self.host.input_ext().focus_held()
+        {
+            self.capture.paint.edit(route, action, &text);
+        }
         if let Some(action) = take_app_action(&self.bridge, route, &input, focused && watching) {
             self.capture.paint.app_action(route, action);
         }

@@ -14,6 +14,14 @@ use std::sync::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Route {
     Native,
+    // A focused text client accepts only dedicated, single-field operations.
+    // Even on older clients this remains a view-only surface.
+    Editor {
+        app: u32,
+        screen: u64,
+        landscape: bool,
+        ticket: u64,
+    },
     Attached(Display),
     Provider(u64),
     Direct {
@@ -95,7 +103,9 @@ impl Route {
     }
     pub fn landscape(self) -> bool {
         match self {
-            Self::Managed { landscape, .. } | Self::Direct { landscape, .. } => landscape,
+            Self::Editor { landscape, .. }
+            | Self::Managed { landscape, .. }
+            | Self::Direct { landscape, .. } => landscape,
             Self::Attached(d) => d.readable && d.width > d.height,
             _ => false,
         }
@@ -141,6 +151,22 @@ struct AppWatch {
     bind: Option<extern "C" fn(usize, ExtraFn)>,
 }
 const _: () = assert!(size_of::<AppWatch>() == 80);
+
+type TextFn = unsafe extern "C" fn(u64, u32, u64, u8, *const u8, usize) -> u64;
+#[repr(C)]
+struct TextWatch {
+    app: AppWatch,
+    bind: Option<extern "C" fn(usize, TextFn)>,
+}
+const _: () = assert!(size_of::<TextWatch>() == 88);
+
+extern "C" fn bind_text(user: usize, dispatch: TextFn) {
+    if user != 0 {
+        // SAFETY: synchronous binding of the same Capture as bind_app.
+        let capture = unsafe { &*(user as *const Capture) };
+        let _ = capture.paint.text.set(dispatch);
+    }
+}
 
 extern "C" fn bind_app(user: usize, dispatch: ExtraFn) {
     if user != 0 {
@@ -211,6 +237,18 @@ fn watch(
             },
             bind: Some(bind_app),
         };
+        app.touch.layer.post.base.size = size_of::<TextWatch>() as u32;
+        app.touch.layer.post.magic = 0x4946_5255_4954_0006;
+        let request = TextWatch {
+            app,
+            bind: Some(bind_text),
+        };
+        // SAFETY: complete v6 descriptor. Earlier helpers reject this marker.
+        let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&request).cast(), user) };
+        if handle != 0 {
+            return Some((handle, true));
+        }
+        let mut app = request.app;
         app.touch.layer.post.base.size = size_of::<AppWatch>() as u32;
         app.touch.layer.post.magic = 0x4946_5255_4954_0005;
         // SAFETY: complete v5 descriptor, including all previous prefixes.
@@ -255,6 +293,7 @@ pub(super) struct Paint {
     press: OnceLock<Press>,
     touch: OnceLock<Touch>,
     extra: OnceLock<ExtraFn>,
+    text: OnceLock<TextFn>,
     stamp: AtomicU64,
 }
 
@@ -290,6 +329,20 @@ impl Paint {
             if stamp != 0 && !self.send(screen, app, stamp, 0) {
                 return Route::Protected;
             }
+            if stamp == 0
+                && let Some(dispatch) = self.text.get()
+            {
+                // SAFETY: a probe never lends bytes.
+                let ticket = unsafe { dispatch(screen, app, 0, 0, std::ptr::null(), 0) };
+                if ticket != 0 {
+                    return Route::Editor {
+                        app,
+                        screen,
+                        landscape,
+                        ticket,
+                    };
+                }
+            }
             let ticket = self.extra.get().map_or(0, |f| f(screen, app, stamp, 0, 0));
             return if stamp == 0 {
                 Route::Managed {
@@ -313,6 +366,28 @@ impl Paint {
         }
         Route::Protected
     }
+    pub fn edit(&self, route: Route, action: u8, text: &str) -> bool {
+        let Route::Editor {
+            app,
+            screen,
+            ticket,
+            ..
+        } = route
+        else {
+            return false;
+        };
+        ticket != 0
+            && action != 0
+            && self.screen() == screen
+            && self.stamp.load(Ordering::Acquire) == 0
+            && self.text.get().is_some_and(|dispatch| {
+                // SAFETY: UTF-8 bytes borrowed only for this synchronous call.
+                unsafe {
+                    dispatch(screen, app, ticket, action, text.as_ptr(), text.len()) == ticket
+                }
+            })
+    }
+
     pub fn app_action(&self, route: Route, action: u8) -> bool {
         let (screen, app, stamp) = match route {
             Route::Managed { screen, app, .. } => (screen, app, 0),
@@ -678,6 +753,64 @@ mod tests {
         assert_eq!((0..=u8::MAX).filter(|k| action(*k).is_some()).count(), 6);
         paint.clear();
         assert!(!paint.press(77, 12, 0x1b));
+    }
+
+    #[test]
+    fn editor_is_exclusive_to_the_painted_app_and_current_focus() {
+        static TICKET: AtomicU64 = AtomicU64::new(5);
+        unsafe extern "C" fn field(
+            screen: u64,
+            app: u32,
+            ticket: u64,
+            action: u8,
+            data: *const u8,
+            len: usize,
+        ) -> u64 {
+            let current = TICKET.load(Ordering::Acquire);
+            if (screen, app) != (12, 41) {
+                return 0;
+            }
+            match (ticket, action, len) {
+                (0, 0, 0) if data.is_null() => current,
+                (t, 1, 2) if t == current => {
+                    // SAFETY: Paint::edit lends two bytes for the duration of the call.
+                    assert_eq!(
+                        unsafe { std::slice::from_raw_parts(data, len) },
+                        "é".as_bytes()
+                    );
+                    current
+                }
+                (t, 2 | 3, 0) if t == current => current,
+                _ => 0,
+            }
+        }
+        let paint = Paint::default();
+        paint.screen.store(12, Ordering::Release);
+        let base = Route::Managed {
+            app: 41,
+            screen: 12,
+            landscape: true,
+            ticket: 0,
+        };
+        assert_eq!(paint.direct(base), base);
+        paint.text.set(field).unwrap();
+        let editor = paint.direct(base);
+        assert!(editor.landscape());
+        assert_eq!(editor.managed(), 0);
+        assert_eq!(editor.ticket(), 0);
+        assert!(!paint.edit(base, 1, "é"));
+        assert!(paint.edit(editor, 1, "é"));
+        assert!(paint.edit(editor, 2, ""));
+        assert!(!paint.app_action(editor, 1));
+        TICKET.store(6, Ordering::Release);
+        assert!(!paint.edit(editor, 3, ""));
+        let next = paint.direct(base);
+        assert!(paint.edit(next, 3, ""));
+        paint.stamp.store(71, Ordering::Release);
+        assert!(!paint.edit(next, 3, ""));
+        assert_eq!(paint.direct(base), Route::Protected);
+        paint.clear();
+        assert!(!paint.edit(next, 1, "é"));
     }
 
     #[test]

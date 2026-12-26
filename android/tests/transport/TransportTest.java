@@ -675,6 +675,18 @@ public final class TransportTest {
                 session.deliverTouch(ws, true, .2f, .3f, true, false, 0);
                 expectShortText(peer, CompanionClient.touchJson(.2f, .3f, true, false, 0, 7));
                 session.active = false;
+                CompanionClient.Status field = new CompanionClient.Status();
+                field.textInput = true;
+                field.routeId = 8;
+                String insert = "{\"t\":\"phone_text\",\"action\":\"insert\",\"text\":\"café\",\"route_id\":8}";
+                assert !ws.sendEdit(8, field, insert, () -> true) : "HTTP snapshot armed typing";
+                ws.receiveStatus(field, 0);
+                assert !ws.sendEdit(8, field, insert, () -> false) : "inactive field";
+                assert !ws.sendEdit(8, page, insert, () -> true) : "gesture page armed typing";
+                assert ws.sendEdit(8, field, insert, () -> true);
+                expectShortText(peer, insert);
+                ws.receiveStatus(page, 0);
+                assert !ws.sendEdit(8, field, insert, () -> true) : "stale draft left device";
                 CompanionClient.Status queued = new CompanionClient.Status();
                 assert ws.handoff(credentials, standby);
                 assert ws.currentStatus(queued) : "same-connection stow lost queued status";

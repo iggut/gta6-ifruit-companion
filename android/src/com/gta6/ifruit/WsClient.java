@@ -46,6 +46,7 @@ final class WsClient implements Runnable {
     private volatile boolean running = true;
     private volatile boolean open;
     private volatile long openedAfter;
+    private volatile long editorRoute;
     private volatile PhonePrompt.Stream prompts = new PhonePrompt.Stream();
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
@@ -73,6 +74,7 @@ final class WsClient implements Runnable {
     }
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
+        editorRoute = status.textInput ? status.routeId : 0;
         status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
         listener.onStatus(this, status);
     }
@@ -115,6 +117,15 @@ final class WsClient implements Runnable {
         Delivery result = sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
         if (result == Delivery.UNKNOWN) listener.onError(this, "delivery_unknown");
         return result;
+    }
+
+    // Field edits belong to this connection and never fall back to HTTP.
+    boolean sendEdit(long route, CompanionClient.Status previous, String json, BooleanSupplier active) {
+        synchronized (writeLock) {
+            if (route == 0 || !previous.textInput || previous.routeId != route
+                    || !currentStatus(previous) || editorRoute != route || !active.getAsBoolean()) return false;
+            return sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8)) == Delivery.SENT;
+        }
     }
 
     // Only a command known to have never reached write() may fall back to HTTP.
@@ -250,6 +261,7 @@ final class WsClient implements Runnable {
                 }
 
                 synchronized (writeLock) { activeOut = out; }
+                editorRoute = 0;
                 openedAfter = CompanionClient.Status.latestReceipt();
                 open = true;
                 backoffMs = 400;
