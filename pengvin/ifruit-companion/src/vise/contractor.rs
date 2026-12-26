@@ -52,6 +52,8 @@ end"#,
 		local read, value = pcall(SCREEN.phone_action, ListMenu, app, drug_open)
 		if read then action = value else phone_close() end
 	end
+	local cancel_capture = action and action.capture
+	if cancel_capture then action = nil end
 	local ok, event, row = pcall(ListMenu.update, action)"#,
             )?;
         }
@@ -61,6 +63,52 @@ end"#,
         _ => return None,
     }
     Some(s)
+}
+
+// Use a private copy so contractor_cover and other scripts retain the
+// unmodified helper. The binding's table is a local token, never a key code.
+pub(super) fn capture(main: &mut String, mut keys: String) -> Option<String> {
+    edit(
+        &mut keys,
+        "function M.step(dt)",
+        r#"function M.phone_capture()
+    if cap and #cap.got == 0 then return cap end
+end
+function M.step(dt, cancel_capture)"#,
+    )?;
+    edit(
+        &mut keys,
+        "if not cap.armed then",
+        r#"if cap == cancel_capture and #cap.got == 0 and #now == 0 and not clear then
+        note, cap = { "NOTHING CHANGED.", false, s.row }, nil
+        return "set"
+    end
+    if not cap.armed then"#,
+    )?;
+    // The scanner normally arms silently, leaving LET GO on the display.
+    // Its true return value asks the app to repaint the prompt once.
+    edit(
+        &mut keys,
+        "cap.armed, cap.t = true, 0",
+        "cap.armed, cap.t = true, 0\n            return true",
+    )?;
+    let mut adapted = main.clone();
+    edit(
+        &mut adapted,
+        r#"local KEYS = require("contractor_keys")"#,
+        r#"local loadedKeys, KEYS = pcall(require, "ifruit_contractor_keys")
+if not loadedKeys or type(KEYS) ~= "table" or type(KEYS.phone_capture) ~= "function" then
+    KEYS = require("contractor_keys")
+end"#,
+    )?;
+    edit(
+        &mut adapted,
+        r#"local ks = KEYS.step(type(dt) == "number" and dt or 1 / 30)"#,
+        r#"local ks = KEYS.step(type(dt) == "number" and dt or 1 / 30, cancel_capture)
+    if cancel_capture and ks == "set" then event, row = nil, nil end"#,
+    )?;
+    *main = adapted;
+    Some(keys)
 }
 
 // Contractor's sms() uses either a card or the shared help-tip queue.
@@ -135,8 +183,12 @@ local function destination(i)
 	if app.page == "cat" then return app.files[i] end
 	if app.page == "work" and M.GROUPS[i] then return M.GROUPS[i].key end
 end
+local function capture()
+	if app.page == "controls" and KEYS.phone_capture then return KEYS.phone_capture() end
+end
 local function same_rows(layout)
 	if not layout or layout.owner ~= app or layout.acts ~= app.acts or layout.page ~= app.page
+		or layout.capture ~= capture()
 		or layout.cat ~= app.cat or layout.offer ~= app.offer or layout.job ~= job
 		or #layout.rows ~= #app.acts then return false end
 	for i, row in layout.rows do
@@ -166,7 +218,7 @@ local function remember()
 	for i, action in app.acts do
 		rows[i] = {action, destination(i), controls.is_enabled(i)}
 	end
-	return {owner=app, page=app.page, cat=app.cat, acts=app.acts, rows=rows, hits=hits,
+	return {owner=app, page=app.page, cat=app.cat, acts=app.acts, rows=rows, hits=hits, capture=capture(),
 		sel=app.sel, car=car, offer=app.offer, job=job, note=app.note, flash=app.flash}
 end"#,
     )?;
@@ -249,8 +301,9 @@ local function owns_surface()
 end
 function M.phone_action(menu, active, blocked)
 	local layout = shown or painting
-	if active == nil or active ~= app or blocked or building ~= nil or KEYS.busy() or not menu.is_open()
+	if active == nil or active ~= app or blocked or building ~= nil or not menu.is_open()
 		or menu ~= controls or menu.changing == nil or menu.changing() or not same_rows(layout)
+		or (KEYS.busy() and (not layout.capture or layout ~= shown or painted ~= gen))
 		or not phone.out or rt.id < 0 or rt.ent == nil or rt.ent ~= phone.ent
 		or layout.target ~= rt.id or layout.entity ~= rt.ent or layout.car ~= menu.in_car() then
 		M.phone_close()
@@ -271,7 +324,8 @@ function M.phone_action(menu, active, blocked)
 		return
 	end
 	polling = true
-	local a = handset.poll(rt.id, token)
+	local binding = shown.capture ~= nil
+	local a = handset.poll(rt.id, token, binding, binding)
 	if a == nil then
 		-- The default renderer stops after the last group of opaque
 		-- rectangles. Repeat only the final rectangle on its own surface
@@ -290,6 +344,10 @@ function M.phone_action(menu, active, blocked)
 	-- delivery, even for Back, and retire the entire old inbox.
 	if not owns_surface() then
 		M.phone_close()
+		return
+	end
+	if binding then
+		if a.kind == "back" and shown.sel == active.sel then return {capture=shown.capture} end
 		return
 	end
 	if a.kind == "tap" then

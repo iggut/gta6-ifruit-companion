@@ -85,6 +85,9 @@ fn supported(path: &str, source: &str) -> bool {
         "lib/contractor_carlist.luau" => {
             "ac9b2fc9213ed1404b5b9c436332e61407466baca12a96c843a5016d253660b4"
         }
+        "lib/contractor_keys.luau" => {
+            "45c8b9bf1f502d34042faf70d7c398c1f4ca9e12a6448f1435d2255f3fb99a8b"
+        }
         _ => return garage::supported(path, source),
     };
     format!("{:x}", Sha256::digest(source.as_bytes())) == digest
@@ -200,7 +203,21 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             Some((path, contractor::adapt(path, &s)?))
         })
         .collect();
-        files.extend(group.into_iter().flatten());
+        if let Some(mut group) = group {
+            // Keep capture cancellation optional. A customized binding
+            // helper must still work with the existing touch menu.
+            const KEYS: &str = "lib/ifruit_contractor_keys.luau";
+            if !stage.join(KEYS).exists()
+                && let Some(keys) = known("the-contractor", "lib/contractor_keys.luau")
+                && let Some((_, main)) = group
+                    .iter_mut()
+                    .find(|(path, _)| *path == "contractor.luau")
+                && let Some(private) = contractor::capture(main, keys)
+            {
+                group.push((KEYS, private));
+            }
+            files.extend(group);
+        }
     }
     files
 }
@@ -339,6 +356,7 @@ fn remove_stage(temp: &Path) {
         "lib/contractor_screen.luau",
         "lib/contractor_carlist.luau",
         "lib/ifruit_contractor_list.luau",
+        "lib/ifruit_contractor_keys.luau",
     ];
     let lib = temp.join("lib");
     let real_lib = fs::symlink_metadata(&lib).is_ok_and(|m| m.is_dir());
@@ -426,6 +444,19 @@ mod tests {
         }
         let all = overlays(&mods, &stage);
         assert_eq!(all.len(), 7);
+        let keys = "lib/contractor_keys.luau";
+        let private = "lib/ifruit_contractor_keys.luau";
+        let original = mods.join("the-contractor/scripts").join(keys);
+        fs::copy(&original, stage.join(keys)).unwrap();
+        fs::write(stage.join(private), "-- unrelated").unwrap();
+        assert_eq!(overlays(&mods, &stage), all);
+        fs::remove_file(stage.join(private)).unwrap();
+        fs::write(stage.join(keys), "-- custom").unwrap();
+        assert_eq!(overlays(&mods, &stage), all);
+        fs::copy(original, stage.join(keys)).unwrap();
+        let all = overlays(&mods, &stage);
+        assert_eq!(all.len(), 8);
+        assert!(!all.iter().any(|(path, _)| *path == keys));
         assert!(
             all.iter()
                 .all(|(path, _)| *path != "lib/list_menu_helpers.luau")
@@ -471,13 +502,15 @@ mod tests {
             );
             replay(
                 "test-screen.luau",
-                include_str!("../../tests/contractor.luau").replace(
-                    "-- INSERT SCREEN",
-                    adapted("lib/contractor_screen.luau")
-                        .trim_end()
-                        .strip_suffix("return M")
-                        .unwrap(),
-                ),
+                include_str!("../../tests/contractor.luau")
+                    .replace("-- INSERT KEYS", adapted(private))
+                    .replace(
+                        "-- INSERT SCREEN",
+                        adapted("lib/contractor_screen.luau")
+                            .trim_end()
+                            .strip_suffix("return M")
+                            .unwrap(),
+                    ),
             );
             replay(
                 "test-contractor-sms.luau",

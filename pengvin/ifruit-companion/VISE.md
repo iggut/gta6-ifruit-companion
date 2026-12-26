@@ -122,6 +122,8 @@ For menus drawn over several frames, The Contractor waits for a successful draw 
 
 The Contractor and the Apps folder check the phone attachment again when an action arrives. Some builds keep reporting the saved stock render target while the mod is visible. The adapters tolerate that reading only until they observe their own target on the attachment. If another target takes over, they discard the pending action and close the old input session. The Contractor also rejects a page drawn before the player entered or left a vehicle.
 
+For a fully drawn key or controller assignment prompt, use `phone.poll(target, pageKey, true, true)`. The optional fourth argument tells Android to show **Back to cancel** and only applies in Back-only mode. Give each assignment a fresh page key. The Contractor accepts Back only for the same pending assignment and only before physical input begins. Cancel returns to Controls without saving.
+
 ```luau
 -- The same physical input and ownership checks apply before every poll.
 if blocked or drawnKey ~= currentKey then

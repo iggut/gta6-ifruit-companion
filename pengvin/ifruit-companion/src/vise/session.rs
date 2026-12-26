@@ -25,6 +25,8 @@ pub(crate) struct Page {
     #[serde(default)]
     back_only: bool,
     #[serde(default)]
+    key_capture: bool,
+    #[serde(default)]
     swipe_pages: bool,
     #[serde(default)]
     swipe_rows: bool,
@@ -118,6 +120,7 @@ impl Session {
                 open: true,
                 tap_select: false,
                 back_only: false,
+                key_capture: false,
                 swipe_pages: false,
                 swipe_rows: false,
                 swipe_values: false,
@@ -179,6 +182,11 @@ impl Session {
     }
     pub(crate) fn back_only(&self) -> bool {
         self.owner.as_ref().is_some_and(|page| page.back_only)
+    }
+    pub(crate) fn key_capture(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|page| page.back_only && page.key_capture)
     }
     pub(crate) fn settle_home_back(&self) -> bool {
         self.owner
@@ -256,6 +264,7 @@ impl Session {
                     p.revision,
                     p.tap_select,
                     p.back_only,
+                    p.key_capture,
                     p.swipe_pages,
                     p.swipe_rows,
                     p.swipe_values,

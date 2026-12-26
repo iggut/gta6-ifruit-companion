@@ -241,6 +241,69 @@ assert(send("accept").kind == "accept")
 expect_row(115, 1)
 print("Contractor highlight hit reuse, scrolled layouts, action identity, vehicle and confirmation guards passed")
 
+-- Exercise the real binding scanner. Only a matching capture can be cancelled.
+do
+    local held, writes = nil, 0
+    vise.storage = {set = function() writes += 1 end}
+    local function keys()
+        local function require(name)
+            assert(name == "contractor_link")
+            return {down = function(code) return code == held end}
+        end
+-- INSERT KEYS
+    end
+    KEYS = keys()
+    local function bind()
+        app.page, app.sel, app.offer = "controls", 2, nil
+        KEYS.pick(2)
+        local _, acts = KEYS.rows()
+        app.acts = acts
+        compose()
+        finish()
+        local revision = arm()
+        assert(page.back_only and page.key_capture and not page.swipe_rows)
+        assert(send("tap", 125) == nil and send("down") == nil and send("accept") == nil)
+        return revision
+    end
+    local r = bind()
+    assert(KEYS.view(2).cap == "LET GO...")
+    assert(KEYS.step(.3) == true, "request a repaint when the scanner arms")
+    assert(KEYS.view(2).cap == "PRESS IT NOW" and KEYS.step(.01) == nil)
+    compose()
+    finish()
+    arm()
+    local cancel = send("back")
+    assert(cancel and cancel.capture and not cancel.kind)
+    assert(KEYS.step(.01, cancel.capture) == "set" and not KEYS.busy() and writes == 0)
+    assert(send("back") == nil and not page.open)
+    local second = bind()
+    assert(second > r and send("back", nil, r) == nil)
+    KEYS.step(.3, cancel.capture)
+    assert(KEYS.busy(), "old capture token cancelled a new binding")
+    reported = 322
+    assert(send("back") == nil and KEYS.busy() and not page.open)
+    reported = 321
+    arm()
+    local other = send("back")
+    held = 0x41
+    KEYS.step(.02, other.capture)
+    assert(KEYS.busy() and send("back") == nil, "interrupted physical key")
+    held = nil
+    assert(KEYS.step(.02, other.capture) == "set" and writes == 1)
+    assert(KEYS.view(2).rows[2][2] == "A")
+    bind()
+    local again = send("back")
+    assert(KEYS.step(.01, again.capture) == "set" and writes == 1)
+    assert(KEYS.view(2).rows[2][2] == "A")
+    bind()
+    KEYS.step(.3)
+    local clearing = send("back")
+    held = 0x08
+    assert(KEYS.step(.01, clearing.capture) == "set" and writes == 2)
+    assert(KEYS.view(2).rows[2][2] == "NONE")
+    print("Contractor capture cancellation, no writes, ownership and physical precedence passed")
+end
+
 -- A fresh menu can already navigate back while the game's sprite budget
 -- spreads its rows over several frames. No other key belongs to those pixels.
 local function repaint()

@@ -414,6 +414,18 @@ public class SessionTest {
                 || s.controlPhase(2000) != PhoneSession.ControlPhase.BACK_ONLY
                 || !s.allowsKeys(List.of("B"), 8, 61))
             throw new AssertionError("Back availability");
+        CompanionClient.Status capture = stamped(61);
+        capture.backOnly = capture.keyCapture = true;
+        capture.normalizeControls();
+        s.updateStatus(capture, 8);
+        if (s.controlPhase(0) != PhoneSession.ControlPhase.KEY_CAPTURE
+                || s.allowsKeys(List.of("B"), 8, 61) || !s.allowsKeys(List.of("B"), 9, 61)
+                || s.allowsKeys(List.of("A"), 9, 61) || s.acceptTouch(true, 9, 9, 61))
+            throw new AssertionError("only a new Back may cancel key capture");
+        CompanionClient.Status ordinary = stamped(61);
+        ordinary.keyCapture = true;
+        ordinary.normalizeControls();
+        if (ordinary.keyCapture) throw new AssertionError("non-restricted capture hint");
         s.updateStatus(stamped(61), 9);
         if (s.controlPhase(2000) != PhoneSession.ControlPhase.READY
                 || s.allowsKeys(List.of("B"), 8, 61))

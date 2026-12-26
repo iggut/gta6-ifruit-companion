@@ -47,6 +47,7 @@ function API.bind(name, options)
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
+    local capturing = false
     local scrollSeq = nil
     local function scrolled()
         if scrollSeq == nil then return end
@@ -68,6 +69,7 @@ function API.bind(name, options)
             pcall(vise.events.emit, "ifruit:page_v1", {
                 app = name, target = target, challenge = challenge, revision = revision, open = open,
                 tap_select = tapSelect and not restricted, back_only = restricted,
+                key_capture = capturing,
                 swipe_pages = paging,
                 swipe_rows = scrolling,
                 swipe_values = adjusting,
@@ -80,6 +82,7 @@ function API.bind(name, options)
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
         repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
+        capturing = false
         table.clear(inbox)
     end
     local function receive(d)
@@ -111,7 +114,7 @@ function API.bind(name, options)
     pcall(vise.events.on, "ifruit:handset_v1", receive)
     -- A change in the available controls invalidates queued actions even
     -- when a loading screen and its menu use the same token.
-    local function poll(rt, token, backOnly)
+    local function poll(rt, token, backOnly, keyCapture)
         scrollSeq = nil
         if type(rt) ~= "number" or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 or token == nil then
             if target >= 0 then close() end
@@ -119,14 +122,16 @@ function API.bind(name, options)
         end
         if target ~= rt then close() end
         backOnly = backOnly == true
+        keyCapture = backOnly and keyCapture == true
         local pages = not backOnly and type(options) == "table" and options.swipe_pages == true
         local rows = not backOnly and type(options) == "table" and options.swipe_rows == true
         local values = not backOnly and type(options) == "table"
             and (options.swipe_values == "on_page" or (not pages and options.swipe_values == true))
         if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages
-            or scrolling ~= rows or adjusting ~= values then
+            or scrolling ~= rows or adjusting ~= values or capturing ~= keyCapture then
             target, page, revision, reply = rt, token, revision + 1, true
             restricted, paging, scrolling, adjusting = backOnly, pages, rows, values
+            capturing = keyCapture
             table.clear(inbox)
         end
         age += 1

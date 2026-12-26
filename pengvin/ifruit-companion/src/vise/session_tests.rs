@@ -21,6 +21,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         open: true,
         tap_select: false,
         back_only: false,
+        key_capture: false,
         swipe_pages: false,
         swipe_rows: false,
         swipe_values: false,
@@ -157,6 +158,16 @@ fn back_only_is_a_new_page_even_at_the_same_revision() {
     assert!(!s.touching());
     s.touch(Some((0.2, 0.3, false)), None);
     assert_eq!(pending(&s), ["back"]);
+    assert!(s.acknowledge(
+        Page {
+            key_capture: true,
+            ..startup()
+        },
+        now
+    ));
+    assert!(s.key_capture() && s.back_only() && s.queue.is_empty());
+    assert!(!s.buttons(&[key(0x0d)], false));
+    assert!(s.buttons(&[key(0x1b)], false));
     assert!(s.acknowledge(page(c, 1), now));
     assert!(!s.back_only() && !s.requires_route());
     assert!(s.queue.is_empty());

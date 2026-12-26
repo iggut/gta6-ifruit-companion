@@ -403,6 +403,7 @@ pub struct StatusSnapshot {
     pub tap_select: bool,
     pub swipe_pages: bool,
     pub back_only: bool,
+    pub key_capture: bool,
     pub managed_app: bool,
     pub landscape: bool,
     pub app_controls: u8,
@@ -528,6 +529,7 @@ impl Bridge {
             tap_select: false,
             swipe_pages: false,
             back_only: false,
+            key_capture: false,
             managed_app: false,
             text_input: false,
             text_clear: false,
@@ -694,7 +696,7 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let (menu_touch, tap_select, swipe_pages, back_only) = if self.menu_ready() {
+        let (menu_touch, tap_select, swipe_pages, back_only, key_capture) = if self.menu_ready() {
             let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
             let active = menu.active() && self.page_visible(&menu, pending.route());
             (
@@ -702,12 +704,14 @@ impl Bridge {
                 active && menu.tap_select(),
                 active && !pending.call_only && menu.swipe_pages(),
                 active && menu.back_only(),
+                active && menu.key_capture(),
             )
         } else {
-            (false, false, false, false)
+            (false, false, false, false, false)
         };
         #[cfg(windows)]
-        let (menu_touch, tap_select, swipe_pages, back_only) = (false, false, false, false);
+        let (menu_touch, tap_select, swipe_pages, back_only, key_capture) =
+            (false, false, false, false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app
@@ -753,6 +757,7 @@ impl Bridge {
             tap_select,
             swipe_pages: swipe_pages && visible && viewer && !camera && !cell_cam && !stowing,
             back_only,
+            key_capture,
             managed_app,
             route_id: pending.route(),
             #[cfg(unix)]
@@ -823,6 +828,7 @@ impl Bridge {
             "tap_select": snap.tap_select,
             "swipe_pages": snap.swipe_pages,
             "back_only": snap.back_only,
+            "key_capture": snap.key_capture,
             "scoped_input": cfg!(unix),
             "frame_routes": cfg!(unix),
             "managed_app": snap.managed_app,

@@ -112,6 +112,7 @@ public final class CompanionClient {
         public boolean tapSelect;
         public boolean swipePages;
         public boolean backOnly;
+        boolean keyCapture;
         public boolean landscape;
         public boolean managedApp;
         boolean textInput, textClear;
@@ -192,6 +193,7 @@ public final class CompanionClient {
             if (!currentPage || (!managedApp && !(menuTouch && !tapSelect))) appControls = 0;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = backOnly = false;
+            keyCapture &= backOnly && !camera && !stowing && phoneVisible && viewer;
             landscape &= frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
                     && phoneVisible && !stowing && !nativeControls();
             if (!nativeControls()) camera = false;
@@ -287,6 +289,7 @@ public final class CompanionClient {
         s.tapSelect = o.optBoolean("tap_select", false);
         s.swipePages = Boolean.TRUE.equals(o.opt("swipe_pages"));
         s.backOnly = o.optBoolean("back_only", false);
+        s.keyCapture = o.optBoolean("key_capture", false);
         s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
         s.textInput = Boolean.TRUE.equals(o.opt("text_input"));
         s.textClear = Boolean.TRUE.equals(o.opt("text_clear"));

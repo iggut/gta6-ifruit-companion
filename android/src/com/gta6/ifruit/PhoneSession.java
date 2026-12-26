@@ -60,6 +60,8 @@ final class PhoneSession {
     enum ControlPhase {
         LOADING("Loading…", "Loading. Phone controls", "Loading… Wait for the new screen."),
         BACK_ONLY("Loading… · Back", "Loading. Back available. Phone controls", "Loading… Only Back is available."),
+        KEY_CAPTURE("Back to cancel", "Waiting for a key or button. Back cancels. Phone controls",
+                "Press a key or controller button in the game. Back cancels without changing the binding."),
         VIEW_ONLY("View only", "View only. Phone controls", "View only. Use the game controls for this app."),
         TEXT("Type", "Text input. Phone controls", "Insert adds text to the current field. Check the screen before you press Confirm."),
         READY("", "Phone controls", "");
@@ -75,7 +77,7 @@ final class PhoneSession {
     ControlPhase controlPhase(long elapsed) {
         if (!routePresented()) return ControlPhase.LOADING;
         if (status.textInput) return ControlPhase.TEXT;
-        if (status.backOnly) return ControlPhase.BACK_ONLY;
+        if (status.backOnly) return status.keyCapture ? ControlPhase.KEY_CAPTURE : ControlPhase.BACK_ONLY;
         if (!status.viewOnly) return ControlPhase.READY;
         return status.frameRoutes && elapsed < VIEW_ONLY_MS
                 ? ControlPhase.LOADING : ControlPhase.VIEW_ONLY;
@@ -93,7 +95,7 @@ final class PhoneSession {
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages
-                || prev.backOnly != next.backOnly || prev.textInput != next.textInput
+                || prev.backOnly != next.backOnly || prev.keyCapture != next.keyCapture || prev.textInput != next.textInput
                 || prev.textClear != next.textClear
                 || prev.landscape != next.landscape || prev.appControls != next.appControls
                 || prev.scopedInput != next.scopedInput
