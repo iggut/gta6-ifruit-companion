@@ -17,7 +17,8 @@ final class PhoneAudio {
     private final View window;
     private final AudioManager audio;
     private SoundPool pool;
-    private int navigation, alert;
+    // A near-simultaneous Back click must not cut off a call transition.
+    private final int[] streams = new int[PhoneSound.Channel.values().length];
 
     PhoneAudio(View window) {
         this.window = window;
@@ -32,7 +33,7 @@ final class PhoneAudio {
                 AudioAttributes attributes = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
-                pool = new SoundPool.Builder().setAudioAttributes(attributes).setMaxStreams(2).build();
+                pool = new SoundPool.Builder().setAudioAttributes(attributes).setMaxStreams(streams.length).build();
                 Context context = window.getContext();
                 clips.put("move", pool.load(context, R.raw.phone_move, 1));
                 clips.put("select", pool.load(context, R.raw.phone_select, 1));
@@ -40,6 +41,9 @@ final class PhoneAudio {
                 clips.put("message", pool.load(context, R.raw.phone_message, 1));
                 clips.put("ring", pool.load(context, R.raw.phone_ring, 1));
                 clips.put("end", pool.load(context, R.raw.phone_end, 1));
+                clips.put("ringback", pool.load(context, R.raw.phone_ringback, 1));
+                clips.put("pickup", pool.load(context, R.raw.phone_pickup, 1));
+                clips.put("hangup", clips.get("end"));
             } catch (RuntimeException unavailable) {
                 // Keep the phone usable on devices without a working audio service.
                 release();
@@ -49,24 +53,29 @@ final class PhoneAudio {
 
     void listen(WsClient owner, boolean standby) {
         gate.listen(owner, standby);
+        if (standby) {
+            stopStream(PhoneSound.Channel.NAVIGATION.ordinal());
+            stopStream(PhoneSound.Channel.OUTGOING.ordinal());
+        }
     }
 
     void stop(WsClient owner) {
-        gate.stop(owner);
+        if (gate.stop(owner)) silence();
+    }
+
+    private void stopStream(int index) {
+        if (pool != null && streams[index] != 0) pool.stop(streams[index]);
+        streams[index] = 0;
     }
 
     void silence() {
-        if (pool != null) {
-            if (alert != 0) pool.stop(alert);
-            if (navigation != 0) pool.stop(navigation);
-        }
-        alert = navigation = 0;
+        for (int i = 0; i < streams.length; i++) stopStream(i);
     }
 
     void release() {
+        silence();
         if (pool != null) pool.release();
         pool = null;
-        alert = navigation = 0;
         clips.clear();
     }
 
@@ -79,14 +88,17 @@ final class PhoneAudio {
             try {
                 if (audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL
                         || audio.isStreamMute(AudioManager.STREAM_MUSIC)
-                        || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return;
+                        || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                    silence();
+                    return;
+                }
                 int clip = clips.getOrDefault(event.cue, 0);
                 if (clip == 0) return;
-                int previous = event.alert ? alert : navigation;
-                if (previous != 0) pool.stop(previous);
-                int playing = pool.play(clip, 1f, 1f, event.alert ? 2 : 1, 0, 1f);
-                if (event.alert) alert = playing;
-                else navigation = playing;
+                int channel = event.channel.ordinal();
+                stopStream(channel);
+                int priority = event.channel == PhoneSound.Channel.ALERT ? 2 : 1;
+                int playing = pool.play(clip, 1f, 1f, priority, 0, 1f);
+                streams[channel] = playing;
                 if (playing != 0 && Log.isLoggable(TAG, Log.DEBUG))
                     Log.d(TAG, "played " + event.cue);
             } catch (RuntimeException unavailable) {

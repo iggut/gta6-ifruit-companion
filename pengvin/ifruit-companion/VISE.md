@@ -163,7 +163,16 @@ To try it, copy [phone-offers.luau](tests/phone-offers.luau) into a disposable p
 
 Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
 
-For a custom notification system, emit one optional event **after** the phone has played its standard alert. Skip silent notifications, custom audio, outgoing calls, previews, failed requests and redraws. Choose `message` for an incoming text, `ring` for each incoming ring or `end` when a connected incoming call ends.
+For a custom phone system, emit one optional event **after** the audio API accepts the corresponding effect. Skip muted sounds, spoken lines, custom ringtones, previews, failures and redraws. The sound has no effect on call controls.
+
+| Game event | Cue | When it can play |
+| --- | --- | --- |
+| Incoming text | `message` | Live or standby |
+| Incoming ring | `ring` | Live or standby |
+| Connected incoming call ends | `end` | Live or standby |
+| Outgoing call rings at the far end | `ringback` | Live only |
+| Outgoing call connects | `pickup` | Live only |
+| Outgoing call disconnects | `hangup` | Live only |
 
 ```luau
 if vise.events and vise.events.emit then
@@ -171,7 +180,11 @@ if vise.events and vise.events.emit then
 end
 ```
 
-Android uses its own short effects. The companion accepts only the cue name in a JSON object of up to 64 UTF-8 bytes. It rejects filenames, extra fields and unknown cues. Native mods can use the [PengVIn event bus](sdk/README.md#phone-sounds) without VISE. Send each alert through one bus only. There is no action to poll, replay or acknowledge.
+Help Me 1.1.0-pengvin.1 does this automatically for its ring, pickup and hangup effects when `play_at` returns a valid handle. Its in-game 911 app goes straight to pickup. Back may play a spoken goodbye, which stays in the game. A handle confirms that VISE accepted the request. The mod still owns playback and cancellation.
+
+Help Me uses a row on the game’s Settings page for Ambulance. The game can assign the row just once while iFruit is open. The adapter keeps one passive label watch until iFruit closes, so reopening 911 can find that same row. It restores the original label and row visibility on exit. If the watch or label is unavailable, Help Me skips the row and ignores its service action.
+
+Android uses its own short effects. The companion accepts only the cue name in a JSON object of up to 64 UTF-8 bytes. It rejects filenames, extra fields and unknown cues. Native mods can use the [PengVIn event bus](sdk/README.md#phone-sounds) without VISE. Send each sound through one bus only. There is no action to poll, replay or acknowledge.
 
 ## Compatibility checks
 

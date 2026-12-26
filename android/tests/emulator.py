@@ -774,6 +774,9 @@ def current_notice(f):
     return None
 
 
+OUTGOING_CUES = ('ringback', 'pickup', 'hangup')
+
+
 class SoundProbe:
     """Only opt in on the disposable AVD. Observe successful SoundPool starts, never notice text."""
     def __init__(self, f):
@@ -1261,6 +1264,13 @@ def test_standby_notices(f, launch, sounds):
     for seq, cue in enumerate(('select', 'back', 'message', 'ring', 'end'), 2):
         sounds.send(seq, cue)
         sounds.expect(cue)
+    # The title can send Select/Back and a line effect in the same tick.
+    for i, cue in enumerate(OUTGOING_CUES):
+        click = 'back' if cue == 'hangup' else 'select'
+        sounds.send(1100 + 2*i, click)
+        sounds.send(1101 + 2*i, cue)
+        sounds.send(1101 + 2*i, cue)
+        sounds.expect(click, cue)
     # Stall the final byte well beyond the playback budget, but short of
     # the socket timeout. The next fresh frame must still play normally.
     delayed = b'{"t":"phone_sound","id":90,"cue":"ring"}'
@@ -1304,6 +1314,8 @@ def test_standby_notices(f, launch, sounds):
     assert empty()
     sounds.send(6, 'end')  # Duplicate from live mode.
     for seq, cue in enumerate(('move', 'select', 'back'), 7):
+        sounds.send(seq, cue)
+    for seq, cue in enumerate(OUTGOING_CUES, 1200):
         sounds.send(seq, cue)
     sounds.send(10, 'message')
     sounds.send(10, 'message')
@@ -1425,6 +1437,8 @@ def test_standby_notices(f, launch, sounds):
     toggle(False)
     sounds.send(14, 'message')
     sounds.send(15, 'move')
+    for seq, cue in enumerate(OUTGOING_CUES, 1300):
+        sounds.send(seq, cue)
     sounds.expect()
     active = f.ws_connection
     f.visible = False
@@ -1435,6 +1449,8 @@ def test_standby_notices(f, launch, sounds):
     sounds.expect()
     toggle(True)
     sounds.send(16, 'ring')
+    for seq, cue in enumerate(OUTGOING_CUES, 1300):
+        sounds.send(seq, cue)  # Muted IDs must remain consumed.
     sounds.send(17, 'back')
     sounds.expect('back')
     print('Standby alerts, pause, reconnect and independent phone sound preference passed', flush=True)

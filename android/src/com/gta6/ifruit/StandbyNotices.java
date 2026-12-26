@@ -135,6 +135,7 @@ final class StandbyNotices implements WsClient.Listener {
     @Override public void onState(WsClient owner, boolean open) {
         if (!open) card.post(() -> {
             if (owner != socket) return;
+            audio.silence();
             state.disconnected();
             clear();
             prompts.clear();

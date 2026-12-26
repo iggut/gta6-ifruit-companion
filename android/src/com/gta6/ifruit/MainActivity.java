@@ -789,6 +789,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
                     if (!open) {
+                        audio.silence();
                         liveNotice.clear();
                         notices.waiting(null, false);
                         cancelGesture();

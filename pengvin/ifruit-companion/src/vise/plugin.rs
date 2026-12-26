@@ -80,7 +80,7 @@ unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
         if name != Some(SOUND) {
             return;
         }
-        let Some(cue) = body.and_then(Cue::alert) else {
+        let Some(cue) = body.and_then(Cue::from_mod) else {
             return;
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
@@ -274,11 +274,29 @@ mod tests {
             (SOUND, r#"{"cue":"move"}"#),
             (SOUND, r#"{"cue":"ring","file":"custom"}"#),
             (SOUND, padded.as_str()),
+            (SOUND, r#"{"cue":"pickup"}"#),
         ] {
             // SAFETY: both strings are live throughout the synchronous call.
             unsafe { sound(0, Utf8::new(name), Utf8::new(body)) };
         }
         assert!(received.try_recv().is_err());
+        assert!(bridge.update_phone_focus(true, true));
+        bridge.visible.store(true, Ordering::Release);
+        let _viewer = bridge.latest.subscribe();
+        for name in ["ringback", "pickup", "hangup"] {
+            let body = format!(r#"{{"cue":"{name}"}}"#);
+            // SAFETY: the callback borrows both UTF-8 strings only for this call.
+            unsafe { sound(0, Utf8::new(SOUND), Utf8::new(&body)) };
+            let msg = received.try_recv().unwrap().message(start).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&msg).unwrap()["cue"],
+                name
+            );
+        }
+        assert_eq!(bridge.notices.json(start)["body"], "Dock open");
+        assert!(bridge.calls.version(start).is_none());
+        assert!(bridge.offers.version(start).is_none());
+        assert!(bridge.pop_command().is_none());
         let owner = Arc::downgrade(&bridge);
         drop(bridge);
         assert!(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the six original, one-shot iFruit UI effects. No source recordings."""
+"""Regenerate the original, one-shot iFruit UI effects. No source recordings."""
 import argparse
 import io
 import math
@@ -17,6 +17,8 @@ EFFECTS = {
     "message": (260, .55, 1330, 130, 78),
     "ring": (490, .50, 915, 60, 285),
     "end": (123, .47, 730, -390, 43),
+    "ringback": (275, .40, 455, -8, 780),
+    "pickup": (104, .52, 518, 446, 38),
 }
 
 
@@ -26,11 +28,16 @@ def render(name, duration, gain, centre, sweep, decay):
     for i in range(duration * RATE // 1000):
         ms = i * 1000 / RATE
         phase = math.tau * (ms / 1000) * (centre + .5 * sweep * ms / duration)
-        envelope = min(1, ms / 1.6, (duration - ms) / 6) * math.exp(-ms / decay)
-        if name == "ring":
-            envelope *= .18 + .82 * math.cos(math.pi * ms / 148) ** 2
-        wavelet = (.64 * math.sin(phase) + .21 * math.sin(phase * 1.514)
-                   + .15 * math.sin(phase * 2.731) * math.exp(-ms / 9))
+        if name == "ringback":
+            # One rounded line pulse, distinct from the pulsing incoming alert.
+            envelope = min(1, ms / 10, (duration - ms) / 30) * math.exp(-ms / decay)
+            wavelet = .8 * math.sin(phase) + .08 * math.sin(2 * phase)
+        else:
+            envelope = min(1, ms / 1.6, (duration - ms) / 6) * math.exp(-ms / decay)
+            if name == "ring":
+                envelope *= .18 + .82 * math.cos(math.pi * ms / 148) ** 2
+            wavelet = (.64 * math.sin(phase) + .21 * math.sin(phase * 1.514)
+                       + .15 * math.sin(phase * 2.731) * math.exp(-ms / 9))
         samples.append(round(32767 * gain * envelope * wavelet))
     data = io.BytesIO()
     with wave.open(data, "wb") as out:

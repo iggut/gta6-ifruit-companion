@@ -9,7 +9,37 @@ public final class PhoneSoundTest {
         return PhoneSound.from(id, cue, 0);
     }
 
+    private static void outgoingCalls() {
+        Object socket = new Object(), old = new Object();
+        PhoneSound.Gate gate = new PhoneSound.Gate();
+        gate.listen(old, false);
+        gate.listen(socket, false);
+        require(!gate.stop(old) && !gate.stop(null), "stale close must not silence new playback");
+        int id = 100;
+        for (String cue : new String[] {"ringback", "pickup", "hangup"}) {
+            PhoneSound call = event(id++, cue);
+            require(call != null && cue.equals(call.cue) && call.channel == PhoneSound.Channel.OUTGOING, cue);
+            require(call.channel != event(1, "back").channel && call.channel != event(2, "select").channel
+                    && call.channel != event(3, "end").channel, "independent call playback " + cue);
+            require(!gate.accept(old, call, 1, true), "old socket " + cue);
+            require(gate.accept(socket, call, 2, true), "live " + cue);
+            require(!gate.accept(socket, call, 3, true), "duplicate " + cue);
+            PhoneSound muted = event(id++, cue);
+            require(!gate.accept(socket, muted, 1, false), "muted " + cue);
+            require(!gate.accept(socket, muted, 2, true), "unmute replay " + cue);
+            require(!gate.accept(socket, event(id++, cue), 251, true), "stalled " + cue);
+            gate.listen(socket, true);
+            PhoneSound sleeping = event(id++, cue);
+            require(!gate.accept(socket, sleeping, 1, true), "standby " + cue);
+            gate.listen(socket, false);
+            require(!gate.accept(socket, sleeping, 2, true), "wake replay " + cue);
+        }
+        require(gate.stop(socket), "current socket close stops all playback");
+        require(!gate.accept(socket, event(id, "pickup"), 0, true), "disconnected pickup");
+    }
+
     public static void main(String[] args) {
+        outgoingCalls();
         for (String cue : new String[] {"move", "select", "back", "message", "ring", "end"}) {
             PhoneSound event = event(Integer.MAX_VALUE, cue);
             require(event != null && event.id == Integer.MAX_VALUE && cue.equals(event.cue), cue);

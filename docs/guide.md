@@ -207,6 +207,8 @@ Android plays short local effects for navigation, messages, ringing and hanging 
 
 PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
 
+With iFruit open, compatible mods can also play a short tone when an outgoing call rings, connects or ends. For example, opening the in-game **911** tile in Help Me plays a pickup effect on Android. The operator’s voice stays in the game. Outgoing tones stop when you put iFruit away.
+
 Mods with their own alerts can signal the companion through [PengVIn](../pengvin/ifruit-companion/sdk/README.md#phone-sounds) or [VISE](../pengvin/ifruit-companion/VISE.md#phone-sounds). Android plays built-in effects. Custom ringtones, voice calls and the PC audio mix stay on the PC.
 
 ## Wake during cutscenes

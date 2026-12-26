@@ -34,6 +34,8 @@ On a paired host that supports previews, the same connection carries alerts thro
 
 Compatible hosts send live navigation, message and call events. Android plays [short original effects](phone_sounds.py) locally using media volume. Only alerts play on standby. Silent mode, vibrate mode, muted media and leaving the app silence the effects. Reconnecting never replays a notification from the status screen.
 
+With iFruit open, supported mods can play short outgoing ringback, pickup and hangup sounds. Android gives these effects a separate playback stream so that a tap or a message can sound at the same time. Outgoing effects stop when you put iFruit away.
+
 To mute just the companion, turn off **Phone sounds** in Setup and tap **Save and connect**. Haptic feedback has its own setting. Game audio on the PC stays unchanged.
 
 ## Pairing and controls

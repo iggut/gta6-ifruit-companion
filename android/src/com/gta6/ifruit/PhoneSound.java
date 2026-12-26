@@ -2,15 +2,17 @@ package com.gta6.ifruit;
 
 /** A transient phone event. The server can only select a built-in effect. */
 final class PhoneSound {
+    enum Channel { NAVIGATION, OUTGOING, ALERT }
+
     final int id;
     final String cue;
-    final boolean alert;
+    final Channel channel;
     private final long startedMs;
 
-    private PhoneSound(int id, String cue, boolean alert, long startedMs) {
+    private PhoneSound(int id, String cue, Channel channel, long startedMs) {
         this.id = id;
         this.cue = cue;
-        this.alert = alert;
+        this.channel = channel;
         this.startedMs = startedMs;
     }
 
@@ -20,9 +22,11 @@ final class PhoneSound {
         if (!(id instanceof Integer) || (int)id < 1 || !(cue instanceof String)) return null;
         switch ((String)cue) {
             case "move": case "select": case "back":
-                return new PhoneSound((int)id, (String)cue, false, startedMs);
+                return new PhoneSound((int)id, (String)cue, Channel.NAVIGATION, startedMs);
+            case "ringback": case "pickup": case "hangup":
+                return new PhoneSound((int)id, (String)cue, Channel.OUTGOING, startedMs);
             case "message": case "ring": case "end":
-                return new PhoneSound((int)id, (String)cue, true, startedMs);
+                return new PhoneSound((int)id, (String)cue, Channel.ALERT, startedMs);
             default:
                 return null;
         }
@@ -40,8 +44,10 @@ final class PhoneSound {
             standby = onStandby;
         }
 
-        void stop(Object socket) {
-            if (socket == owner) owner = null;
+        boolean stop(Object socket) {
+            if (socket == null || socket != owner) return false;
+            owner = null;
+            return true;
         }
 
         boolean accept(Object socket, PhoneSound event, long nowMs, boolean audible) {
@@ -52,7 +58,7 @@ final class PhoneSound {
             recent[next] = event.id;
             next = (next + 1) % recent.length;
             long ageMs = nowMs - event.startedMs;
-            return audible && (!standby || event.alert) && ageMs >= 0 && ageMs <= 250;
+            return audible && (!standby || event.channel == Channel.ALERT) && ageMs >= 0 && ageMs <= 250;
         }
     }
 }

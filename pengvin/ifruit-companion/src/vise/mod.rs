@@ -6,6 +6,7 @@ mod contractor;
 mod folder;
 mod fruitbridge;
 mod garage;
+mod help_me;
 mod marv;
 mod notice;
 mod palmshift;
@@ -102,34 +103,6 @@ pub(crate) fn native_back(host: Host) {
     }
 }
 
-fn help_me(_: &str, source: &str) -> Option<String> {
-    // Help Me reuses Settings and watches Backspace/gamepad B to disarm
-    // its service handlers. A companion Back must also end that same call.
-    let mut s = source.to_owned();
-    edit(
-        &mut s,
-        "local function tile_back_pressed(): boolean",
-        r#"local phone_back = false
-pcall(vise.events.on, "ifruit:native_back_v1", function(action)
-    if screen_up and type(action) == "table" and action.kind == "back" then
-        phone_back = true
-    end
-end)
-local function tile_back_pressed(): boolean"#,
-    )?;
-    edit(
-        &mut s,
-        "screen_up, screen_at = true, clock",
-        "screen_up, screen_at, phone_back = true, clock, false",
-    )?;
-    edit(
-        &mut s,
-        "elseif clock - screen_at > 0.4 and tile_back_pressed() then",
-        "elseif phone_back or (clock - screen_at > 0.4 and tile_back_pressed()) then",
-    )?;
-    Some(s)
-}
-
 type Adapter = fn(&str, &str) -> Option<String>;
 
 // Each independent provider checks the exact upstream script in adapt().
@@ -187,7 +160,7 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             "vise_phone_folder.luau",
             folder::adapt as fn(&str, &str) -> Option<String>,
         ),
-        ("help-me", "helpme.luau", help_me),
+        ("help-me", "helpme.luau", help_me::adapt),
         ("vicegarage-boats", "vicegarageboats_hoes.luau", boat::adapt),
         (
             "vicegarage",
@@ -353,27 +326,6 @@ mod tests {
         assert!(!supported("another_mod.luau", MODULE));
     }
 
-    #[test]
-    fn native_back_is_confined_to_an_open_911_call() {
-        let edited = help_me(
-            "helpme.luau",
-            r#"local function tile_back_pressed(): boolean
-    return vise.input.just_pressed("BACKSPACE")
-end
-screen_up, screen_at = true, clock
-if not open then
-    screen_up = false
-elseif clock - screen_at > 0.4 and tile_back_pressed() then
-    hang_up()
-end"#,
-        )
-        .unwrap();
-        assert!(edited.contains("if screen_up and type(action)"));
-        assert!(edited.contains("screen_at, phone_back = true, clock, false"));
-        assert!(edited.contains("phone_back or (clock - screen_at > 0.4 and tile_back_pressed())"));
-        assert_eq!(edited.matches("hang_up()").count(), 1);
-    }
-
     // The third-party sources stay outside this repository. Use a disposable
     // staging folder so this check never updates an installation or its data.
     #[test]
@@ -421,6 +373,26 @@ end"#,
                         .success()
                 );
             };
+            replay(
+                "test-help-me.luau",
+                include_str!("../../tests/help-me.luau").replace("-- INSERT PLAY", {
+                    let source = adapted("helpme.luau");
+                    let start = source.find("local last_sound:").unwrap();
+                    let end = source.find("local function me():").unwrap();
+                    &source[start..end]
+                }),
+            );
+            replay(
+                "test-help-me-label.luau",
+                include_str!("../../tests/help-me-label.luau").replace("-- INSERT TILE", {
+                    let source = adapted("helpme.luau");
+                    let start = source.find("local SETTINGS_APP =").unwrap();
+                    let end = source
+                        .find(r#"-- The "Tow Truck" contact (both ways"#)
+                        .unwrap();
+                    &source[start..end]
+                }),
+            );
             replay(
                 "test-screen.luau",
                 include_str!("../../tests/contractor.luau").replace(

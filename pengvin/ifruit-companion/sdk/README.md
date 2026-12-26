@@ -34,7 +34,7 @@ Use an ID of 1–64 ASCII letters, digits, hyphens or underscores. Keep the name
 
 ## Phone sounds
 
-Native mods can opt in to Android alerts through PengVIn’s event bus. This works without VISE or a phone texture provider. Emit once after your mod successfully plays its standard incoming alert. Keep normal playback and input independent of the event result.
+Native mods can opt in to Android phone sounds through PengVIn’s event bus. This works without VISE or a phone texture provider. Emit once after your audio API accepts the effect. Keep normal playback and input independent of the event result.
 
 ```rust
 fn on_incoming_message(host: &pengvin_mod::Host, played_standard_alert: bool) {
@@ -44,7 +44,9 @@ fn on_incoming_message(host: &pengvin_mod::Host, played_standard_alert: bool) {
 }
 ```
 
-Use `message` for an incoming text, `ring` for each audible incoming ring and `end` when a connected incoming call ends. PengVIn’s `CALL_RINGS` also covers outgoing calls. Check your call’s `CallDesc::DIALS` flag and skip outgoing calls. Skip silent notifications, custom audio, previews, failed requests and redraws.
+Use `message` for an incoming text, `ring` for each audible incoming ring and `end` when a connected incoming call ends. PengVIn’s `CALL_RINGS` also covers outgoing calls. Check your call’s `CallDesc::DIALS` flag. Call state alone cannot tell you whether an effect played.
+
+For an outgoing call with its own phone effects, use `ringback` for the remote ringing tone, `pickup` for connection and `hangup` for disconnection. These effects play only with iFruit open. They never create a standby alert or grant call controls. Skip muted audio, speech, custom ringtones, previews, failed requests and redraws.
 
 Send only the cue in a JSON object of up to 64 UTF-8 bytes. Keep names, message text and audio files private. The companion rejects events with unknown cues or extra fields. Use either this event or the [VISE path](../VISE.md#phone-sounds) for a given alert. Skip alerts already handled by the title’s own ringtone or PhoneComms. Never replay missed events on reconnect.
 

@@ -16,15 +16,20 @@ pub(crate) enum Cue {
     Message,
     Ring,
     End,
+    Ringback,
+    Pickup,
+    Hangup,
 }
 
 impl Cue {
-    fn navigation(self) -> bool {
-        matches!(self, Self::Move | Self::Select | Self::Back)
+    // Reserve standby for incoming alerts. Dialling out never announces
+    // another caller, even if the game uses the same call state for both.
+    fn live_only(self) -> bool {
+        !matches!(self, Self::Message | Self::Ring | Self::End)
     }
 
     #[cfg(unix)]
-    pub(crate) fn alert(body: &str) -> Option<Self> {
+    pub(crate) fn from_mod(body: &str) -> Option<Self> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Event<'a> {
@@ -34,6 +39,9 @@ impl Cue {
             "message" => Some(Self::Message),
             "ring" => Some(Self::Ring),
             "end" => Some(Self::End),
+            "ringback" => Some(Self::Ringback),
+            "pickup" => Some(Self::Pickup),
+            "hangup" => Some(Self::Hangup),
             _ => None,
         }
     }
@@ -48,7 +56,7 @@ pub(crate) struct Sound {
 
 impl Sound {
     pub(crate) fn message(self, now: Instant) -> Option<String> {
-        let ttl = if self.cue.navigation() { 180 } else { 650 };
+        let ttl = if self.cue.live_only() { 180 } else { 650 };
         (now.saturating_duration_since(self.at) <= Duration::from_millis(ttl))
             .then(|| serde_json::json!({"t":"phone_sound","cue":self.cue,"id":self.id}).to_string())
     }
@@ -61,6 +69,9 @@ struct Recent {
     message: Option<(Cue, Instant)>,
     ring: Option<(Cue, Instant)>,
     end: Option<(Cue, Instant)>,
+    ringback: Option<(Cue, Instant)>,
+    pickup: Option<(Cue, Instant)>,
+    hangup: Option<(Cue, Instant)>,
 }
 
 pub(crate) struct Sounds {
@@ -111,6 +122,9 @@ impl Sounds {
             Cue::Message => (&mut state.message, 280),
             Cue::Ring => (&mut state.ring, 280),
             Cue::End => (&mut state.end, 280),
+            Cue::Ringback => (&mut state.ringback, 280),
+            Cue::Pickup => (&mut state.pickup, 280),
+            Cue::Hangup => (&mut state.hangup, 280),
         };
         if last.is_some_and(|(prior, at)| {
             prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
@@ -152,7 +166,7 @@ impl Bridge {
     pub(crate) fn phone_sound(&self, cue: Cue) {
         if self.window_focused.load(Ordering::Relaxed)
             && !self.stopping.load(Ordering::Relaxed)
-            && (!cue.navigation()
+            && (!cue.live_only()
                 || (self.visible.load(Ordering::Acquire)
                     && self.has_viewer()
                     && !self.camera_active.load(Ordering::Relaxed)
@@ -353,17 +367,83 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_effects_require_an_active_phone_and_expire_quickly() {
+        let bridge = Bridge::new(Config::test_config());
+        let mut out = bridge.sounds.subscribe();
+        let effects = [Cue::Ringback, Cue::Pickup, Cue::Hangup];
+        let send = || {
+            for cue in effects {
+                bridge.mod_phone_sound(cue);
+            }
+        };
+        bridge.update_phone_focus(true, true);
+        bridge.visible.store(true, Ordering::Release);
+        send(); // no viewer
+        let _viewer = bridge.latest.subscribe();
+        for (flag, blocked) in [
+            (bridge.visible.as_ref(), false),
+            (&bridge.window_focused, false),
+            (&bridge.stopping, true),
+            (&bridge.camera_active, true),
+            (&bridge.stow_active, true),
+        ] {
+            flag.store(blocked, Ordering::Release);
+            send();
+            flag.store(!blocked, Ordering::Release);
+        }
+        assert!(out.try_recv().is_err());
+        send();
+        for expected in effects {
+            let effect = out.try_recv().unwrap();
+            assert_eq!(effect.cue, expected);
+            assert!(
+                effect
+                    .message(effect.at + Duration::from_millis(181))
+                    .is_none()
+            );
+        }
+        assert!(out.try_recv().is_err());
+    }
+
+    #[test]
+    fn outgoing_call_effects_deduplicate_independently_of_alerts_and_taps() {
+        let sounds = Sounds::default();
+        let mut out = sounds.subscribe();
+        let now = Instant::now();
+        let expected = [
+            Cue::Select,
+            Cue::Ringback,
+            Cue::Pickup,
+            Cue::Message,
+            Cue::Hangup,
+            Cue::Back,
+        ];
+        for cue in expected {
+            sounds.emit(cue, now);
+        }
+        for cue in [Cue::Ringback, Cue::Pickup, Cue::Hangup] {
+            sounds.emit(cue, now + Duration::from_millis(100));
+        }
+        for cue in expected {
+            assert_eq!(out.try_recv().unwrap().cue, cue);
+        }
+        assert!(out.try_recv().is_err());
+    }
+
+    #[test]
     fn custom_paths_or_scripts_cannot_request_files_or_fake_navigation() {
-        assert_eq!(Cue::alert(r#"{"cue":"message"}"#), Some(Cue::Message));
+        assert_eq!(Cue::from_mod(r#"{"cue":"message"}"#), Some(Cue::Message));
         for invalid in [
             r#"{"cue":"move"}"#,
             r#"{"cue":"other.wav"}"#,
+            r#"{"cue":"pickup","voice":"answer"}"#,
+            r#"{"cue":"dial"}"#,
             r#"{"cue":"ring","path":"x"}"#,
             r#"{"cue":"end","cue":"message"}"#,
             "ring",
             "null",
         ] {
-            assert_eq!(Cue::alert(invalid), None);
+            assert_eq!(Cue::from_mod(invalid), None);
         }
     }
 }
