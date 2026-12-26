@@ -24,13 +24,22 @@ struct Owner {
     id: usize,
     revision: u64,
     until: Instant,
-    pending: Option<Vec<u8>>,
+    picture: Option<Arc<Vec<u8>>>,
+    verified: u64,
     submitted: bool,
+}
+
+#[derive(Default)]
+struct Layer {
+    revision: u64,
+    pixels: Arc<Vec<u8>>,
+    sent: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Surface {
     owner: Option<Owner>,
+    layer: Layer,
     conflict_until: Option<Instant>,
     generation: u64,
 }
@@ -51,7 +60,7 @@ impl Surface {
         if let Some(owner) = &mut self.owner {
             if owner.id != id {
                 // No last-writer-wins. Require a full lease without a competitor.
-                owner.pending = None;
+                owner.picture = None;
                 owner.submitted = false;
                 self.conflict_until = Some(until);
                 return;
@@ -69,15 +78,21 @@ impl Surface {
                 id,
                 revision,
                 until,
-                pending: None,
+                picture: None,
+                verified: 0,
                 submitted: false,
             });
         }
         let o = self.owner.as_mut().unwrap();
         o.until = until;
-        if watching && self.conflict_until.is_none() && !o.submitted && o.pending.is_none() {
-            o.pending = Some(data.to_vec());
+        if watching && self.conflict_until.is_none() && o.picture.is_none() {
+            o.picture = Some(Arc::new(data.to_vec()));
         }
+    }
+
+    pub(super) fn sample_layer(&mut self, paint: Option<&crate::mirror::Paint>) {
+        let layer = &mut self.layer;
+        layer.revision = paint.map_or(0, |p| p.layer(layer.revision, &mut layer.pixels));
     }
 
     pub(super) fn route(
@@ -86,33 +101,61 @@ impl Surface {
         watching: bool,
         busy: bool,
         now: Instant,
-    ) -> (Route, Option<Vec<u8>>) {
+    ) -> (Route, Option<Arc<Vec<u8>>>) {
         self.expire(now);
+        let layer = &mut self.layer;
+        if !watching
+            || self.owner.is_some()
+            || self.conflict_until.is_some()
+            || base != Route::Native
+            || layer.revision == 0
+            || layer.revision == u64::MAX
+        {
+            layer.sent = 0;
+        }
         if !watching {
             if let Some(o) = &mut self.owner {
                 o.submitted = false;
-                o.pending = None;
+                o.picture = None;
+                o.verified = 0;
             }
             return (base, None);
         }
         if self.conflict_until.is_some() {
             return (Route::Protected, None);
         }
+        let blocked = layer.revision == u64::MAX || (layer.revision != 0 && base != Route::Native);
         let Some(o) = &mut self.owner else {
+            if blocked {
+                return (Route::Protected, None);
+            }
+            if layer.revision != 0 {
+                // A VISE overlay can supply pixels without a public action
+                // channel. Never redirect touches to the grid underneath.
+                let send = layer.sent != layer.revision;
+                layer.sent = layer.revision;
+                return (Route::Layer, send.then(|| layer.pixels.clone()));
+            }
             return (base.guard_overlay(busy), None);
         };
         // A private layer can own the native surface (including a VISE
         // native overlay), never an attached target or a host-managed app.
-        if base != Route::Native {
+        if blocked || base != Route::Native || (o.verified != 0 && layer.revision == 0) {
             o.submitted = false;
-            o.pending = None;
             return (Route::Protected, None);
         }
-        let pixels = o.pending.take();
-        o.submitted |= pixels.is_some();
-        if !o.submitted {
+        let Some(picture) = &o.picture else {
+            return (Route::Protected, None);
+        };
+        // A provider may also use the host's layer API. Verify the
+        // finished picture once per revision before enabling its input.
+        if layer.revision != 0 && o.verified != layer.revision && picture != &layer.pixels {
+            o.submitted = false;
             return (Route::Protected, None);
         }
+        o.verified = layer.revision;
+        let pixels = (!o.submitted).then(|| picture.clone());
+        o.submitted = true;
         (Route::Provider(self.generation), pixels)
     }
 
@@ -192,22 +235,86 @@ mod tests {
     use crate::server::Control;
 
     #[test]
+    fn passive_texture_never_claims_inputs_and_replays_after_a_gap() {
+        let mut s = Surface::default();
+        let now = Instant::now();
+        let read = |s: &mut Surface| s.route(Route::Native, true, true, now);
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        s.layer.revision = u64::MAX;
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        s.layer.revision = 1;
+        s.layer.pixels = Arc::new(vec![7]);
+        let (route, frame) = read(&mut s);
+        assert_eq!(route, Route::Layer);
+        assert_eq!(route.managed(), 0);
+        assert_eq!(frame.unwrap().as_slice(), [7]);
+        assert_eq!(read(&mut s), (Route::Layer, None));
+        s.layer.revision = 2;
+        s.layer.pixels = Arc::new(vec![8]);
+        assert_eq!(read(&mut s).1.unwrap().as_slice(), [8]);
+        assert_eq!(
+            s.route(Route::Overlay, true, false, now),
+            (Route::Protected, None)
+        );
+        assert!(read(&mut s).1.is_some());
+        assert_eq!(
+            s.route(Route::Native, false, true, now),
+            (Route::Native, None)
+        );
+        assert!(read(&mut s).1.is_some());
+        s.sample_layer(None);
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        assert_eq!(
+            s.route(Route::Native, true, false, now),
+            (Route::Native, None)
+        );
+    }
+
+    #[test]
+    fn active_provider_requires_matching_visible_pixels() {
+        let mut s = Surface::default();
+        let now = Instant::now();
+        let read = |s: &mut Surface| s.route(Route::Native, true, true, now);
+        s.layer.pixels = Arc::new(vec![7]);
+        s.layer.revision = 1;
+        s.show(5, 1, &[6], true, now);
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        assert!(!s.owner.as_ref().unwrap().submitted);
+        s.show(5, 2, &[7], true, now);
+        let (owner, frame) = read(&mut s);
+        assert!(matches!(owner, Route::Provider(_)));
+        assert_eq!(frame.unwrap().as_slice(), [7]);
+        assert_eq!(read(&mut s), (owner, None));
+        s.layer.revision = 2;
+        s.layer.pixels = Arc::new(vec![8]);
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        assert!(!s.owner.as_ref().unwrap().submitted);
+        s.layer.revision = 0;
+        assert_eq!(read(&mut s), (Route::Protected, None));
+        s.layer.revision = 2;
+        s.show(5, 3, &[8], true, now);
+        assert!(matches!(read(&mut s).0, Route::Provider(_)));
+        s.layer.revision = u64::MAX;
+        assert_eq!(read(&mut s), (Route::Protected, None));
+    }
+
+    #[test]
     fn one_copy_per_picture_and_fresh_generation_after_close_or_expiry() {
         let mut state = Surface::default();
         let now = Instant::now();
         state.show(1, 1, &[1], false, now);
-        assert!(state.owner.as_ref().unwrap().pending.is_none());
+        assert!(state.owner.as_ref().unwrap().picture.is_none());
         state.show(1, 1, &[2], true, now);
         let (id, pixels) = state.route(Route::Native, true, true, now);
         assert!(matches!(id, Route::Provider(_)));
-        assert_eq!(pixels.unwrap(), [2]);
+        assert_eq!(pixels.unwrap().as_slice(), [2]);
         state.show(1, 1, &[3], true, now);
         assert_eq!(state.route(Route::Native, true, true, now), (id, None));
         state.show(1, 2, &[4], true, now);
         state.show(1, 1, &[3], true, now);
         let (next, pixels) = state.route(Route::Native, true, true, now);
         assert_ne!(next, id);
-        assert_eq!(pixels.unwrap(), [4]);
+        assert_eq!(pixels.unwrap().as_slice(), [4]);
         assert_eq!(
             state.route(Route::Native, true, true, now + LEASE),
             (Route::Protected, None)
@@ -240,7 +347,7 @@ mod tests {
         state.show(2, 1, &[3], true, now + LEASE);
         let (id, pixels) = state.route(Route::Native, true, false, now + LEASE);
         assert!(matches!(id, Route::Provider(_)));
-        assert_eq!(pixels.unwrap(), [3]);
+        assert_eq!(pixels.unwrap().as_slice(), [3]);
     }
 
     #[test]

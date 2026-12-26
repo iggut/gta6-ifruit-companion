@@ -1,3 +1,21 @@
+diff --git i/crates/pengvin-gpu/src/d3d12x/list.rs w/crates/pengvin-gpu/src/d3d12x/list.rs
+index 91a890fa..014652bd 100644
+--- i/crates/pengvin-gpu/src/d3d12x/list.rs
++++ w/crates/pengvin-gpu/src/d3d12x/list.rs
+@@ -5121,7 +5121,12 @@ impl CommandList {
+                 .collect();
+             self.own_site(InternalSite::CopyMemoryToImage);
+             copy_memory_image(vk, self.cmd, image.image, &regions, true);
+-            layer.count();
++            layer.count(|slot| {
++                let id = screen_id(made.address, 0, 0);
++                if slot.load(std::sync::atomic::Ordering::Relaxed) != id && crate::screens::watched(512, 1024) {
++                    super::sync::phone_upload(self.cmd, slot.clone(), id);
++                }
++            });
+         }
+         crate::d3d12x::sync::memory_barrier(self.cmd);
+         self.stray();
 diff --git i/crates/pengvin-gpu/src/d3d12x/screens.rs w/crates/pengvin-gpu/src/d3d12x/screens.rs
 index 77cf3b52..e2faaa81 100644
 --- i/crates/pengvin-gpu/src/d3d12x/screens.rs
@@ -137,6 +155,260 @@ index 77cf3b52..e2faaa81 100644
      let everything = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
      unsafe {
          vk.order(
+diff --git i/crates/pengvin-gpu/src/d3d12x/sync.rs w/crates/pengvin-gpu/src/d3d12x/sync.rs
+index 34c4f3f5..381b299f 100644
+--- i/crates/pengvin-gpu/src/d3d12x/sync.rs
++++ w/crates/pengvin-gpu/src/d3d12x/sync.rs
+@@ -143,6 +143,9 @@ struct Recording {
+     score: Option<Arc<Score>>,
+     after: Vec<RetileJob>,
+     things: Vec<Box<dyn Any + Send>>,
++    // No pixels or foreign callbacks. Only an actual submission can
++    // associate a mod's full layer with the observed phone texture.
++    phone: Vec<(Arc<AtomicU64>, u64)>,
+     pending: usize,
+     sent: Points,
+     /// Let go while submissions of it were queued, by its list (`Some(false)`) or by its allocator (`Some(true)`): the last of
+@@ -785,6 +788,10 @@ pub(super) fn defer_batches<'a>(batches: impl IntoIterator<Item = (&'a mut Batch
+     }
+ }
+
++pub(super) fn phone_upload(cmd: VkCommandBuffer, slot: Arc<AtomicU64>, screen: u64) {
++    attached(&mut list_shard(cmd), cmd).phone.push((slot, screen));
++}
++
+ pub(crate) fn hold<T: Send + 'static>(cmd: VkCommandBuffer, thing: T) {
+     if cmd == 0 {
+         retire_since(thing, now());
+@@ -1262,6 +1269,11 @@ fn let_go_lists(ended: Vec<Recording>) {
+
+ impl Recording {
+     fn submitted(&mut self, lane: usize, value: u64) -> Option<Points> {
++        if !self.phone.is_empty() {
++            for (slot, screen) in self.phone.drain(..) {
++                slot.store(screen, Ordering::Release);
++            }
++        }
+         let before = (self.sent[lane] == 0 && self.sent != [0; LANES]).then_some(self.sent);
+         self.sent[lane] = self.sent[lane].max(value);
+         before
+@@ -3827,6 +3839,26 @@ mod tests {
+         ours.is_empty()
+     }
+
++    #[test]
++    fn phone_upload_follows_submission_and_not_command_buffer_reuse() {
++        let cmd: VkCommandBuffer = 0xD174_8938;
++        let gone = Arc::new(AtomicU64::new(0));
++        let turn = opened(cmd);
++        phone_upload(cmd, gone.clone(), 19);
++        closed(cmd);
++        abandoned(cmd, turn);
++        let active = Arc::new(AtomicU64::new(0));
++        let turn = opened(cmd);
++        phone_upload(cmd, active.clone(), 20);
++        closed(cmd);
++        let batch = deferred(&[cmd]);
++        assert_eq!(active.load(Ordering::Acquire), 0);
++        batch.submitted(0, (0, 7));
++        assert_eq!(active.load(Ordering::Acquire), 20);
++        assert_eq!(gone.load(Ordering::Acquire), 0);
++        abandoned(cmd, turn);
++    }
++
+     #[test]
+     fn what_a_list_holds_outlives_its_reset_and_its_queue_and_goes_once_the_card_passes_it() {
+
+diff --git i/crates/pengvin-gpu/src/d3d12x/texture_layers.rs w/crates/pengvin-gpu/src/d3d12x/texture_layers.rs
+index dd4db359..9f87bb58 100644
+--- i/crates/pengvin-gpu/src/d3d12x/texture_layers.rs
++++ w/crates/pengvin-gpu/src/d3d12x/texture_layers.rs
+@@ -18,6 +18,41 @@ pub(crate) struct Layer {
+     texels: Arc<[u8]>,
+     boxes: Arc<[[u32; 4]]>,
+     laid: Arc<AtomicU64>,
++    phone: Option<PhoneUpload>,
++}
++
++// Per picture, unlike the SDK's cumulative per-owner laid counter. Cloning
++// a layer while recording an old list must never validate its replacement.
++#[derive(Clone)]
++struct PhoneUpload {
++    revision: u64,
++    screen: Arc<AtomicU64>,
++}
++
++static REVISION: AtomicU64 = AtomicU64::new(1);
++
++/// Only a single whole picture on the observed phone can be mirrored.
++/// A pending upload or a competitor hides the underlying stock controls.
++pub enum PhoneLayer {
++    Absent,
++    Protected,
++    Page(u64, Arc<[u8]>),
++}
++
++fn snapshot(layers: &[Layer], screen: u64) -> PhoneLayer {
++    let mut matching = layers.iter().filter(|l| (l.width, l.height) == (512, 1024));
++    let count = matching.clone().count();
++    let Some(layer) = matching.find(|l| l.phone.is_some()) else { return PhoneLayer::Absent };
++    let upload = layer.phone.as_ref().unwrap();
++    if count != 1 || screen == 0 || upload.screen.load(Ordering::Acquire) != screen {
++        return PhoneLayer::Protected;
++    }
++    PhoneLayer::Page(upload.revision, Arc::clone(&layer.texels))
++}
++
++pub fn phone_layer(screen: u64) -> PhoneLayer {
++    if !any() { return PhoneLayer::Absent; }
++    snapshot(&LAYERS.read().unwrap_or_else(|e| e.into_inner()), screen)
+ }
+
+ impl Layer {
+@@ -39,7 +74,10 @@ impl Layer {
+         })
+     }
+
+-    pub(crate) fn count(&self) {
++    pub(crate) fn count(&self, record: impl FnOnce(&Arc<AtomicU64>)) {
++        if let Some(phone) = &self.phone {
++            record(&phone.screen);
++        }
+         if self.laid.fetch_add(1, Ordering::Relaxed) == 0 {
+             tracing::info!(width = self.width, height = self.height, "a mod's picture is on the title's texture");
+         }
+@@ -88,18 +126,25 @@ pub fn set(owner: usize, width: u32, height: u32, rgba: Vec<u8>, boxes: Vec<[u32
+             texels.extend_from_slice(row);
+         }
+     }
+-    edit(|layers| {
+-        let at = layers.iter().position(|l| l.is(owner, width, height));
+-        let laid = at.map(|i| Arc::clone(&layers[i].laid)).unwrap_or_default();
+-        let layer = Layer { owner, width, height, texels: texels.into(), boxes: boxes.into(), laid };
+-        match at {
+-            Some(i) => layers[i] = layer,
+-            None => layers.push(layer),
+-        }
+-    });
++    edit(|layers| replace(layers, owner, width, height, texels, boxes));
+     true
+ }
+
++fn replace(layers: &mut Vec<Layer>, owner: usize, width: u32, height: u32, texels: Vec<u8>, boxes: Vec<[u32; 4]>) {
++    let at = layers.iter().position(|l| l.is(owner, width, height));
++    let laid = at.map(|i| Arc::clone(&layers[i].laid)).unwrap_or_default();
++    let phone = ((width, height) == (512, 1024) && boxes.as_slice() == [[0, 0, 512, 1024]])
++        .then(|| PhoneUpload {
++            revision: REVISION.fetch_add(1, Ordering::Relaxed).clamp(1, u64::MAX - 1),
++            screen: Arc::default(),
++        });
++    let layer = Layer { owner, width, height, texels: texels.into(), boxes: boxes.into(), laid, phone };
++    match at {
++        Some(i) => layers[i] = layer,
++        None => layers.push(layer),
++    }
++}
++
+ pub fn clear(owner: usize, width: u32, height: u32) -> bool {
+     edit(|layers| {
+         let before = layers.len();
+@@ -117,3 +162,96 @@ pub fn laid(owner: usize, width: u32, height: u32) -> u64 {
+     let layers = LAYERS.read().unwrap_or_else(|e| e.into_inner());
+     layers.iter().find(|l| l.is(owner, width, height)).map_or(0, |l| l.laid.load(Ordering::Relaxed))
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const PAGE: [u32; 4] = [0, 0, 512, 1024];
++    const ICON: [u32; 4] = [30, 700, 110, 780];
++
++    // Use the production replacement path on a private registry. Other tests
++    // can set layers or take snapshots without seeing this phone.
++    fn put(layers: &mut Vec<Layer>, owner: usize, colour: u8, boxes: &[[u32; 4]]) {
++        let bytes = boxes.iter().copied().map(box_bytes).sum();
++        replace(layers, owner, 512, 1024, vec![colour; bytes], boxes.to_vec());
++    }
++
++    fn page(layers: &[Layer], screen: u64) -> (u64, Arc<[u8]>) {
++        let PhoneLayer::Page(revision, bytes) = snapshot(layers, screen) else {
++            panic!("expected the uploaded page");
++        };
++        assert_ne!(revision, 0);
++        assert_ne!(revision, u64::MAX);
++        (revision, bytes)
++    }
++
++    #[test]
++    fn an_upload_belongs_to_one_picture_on_the_observed_screen() {
++        let mut layers = Vec::new();
++        put(&mut layers, 1, 0x27, &[PAGE]);
++        let submitted = layers[0].clone();
++        assert!(matches!(snapshot(&layers, 0), PhoneLayer::Protected));
++        assert!(matches!(snapshot(&layers, 91), PhoneLayer::Protected));
++        submitted.count(|slot| slot.store(91, Ordering::Release));
++        assert!(matches!(snapshot(&layers, 0), PhoneLayer::Protected));
++        assert!(matches!(snapshot(&layers, 92), PhoneLayer::Protected));
++        let (revision, pixels) = page(&layers, 91);
++        assert_eq!(pixels.len(), box_bytes(PAGE));
++        assert!(pixels.iter().all(|&b| b == 0x27));
++        submitted.count(|slot| slot.store(91, Ordering::Release));
++        let (again, same_pixels) = page(&layers, 91);
++        assert_eq!(revision, again);
++        assert!(Arc::ptr_eq(&pixels, &same_pixels));
++
++        // The SDK count spans revisions, but a delayed old list cannot make
++        // its replacement eligible or change the replacement's screen.
++        put(&mut layers, 1, 0x76, &[PAGE]);
++        submitted.count(|slot| slot.store(91, Ordering::Release));
++        assert_eq!(layers[0].laid.load(Ordering::Relaxed), 3);
++        assert!(matches!(snapshot(&layers, 91), PhoneLayer::Protected));
++        layers[0].count(|slot| slot.store(92, Ordering::Release));
++        submitted.count(|slot| slot.store(91, Ordering::Release));
++        assert!(matches!(snapshot(&layers, 91), PhoneLayer::Protected));
++        let (replacement, new_pixels) = page(&layers, 92);
++        assert_ne!(revision, replacement);
++        assert!(new_pixels.iter().all(|&b| b == 0x76));
++        assert!(pixels.iter().all(|&b| b == 0x27));
++    }
++
++    #[test]
++    fn icons_banners_and_other_sizes_do_not_claim_the_phone() {
++        let mut layers = Vec::new();
++        replace(&mut layers, 1, 4, 4, vec![0; 64], vec![[0, 0, 4, 4]]);
++        for boxes in [vec![ICON], vec![[0, 8, 512, 56]], vec![[0, 0, 512, 512], [0, 512, 512, 1024]]] {
++            put(&mut layers, 1, 1, &boxes);
++            assert_eq!(layers.len(), 2);
++            layers[1].count(|_| panic!("a partial layer must not resolve a screen"));
++            assert!(matches!(snapshot(&layers, 17), PhoneLayer::Absent));
++        }
++        put(&mut layers, 1, 2, &[PAGE]);
++        let old = layers[1].clone();
++        old.count(|slot| slot.store(17, Ordering::Release));
++        assert!(matches!(snapshot(&layers, 17), PhoneLayer::Page(..)));
++        put(&mut layers, 1, 3, &[ICON]);
++        old.count(|slot| slot.store(17, Ordering::Release));
++        assert!(matches!(snapshot(&layers, 17), PhoneLayer::Absent));
++    }
++
++    #[test]
++    fn another_layer_of_the_same_size_blocks_either_draw_order() {
++        let mut layers = Vec::new();
++        put(&mut layers, 1, 1, &[PAGE]);
++        layers[0].count(|slot| slot.store(9, Ordering::Release));
++        let (revision, _) = page(&layers, 9);
++        for other in [ICON, PAGE] {
++            put(&mut layers, 2, 2, &[other]);
++            assert!(matches!(snapshot(&layers, 9), PhoneLayer::Protected));
++            layers[1].count(|slot| slot.store(9, Ordering::Release));
++            layers.reverse();
++            assert!(matches!(snapshot(&layers, 9), PhoneLayer::Protected));
++            layers.retain(|l| l.owner != 2);
++            assert_eq!(page(&layers, 9).0, revision);
++        }
++    }
++}
 diff --git i/crates/pengvin-gpu/src/screens.rs w/crates/pengvin-gpu/src/screens.rs
 index 7aedae84..9faf86cd 100644
 --- i/crates/pengvin-gpu/src/screens.rs
@@ -298,10 +570,10 @@ index 7aedae84..9faf86cd 100644
          BEHIND.call_once(|| {
              tracing::info!(
 diff --git i/crates/pengvin-runtime/src/mods/screens.rs w/crates/pengvin-runtime/src/mods/screens.rs
-index 095af760..09047c0d 100644
+index 095af760..c70cca72 100644
 --- i/crates/pengvin-runtime/src/mods/screens.rs
 +++ w/crates/pengvin-runtime/src/mods/screens.rs
-@@ -8,17 +8,45 @@ use pengvin_mod::screens::{ScreenPaint, ScreenPoint, ScreenReadFn, ScreenWatcher
+@@ -8,17 +8,78 @@ use pengvin_mod::screens::{ScreenPaint, ScreenPoint, ScreenReadFn, ScreenWatcher
 
  use pengvin_gpu::screens::{self, Paint, Point, Rect, ScreenWatch, Style, Wanted};
 
@@ -317,6 +589,39 @@ index 095af760..09047c0d 100644
 +    on_post: Option<PostFn>,
 +}
 +const _: () = assert!(size_of::<PostWatch>() == 56);
++
++const LAYER_MAGIC: u64 = 0x4946_5255_4954_0003;
++type LayerFn = unsafe extern "C" fn(u64, u64, *mut u8, usize) -> u64;
++#[repr(C)]
++struct LayerWatch {
++    post: PostWatch,
++    bind: Option<extern "C" fn(usize, LayerFn)>,
++}
++const _: () = assert!(size_of::<LayerWatch>() == 64);
++
++// Zero is no full layer, MAX is ambiguous or pending. When a revision is
++// unchanged the caller already has these bytes. Never lend a host pointer.
++unsafe extern "C" fn phone_layer(screen: u64, last: u64, out: *mut u8, len: usize) -> u64 {
++    let picture = pengvin_gpu::d3d12x::texture_layers::phone_layer(screen);
++    // SAFETY: the caller lends its output buffer for this call only.
++    unsafe { copy_layer(picture, last, out, len) }
++}
++
++unsafe fn copy_layer(picture: pengvin_gpu::d3d12x::texture_layers::PhoneLayer, last: u64, out: *mut u8, len: usize) -> u64 {
++    use pengvin_gpu::d3d12x::texture_layers::PhoneLayer;
++    match picture {
++        PhoneLayer::Absent => 0,
++        PhoneLayer::Protected => u64::MAX,
++        PhoneLayer::Page(revision, bytes) => {
++            if out.is_null() || len != 512 * 1024 * 4 || len != bytes.len() { return u64::MAX; }
++            if last != revision {
++                // SAFETY: the caller lends a writable output buffer for this call only.
++                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, len) };
++            }
++            revision
++        }
++    }
++}
 +
  /// A mod's read callback, copied out of its watcher at `watch`.
  struct Ffi {
@@ -348,7 +653,7 @@ index 095af760..09047c0d 100644
              // SAFETY: the pixels are lent for this call only.
              unsafe { on_read(self.user, screen, rgba.as_ptr(), rgba.len()) }
          }
-@@ -62,8 +90,8 @@ unsafe fn owner<'a>(ctx: usize) -> Option<&'a Watchers> {
+@@ -62,8 +123,8 @@ unsafe fn owner<'a>(ctx: usize) -> Option<&'a Watchers> {
  }
 
  /// Registers a copy of the mod's watcher. 0 if it is null, its `size` is below v1.4's, the mod has
@@ -359,21 +664,31 @@ index 095af760..09047c0d 100644
  unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usize) -> u64 {
      // SAFETY: the table's `ctx`.
      let Some(owner) = (unsafe { owner(ctx) }) else {
-@@ -78,7 +106,25 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+@@ -78,7 +139,35 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
          return 0;
      }
      // SAFETY: `size` says the v1.4 fields are there; they are copied before returning.
 -    let w = unsafe { watcher.read_unaligned() };
 +    let mut w = unsafe { watcher.read_unaligned() };
 +    let mut on_post = None;
-+    if w.read_x == u32::MAX && w.read_width != 0 {
-+        if w.on_read.is_some() || size as usize != size_of::<PostWatch>() {
++    let mut bind = None;
++    if w.read_x == u32::MAX && (w.read_width != 0 || size as usize == size_of::<LayerWatch>()) {
++        let layers = size as usize == size_of::<LayerWatch>();
++        if w.on_read.is_some() || (!layers && size as usize != size_of::<PostWatch>()) {
 +            return 0;
 +        }
 +        let extended = watcher.cast::<PostWatch>();
 +        // SAFETY: the caller lends `size` bytes. Check the marker before
 +        // reading any function pointer from the extension.
-+        if unsafe { (&raw const (*extended).magic).read_unaligned() } != POST_MAGIC {
++        let magic = unsafe { (&raw const (*extended).magic).read_unaligned() };
++        if layers {
++            if magic != LAYER_MAGIC || (w.width, w.height, w.read_width, w.read_height) != (512, 1024, 512, 1024) {
++                return 0;
++            }
++            // SAFETY: the extended size and marker match LayerWatch.
++            bind = unsafe { (&raw const (*watcher.cast::<LayerWatch>()).bind).read_unaligned() };
++            if bind.is_none() { return 0; }
++        } else if magic != POST_MAGIC {
 +            return 0;
 +        }
 +        // SAFETY: the marker and size identify the callback's signature.
@@ -386,11 +701,14 @@ index 095af760..09047c0d 100644
      let read = Rect {
          x: w.read_x,
          y: w.read_y,
-@@ -92,7 +138,13 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+@@ -91,9 +180,19 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+         read: (w.read_width != 0).then_some(read),
          every: Duration::from_millis(u64::from(w.read_every_ms)),
      };
-     owner.0.register(HookKind::Screen, || {
+-    owner.0.register(HookKind::Screen, || {
 -        screens::watch(wanted, Arc::new(Ffi { calls: owner.0.clone(), on_read: w.on_read, user }))
+-    })
++    let handle = owner.0.register(HookKind::Screen, || {
 +        let ffi = Ffi {
 +            calls: owner.0.clone(),
 +            on_read: w.on_read,
@@ -398,14 +716,115 @@ index 095af760..09047c0d 100644
 +            user,
 +        };
 +        screens::watch(wanted, Arc::new(ffi))
-     })
++    });
++    if handle != 0 && let Some(bind) = bind && let Some(_call) = owner.0.enter() {
++        bind(user, phone_layer);
++    }
++    handle
  }
 
-@@ -199,6 +251,115 @@ mod tests {
+ /// Removes one of the mod's own watchers. The mod's list is let go before the registry waits for
+@@ -199,6 +298,211 @@ mod tests {
          }
      }
 
 +    unsafe extern "C" fn receive_post(_: usize, _: u64, _: *const u8, _: usize, _: bool, _: PressFn) {}
++
++    #[test]
++    fn layer_watch_binds_once_only_for_a_valid_full_phone_request() {
++        use std::sync::Mutex;
++        extern "C" fn remember(user: usize, poll: LayerFn) {
++            // SAFETY: register lends its local collector until the owner closes.
++            let calls = unsafe { &*(user as *const Mutex<Vec<LayerFn>>) };
++            calls.lock().unwrap_or_else(|e| e.into_inner()).push(poll);
++        }
++        unsafe extern "C" fn legacy(_: usize, _: u64, _: *const u8, _: usize) {}
++        let calls = Mutex::new(Vec::<LayerFn>::new());
++        let owner = Watchers::default();
++        let api = owner.api();
++        let request = || LayerWatch {
++            post: PostWatch {
++                base: ScreenWatcher {
++                    height: 1024,
++                    read_x: u32::MAX,
++                    read_width: 512,
++                    read_height: 1024,
++                    ..watcher(size_of::<LayerWatch>() as u32, 512)
++                },
++                magic: LAYER_MAGIC,
++                on_post: Some(receive_post),
++            },
++            bind: Some(remember),
++        };
++        // SAFETY: every request fits the allocation. Both callbacks are static.
++        let register = |r: &LayerWatch| unsafe {
++            (api.watch)(api.ctx, &raw const r.post.base, std::ptr::from_ref(&calls) as usize)
++        };
++        let reject = |change: fn(&mut LayerWatch)| {
++            let mut bad = request();
++            change(&mut bad);
++            assert_eq!(register(&bad), 0);
++        };
++        reject(|r| r.post.base.size = size_of::<PostWatch>() as u32);
++        reject(|r| r.post.base.size -= 1);
++        reject(|r| r.post.magic = POST_MAGIC);
++        reject(|r| r.post.magic = 0);
++        reject(|r| r.post.base.width += 1);
++        reject(|r| r.post.base.height += 1);
++        reject(|r| r.post.base.read_width -= 1);
++        reject(|r| r.post.base.read_width = 0);
++        reject(|r| r.post.base.read_height -= 1);
++        reject(|r| r.post.base.read_y = 1);
++        reject(|r| r.post.base.on_read = Some(legacy));
++        reject(|r| r.post.on_post = None);
++        reject(|r| r.bind = None);
++
++        // The same caller may retry v2. Only the prefix is readable then,
++        // even when the storage beyond it still contains a bind callback.
++        let mut fallback = request();
++        fallback.post.base.size = size_of::<PostWatch>() as u32;
++        fallback.post.magic = POST_MAGIC;
++        let v2 = register(&fallback);
++        assert_ne!(v2, 0);
++        assert!(calls.lock().unwrap().is_empty());
++        // SAFETY: the handle is registered with this live owner.
++        assert!(unsafe { (api.unwatch)(api.ctx, v2) });
++
++        let v3 = register(&request());
++        assert_ne!(v3, 0);
++        owner.close();
++        assert_eq!(register(&request()), 0);
++        let calls = calls.lock().unwrap();
++        assert_eq!(calls.len(), 1);
++        assert!(std::ptr::fn_addr_eq(calls[0], phone_layer as LayerFn));
++    }
++
++    #[test]
++    fn layer_poll_copies_only_a_changed_complete_picture() {
++        use pengvin_gpu::d3d12x::texture_layers::PhoneLayer;
++        const LEN: usize = 512 * 1024 * 4;
++        let pixels: Arc<[u8]> = vec![0x32; LEN].into();
++        let page = || PhoneLayer::Page(77, Arc::clone(&pixels));
++        let mut output = vec![0xaa; LEN + 1];
++        let start = output.as_mut_ptr();
++        // SAFETY: start is valid for LEN + 1 writable bytes, separate from
++        // the immutable snapshot. Null must be rejected before dereference.
++        unsafe {
++            assert_eq!(copy_layer(PhoneLayer::Absent, 0, start, LEN), 0);
++            assert_eq!(copy_layer(PhoneLayer::Protected, 77, start, LEN), u64::MAX);
++            assert_eq!(copy_layer(page(), 0, std::ptr::null_mut(), LEN), u64::MAX);
++            assert_eq!(copy_layer(page(), 0, start, LEN - 1), u64::MAX);
++            assert_eq!(copy_layer(page(), 0, start, LEN + 1), u64::MAX);
++            let short = PhoneLayer::Page(77, Arc::from([0x01u8; 4]));
++            assert_eq!(copy_layer(short, 0, start, LEN), u64::MAX);
++            assert_eq!(copy_layer(page(), 77, start, LEN), 77);
++        }
++        assert!(output.iter().all(|&v| v == 0xaa));
++        // SAFETY: a distinct buffer with one trailing sentinel byte.
++        assert_eq!(unsafe { copy_layer(page(), 76, output.as_mut_ptr(), LEN) }, 77);
++        assert_eq!(&output[..LEN], pixels.as_ref());
++        assert_eq!(output[LEN], 0xaa);
++    }
 +
 +    #[test]
 +    fn post_watch_requires_a_complete_explicit_request() {

@@ -16,6 +16,8 @@ pub(super) enum Route {
     Native,
     Attached(Display),
     Provider(u64),
+    // A complete private texture. It supplies pixels only, never actions.
+    Layer,
     Managed { app: u32, screen: u64 },
     Overlay,
     Protected,
@@ -74,15 +76,33 @@ struct PostWatch {
 }
 const _: () = assert!(size_of::<PostWatch>() == 56);
 
+type LayerFn = unsafe extern "C" fn(u64, u64, *mut u8, usize) -> u64;
+#[repr(C)]
+struct LayerWatch {
+    post: PostWatch,
+    bind: Option<extern "C" fn(usize, LayerFn)>,
+}
+const _: () = assert!(size_of::<LayerWatch>() == 64);
+
+extern "C" fn bind_layer(user: usize, reader: LayerFn) {
+    if user != 0 {
+        // SAFETY: only the native phone watcher supplies this callback.
+        // The host binds its static reader synchronously at registration.
+        let capture = unsafe { &*(user as *const Capture) };
+        let _ = capture.paint.reader.set(reader);
+    }
+}
+
 fn watch(
     host: Host,
     width: u32,
     height: u32,
     interval: u32,
     user: usize,
-    on_post: Read,
-    on_read: pengvin_mod::screens::ScreenReadFn,
+    callbacks: (Read, pengvin_mod::screens::ScreenReadFn),
+    layers: bool,
 ) -> Option<(u64, bool)> {
+    let (on_post, on_read) = callbacks;
     let base = ScreenWatcher {
         size: ScreenWatcher::SIZE_V1_4,
         width,
@@ -106,6 +126,25 @@ fn watch(
         on_post: Some(on_post),
     };
     let api = &host.raw().screens;
+    if layers {
+        let extended = LayerWatch {
+            post: PostWatch {
+                base: ScreenWatcher {
+                    size: size_of::<LayerWatch>() as u32,
+                    ..request.base
+                },
+                magic: 0x4946_5255_4954_0003,
+                on_post: Some(on_post),
+            },
+            bind: Some(bind_layer),
+        };
+        // SAFETY: a complete LayerWatch, including its ScreenWatcher prefix,
+        // is live until the synchronous call returns. Older hosts reject it.
+        let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&extended).cast(), user) };
+        if handle != 0 {
+            return Some((handle, true));
+        }
+    }
     // SAFETY: both layouts begin with ScreenWatcher. The host copies this
     // request synchronously. Both callback contexts outlive unwatch.
     let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&request).cast(), user) };
@@ -119,12 +158,26 @@ fn watch(
 #[derive(Default)]
 pub(super) struct Paint {
     screen: AtomicU64,
+    observed: AtomicU64,
+    reader: OnceLock<LayerFn>,
     press: OnceLock<Press>,
 }
 
 impl Paint {
     pub fn clear(&self) {
         self.screen.store(0, Ordering::Release);
+        self.observed.store(0, Ordering::Release);
+    }
+    pub fn layer(&self, last: u64, pixels: &mut Arc<Vec<u8>>) -> u64 {
+        let Some(read) = self.reader.get() else {
+            return 0;
+        };
+        let screen = self.observed.load(Ordering::Acquire);
+        let output = Arc::make_mut(pixels);
+        output.resize(RGBA_BYTES, 0);
+        // SAFETY: the static reader accepts a writable 512x1024 RGBA
+        // buffer and never retains it. No other mod's code is called.
+        unsafe { read(screen, last, output.as_mut_ptr(), output.len()) }
     }
     pub fn screen(&self) -> u64 {
         self.screen.load(Ordering::Acquire)
@@ -170,6 +223,7 @@ unsafe extern "C" fn post(
         // SAFETY: registered from a stable Companion, stopped in shutdown.
         let capture = unsafe { &*(user as *const Capture) };
         capture.paint.press.get_or_init(|| press);
+        capture.paint.observed.store(screen, Ordering::Release);
         capture
             .paint
             .screen
@@ -186,8 +240,8 @@ pub(super) fn phone(host: Host, capture: &Capture, interval: u32) -> Option<(u64
         HEIGHT,
         interval,
         std::ptr::from_ref(capture) as usize,
-        post,
-        super::read_screen,
+        (post, super::read_screen),
+        true,
     )
 }
 
@@ -295,8 +349,8 @@ impl TargetWatch {
             display.height,
             1,
             user,
-            composed_custom,
-            custom,
+            (composed_custom, custom),
+            false,
         ) {
             *slot = Some(Self {
                 target,
@@ -310,6 +364,36 @@ impl TargetWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layer_reader_follows_only_the_observed_screen() {
+        unsafe extern "C" fn read(screen: u64, last: u64, out: *mut u8, len: usize) -> u64 {
+            if screen != 71 || len != RGBA_BYTES {
+                return u64::MAX;
+            }
+            if last != 12 {
+                // SAFETY: Paint::layer supplies the checked writable length.
+                unsafe { out.write_bytes(7, len) };
+            }
+            12
+        }
+        let paint = Paint::default();
+        let mut bytes = Arc::new(Vec::new());
+        assert_eq!(paint.layer(0, &mut bytes), 0);
+        assert!(bytes.is_empty());
+        paint.reader.set(read).unwrap();
+        assert_eq!(paint.layer(0, &mut bytes), u64::MAX);
+        paint.observed.store(71, Ordering::Release);
+        assert_eq!(paint.layer(u64::MAX, &mut bytes), 12);
+        assert_eq!((bytes[0], bytes[RGBA_BYTES - 1]), (7, 7));
+        Arc::make_mut(&mut bytes)[0] = 9;
+        assert_eq!(paint.layer(12, &mut bytes), 12);
+        assert_eq!(bytes[0], 9);
+        assert_eq!(paint.screen(), 0);
+        assert!(!paint.press(71, 1, 0x0d));
+        paint.clear();
+        assert_eq!(paint.layer(12, &mut bytes), u64::MAX);
+    }
+
     #[test]
     fn input_requires_a_registered_app_and_a_composed_frame() {
         let native = phone::PhoneState::default();

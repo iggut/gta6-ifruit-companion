@@ -80,7 +80,7 @@ public class SessionTest {
         if (!session.acceptsFrame()) throw new AssertionError("missing menu video");
         if (session.acceptTouch(true, 139, 145, 0) || session.allowsKeys(List.of("A"), 140, 0))
             throw new AssertionError("home input crossed into menu");
-        if (!session.acceptTouch(false, 145, 145, 0) || !session.cancelLift(145))
+        if (!session.acceptTouch(false, 145, 145, 0) || !session.cancelLift(145, 145))
             throw new AssertionError("home release selected menu item");
         for (String key : List.of("A", "B", "LB", "RB")) {
             if (!session.allowsKeys(List.of(key), 150, 0)) throw new AssertionError("blocked menu key " + key);
@@ -89,17 +89,17 @@ public class SessionTest {
                 || session.allowsKeys(List.of("LEFT", "A"), 150, 0)) throw new AssertionError("unsupported keys");
         if (!session.acceptTouch(true, 160, 160, 0)) throw new AssertionError("menu tap");
         session.updateStatus(menu, 165);
-        if (!session.acceptTouch(false, 170, 170, 0) || session.cancelLift(170))
+        if (!session.acceptTouch(false, 170, 170, 0) || session.cancelLift(170, 170))
             throw new AssertionError("same-menu refresh interrupted tap");
         session.stow(); // no lock request on pause
         if (!session.acceptTouch(true, 180, 180, 0)) throw new AssertionError("menu drag");
         session.updateStatus(home, 190);
         if (session.allowsKeys(List.of("B"), 185, 0) || session.acceptTouch(true, 185, 195, 0)
-                || !session.acceptTouch(false, 188, 195, 0) || !session.cancelLift(188))
+                || !session.acceptTouch(false, 188, 195, 0) || !session.cancelLift(188, 195))
             throw new AssertionError("menu input crossed into home");
         if (!home.nativeControls() || !session.allowsKeys(List.of("X"), 200, 0)
                 || !session.acceptTouch(true, 200, 200, 0) || !session.acceptTouch(false, 205, 205, 0)
-                || session.cancelLift(205)) throw new AssertionError("native controls not restored");
+                || session.cancelLift(205, 205)) throw new AssertionError("native controls not restored");
     }
 
     private static void scopedRoutes() throws Exception {
@@ -127,7 +127,7 @@ public class SessionTest {
                 || session.acceptTouch(true, 125, 125, route) || session.acceptTouch(true, 125, 125, 1)
                 || session.acceptTouch(false, 126, 126, 1)
                 || !session.acceptTouch(false, 126, 126, route) || session.touchRoute() != route
-                || !session.cancelLift(126)) throw new AssertionError("old lift changed route");
+                || !session.cancelLift(126, 126)) throw new AssertionError("old lift changed route");
         if (!session.allowsKeys(List.of("LB"), 130, 1) || !session.acceptTouch(true, 130, 130, 1))
             throw new AssertionError("menu input rejected");
 
@@ -136,7 +136,7 @@ public class SessionTest {
         another.routeId = 2;
         if (!session.updateStatus(another, 135) || session.allowsKeys(List.of("A"), 140, 1)
                 || session.acceptTouch(true, 140, 140, 1)
-                || !session.acceptTouch(false, 145, 145, 1) || !session.cancelLift(145)
+                || !session.acceptTouch(false, 145, 145, 1) || !session.cancelLift(145, 145)
                 || session.touchRoute() != 1) throw new AssertionError("same-mode VISE handoff");
 
         CompanionClient.Status directional = new CompanionClient.Status();
@@ -148,7 +148,7 @@ public class SessionTest {
                 || session.allowsKeys(List.of("LB"), 155, 2) || session.allowsKeys(List.of("RB"), 155, 2)
                 || !session.allowsKeys(List.of("UP"), 155, 2) || !session.allowsKeys(List.of("A"), 155, 2)
                 || !session.acceptTouch(true, 155, 155, 2) || !session.acceptTouch(false, 158, 158, 2)
-                || session.cancelLift(158) || session.touchRoute() != 2)
+                || session.cancelLift(158, 158) || session.touchRoute() != 2)
             throw new AssertionError("highlight mode lost raw input or advertised tabs");
 
         for (long invalid : new long[] {-1, 0, 0x1_0000_0000L}) {
@@ -177,6 +177,84 @@ public class SessionTest {
         return s;
     }
 
+    private static void unavailableApp() {
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status app = stamped(5);
+        app.gameHooked = app.viewOnly = true;
+        app.normalizeControls();
+        s.updateStatus(app, 100);
+        s.updateStatus(app, 500);
+        if (!s.phoneWasOpen() || s.useGamePhone(1899) || !s.useGamePhone(1900)
+                || s.useGamePhone(4000) || s.needsWake(app, 1900))
+            throw new AssertionError("unreadable app requires fresh status and time for the first paint");
+        s.updateStatus(app, 4100);
+        if (!s.useGamePhone(4100) || !s.stageFrame(5, 4200) || s.useGamePhone(4201))
+            throw new AssertionError("view-only video did not recover");
+        s.presented(5, 4202);
+        if (s.allowsInput(4203) || !s.useGamePhone(6000))
+            throw new AssertionError("view-only app changed controls on stall");
+        CompanionClient.Status nativePhone = stamped(6);
+        nativePhone.menuTouch = false;
+        nativePhone.gameHooked = true;
+        s.updateStatus(nativePhone, 6100);
+        if (s.useGamePhone(6101) || s.allowsInput(6101) || !s.stageFrame(6, 6102))
+            throw new AssertionError("native handoff activated before its image");
+        s.presented(6, 6103);
+        if (!s.allowsInput(6104)) throw new AssertionError("native control did not resume");
+        PhoneSession unseen = new PhoneSession("", "", "");
+        unseen.updateStatus(app, 100);
+        nativePhone.phoneVisible = false;
+        unseen.updateStatus(nativePhone, 2200);
+        if (unseen.useGamePhone(2201) || unseen.needsWake(nativePhone, 2201))
+            throw new AssertionError("closing an unreadable app woke the phone");
+    }
+
+    private static void interruptedHttpTouch() throws Exception {
+        // An invalid endpoint deterministically fails both the press and its
+        // cancellation before any network access. No later move may retry.
+        PhoneSession s = new PhoneSession("", "", "");
+        s.updateStatus(stamped(7), 1);
+        s.stageFrame(7, 2);
+        s.presented(7, 3);
+        if (!s.acceptTouch(true, 4, 4, 7)) throw new AssertionError("first press");
+        try {
+            s.deliverTouch(null, true, .5f, .2f, true, false, 0);
+            throw new AssertionError("invalid endpoint accepted a press");
+        } catch (java.io.IOException expected) {}
+        if (!s.touching() || !s.acceptTouch(true, 5, 5, 7))
+            throw new AssertionError("move could become a new press");
+        s.deliverTouch(null, false, .5f, .6f, true, false, 0);
+        if (!s.acceptTouch(false, 6, 6, 7)) throw new AssertionError("lost local lift");
+        s.deliverTouch(null, false, .5f, .6f, false, false, 0);
+        // An unresolved cancellation cannot be reinterpreted as a new press.
+        if (!s.acceptTouch(true, 7, 7, 7)) throw new AssertionError("next contact");
+        s.deliverTouch(null, true, .5f, .5f, true, false, 0);
+        if (!s.acceptTouch(false, 8, 8, 7)) throw new AssertionError("lost cleanup lift");
+        s.deliverTouch(null, false, .5f, .5f, false, false, 0);
+    }
+
+    private static void delayedLifts() {
+        PhoneSession s = new PhoneSession("", "", "");
+        s.updateStatus(stamped(7), 100);
+        if (!s.stageFrame(7, 110)) throw new AssertionError("missing menu image");
+        s.presented(7, 120);
+        // The HTTP press was delivered immediately, but its response held
+        // the command queue. Video and ownership are still current.
+        if (!s.acceptTouch(true, 130, 130, 7) || !s.acceptTouch(false, 140, 491, 7)
+                || !s.cancelLift(140, 491) || s.touchRoute() != 7 || s.touching()
+                || s.acceptTouch(false, 140, 492, 7))
+            throw new AssertionError("late tap must send exactly one cancellation");
+        if (!s.acceptTouch(true, 500, 500, 7) || !s.acceptTouch(false, 520, 870, 7)
+                || s.cancelLift(520, 870))
+            throw new AssertionError("fresh lift lost after cancellation");
+        if (!s.acceptTouch(true, 900, 900, 7) || !s.acceptTouch(false, 1800, 1801, 7)
+                || s.cancelLift(1800, 1801))
+            throw new AssertionError("a deliberate hold is not a delayed lift");
+        if (!s.acceptTouch(true, 1810, 1810, 7) || !s.acceptTouch(false, 1910, 1910, 7)
+                || !s.cancelLift(1910, 1910))
+            throw new AssertionError("fresh lift activated a frozen screen");
+    }
+
     private static void displayedRoutes() {
         PhoneSession s = new PhoneSession("", "", "");
         List<String> select = List.of("A");
@@ -191,7 +269,7 @@ public class SessionTest {
         s.updateStatus(stamped(1), 8);
         if (s.routePresented() || s.allowsKeys(select, 9, 1)
                 || s.stageFrame(0xffff_ffffL, 9)
-                || !s.acceptTouch(false, 10, 10, 0xffff_ffffL) || !s.cancelLift(10))
+                || !s.acceptTouch(false, 10, 10, 0xffff_ffffL) || !s.cancelLift(10, 10))
             throw new AssertionError("status first accepted old video or stranded the original press");
         if (!s.stageFrame(1, 11) || s.acceptTouch(true, 12, 12, 1))
             throw new AssertionError("controls activated before draw");
@@ -215,7 +293,7 @@ public class SessionTest {
         if (!s.routePresented() || !s.acceptTouch(true, 29, 29, 4))
             throw new AssertionError("current render");
         s.videoLost(30);
-        if (s.routePresented() || !s.acceptTouch(false, 31, 31, 4) || !s.cancelLift(31))
+        if (s.routePresented() || !s.acceptTouch(false, 31, 31, 4) || !s.cancelLift(31, 31))
             throw new AssertionError("contact survived loss of video");
         s.presented(4, 32);
         if (s.routePresented() || !s.stageFrame(4, 33)) throw new AssertionError("pre-reconnect draw");
@@ -228,6 +306,9 @@ public class SessionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        unavailableApp();
+        interruptedHttpTouch();
+        delayedLifts();
         displayedRoutes();
         scopedRoutes();
         managedInput();

@@ -48,6 +48,7 @@ public final class TouchController {
     private float accX, accY;
     private long downTimeMs;
     private boolean twoFingers, moved, movedForHold;
+    private double furthest;
     private float secondX, secondY;
     private int lockedAxis;
     private int stepsSent;
@@ -73,6 +74,7 @@ public final class TouchController {
         accX = accY = 0f;
         downTimeMs = timeMs;
         twoFingers = moved = movedForHold = false;
+        furthest = 0;
         lockedAxis = AXIS_NONE;
         stepsSent = 0;
         longPressFired = false;
@@ -80,10 +82,26 @@ public final class TouchController {
 
     // Raw and controller gestures share the same Back recognizer. A finger
     // that moved out and back before the second landed was still a drag.
-    void trackFirst(float x, float y) {
+    double trackFirst(float x, float y) {
         double distance = Math.hypot(x - downX, y - downY);
+        furthest = Math.max(furthest, distance);
         if (distance >= TAP_SLOP_DP * density) moved = true;
         if (distance >= 8 * density) movedForHold = true;
+        return distance;
+    }
+
+    enum RawLift { TAP, DRAG, CANCEL }
+
+    // Coalescing can discard every intermediate move. If the finger left
+    // the tap area and came back, a normal lift would then select the item.
+    RawLift rawLift(float x, float y, float phoneHeight, boolean menuTouch) {
+        if (!active || twoFingers || phoneHeight <= 0) return RawLift.CANCEL;
+        double distance = trackFirst(x, y);
+        // VISE measures travel against the fitted 2:1 screen (session.rs).
+        // A short swipe still needs its final position, even in landscape.
+        double radius = menuTouch ? 0.021 * phoneHeight : TAP_SLOP_DP * density;
+        if (distance >= radius) return RawLift.DRAG;
+        return moved || furthest >= radius ? RawLift.CANCEL : RawLift.TAP;
     }
 
     // Measure the actual stationary contact before the release enters the command queue.

@@ -18,6 +18,7 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 | Full-screen paint with no registered app | Composed image with the helper | View only |
 | VISE Apps, ViceGarage, Boat Hoes, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
 | Other separate render targets attached to the handheld phone | A matching render target scaled to the companion canvas | View only |
+| PengVIn texture layer with one full 512×1024 region | The submitted page from the matching screen with the updated renderer helper | View only unless the app also supplies matching controls |
 | [Opt-in Linux phone layer](sdk/README.md) | The active app’s own 512×1024 frame | Scoped taps, swipes, Back and Select through its own menu |
 | Other native overlay reported by the supported VISE folder without a separate display | Capture pauses while it covers the grid | Use in-game controls |
 
@@ -52,7 +53,9 @@ At startup the companion registers temporary copies of matching enabled scripts 
 
 The direct attachment observer checks the phone entity, slot zero and the stock target reported by the HUD. It watches the attached dimensions while a viewer is present. Screens identifies images by size, so a unique size and a draw while observed are needed. The companion withholds ambiguous, oversized (above 4096 per side) or native-sized overrides. It can reuse the last captured image when reconnecting to the same allocation. Unrelated UI drawn only to the desktop and custom renderers outside these paths can be invisible. On an unpatched host, native and direct attachment capture remain available. A registered app awaiting a composed picture blocks input to the grid underneath.
 
-Launching a native app from Apps does not give the companion access to its controls. PandaMart and Pandakea use a separate texture layer. Their [optional source adapter](sdk/README.md) adds phone controls to a rebuilt PandaMart 7.0.1. The stock catalog binary does not include it. The folder adapter blocks the grid while VISE reports a native overlay. A mod drawing outside all observed paths without reporting ownership cannot be detected reliably.
+PandaMart and Pandakea use a separate texture layer. With the updated renderer helper the original apps can show their pages on Android. Use the game controls to navigate them. Their [optional source adapter](sdk/README.md) adds phone controls to a rebuilt PandaMart 7.0.1. The folder adapter blocks the grid while VISE reports a native overlay. A mod drawing outside all observed paths without reporting ownership cannot be detected reliably.
+
+The texture reader checks for a single complete layer submitted to the observed phone screen. It skips icons, banners and partial updates. If another layer competes with a full page, or a provider supplies a different picture, controls stay disabled. For an unreadable page Android shows “Use the in-game phone” and waits for the next readable picture. Closing the page in the game restores the native controls.
 
 ## Loading and reconnects
 

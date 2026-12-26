@@ -7,6 +7,9 @@ import java.util.List;
 
 /** One wake through stow. Never read replacement pairing settings from a queued task. */
 final class PhoneSession {
+    private static final long TOUCH_MAX_AGE_MS = 350;
+    private static final long VIDEO_TIMEOUT_MS = 1800;
+    private static final long STATUS_TIMEOUT_MS = 3500; // WS heartbeat polls every two seconds.
     final CompanionClient client;
     // UI thread. A quick refresh during a request is folded into its successor.
     boolean polling, refreshPending;
@@ -16,6 +19,7 @@ final class PhoneSession {
     private long pressedAt;
     private long pressedRoute;
     private boolean touchOverHttp;
+    private long httpCleanupRoute = -1;
     private WsClient touchSocket;
     private float lastHttpX, lastHttpY;
     volatile boolean active = true;
@@ -23,6 +27,8 @@ final class PhoneSession {
     volatile CompanionClient.Status status;
     private volatile long inputBarrier = -1;
     private long stagedRoute; // UI thread, most recent accepted video
+    private long lastStatusAt, viewOnlySince;
+    private volatile boolean sawViewOnlyPhone;
     private volatile long drawnRoute;
     boolean wakeSent;
     private volatile long fruitBowlRetryAt;
@@ -49,6 +55,11 @@ final class PhoneSession {
     // Keep old commands from crossing an app boundary, even on a fast return home.
     boolean updateStatus(CompanionClient.Status next, long now) {
         CompanionClient.Status prev = status;
+        lastStatusAt = now;
+        if (next.batchInput && next.phoneVisible && next.viewOnly) {
+            if (prev == null || !prev.phoneVisible || !prev.viewOnly) viewOnlySince = now;
+            sawViewOnlyPhone = true;
+        }
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.scopedInput != next.scopedInput
@@ -119,7 +130,20 @@ final class PhoneSession {
     }
 
     boolean live(long now) {
-        return active && lastFrame != 0 && now - lastFrame < 1800;
+        return active && lastFrame != 0 && now - lastFrame < VIDEO_TIMEOUT_MS;
+    }
+
+    // Some private apps deliberately withhold video to protect the native
+    // controls underneath. Keep listening so the next readable page appears.
+    boolean useGamePhone(long now) {
+        CompanionClient.Status s = status;
+        return active && s != null && s.batchInput && s.viewOnly && s.phoneVisible
+                && s.gameHooked && !s.stowing && now - lastStatusAt < STATUS_TIMEOUT_MS
+                && !live(now) && (lastFrame != 0 || now - viewOnlySince >= VIDEO_TIMEOUT_MS);
+    }
+
+    boolean phoneWasOpen() {
+        return lastFrame != 0 || sawViewOnlyPhone;
     }
 
     // FruitBowl can replay the last JPEG after the phone has been stowed.
@@ -135,7 +159,7 @@ final class PhoneSession {
 
     // Called on the UI thread. A video timeout after the first frame is never a wake command.
     boolean needsWake(CompanionClient.Status s, long now) {
-        if (!active || lastFrame != 0 || s.stowing || !s.nativeControls() || !s.gameHooked) return false;
+        if (!active || phoneWasOpen() || s.stowing || !s.nativeControls() || !s.gameHooked) return false;
         if (!s.batchInput && s.frames != lastCounter) {
             fruitBowlFramesAdvancing = lastCounter >= 0 && s.frames > lastCounter;
             lastCounter = s.frames;
@@ -159,7 +183,7 @@ final class PhoneSession {
 
     void wake(CompanionClient.Status s) throws Exception {
         CompanionClient.Status current = status;
-        if (!active || lastFrame != 0 || !s.nativeControls()
+        if (!active || phoneWasOpen() || !s.nativeControls()
                 || (current != null && (!current.nativeControls() || current.inputRoute() != s.inputRoute()))) return;
         // PengVIn's unlock is conditional. Already-unlocked FruitBowl requires one Up.
         if (s.batchInput || !s.unlocked) {
@@ -198,7 +222,7 @@ final class PhoneSession {
         CompanionClient.Status s = status;
         if (down && (s == null || s.managedApp || s.inputRoute() != expectedRoute
                 || !allowsInput(queuedAt) || (pressed && !allowsInput(pressedAt))
-                || !live(now) || now - queuedAt > 350)) return false;
+                || !live(now) || now - queuedAt > TOUCH_MAX_AGE_MS)) return false;
         if (!pressed) {
             touchOverHttp = false;
             touchSocket = null;
@@ -213,15 +237,24 @@ final class PhoneSession {
     // when a new route is already visible by the time the queue drains.
     long touchRoute() { return pressedRoute; }
 
-    boolean cancelLift(long queuedAt) {
+    boolean cancelLift(long queuedAt, long now) {
         CompanionClient.Status s = status;
-        return s == null || s.inputRoute() != pressedRoute || !allowsInput(pressedAt) || !allowsInput(queuedAt);
+        // A queued lift can outlive the video or wait behind a slow HTTP
+        // press. Send cleanup on the original route without selecting.
+        return !live(now) || now - queuedAt > TOUCH_MAX_AGE_MS || s == null
+                || s.inputRoute() != pressedRoute || !allowsInput(pressedAt) || !allowsInput(queuedAt);
     }
 
     // Pin every move and lift to the original press. After a disconnect
     // a move sent as a new HTTP press could turn a drag into a selection.
     void deliverTouch(WsClient available, boolean initial, float x, float y,
                       boolean down, boolean cancel, long heldMs) throws Exception {
+        if (initial && httpCleanupRoute >= 0) {
+            // An earlier HTTP cancellation was itself interrupted. Never
+            // turn this press into a move on that contact or replay it later.
+            cancelHttpTouch();
+            return;
+        }
         if (initial) touchSocket = available;
         WsClient socket = touchSocket;
         if (!down) touchSocket = null;
@@ -230,23 +263,36 @@ final class PhoneSession {
             if (socket.dispatchTouch(json, initial)) return;
             touchSocket = null;
         }
-        if (initial || touchOverHttp) touch(x, y, down, cancel, heldMs);
-    }
-
-    void touch(float x, float y, boolean down, boolean cancel, long heldMs) throws Exception {
-        touchOverHttp = down;
+        if (!initial && !touchOverHttp) return;
+        // Only a confirmed HTTP down can authorize another move. Keep the
+        // local finger until UP, even on failure, to swallow its entire tail.
+        touchOverHttp = false;
+        httpCleanupRoute = pressedRoute;
         lastHttpX = x;
         lastHttpY = y;
-        check(client.touch(x, y, down, cancel, heldMs, pressedRoute));
+        try {
+            JSONObject reply = check(client.touch(x, y, down, cancel, heldMs, pressedRoute));
+            if (down && !reply.optBoolean("touch", true)) {
+                cancelHttpTouch();
+                return;
+            }
+            touchOverHttp = down;
+            if (!down) httpCleanupRoute = -1;
+        } catch (Exception failure) {
+            if (!cancel) cancelHttpTouch();
+            throw failure;
+        }
     }
 
     // Teardown invalidates queued moves/lifts immediately. Close only this session's
     // unfinished HTTP contact before stow. WebSocket contacts end on disconnect.
     void cancelHttpTouch() {
-        if (!pressed || !touchOverHttp) return;
-        pressed = false;
-        try { touch(lastHttpX, lastHttpY, false, true, 0); }
-        catch (Exception ignored) {}
+        touchOverHttp = false;
+        if (httpCleanupRoute < 0) return;
+        try {
+            check(client.touch(lastHttpX, lastHttpY, false, true, 0, httpCleanupRoute));
+            httpCleanupRoute = -1;
+        } catch (Exception ignored) {}
     }
 
     /** One gyro look step while the phone camera is up; stale steps are dropped. */

@@ -79,6 +79,15 @@ class Fixture(BaseHTTPRequestHandler):
             time.sleep(server.delay)
         if self.command == 'POST':
             server.events.append((url.path, args))
+            if url.path == '/api/touch' and args.get('down') == '1':
+                if server.reject_press:
+                    server.reject_press = False
+                    self.send_response(503)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                if server.delay_press:
+                    time.sleep(server.delay_press)
             if url.path == '/api/lock':
                 server.visible = False
             elif url.path == '/api/unlock':
@@ -295,6 +304,32 @@ def test_frame_handoff(f, pages):
     show_page(f, 'frame-menu', f.image)
     tap_row(40)
 
+    # Keep status and video live while the HTTP press response stalls.
+    # The queued lift must clean up the contact without selecting the row.
+    f.events.clear()
+    f.delay_press = .65
+    try:
+        shell('input tap 540 828')
+        wait_for(lambda: len(f.events) >= 2)
+    finally:
+        f.delay_press = 0
+    assert [(p, a.get('down'), a.get('route_id'), a.get('cancel')) for p, a in f.events] == [
+        ('/api/touch', '1', '40', None), ('/api/touch', '0', '40', '1')], f.events
+    tap_row(40)
+    assert all('cancel' not in a for _, a in f.events), f.events
+
+    # A rejected HTTP press must not turn the rest of a drag into another
+    # press and a selection. After cleanup a separate tap works normally.
+    f.events.clear()
+    f.reject_press = True
+    shell('input swipe 540 828 540 1476 450')
+    wait_for(lambda: len(f.events) >= 2)
+    time.sleep(.2)
+    assert [(p, a.get('down'), a.get('route_id'), a.get('cancel')) for p, a in f.events] == [
+        ('/api/touch', '1', '40', None), ('/api/touch', '0', '40', '1')], f.events
+    tap_row(40)
+    assert all('cancel' not in a for _, a in f.events), f.events
+
     # Status races ahead of the picture. A tap and hardware Back must not
     # activate anything until a correctly stamped image has been painted.
     status(41)
@@ -313,7 +348,27 @@ def test_frame_handoff(f, pages):
     status(42)
     show_page(f, 'frame-matched', tagged(HOME, 42))
     tap_row(42)
-    f.menu_touch = False
+
+    # Private app with no readable image. Status remains current and a
+    # later home frame should restore interaction without reconnecting.
+    f.events.clear()
+    f.menu_touch = f.touch = False
+    f.view_only = f.paused = True
+    status(43)
+    wait_for(lambda: views().get('status', {}).get('text') == 'Use the in-game phone')
+    assert not {'handle', 'btnSelect', 'camPhoto'} & views().keys()
+    capture('frame-unavailable')
+    shell('input tap 540 1260')
+    shell('input keyevent BACK')
+    assert not f.events and views().get('status', {}).get('text') == 'Use the in-game phone', f.events
+    f.touch = True
+    f.view_only = False
+    f.image = tagged(HOME, 44)
+    f.paused = False
+    status(44)
+    show_page(f, 'frame-available', f.image)
+    tap_row(44)
+    assert all('cancel' not in a for _, a in f.events), f.events
     status(None)
     f.image = HOME
     f.events.clear()
@@ -636,7 +691,9 @@ def main():
         raise SystemExit('Test port in use. Set IFRUIT_EMULATOR_PORT to another free even port.')
     with tempfile.TemporaryDirectory() as avds, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as f:
         f.events, f.polls, f.image = [], [], HOME
-        f.delay, f.touch, f.visible = 0, True, True
+        f.delay = f.delay_press = 0
+        f.reject_press = False
+        f.touch = f.visible = True
         f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = f.managed_app = False
         f.ready, f.interrupt_wake = True, False
         f.frame_route = None

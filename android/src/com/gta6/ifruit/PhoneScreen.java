@@ -67,6 +67,7 @@ public final class PhoneScreen extends View {
     float screenX(float x) { return (x - bounds.left) * frame.getWidth()/bounds.width(); }
     float screenY(float y) { return (y - bounds.top) * frame.getHeight()/bounds.height(); }
     float leftEdge() { return bounds.left; }
+    float frameHeight() { return bounds.height(); }
 
     @Override protected void onDraw(Canvas canvas) {
         if (frame == null) return;

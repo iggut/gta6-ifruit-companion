@@ -204,6 +204,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         touch = new TouchController(this, density);
         screen.setOnTouchListener((v, ev) -> onStreamTouch(ev));
         standby.setOnClickListener(v -> {
+            if (session != null && session.useGamePhone(now())) return;
             if (sleeping || (session != null && now() - openedAt > 3500)) {
                 feedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 endSession(false);
@@ -374,6 +375,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         else if (editing && Config.configured(this)) {
             pairingAttempt++;
             beginViewing();
+        } else if (session != null && session.useGamePhone(now())) {
+            // The app owns Back in the game. Stay connected for its return.
+            return;
         } else if (session != null && session.status != null && session.status.frameRoutes
                 && !session.routePresented() && session.lastFrame != 0) {
             // Neither leave the activity nor forward Back to an unseen page.
@@ -532,6 +536,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void showStandby(String text) {
+        if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
         applyCameraMode(false);
         if (standby.getVisibility() != View.VISIBLE) {
             closeControls();
@@ -599,12 +604,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     // The initial WS snapshot may predate an HTTP status and
                     // frame received during pairing. Confirm a close with a
                     // fresh read before tearing down a live native session.
-                    if (s.batchInput && !s.phoneVisible && current.lastFrame != 0) {
+                    if (s.batchInput && !s.phoneVisible && current.phoneWasOpen()) {
                         if (current.polling) current.refreshPending = true;
                         else poll();
                         return;
                     }
-                    applyStatus(current, current.lastFrame != 0, s);
+                    applyStatus(current, current.phoneWasOpen(), s);
                 });
             }
             @Override public void onError(WsClient owner, String reason) {
@@ -749,7 +754,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (current == null || current.polling) return;
         current.polling = true;
         lastPollAt = now();
-        boolean wasLive = current.lastFrame != 0;
+        boolean wasLive = current.phoneWasOpen();
         long revision = current.pushedStatus;
         polls.execute(() -> {
             try {
@@ -779,7 +784,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void checkFrame() {
         if (session == null) return;
-        if (session.lastFrame != 0 && !session.live(now())) {
+        long at = now();
+        if ((session.lastFrame != 0 && !session.live(at)) || session.useGamePhone(at)) {
             showStandby("Stream paused · Tap to reconnect");
         }
         main.postDelayed(watchdog, 450);
@@ -1189,10 +1195,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (rawTouchMode()) {
             // Deliver moves as they arrive. The command queue coalesces them if the link is busy.
             if (action == MotionEvent.ACTION_DOWN) screen.requestUnbufferedDispatch(event);
-            if (session.status.menuTouch) {
-                for (int i = 0; i < event.getHistorySize(); i++) {
-                    touch.trackFirst(event.getHistoricalX(i), event.getHistoricalY(i));
-                }
+            for (int i = 0; i < event.getHistorySize(); i++) {
+                touch.trackFirst(event.getHistoricalX(i), event.getHistoricalY(i));
             }
             if (action == MotionEvent.ACTION_MOVE) touch.trackFirst(x, y);
             onRawTouch(event);
@@ -1375,22 +1379,30 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 sendRawMove(x, y);
                 break;
             case MotionEvent.ACTION_UP:
+                TouchController.RawLift lift = touch.rawLift(x, y, screen.frameHeight(), session.status.menuTouch);
                 if (rawEdge) {
                     rawEdge = false;
+                    if (lift == TouchController.RawLift.CANCEL) {
+                        rawEdgeBack = false;
+                        return;
+                    }
                     if (rawEdgeBack || (x - rawStartX >= EDGE_BACK_TRAVEL_DP * density
                             && Math.abs(y - rawStartY) <= EDGE_BACK_SLOP_DP * density)) {
                         rawEdgeBack = false;
                         onBack(x, y);
                         return;
                     }
-                    // A tap in the back strip: press where it started, then lift immediately.
+                    // Only a tap may become a synthetic press at the edge.
+                    // Android can deliver a vertical swipe entirely on UP.
+                    boolean drag = lift == TouchController.RawLift.DRAG;
+                    if (drag && Math.abs(y - rawStartY) <= Math.abs(x - rawStartX)) return;
                     final float fx = rawStartX, fy = rawStartY;
                     rawX = fx;
                     rawY = fy;
                     overlay.showTap(fx, fy);
                     feedback(HapticFeedbackConstants.CLOCK_TICK);
                     sendRawTouch(fx, fy, true);
-                    sendRawTouch(fx, fy, false);
+                    sendRawTouch(drag ? x : fx, drag ? y : fy, false);
                     scheduleQuickPoll();
                     return;
                 }
@@ -1398,8 +1410,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawDown = false;
                 rawX = x;
                 rawY = y;
-                sendRawTouch(x, y, false, false,
-                        touch.menuHoldMs(x, y, event.getEventTime(), session.status.menuTouch));
+                long held = lift == TouchController.RawLift.TAP
+                        ? touch.menuHoldMs(x, y, event.getEventTime(), session.status.menuTouch) : 0;
+                sendRawTouch(x, y, false, lift == TouchController.RawLift.CANCEL, held);
                 scheduleQuickPoll();
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -1487,11 +1500,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (initial && move) return;
         if (!current.acceptTouch(down, queuedAt, now(), route)) return;
         // Only cancel the old contact. A normal lift could select a hidden icon.
-        if (!down && current.cancelLift(queuedAt)) cancel = true;
+        if (!down && current.cancelLift(queuedAt, now())) cancel = true;
         CompanionClient.Status s = current.status;
-        if (heldMs > 0 && (s == null || !s.menuTouch || !current.live(now()) || now() - queuedAt > 350)) {
-            cancel = true;
-        }
+        if (heldMs > 0 && (s == null || !s.menuTouch)) cancel = true;
         WsClient ws = wsOpen && s != null && s.batchInput ? wsClient : null;
         try { current.deliverTouch(ws, initial, x, y, down, cancel, heldMs); }
         catch (Exception e) { main.post(() -> rawTouchFailed(current, e)); }

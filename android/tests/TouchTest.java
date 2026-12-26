@@ -22,6 +22,28 @@ public class TouchTest implements TouchController.Callbacks {
 
     private void test() {
         TouchController touch = new TouchController(this, 2f);
+        touch.onDown(100, 100, 0);
+        touch.trackFirst(100, 320);
+        if (touch.rawLift(102, 101, 2160, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("coalesced menu drag became a tap");
+        touch.onDown(100, 100, 0);
+        touch.trackFirst(140, 100);
+        if (touch.rawLift(100, 103, 2160, false) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("returned native drag became a tap");
+        touch.onDown(100, 100, 0);
+        touch.trackFirst(100, 125);
+        if (touch.rawLift(100, 103, 800, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("missed travel on a short landscape display");
+        touch.onDown(100, 100, 0);
+        if (touch.rawLift(100, 67, 800, true) != TouchController.RawLift.DRAG)
+            throw new AssertionError("short provider swipe lost on lift");
+        touch.onDown(100, 100, 0);
+        touch.trackFirst(95, 96);
+        if (touch.rawLift(102, 104, 2160, true) != TouchController.RawLift.TAP)
+            throw new AssertionError("small finger jitter cancelled a tap");
+        touch.onCancel();
+        if (touch.rawLift(100, 100, 2160, true) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("orphan lift");
         touch.onDown(100, 100, 1000);
         if (touch.menuHoldMs(100, 100, 1799, true) != 0
                 || touch.menuHoldMs(101, 101, 1800, true) != 800

@@ -4,6 +4,8 @@ Use this opt-in interface for a Linux mod that owns a private phone texture. The
 
 ## Add a provider
 
+Apps that already submit one full 512×1024 RGBA rectangle through PengVIn’s texture layers can be mirrored with the updated renderer helper. Add a provider for touch input. If your app uses both paths, give the provider the same pixels as the texture layer. A disagreement blocks input until the images match.
+
 Copy [ifruit_phone.rs](ifruit_phone.rs) into your Rust crate. The module uses the standard library and the Linux dynamic loader. The first full frame looks for one already loaded companion library in the standard `ifruit-companion` directory, including PengVIn’s temporary library names. An absent or incompatible receiver leaves your normal app running. Restart the title after installing either mod.
 
 ```rust

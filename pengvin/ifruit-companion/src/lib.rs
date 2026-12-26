@@ -1245,17 +1245,22 @@ impl NativeMod for Companion {
         let painted = self.capture.paint.screen();
         let composed = watch.as_ref().is_some_and(|w| w.composed);
         let base = mirror::Route::select(display, phone, painted, composed);
-        let (route, pixels) = self
-            .bridge
-            .surface
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .route(
+        let (route, pixels) = {
+            let mut surface = self
+                .bridge
+                .surface
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            surface.sample_layer(
+                (watching && composed && display.is_none()).then_some(&self.capture.paint),
+            );
+            surface.route(
                 base,
                 watching,
                 self.bridge.vise_overlay.load(Ordering::Acquire),
                 Instant::now(),
-            );
+            )
+        };
         let app = route != mirror::Route::Native;
         let mut previous = self.route.lock().unwrap();
         let changed = *previous != route;
@@ -1264,7 +1269,10 @@ impl NativeMod for Companion {
                 .log(LogLevel::Info, &format!("iFruit phone source {route:?}"));
             self.capture.latest.retire(matches!(
                 route,
-                mirror::Route::Attached(_) | mirror::Route::Protected | mirror::Route::Provider(_)
+                mirror::Route::Attached(_)
+                    | mirror::Route::Protected
+                    | mirror::Route::Provider(_)
+                    | mirror::Route::Layer
             ));
             self.bridge.switch_route(app, route.managed());
             self.bridge.latest.send_replace(None);
@@ -1277,6 +1285,12 @@ impl NativeMod for Companion {
             let active = match route {
                 mirror::Route::Protected => Some(0),
                 mirror::Route::Provider(id) => Some(id),
+                mirror::Route::Layer => {
+                    if changed {
+                        self.capture.latest.forget_app();
+                    }
+                    Some(1 << 62)
+                }
                 mirror::Route::Attached(d) if !d.readable => {
                     if changed {
                         self.capture.latest.forget_app();
@@ -1288,7 +1302,7 @@ impl NativeMod for Companion {
             self.capture
                 .latest
                 .update_display(active, target_fps, Instant::now());
-            if let (mirror::Route::Provider(id), Some(rgba)) = (route, pixels) {
+            if let (Some(id), Some(rgba)) = (active, pixels) {
                 self.capture
                     .latest
                     .publish_app(&rgba, id, WIDTH as usize, HEIGHT as usize);
