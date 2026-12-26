@@ -3,10 +3,17 @@
 local listeners, names, launches = {}, {}, {}
 local tick, page, held, selected
 local surface, launch, busy, watched = 35, false, false, false
+local atlas, canLoad, loads, checks = true, true, 0, 0
+local key = "0xBBA10EB7CA441936"
 local function yes() return true end
 local function noop() end
 local function call(hash, _sig, _entity, _slot, target)
     local name = names[hash] or hash
+    if name == "0x42128CC45D5AE796" then
+        assert(_sig == "u64,u32->b" and _entity == key and _slot == 888)
+        checks += 1
+        return atlas
+    end
     if name == "PLAYER::PLAYER_PED_ID" then return "player" end
     if name == "ENTITY::DOES_ENTITY_EXIST" then return true end
     if name == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return "phone" end
@@ -28,7 +35,13 @@ local vise = {
         is_key_down=function() return false end,
         pad_axis=function() return 0 end,
     },
-    gameui = {available=yes, picture_load=function() return "icon" end, phone={
+    gameui = {available=yes, picture_load=function(file, name)
+        if file ~= "lib/ui_kit_atlas.png" then return "icon" end
+        assert(name == "vise_ui_kit_atlas")
+        loads += 1
+        if canLoad then atlas = true return key end
+        return nil
+    end, phone={
         is_open=yes,
         screen_state=function() return {native_overlay_busy=busy} end,
         app_add=function() return 17 end,
@@ -53,7 +66,7 @@ local draw = {
         joins[pic.name] = {(x + w / 2) / width, (y + h + h / 24) / 1080}
     end,
     text=function(text, x, y, style)
-        if string.match(text, "^App ") then
+        if atlas and string.match(text, "^App ") then
             labels[text] = {x / width, (y + style.size / 2) / 1080}
             if style.face == "bold" then selected = text end
         end
@@ -63,6 +76,7 @@ local function sdk()
 -- INSERT SDK
 end
 local function require(name)
+    if name == "ui_kit_font" then return {file="lib/ui_kit_atlas.png", name="vise_ui_kit_atlas"} end
     if name == "ifruit_phone" then return sdk() end
     assert(name == "ui_kit_draw")
     return draw
@@ -191,7 +205,13 @@ tap(labels["App 12"]) step()
 assert(not page.open and surface == 35 and watched and #launches == 0, "launch before screen restoration")
 step(5)
 assert(#launches == 1 and launches[1] == 112 and not watched, "script handover failed")
+assert(loads == 0, "reloaded a healthy texture")
+atlas = false -- unloading another script can drop the shared picture
 open()
+assert(loads == 1 and selected, "folder reopened with icons but no labels")
+local before = checks
+step(40) probe()
+assert(checks - before <= 4 and loads == 1, "idle folder repeatedly probed or reloaded the atlas")
 if not icons["App 5"] then send("tab_left") step(3) probe() end
 tap(icons["App 5"]) step()
 assert(not page.open and surface == 35 and #launches == 2 and launches[2] == 105, "native launch")
@@ -200,4 +220,21 @@ assert(#launches == 2 and not watched, "duplicate launch or stuck Select")
 open()
 tap(joins["App 7"]) step(6)
 assert(#launches == 3 and launches[3] == 107 and not watched, "tap between icon and its label missed")
+open()
+atlas, canLoad = false, false
+tap(icons["App 7"]) step(4) probe()
+assert(page.back_only and not selected and #launches == 3, "activated a tile without its label")
+send("accept") step(5)
+assert(loads == 2 and #launches == 3, "retried every frame or accepted blind input")
+canLoad = true
+step(44) probe()
+assert(loads == 3 and not page.back_only and selected, "folder did not recover while open")
+atlas, canLoad = false, false
+step(44) probe()
+assert(page.back_only)
+send("back") step(5)
+assert(not page.open and not watched and #launches == 3, "unavailable texture trapped Back")
+local idle = checks
+step(52)
+assert(checks == idle, "closed folder kept probing")
 print("Folder labels, icons, same-tile taps, page changes, input priority and handover passed")

@@ -50,6 +50,8 @@ For PengVIn apps with `managed_app` set and VISE menus with `tap_select` set, sw
 
 Apps, TRAP and multi-tab ViceGarage lists use [page swipes](VISE.md#swiping-between-pages). Swipe left to advance one page or right to go back. The page changes on release. Returning to the starting point cancels the swipe. Single-tab ViceGarage lists and detail sliders keep horizontal adjustments.
 
+If reloading a VISE script removes the shared UI Kit texture, the supported Apps folder tries to restore its labels and background. A tap that encounters the missing texture is discarded. Back stays available while the folder retries. Once the labels return, tap again.
+
 When status reports `scoped_input`, copy its numeric `route_id` into every button, sequence and touch request over HTTP or WebSocket. Keep the original ID for the entire gesture, including release or cancellation. Discard pending gestures when the ID changes. A stale request returns `stale_route`. A late cancellation succeeds without affecting the new screen. Managed apps require the ID even on older hosts. Other menus still accept clients that omit the ID, with less protection against delayed requests.
 
 Always finish a WebSocket contact with a lift or cancellation. If the active menu briefly stops accepting touches, the host can ignore the rest of that contact even after the page resumes. This prevents a swipe from selecting the row under the fingertip on release.

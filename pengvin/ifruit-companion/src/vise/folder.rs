@@ -50,6 +50,35 @@ if not bound then handset = { poll = function() end, close = function() end } en
 local content = 0
 local drawn: string? = nil
 local icons = {}
+-- A script unload can evict the shared picture while ui_kit_draw still
+-- caches its key. Probe only the known kit on the folder's own target.
+local hasKit, kit = pcall(require, "ui_kit_font")
+local knownKit = bound and hasKit and type(kit) == "table"
+    and kit.file == "lib/ui_kit_atlas.png" and kit.name == "vise_ui_kit_atlas"
+local atlasKey = "0xBBA10EB7CA441936"
+local atlasHash = if knownKit then vise.joaat(kit.name) else nil
+local atlasReady, atlasTimer = true, 0
+local function atlas_present()
+    local ok, present = native_call("0x42128CC45D5AE796", "u64,u32->b", atlasKey, atlasHash)
+    if ok then return present end
+    return nil
+end
+local function check_atlas(dt, pressing)
+    if not knownKit then return true end
+    atlasTimer -= dt
+    if atlasTimer > 0 and not pressing then return atlasReady end
+    atlasTimer = 0.5
+    local present = atlas_present()
+    if present == false then
+        -- Invalidate input even if this redraw can immediately recover.
+        if atlasReady then content += 1 end
+        local ok, key = pcall(vise.gameui.picture_load, kit.file, kit.name)
+        atlasReady = ok and key == atlasKey and atlas_present() == true
+        return false
+    end
+    if present == true then atlasReady = true end
+    return atlasReady
+end
 local function page_key(): string
     -- Select follows the highlight, even inside a single page.
     return tostring(content) .. ":" .. tostring(state.sel)
@@ -80,14 +109,17 @@ local function phone_detach()
     edit(
         &mut s,
         "        apps = list",
-        r#"        if not same_apps(list) then content += 1 end
+        r#"        if not same_apps(list) then
+            content += 1
+            atlasTimer = 0
+        end
         gestures.swipe_pages = #list > PAGE_SIZE
         apps = list"#,
     )?;
     edit(
         &mut s,
         "local function set_closed()\n    state.open = false",
-        "local function set_closed()\n    release_handset()\n    state.open = false",
+        "local function set_closed()\n    atlasTimer = 0\n    release_handset()\n    state.open = false",
     )?;
     edit(
         &mut s,
@@ -111,6 +143,11 @@ local function phone_detach()
                 top = (textY - 4 * s - Y) / H, bottom = (textY + 30 * s - Y) / H,
             }
         end"#,
+    )?;
+    edit(
+        &mut s,
+        "            Draw.set_screen(RT_W, RT_H)",
+        "            check_atlas(dt, false)\n            Draw.set_screen(RT_W, RT_H)",
     )?;
     edit(
         &mut s,
@@ -138,8 +175,9 @@ local function read_handset(sig, pressed)
     for _, down in sig do
         if down then release_handset() return end
     end
-    local action = handset.poll(phone.rt, drawn)
+    local action = handset.poll(phone.rt, drawn, not atlasReady)
     if action == nil then return end
+    if action.kind ~= "back" and not check_atlas(0, true) then return end
     if action.kind == "tap" then
         if action.held_ms ~= nil or type(action.x) ~= "number" or type(action.y) ~= "number" then return end
         local hit = nil
