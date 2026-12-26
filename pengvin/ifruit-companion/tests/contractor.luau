@@ -3,6 +3,7 @@ local listener, page, draws, target = nil, nil, 0, 35
 -- PengVIn keeps reporting the phone's stock ID even when the host has
 -- observed the script attaching surface 321.
 local reported = 35
+local fail_rect = false
 local vise = {
     events = {
         on = function(_, f) listener = f end,
@@ -28,6 +29,7 @@ local function require(name)
             backend=function() return "game" end,
             rect=function(x,y)
                 assert(target == 321 and x == 20 and y == 55)
+                if fail_rect then error("test draw failure") end
                 draws += 1
             end,
         }
@@ -201,3 +203,92 @@ assert(send("tap", 115) == nil and send("accept") == nil and send("back").kind =
 finish()
 expect_row(115, 1)
 print("Contractor highlight hit reuse, scrolled layouts, action identity, vehicle and confirmation guards passed")
+
+-- A fresh menu can already navigate back while the game's sprite budget
+-- spreads its rows over several frames. No other key belongs to those pixels.
+local function repaint()
+    app.acts = table.clone(app.acts)
+    compose()
+end
+local function probe()
+    assert(M.phone_action(menu, app, false) == nil)
+    challenge += 1
+    listener({target=321, kind="probe", challenge=challenge})
+    assert(M.phone_action(menu, app, false) == nil)
+    return page and page.open and page.challenge == challenge
+end
+local function painting()
+    assert(probe() and page.back_only, "first completed draw must enable only Back")
+    return page.revision
+end
+M.BOXES = 1
+PICTURE.boxes = function() return {20,55,2,2,0,0,0, 20,55,2,2,0,0,0} end
+app.page, app.cat, app.acts, app.offer, app.sel = "work", nil, {"cat","cat","home"}, nil, 1
+reported = 321
+repaint()
+rt.warm = tick + 1
+real_step()
+assert(not probe(), "warm-up is not a paint")
+rt.warm = tick
+Kit.state.skipped = true
+real_step()
+assert(not probe(), "a skipped draw has no current pixels")
+Kit.state.skipped = false
+real_step()
+local back_revision = painting()
+for _, kind in {"accept", "tap", "down", "tab_right"} do
+    assert(send(kind, 111) == nil, "partial list accepted " .. kind)
+end
+assert(send("back").kind == "back")
+-- A Back sent in the last batch must not arrive on the completed list.
+seq += 1
+listener({target=321, kind="back", app="contractor", revision=back_revision,
+    challenge=challenge, seq=seq})
+finish()
+assert(M.phone_action(menu, app, false) == nil, "queued Back escaped to full layout")
+assert(page.open and not page.back_only and page.revision > back_revision)
+assert(send("back", 0, back_revision) == nil)
+expect_row(111, 1)
+
+-- An earlier batch can finish after a new page has replaced its model.
+repaint()
+real_step()
+local old_back = painting()
+repaint()
+real_step()
+assert(not probe() and send("back", 0, old_back) == nil, "old generation admitted Back")
+while rt.at <= #rt.boxes do
+    real_step()
+    assert(not probe(), "unrelated batch must not enable Back")
+end
+real_step()
+assert(painting() > old_back)
+reported = 322
+assert(send("back") == nil and not page.open, "changed surface")
+reported = 321
+real_step()
+painting()
+assert(M.phone_action(menu, app, true) == nil and not page.open, "physical input must win")
+real_step()
+painting()
+car = not car
+assert(send("back") == nil and not page.open, "changed vehicle context")
+car = not car
+real_step()
+painting()
+phone.ent = 98
+assert(send("back") == nil and not page.open, "changed phone")
+phone.ent = 99
+finish()
+repaint()
+CONFIG.picture, PICTURE.page = true, function() return true end
+real_step()
+assert(not probe(), "unavailable picture is not a draw")
+CONFIG.picture = false
+real_step()
+painting()
+fail_rect = true
+clock, log, vise.native.handle_valid = 1, noop, no
+real_step()
+assert(not page.open and not probe() and rt.id == -1, "failed draw must revoke Back")
+print("Contractor early Back, skipped frames, old batches, page changes and draw failure passed")

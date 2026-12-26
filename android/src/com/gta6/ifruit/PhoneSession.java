@@ -9,6 +9,7 @@ import java.util.List;
 final class PhoneSession {
     private static final long TOUCH_MAX_AGE_MS = 350;
     private static final long VIDEO_TIMEOUT_MS = 1800;
+    static final long VIEW_ONLY_MS = 1300;
     private static final long STATUS_TIMEOUT_MS = 3500; // WS heartbeat polls every two seconds.
     final CompanionClient client;
     // UI thread. A quick refresh during a request is folded into its successor.
@@ -52,6 +53,30 @@ final class PhoneSession {
     boolean viewOnly() {
         CompanionClient.Status s = status;
         return s != null && s.viewOnly;
+    }
+
+    // Presentation only. A transient read-only status often precedes the
+    // actionable picture of a submenu. Never use a timer to enable input.
+    enum ControlPhase {
+        LOADING("Loading…", "Loading. Phone controls", "Loading… Wait for the new screen."),
+        BACK_ONLY("Loading… · Back", "Loading. Back available. Phone controls", "Loading… Only Back is available."),
+        VIEW_ONLY("View only", "View only. Phone controls", "View only. Use the game controls for this app."),
+        READY("", "Phone controls", "");
+
+        final String label, description, hint;
+        ControlPhase(String label, String description, String hint) {
+            this.label = label;
+            this.description = description;
+            this.hint = hint;
+        }
+    }
+
+    ControlPhase controlPhase(long elapsed) {
+        if (!routePresented()) return ControlPhase.LOADING;
+        if (status.backOnly) return ControlPhase.BACK_ONLY;
+        if (!status.viewOnly) return ControlPhase.READY;
+        return status.frameRoutes && elapsed < VIEW_ONLY_MS
+                ? ControlPhase.LOADING : ControlPhase.VIEW_ONLY;
     }
 
     // Keep old commands from crossing an app boundary, even on a fast return home.

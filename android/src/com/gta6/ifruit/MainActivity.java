@@ -19,6 +19,7 @@ import android.os.SystemClock;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -79,9 +80,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private long openedAt, navigatingUntil;
     private TouchController touch;
     private VelocityTracker velocity;
-    private float density, firstX, firstY, handleY;
+    private float density, handleY;
     private int firstPointerId;
-    private boolean edgeBack;
     private int appDisplay = -1, appRotation, appOrientation;
     private boolean fingerDown;
     private long cancelledAt = -1000;
@@ -208,6 +208,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         int pad = Math.round(10 * density);
         viewOnlyLabel.setPadding(pad, pad / 5, pad, pad / 5);
         viewOnlyLabel.setVisibility(View.GONE);
+        viewOnlyLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ((FrameLayout) handle).addView(viewOnlyLabel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
@@ -251,8 +252,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindAppKey(R.id.btnAppWheelUp, "APP_WHEEL_UP");
         bindAppKey(R.id.btnAppWheelDown, "APP_WHEEL_DOWN");
         bindAppKey(R.id.btnAppRotate, null);
-        findViewById(R.id.btnLock).setOnClickListener(v -> {
-            if (!canTouch() || !session.status.nativeControls()) return;
+        bindSheetAction(R.id.btnLock, () -> {
+            if (!session.status.nativeControls()) return;
             feedback(HapticFeedbackConstants.LONG_PRESS);
             sleepPhone(true);
         });
@@ -450,7 +451,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         } else if (session != null && session.status != null && session.status.frameRoutes
                 && session.lastFrame != 0 && (!session.routePresented()
-                || (session.viewOnly() && now() - openingSince < VIEW_ONLY_MS))) {
+                || (session.viewOnly() && now() - openingSince < PhoneSession.VIEW_ONLY_MS))) {
             // Back during a transition must not open the controls sheet
             // on top of the incoming page or go to the previous app.
             showOpeningFeedback();
@@ -663,8 +664,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (pending != null) pending.release();
             pending = null;
         }
-        main.removeCallbacks(revealViewOnly);
-        main.removeCallbacks(revealOpening);
+        main.removeCallbacks(refreshFeedback);
         main.removeCallbacks(framePoll);
         openingSince = -1;
         viewOnlyLabel.setVisibility(View.GONE);
@@ -750,21 +750,46 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (ws != null) ws.stop();
     }
 
-    private static final long VIEW_ONLY_MS = 1300;
-    private final Runnable revealOpening = () -> {
-        viewOnlyLabel.setText("Opening…");
-        viewOnlyLabel.setVisibility(View.VISIBLE);
-    };
-    private final Runnable revealViewOnly = () -> {
-        viewOnlyLabel.setText("View only");
-        viewOnlyLabel.setVisibility(View.VISIBLE);
-    };
+    private final Runnable refreshFeedback = () -> updateControlFeedback(false);
+    private long lastFeedbackPulse;
 
     private void showOpeningFeedback() {
-        if (openingSince >= 0 && viewOnlyLabel.getVisibility() != View.VISIBLE) {
-            main.removeCallbacks(revealOpening);
-            revealOpening.run();
+        if (openingSince < 0) return;
+        if (viewOnlyLabel.getVisibility() != View.VISIBLE) {
+            updateControlFeedback(true);
+        } else if (now() - lastFeedbackPulse >= 450) {
+            // A blocked touch only acknowledges the existing label.
+            lastFeedbackPulse = now();
+            viewOnlyLabel.setAlpha(.68f);
+            viewOnlyLabel.animate().alpha(1f).setDuration(160).start();
         }
+    }
+
+    // This timer only updates the label, accessibility text and sheet.
+    // Never change input barriers or retry a gesture when a message changes.
+    private void updateControlFeedback(boolean reveal) {
+        main.removeCallbacks(refreshFeedback);
+        if (session == null || session.status == null) return;
+        CompanionClient.Status s = session.status;
+        long elapsed = openingSince < 0 ? 0 : now() - openingSince;
+        PhoneSession.ControlPhase phase = session.controlPhase(elapsed);
+        handle.setContentDescription(phase.description);
+        gestureHint.setText(phase != PhoneSession.ControlPhase.READY ? phase.hint
+                : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
+                : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
+                : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
+                : "Drag to move. Hold for X. Tap with two fingers to go back.");
+        boolean loading = phase == PhoneSession.ControlPhase.LOADING;
+        boolean delay = loading && !reveal && elapsed < 220 && viewOnlyLabel.getVisibility() != View.VISIBLE;
+        viewOnlyLabel.animate().cancel();
+        viewOnlyLabel.setAlpha(1f);
+        viewOnlyLabel.setText(phase.label);
+        viewOnlyLabel.setVisibility(s.phoneVisible && !delay && phase != PhoneSession.ControlPhase.READY
+                ? View.VISIBLE : View.GONE);
+        if (openingSince < 0) return;
+        if (delay) main.postDelayed(refreshFeedback, 220 - elapsed);
+        else if (loading && s.viewOnly && session.routePresented())
+            main.postDelayed(refreshFeedback, PhoneSession.VIEW_ONLY_MS - elapsed);
     }
 
     private void refreshControls(PhoneSession current) {
@@ -773,28 +798,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         noteAppDisplay(getResources().getConfiguration().orientation, false);
         current.controlsChanged(SystemClock.uptimeMillis());
         boolean waiting = !current.routePresented();
-        main.removeCallbacks(revealViewOnly);
-        main.removeCallbacks(revealOpening);
-        handle.setContentDescription(waiting ? "Opening phone screen" :
-                s.backOnly ? "Opening app. Back only" :
-                s.viewOnly ? "View only. Phone controls" : "Phone controls");
-        // Some VISE apps show a splash before the first actionable layout.
-        // Avoid flashing a permanent-looking warning on every page change.
         if (s.phoneVisible && (waiting || s.backOnly || (s.viewOnly && s.frameRoutes))) {
-            long at = now();
-            if (openingSince < 0) openingSince = at;
-            long elapsed = at - openingSince;
-            if (elapsed >= 220 || viewOnlyLabel.getVisibility() == View.VISIBLE) revealOpening.run();
-            else main.postDelayed(revealOpening, 220 - elapsed);
-            if (!waiting && s.viewOnly) {
-                if (elapsed >= VIEW_ONLY_MS) revealViewOnly.run();
-                else main.postDelayed(revealViewOnly, VIEW_ONLY_MS - elapsed);
-            }
-        } else {
-            openingSince = -1;
-            if (s.viewOnly) revealViewOnly.run();
-            else viewOnlyLabel.setVisibility(View.GONE);
-        }
+            if (openingSince < 0) openingSince = now();
+        } else openingSince = -1;
+        updateControlFeedback(false);
         for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                 R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
             View button = findViewById(id);
@@ -814,13 +821,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         showAppButton(R.id.btnAppWheelUp, mask, CompanionClient.Status.APP_WHEEL);
         showAppButton(R.id.btnAppWheelDown, mask, CompanionClient.Status.APP_WHEEL);
         showAppButton(R.id.btnAppRotate, mask, CompanionClient.Status.APP_ROTATE);
-        gestureHint.setText(waiting ? "Waiting for the current phone screen…"
-                : s.backOnly ? "Opening app. Use Back to return to the phone."
-                : s.viewOnly ? "View only. Use the game controls for this app."
-                : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
-                : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
-                : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
-                : "Drag to move. Hold for X. Tap with two fingers to go back.");
     }
 
     // Keep the controls handle off the bottom row of a wide app when
@@ -1131,7 +1131,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void bindKey(int id, String key) {
-        findViewById(id).setOnClickListener(v -> {
+        bindSheetAction(id, () -> {
             closeControls();
             send(key);
         });
@@ -1144,19 +1144,46 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         button.setVisibility((mask & bit) != 0 ? View.VISIBLE : View.GONE);
     }
 
-    // Keep these separate from native X/Y, even if the sheet is open
-    // through a page transition. A press belongs to the page it began on.
-    private void bindAppKey(int id, String key) {
+    // The sheet stays open through page changes. Check where a press began
+    // before closing the sheet, stowing, or resolving a button's command.
+    private void bindSheetAction(int id, Runnable action) {
         View button = findViewById(id);
         button.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) v.setTag(event.getDownTime());
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+                v.setTag(new SheetPress(event.getDownTime(), appGeneration));
+            else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) v.setTag(null);
+            return false;
+        });
+        button.setOnKeyListener((v, code, event) -> {
+            if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_SPACE) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                    v.setTag(new SheetPress(event.getDownTime(), appGeneration));
+                if (event.isCanceled()) v.setTag(null);
+            }
             return false;
         });
         button.setOnClickListener(v -> {
-            Object down = v.getTag();
+            SheetPress down = (SheetPress) v.getTag();
             v.setTag(null);
-            if (!canTouch() || !hasWindowFocus() || !v.isShown() || controls.getVisibility() != View.VISIBLE
-                    || (down instanceof Long && !session.acceptsGesture((Long)down))) return;
+            if (!canTouch() || !hasWindowFocus() || !v.isShown() || !v.isEnabled()
+                    || controls.getVisibility() != View.VISIBLE) return;
+            // Accessibility clicks have no preceding touch or key event.
+            if (down != null && (down.generation != appGeneration || !session.acceptsGesture(down.at))) return;
+            action.run();
+        });
+    }
+
+    private static final class SheetPress {
+        final long at, generation;
+        SheetPress(long at, long generation) {
+            this.at = at;
+            this.generation = generation;
+        }
+    }
+
+    private void bindAppKey(int id, String key) {
+        bindSheetAction(id, () -> {
             String command = key != null ? key : session.status.landscape ? "APP_PORTRAIT" : "APP_LANDSCAPE";
             if (!session.status.supportsAppKey(command)) return;
             closeControls();
@@ -1181,7 +1208,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (touch != null) touch.onCancel();
         if (velocity != null) velocity.recycle();
         velocity = null;
-        edgeBack = false;
         camTouching = camPinching = false;
     }
 
@@ -1404,7 +1430,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             cancelGesture();
             firstPointerId = event.getPointerId(0);
             touch.setSideways(session.status.managedApp && session.status.landscape && !screen.turned());
-            touch.onDown(x, y, event.getEventTime());
+            touch.onDown(x, y, event.getEventTime(), !rawTouchMode() && x - screen.leftEdge() < 22*density);
         } else if (event.getPointerCount() > 1) {
             handleTwoFingers(event);
             return true;
@@ -1421,9 +1447,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
-            firstX = x;
-            firstY = y;
-            edgeBack = x - screen.leftEdge() < 22*density;
             velocity = VelocityTracker.obtain();
             if (!session.status.managedApp) main.postDelayed(longPress, TouchController.LONG_PRESS_MS);
         }
@@ -1431,15 +1454,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         velocity.addMovement(event);
         switch (action) {
             case MotionEvent.ACTION_MOVE:
-                if (!consumeBack(x, y) && touch.onMove(x, y, true)) {
+                if (touch.onMove(x, y, true)) {
                     main.removeCallbacks(longPress);
                 }
                 break;
             case MotionEvent.ACTION_UP:
-                if (!consumeBack(x, y)) {
-                    velocity.computeCurrentVelocity(1000);
-                    touch.onUp(x, y, event.getEventTime(), velocity.getXVelocity(), velocity.getYVelocity(), true);
-                }
+                velocity.computeCurrentVelocity(1000);
+                touch.onUp(x, y, event.getEventTime(), velocity.getXVelocity(), velocity.getYVelocity(), true);
                 cancelGesture();
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -1468,17 +1489,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             touch.onTwoFingers(x, y, x2, y2, event.getEventTime(), lifting);
             if (lifting) cancelGesture();
         }
-    }
-
-    private boolean consumeBack(float x, float y) {
-        if (!edgeBack) return false;
-        if (Math.abs(y-firstY) > 26*density) edgeBack = false;
-        if (edgeBack && x-firstX >= 32*density) {
-            cancelGesture();
-            onBack(x,y);
-            return true;
-        }
-        return false;
     }
 
     // ---- Viewfinder touch-drag aiming & pinch-to-zoom ----
@@ -1795,7 +1805,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override public void onAction(float x, float y) {
-        edgeBack = false;
         overlay.showBadge("X");
         send("X");
     }

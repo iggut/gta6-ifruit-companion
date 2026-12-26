@@ -42,6 +42,8 @@ When status reports `scoped_input`, copy its numeric `route_id` into every butto
 
 When status also reports `frame_routes`, each JPEG starts with SOI followed by an APP15 segment (`FF D8 FF EF 00 10`, ASCII `IFRT1:`, then eight uppercase hexadecimal digits for the nonzero 32-bit route ID). Relays should preserve the JPEG bytes. Wait until the displayed picture and status have the same ID before enabling controls. If either changes first, drop unfinished gestures and wait for the other. A missing tag or lost video connection disables controls until a matching picture arrives. Older hosts omit the capability or report `false`.
 
+When `back_only` is true, the only available command is a single Back (`B`) with the current `route_id`. ViceGarage uses this during startup. The Contractor can offer Back after drawing the first part of the new menu. Row taps and navigation wait until the whole menu is drawn. The completed page has its own ID, so a late Back cannot reach it.
+
 On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
 
 The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, ViceGarage Boats 0.1.4-pengvin.2, ViceGarage Pics 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.

@@ -331,6 +331,42 @@ public class SessionTest {
         if (!s.stageFrame(0, 36) || !s.allowsKeys(select, 37, 5)) throw new AssertionError("legacy route");
     }
 
+    private static void controlFeedback() {
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status loading = stamped(60);
+        loading.menuTouch = loading.touch = false;
+        loading.viewOnly = true;
+        s.updateStatus(loading, 1);
+        s.stageFrame(60, 2);
+        if (s.controlPhase(2000) != PhoneSession.ControlPhase.LOADING)
+            throw new AssertionError("not drawn");
+        s.presented(60, 3);
+        if (s.controlPhase(800) != PhoneSession.ControlPhase.LOADING
+                || s.controlPhase(1299) != PhoneSession.ControlPhase.LOADING
+                || s.controlPhase(1300) != PhoneSession.ControlPhase.VIEW_ONLY
+                || s.allowsKeys(List.of("B"), 4, 60))
+            throw new AssertionError("temporary and persistent view only");
+        CompanionClient.Status submenu = stamped(61);
+        submenu.backOnly = true;
+        s.updateStatus(submenu, 5);
+        s.stageFrame(61, 6);
+        if (s.controlPhase(900) != PhoneSession.ControlPhase.LOADING)
+            throw new AssertionError("Back advertised before matching frame");
+        s.presented(61, 7);
+        if (s.controlPhase(0) != PhoneSession.ControlPhase.BACK_ONLY
+                || s.controlPhase(2000) != PhoneSession.ControlPhase.BACK_ONLY
+                || !s.allowsKeys(List.of("B"), 8, 61))
+            throw new AssertionError("Back availability");
+        s.updateStatus(stamped(61), 9);
+        if (s.controlPhase(2000) != PhoneSession.ControlPhase.READY
+                || s.allowsKeys(List.of("B"), 8, 61))
+            throw new AssertionError("same-route menu ready with no replay");
+        loading.frameRoutes = false;
+        s.updateStatus(loading, 10);
+        if (s.controlPhase(0) != PhoneSession.ControlPhase.VIEW_ONLY)
+            throw new AssertionError("legacy read-only page");
+    }
+
     private static void startupControls() {
         PhoneSession s = new PhoneSession("", "", "");
         CompanionClient.Status splash = stamped(50);
@@ -532,6 +568,7 @@ public class SessionTest {
         delayedLifts();
         displayedRoutes();
         transitionTiming();
+        controlFeedback();
         startupControls();
         scopedRoutes();
         managedInput();

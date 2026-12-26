@@ -22,6 +22,30 @@ public class TouchTest implements TouchController.Callbacks {
 
     private void test() {
         TouchController touch = new TouchController(this, 2f);
+        touch.onDown(12, 150, 0, true);
+        touch.onMove(78, 148, true);
+        touch.onMove(240, 152, true);
+        expect("no controller command before the edge swipe ends");
+        if (touch.onLongPressTimer(true)) throw new AssertionError("edge swipe became X");
+        touch.onCancel(); // Android took the gesture and will issue its own Back
+        touch.onUp(260, 150, 250, 1100, 0, true);
+        expect("cancelled edge swipe cannot fire a second Back");
+        touch.onDown(12, 150, 0, true);
+        touch.onMove(105, 150, true);
+        touch.onUp(170, 150, 300, 900, 0, true);
+        expect("controller edge lift", "back");
+        touch.onDown(12, 150, 0, true);
+        touch.onUp(150, 151, 110, 1200, 0, true);
+        expect("controller coalesced edge lift", "back");
+        touch.onDown(12, 150, 0, true);
+        touch.onMove(180, 150, true);
+        touch.onUp(18, 150, 200, -1400, 0, true);
+        expect("abandoned Back cannot become a tap or direction");
+        touch.onDown(12, 150, 0, true);
+        touch.onUp(12, 235, 130, 0, 1000, true);
+        touch.onDown(12, 150, 0, true);
+        touch.onUp(12, 150, 130, 0, 0, true);
+        expect("edge vertical scroll and tap remain available", "DOWN", "tap");
         touch.setSideways(true);
         touch.onDown(100, 100, 0);
         touch.onUp(180, 100, 220, 0, 0, true);

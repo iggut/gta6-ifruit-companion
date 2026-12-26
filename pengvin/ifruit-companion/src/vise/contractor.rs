@@ -81,8 +81,10 @@ function M.phone_bind(menu)
 	return true
 end
 local hits, composed, shown, painted, serial = {}, nil, nil, -1, 0
+local painting = nil
 local polling, verified = false, false
 function M.phone_close()
+	painting = nil
 	if painted ~= gen then shown = nil end
 	if polling then
 		polling = false
@@ -159,7 +161,7 @@ end"#,
     edit(
         s,
         "local function compose()\n\tbuilding = {}",
-        "local function compose()\n\thits = {}\n\tpainted = -1\n\tbuilding = {}",
+        "local function compose()\n\thits = {}\n\tpainting = nil\n\tpainted = -1\n\tbuilding = {}",
     )?;
     edit(
         s,
@@ -179,31 +181,59 @@ end"#,
         "if rt.ent ~= phone.ent then",
         "if rt.ent ~= phone.ent then\n\t\tM.phone_close()\n\t\tshown, verified = nil, false",
     )?;
-    // The painter can still be finishing an earlier generation. Publish
-    // the new hit map only when its very last batch has landed.
+    // The painter can still be finishing an earlier generation. Back can
+    // belong to the incoming page after its own first successful draw.
+    // Keep its hit map private until the last batch has landed.
     edit(
         s,
         "ok, why = draw_boxes()\n\tend",
         r#"ok, why = draw_boxes()
 	end
-	if ok and composed and building == nil and (p ~= nil or (rt.gen == gen and rt.at > #rt.boxes)) then
-		composed.target, composed.entity = rt.id, rt.ent
-		shown, painted = composed, gen
+	if ok and composed and building == nil then
+		if p ~= nil or (rt.gen == gen and rt.at > #rt.boxes) then
+			composed.target, composed.entity = rt.id, rt.ent
+			shown, painted, painting = composed, gen, nil
+		elseif not shown and rt.gen == gen and not Kit.state.skipped and (rt.stay > 0 or rt.at > 1) then
+			composed.target, composed.entity = rt.id, rt.ent
+			painting = composed
+		end
 	end"#,
     )?;
     edit(
         s,
         "M.stop = real_end",
         r#"M.stop = real_end
+-- The host tracks the actual attachment. PengVIn's HUD getter can still
+-- report the stock surface saved before rt_put, but never trust it again
+-- once the getter has reported this app's own surface.
+local function owns_surface()
+	local ok, surface = pcall(N, "HUD::_GET_ENTITY_RENDER_TARGET_ID", "h,i32->i32", phone.ent, 0)
+	if not ok then return false end
+	if surface == rt.id then verified = true return true end
+	return not verified and rt.was >= 0 and surface == rt.was
+end
 function M.phone_action(menu, active, blocked)
+	local layout = shown or painting
 	if active == nil or active ~= app or blocked or building ~= nil or KEYS.busy() or not menu.is_open()
-		or menu ~= controls or menu.changing == nil or menu.changing() or shown == nil or not same_rows(shown)
+		or menu ~= controls or menu.changing == nil or menu.changing() or not same_rows(layout)
 		or not phone.out or rt.id < 0 or rt.ent == nil or rt.ent ~= phone.ent
-		or shown.target ~= rt.id or shown.entity ~= rt.ent then
+		or layout.target ~= rt.id or layout.entity ~= rt.ent then
 		M.phone_close()
 		return
 	end
 	local token = app.page .. ":" .. (app.cat or "") .. ":" .. serial .. (menu.in_car() and ":car" or ":foot")
+	if not shown then
+		if layout ~= composed or rt.gen ~= gen or layout.car ~= menu.in_car() or not owns_surface() then
+			M.phone_close()
+			return
+		end
+		-- Polling the finished layout changes the SDK revision, retiring
+		-- any Back still in flight. Never queue a press for a later page.
+		polling = true
+		local action = handset.poll(rt.id, "painting:" .. gen .. ":" .. token, true)
+		if action and action.kind == "back" then return {kind = "back"} end
+		return
+	end
 	polling = true
 	local a = handset.poll(rt.id, token)
 	if a == nil then
@@ -228,11 +258,7 @@ function M.phone_action(menu, active, blocked)
 			if app.page ~= "home" and app.page ~= "work" and app.page ~= "cat" then return end
 			if shown.car ~= menu.in_car() or shown.sel == active.sel
 				or shown.note ~= active.note or shown.flash ~= active.flash then return end
-			-- The host tracks the actual attachment. PengVIn's HUD getter
-			-- can still report the stock surface saved before rt_put.
-			local ok, surface = pcall(N, "HUD::_GET_ENTITY_RENDER_TARGET_ID", "h,i32->i32", phone.ent, 0)
-			if not ok or (surface ~= rt.id and (verified or rt.was < 0 or surface ~= rt.was)) then return end
-			if surface == rt.id then verified = true end
+			if not owns_surface() then return end
 		end
 		local x, y = a.x * 230, a.y * 402
 		for row, box in shown.hits do

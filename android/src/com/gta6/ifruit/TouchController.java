@@ -39,6 +39,7 @@ public final class TouchController {
     private static final int AXIS_NONE = 0;
     private static final int AXIS_X = 1;
     private static final int AXIS_Y = 2;
+    private static final float EDGE_SLOP_DP = 26f;
 
     private final Callbacks callbacks;
     private float density;
@@ -55,6 +56,7 @@ public final class TouchController {
     private int lockedAxis;
     private int stepsSent;
     private boolean longPressFired;
+    private boolean edgeStart, backArmed;
 
     public TouchController(Callbacks callbacks, float density) {
         this.callbacks = callbacks;
@@ -86,6 +88,12 @@ public final class TouchController {
     }
 
     public void onDown(float x, float y, long timeMs) {
+        onDown(x, y, timeMs, false);
+    }
+
+    void onDown(float x, float y, long timeMs, boolean controllerEdge) {
+        edgeStart = controllerEdge;
+        backArmed = false;
         active = true;
         downX = lastX = x;
         downY = lastY = y;
@@ -168,7 +176,7 @@ public final class TouchController {
 
     /** Called by the host timer at LONG_PRESS_MS after ACTION_DOWN. Returns true if X fired. */
     public boolean onLongPressTimer(boolean phoneOpen) {
-        if (!active || !phoneOpen || twoFingers || stepsSent > 0 || lockedAxis != AXIS_NONE || longPressFired) {
+        if (!active || !phoneOpen || twoFingers || backArmed || stepsSent > 0 || lockedAxis != AXIS_NONE || longPressFired) {
             return false;
         }
         longPressFired = true;
@@ -192,6 +200,15 @@ public final class TouchController {
         if (!phoneOpen || twoFingers || longPressFired) {
             return cancelLongPress;
         }
+
+        // Android may still take this edge swipe and deliver CANCEL followed
+        // by system Back. Never emit a direction or Back while it is armed.
+        if (edgeStart && !backArmed) {
+            if (Math.abs(totalDy) > EDGE_SLOP_DP * density || totalDx <= -FIRST_STEP_DP * density)
+                edgeStart = false;
+            else if (totalDx >= FIRST_STEP_DP * density) backArmed = true;
+        }
+        if (backArmed) return true;
 
         accX += dx;
         accY += dy;
@@ -252,6 +269,12 @@ public final class TouchController {
         double dist = Math.hypot(dx, dy);
         long dt = Math.max(0L, timeMs - downTimeMs);
 
+        if (backArmed) {
+            // Reversing the gesture cancels it without selecting what's underneath.
+            if (phoneOpen && dx >= FIRST_STEP_DP * density && Math.abs(dy) <= EDGE_SLOP_DP * density)
+                callbacks.onBack(x, y);
+            return;
+        }
         if (!phoneOpen) {
             if (!moved && dt < TAP_MAX_MS) {
                 callbacks.onWake();
@@ -275,6 +298,7 @@ public final class TouchController {
 
     public void onCancel() {
         active = false;
+        edgeStart = backArmed = false;
         longPressFired = false;
         stepsSent = 0;
         lockedAxis = AXIS_NONE;

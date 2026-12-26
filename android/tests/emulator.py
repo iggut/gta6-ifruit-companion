@@ -335,11 +335,12 @@ def test_frame_handoff(f, pages):
     f.image = tagged(pages[0][1], 39)
     status(39)
     show_page(f, 'frame-splash', f.image)
+    assert 'Back available' in views()['handle'].get('content-desc', '')
     tap_row()
     shell('input swipe 540 1400 540 780 200')
     shell('input tap 540 2460')
     sheet = views()
-    assert 'Opening app' in sheet['gestureHint'].get('text')
+    assert 'Only Back is available' in sheet['gestureHint'].get('text')
     assert not {'btnAction', 'btnY', 'btnLock', 'btnLb', 'btnRb', 'btnSelect'} & sheet.keys()
     assert sheet['btnBack'].get('enabled') == 'true' and not f.events
     capture('frame-splash-controls')
@@ -353,6 +354,21 @@ def test_frame_handoff(f, pages):
     status(40)
     show_page(f, 'frame-menu', f.image)
     assert not f.events, 'startup tap leaked into the interactive menu'
+    assert views()['handle'].get('content-desc') == 'Phone controls'
+    # A submenu can become actionable while retaining its frame ID. Wait
+    # through the timeout and keep the sheet open when ownership returns.
+    f.menu_touch = f.touch = False
+    f.view_only = True
+    status(40)
+    tap_row()
+    shell('input tap 540 2460')
+    wait_for(lambda: 'View only' in views()['gestureHint'].get('text'))
+    f.menu_touch = f.touch = True
+    f.view_only = False
+    status(40)
+    assert 'Tap a menu item' in views()['gestureHint'].get('text')
+    shell('input keyevent BACK')
+    assert not f.events, 'read-only tap leaked into the newly enabled menu'
     tap_row(40)
 
     # Keep status and video live while the HTTP press response stalls.
@@ -463,10 +479,38 @@ def test_frame_handoff(f, pages):
     assert 'camPhoto' in views() and not any(a.get('action') == 'take' for _, a in f.events), f.events
     f.camera = False
     print('Scoped HTTP zoom, camera pan and stale shutter cancellation passed', flush=True)
+    test_held_sheet_buttons(f, tagged, status)
     status(None)
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_held_sheet_buttons(f, tagged, status):
+    # Even identical pixels on two native pages have distinct input owners.
+    f.image = tagged(HOME, 55)
+    status(55)
+    f.events.clear()
+    shell('input tap 540 2460')
+    for route, key in enumerate(('btnSelect', 'btnBack', 'btnLock'), start=56):
+        button = views()[key]
+        assert button.get('enabled') == 'true', key
+        x1, y1, x2, y2 = map(int, re.findall(r'\d+', button.get('bounds')))
+        pos = f'{(x1+x2)//2} {(y1+y2)//2}'
+        shell('input motionevent DOWN ' + pos)
+        try:
+            f.image = tagged(HOME, route)
+            status(route)
+        finally:
+            shell('input motionevent UP ' + pos)
+        assert not f.events, (key, f.events)
+    sheet = views()
+    assert not f.events, f.events
+    tap(sheet['btnSelect'])
+    wait_for(lambda: len(f.events) >= 1)
+    assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+        ('/api/input', 'A', '58')], f.events
+    print('Held Select, Back and Stow cancelled, fresh Select delivered once', flush=True)
 
 
 def test_app_controls(f, tagged, status, page):

@@ -71,6 +71,8 @@ For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It re
 
 If a loading screen supports Back, call `phone.poll(target, pageKey, true)` while that screen is painted and attached. ViceGarage uses this for its splash and empty section list. The third argument limits input to a single Back. Changing it clears pending actions and starts a new page revision, even on a reused target.
 
+For menus drawn over several frames, The Contractor waits for a successful draw from the current page before offering Back. Skipped frames and the tail of the previous page do not count. Give each new page its own key. Check the active page and phone surface again before acting on Back, and let physical controls take priority. Switch to full input only after the last batch of rows is visible.
+
 ```luau
 -- The same physical input and ownership checks apply before every poll.
 if blocked or drawnKey ~= currentKey then
