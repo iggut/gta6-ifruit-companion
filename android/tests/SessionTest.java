@@ -1,7 +1,7 @@
 package com.gta6.ifruit;
 
 public class SessionTest {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         CompanionClient.Status game = new CompanionClient.Status();
         game.batchInput = true;
         // The first MJPEG part and the initial WebSocket snapshot race on
@@ -14,6 +14,22 @@ public class SessionTest {
         if (paired.acceptsFrame()) throw new AssertionError("frame from previous stow");
         game.stowing = false;
         if (!paired.acceptsFrame()) throw new AssertionError("confirmed native frame");
+        // A passive app may open mid-gesture. Its video stays live while input,
+        // including commands queued just before the transition, stays blocked.
+        paired.lastFrame = 100;
+        if (!paired.acceptTouch(true, 101, 102)) throw new AssertionError("initial press");
+        CompanionClient.Status mirror = new CompanionClient.Status();
+        mirror.batchInput = mirror.phoneVisible = mirror.viewOnly = true;
+        paired.updateStatus(mirror, 105);
+        if (!paired.acceptsFrame() || !paired.live(110)) throw new AssertionError("passive frame");
+        if (paired.allowsInput(104) || paired.allowsInput(108)) throw new AssertionError("passive keys");
+        if (paired.acceptTouch(true, 105, 110)) throw new AssertionError("passive drag");
+        if (!paired.acceptTouch(false, 105, 110)) throw new AssertionError("previous press cleanup");
+        if (paired.acceptTouch(true, 120, 120)) throw new AssertionError("passive tap");
+        paired.stow(); // no network contact, even if the activity is paused
+        paired.updateStatus(game, 125);
+        if (paired.allowsInput(104) || paired.allowsInput(120)) throw new AssertionError("stale key");
+        if (!paired.acceptTouch(true, 130, 130)) throw new AssertionError("native input restored");
         game.phoneVisible = false;
         PhoneSession session = new PhoneSession("", "", "");
         if (session.needsWake(game, 500)) throw new AssertionError("wake during loading");

@@ -927,13 +927,22 @@ unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
         let Some(bridge) = BRIDGE.get() else {
             return;
         };
-        let active = bridge.interactive.load(Ordering::Relaxed)
-            && bridge.window_focused.load(Ordering::Relaxed);
-        if !active {
-            set_active(false);
+        // Only the PengVIn game tick may arm the native grid. The title keeps
+        // updating its widgets behind managed pages and after a disconnect.
+        #[cfg(unix)]
+        if !OUT.load(Ordering::Acquire) || !bridge.accepts_native_touch() {
             return;
         }
-        set_out(true);
+        #[cfg(windows)]
+        {
+            let active = bridge.interactive.load(Ordering::Relaxed)
+                && bridge.window_focused.load(Ordering::Relaxed);
+            if !active {
+                set_active(false);
+                return;
+            }
+            set_out(true);
+        }
         let is_phone_screen = {
             let now = now_us();
             state().view.is_some_and(|v| {
@@ -2186,7 +2195,7 @@ fn layer(base: usize, root: u64) -> u64 {
 
 /// Each input update: whether the phone is out.
 pub fn set_out(out: bool) {
-    if OUT.swap(out, Ordering::Relaxed) == out {
+    if OUT.swap(out, Ordering::AcqRel) == out {
         return;
     }
     let mut st = state();
@@ -2570,13 +2579,25 @@ fn log_msg(message: &str) {
     }
 }
 
+fn pending_input() -> Option<std::sync::MutexGuard<'static, Pending>> {
+    if !INSTALLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Check under the same lock as the reset in set_active(false). A late
+    // sample must never refill the queue after the native grid lost focus.
+    #[cfg(unix)]
+    if !OUT.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(p)
+}
+
 /// The companion app's latest finger state: normalized (0..1) position and whether it is down.
 pub fn set_pointer(x: f32, y: f32, down: bool) {
-    if !INSTALLED.load(Ordering::Relaxed) {
-        return;
+    if let Some(mut p) = pending_input() {
+        p.push([x, y], down);
     }
-    let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    p.push([x, y], down);
 }
 
 /// Keep game state changes on the UI thread. An ordinary up would activate a tap.
@@ -2589,11 +2610,9 @@ pub(crate) fn cancel_pointer() {
 
 /// Scroll wheel notches, up positive.
 pub fn add_wheel(notches: i32) {
-    if !INSTALLED.load(Ordering::Relaxed) {
-        return;
+    if let Some(mut p) = pending_input() {
+        p.wheel = (p.wheel + notches).clamp(-10, 10);
     }
-    let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    p.wheel = (p.wheel + notches).clamp(-10, 10);
 }
 
 /// Updates whether positional phone touch is active. Closing the phone or entering
@@ -2625,6 +2644,11 @@ fn enqueue_keys(bridge: &Bridge, keys: &[u8]) {
         .commands
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    // A route switch may have cleared the command queue during step_input.
+    #[cfg(unix)]
+    if !OUT.load(Ordering::Acquire) || !bridge.accepts_native_touch() {
+        return;
+    }
     if pending.ready && !bridge.stow_active.load(Ordering::Relaxed) {
         for &vk in keys {
             if pending.queue.len() >= server::MAX_QUEUE_LEN {
@@ -2720,6 +2744,23 @@ fn drain_actions(keys: &mut Vec<u8>) {
 #[cfg(test)]
 mod touch_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_keys_generated_before_an_app_switch_are_discarded() {
+        let bridge = Bridge::new(server::Config::test_config());
+        let _viewer = bridge.latest.subscribe();
+        bridge.ready.store(true, Ordering::Release);
+        bridge.visible.store(true, Ordering::Release);
+        bridge.interactive.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        assert!(bridge.accepts_native_touch());
+        bridge.switch_route(true, 123);
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(!bridge.accepts_native_touch());
+        enqueue_keys(&bridge, &[0x0D, 0x28]);
+        assert!(bridge.pop_command().is_none());
+    }
 
     #[test]
     fn vertical_drag_never_selects_a_message() {

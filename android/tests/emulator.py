@@ -95,7 +95,7 @@ class Fixture(BaseHTTPRequestHandler):
                 server.visible = True
         data = json.dumps(dict(ok=True, game_hooked=server.ready, unlocked=True, batch_input=True,
                                phone_visible=server.visible, touch=server.touch, viewer=getattr(server, "viewer", True),
-                               camera=server.camera, ws=server.ws, header_auth=True)).encode()
+                               view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
@@ -274,6 +274,9 @@ def test_app(f, port, code, local, apk):
             for page in ('buckme', 'news', 'comments'):
                 name = f'{port}-{page}'
                 pages.append((name, Path(replay) / f'{name}.jpg'))
+    if mirror := os.getenv('IFRUIT_PHONE_APP_REPLAY'):
+        pages.extend((name, Path(mirror) / f'{name}.jpg')
+                     for name in ('pattern', 'turned', 'folder', 'vice', 'contractor'))
     for name, path in pages:
         f.image = path.read_bytes()
         expected = Image.open(io.BytesIO(f.image)).convert('L').resize((128, 256))
@@ -298,7 +301,26 @@ def test_app(f, port, code, local, apk):
     f.touch = False
     time.sleep(.8)
     assert 'Hold for X' in views()['gestureHint'].get('text')
+    f.view_only = True
+    time.sleep(.8)
+    sheet = views()
+    assert 'View only' in sheet['gestureHint'].get('text')
+    assert sheet['btnSelect'].get('enabled') == sheet['btnLock'].get('enabled') == 'false'
+    f.events.clear()
+    tap(sheet['btnSelect'])
     shell('input keyevent 4')
+    if mirror:
+        f.image = (Path(mirror) / 'vice.jpg').read_bytes()
+    time.sleep(.5)
+    assert 'View only' in views()['handle'].get('content-desc', '')
+    capture('view-only')
+    shell('input tap 540 1260')
+    shell('input swipe 500 900 500 1200 300')
+    time.sleep(.5)
+    assert not f.events, 'view-only gesture reached the title'
+    f.view_only = False
+    f.image = HOME
+    print('View-only sheet and input suppression passed', flush=True)
     f.touch = True
     time.sleep(.8)
     print('Display fit, margin hit testing and mode-specific controls passed', flush=True)
@@ -427,7 +449,7 @@ def main():
     with tempfile.TemporaryDirectory() as avds, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as f:
         f.events, f.polls, f.image = [], [], HOME
         f.delay, f.touch, f.visible = 0, True, True
-        f.ws = f.paused = f.camera = f.bad_auth = False
+        f.ws = f.paused = f.camera = f.bad_auth = f.view_only = False
         f.ready, f.interrupt_wake = True, False
         f.upgrades = 0
         threading.Thread(target=f.serve_forever, daemon=True).start()

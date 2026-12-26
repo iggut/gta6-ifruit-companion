@@ -248,3 +248,66 @@ test('browser menu navigates VISE without direct touch', () => {
   }
   assert.deepEqual(p.sent, sequence.map(btn => ({t:'input', btn})));
 });
+
+test('view-only apps keep video and settings but never forward controls', async () => {
+  const p = page(); p.open();
+  const s = p.ids.screen;
+  p.message({t:'status', phone_visible:true, view_only:true});
+  assert.ok(!s.hidden && !p.ids['view-only'].hidden);
+  assert.ok(p.buttons.A.disabled && p.ids['btn-stow'].disabled);
+  p.ids.handle.click();
+  p.ids['btn-fps'].click();
+  assert.deepEqual(p.sent, [{t:'config', fps:30}]);
+  p.sent.length = 0;
+  for (const socket of [true, false]) {
+    if (!socket) p.close();
+    s.pointerdown(first);
+    s.pointermove(second);
+    s.pointerup(first);
+    s.wheel({deltaY:1});
+    p.buttons.DOWN.click();
+    p.ids['btn-stow'].click();
+    await p.advance(30);
+  }
+  assert.deepEqual(p.sent, []);
+  assert.deepEqual(p.requests, []);
+});
+
+test('switching to view-only discards gestures without replaying them on return', async () => {
+  const p = page(); p.open();
+  const s = p.ids.screen;
+  s.pointerdown(first);
+  s.pointermove({...first, clientX:160});
+  p.message({t:'status', phone_visible:true, view_only:true});
+  s.pointerup(first);
+  s.pointerdown(second);
+  p.message({t:'status', phone_visible:true});
+  s.pointerup(second);
+  await p.advance(20);
+  assert.deepEqual(p.sent, [{t:'touch', x:.25, y:.25, down:1}]);
+  assert.ok(p.ids['view-only'].hidden && !p.buttons.A.disabled && !p.ids['btn-stow'].disabled);
+  p.buttons.A.click();
+  assert.deepEqual(p.sent.at(-1), {t:'input', btn:'A'});
+});
+
+test('a delayed HTTP press cannot replay queued moves across a view-only app', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const p = page(() => pending);
+  const s = p.ids.screen;
+  s.pointerdown(first);
+  s.pointermove({...first, clientX:160});
+  await p.advance(20);
+  p.open();
+  p.message({t:'status', phone_visible:true, view_only:true});
+  p.message({t:'status', phone_visible:true, view_only:false});
+  s.pointerup(first);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(p.requests.length, 1);
+  assert.match(p.requests[0].url, /down=1/);
+  assert.deepEqual(p.sent, []);
+  s.pointerdown(first);
+  s.pointerup(first);
+  assert.deepEqual(p.sent.map(m => m.down), [1, 0]);
+});

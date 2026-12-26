@@ -92,6 +92,7 @@ WEB_COMPANION_HTML = """<!doctype html>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
 html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
 #notice{position:fixed;top:8%;left:50%;transform:translateX(-50%);background:#251c38;color:white;padding:12px 18px;border-radius:14px;z-index:50;pointer-events:none}
+#view-only{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:5px 11px;background:rgba(12,11,24,.84);color:#eeeafc;border-radius:12px;font-size:12px;white-space:nowrap;pointer-events:none}
 #app{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
 #screen{max-width:100%;max-height:100%;aspect-ratio:1/2;object-fit:contain;display:block;pointer-events:auto}
 #standby,#sheet-bg,#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
@@ -107,7 +108,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;
 .row.top{margin-top:0;justify-content:space-between;padding:0 4px 6px}
 .stats{color:#bab8ce;font-size:13px}
 button{flex:1;min-height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.1);color:#f8f6ff;font-size:15px;font-weight:500;cursor:pointer}
-button:active{transform:scale(.97);background:rgba(255,255,255,.18)}
+button:disabled{opacity:.4;cursor:default}
+button:enabled:active{transform:scale(.97);background:rgba(255,255,255,.18)}
 button.primary{background:#c6b6ff;color:#23173b;font-weight:700}
 button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px}
 #cam-bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(16px + env(safe-area-inset-bottom));z-index:25;max-width:520px;margin:0 auto}
@@ -128,6 +130,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   <p id="status-text">Tap to wake</p>
   <button id="standby-setup" style="flex:0;padding:0 20px;background:transparent;color:#e2e0ff">Setup</button>
 </div>
+<div id="view-only" role="status" class="hidden">View only · Use in-game controls</div>
 <div id="handle" class="hidden" aria-label="Controls"></div>
 <div id="cam-bar" class="hidden">
   <div class="row">
@@ -193,6 +196,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const messages = new Map([
       ['busy', 'Input queue full'], ['unfocused', 'Bring the game into focus'],
       ['loading', 'Game still loading'], ['camera_inactive', 'Open the phone camera first'],
+      ['phone_app_view_only', 'Use in-game controls for this app'],
       ['uinput_unavailable', 'Camera input unavailable on the PC']
     ]);
     const notice = $('notice');
@@ -226,6 +230,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     } finally { sendingTouch = false; }
   }
   const sendOrHttp = (obj, path, extra='') => {
+    if (st.view_only && obj.t !== 'config') return;
     if (obj.t !== 'touch' || obj.down === undefined) {
       if (!send(obj)) api(path, extra);
       return;
@@ -305,13 +310,22 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
   }
   function applyStatus(s) {
-    if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
+    if (s.view_only && !st.view_only) {
+      // The host cancelled the previous app's contact when the owner changed.
+      // Never replay a queued press or release onto the new screen.
+      touchQueue.length = 0;
+      pointerDown = httpContact = false;
+      cancelTouches();
+    } else if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
     st = s;
     renderStatus();
     updateConfigUI();
   }
   function renderStatus() {
-    const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
+    const vis = !!st.phone_visible && streamLive, cam = !!st.camera && !st.view_only;
+    $('view-only').classList.toggle('hidden', !(vis && st.view_only));
+    $('btn-stow').disabled = !!st.view_only;
+    document.querySelectorAll('[data-btn]').forEach(b => b.disabled = !!st.view_only);
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
     handle.classList.toggle('hidden', !(vis && !cam));
@@ -407,6 +421,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }
   window.addEventListener('blur', cancelTouches);
   screen.addEventListener('pointerdown', ev => {
+    if (st.view_only) return;
     screen.setPointerCapture(ev.pointerId);
     activeTouches.set(ev.pointerId, [ev.clientX, ev.clientY]);
     if (st.camera) {
@@ -538,7 +553,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }, {passive:true});
   standby.addEventListener('click', () => {
     if (!creds.t) { setup.classList.remove('hidden'); return; }
-    if (st.phone_visible || st.stowing) return;
+    if (st.phone_visible || st.stowing || st.view_only) return;
     sendOrHttp({t:'unlock'}, '/api/unlock');
     statusText.textContent = 'Waking up…';
   });
@@ -572,7 +587,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     btnGyro.textContent = gyroOn ? 'Gyro on' : 'Gyro off';
   });
   window.addEventListener('deviceorientation', ev => {
-    if (!streamLive || !gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
+    if (st.view_only || !streamLive || !gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
     if (lastOri) {
       let da = ev.alpha - lastOri[0]; if (da > 180) da -= 360; else if (da < -180) da += 360;
       const db = ev.beta - lastOri[1];
@@ -2257,7 +2272,7 @@ def load_qr_credentials(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="0.5.4")
+    parser.add_argument("--version", action="version", version="0.6.0")
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--vodka-port", type=int, default=8769)

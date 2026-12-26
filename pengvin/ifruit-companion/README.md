@@ -4,14 +4,23 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 ## Requirements
 
-- PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). VISE app streaming uses the shared detour API in ABI 1.6 and the title 1.0.2.1. Without these observers, the native phone still works.
+- PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). Direct attachments use the shared detour API in ABI 1.6 and title 1.0.2.1. Composed phone apps require the phone API (ABI 1.7+) and a compatible post-paint renderer. Without these observers, the native phone still works.
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
-- The Android companion APK (`iFruitCompanion.apk` v0.5.4).
+- The Android companion APK (`iFruitCompanion.apk` v0.6.0).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
 
-## VISE menus
+## Third-party phone apps
 
-While a VISE page is attached, the stream shows that page and blocks direct touches to the native grid behind it. For menus that read the keyboard directly, use the PC arrow keys, Enter and Backspace. Closing the app restores native touch without putting the phone away.
+| How the app draws | What reaches the companion | Controls |
+| --- | --- | --- |
+| Native handset | The normal 512×1024 phone UI | Normal touch and phone controls |
+| PengVIn phone API | Final pixels after painting with the optional renderer helper | Directions, Select and Back go directly to the app after a matching full-screen paint |
+| Full-screen paint with no registered app | Composed image with the helper | View only |
+| Separate render target attached to the handheld phone, including VISE menus | A matching render target scaled to the companion canvas | View only |
+
+Use the in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only` and `touch` separately.
+
+The direct attachment observer checks the phone entity, slot zero and the stock target reported by the HUD. It watches the attached dimensions while a viewer is present. Screens identifies images by size, so a unique size and a draw while observed are needed. The companion withholds ambiguous, oversized (above 4096 per side) or native-sized overrides. It can reuse the last captured image when reconnecting to the same allocation. Unrelated UI drawn only to the desktop and custom renderers outside these paths can be invisible. On an unpatched host, native and direct attachment capture remain available. A registered app awaiting a composed picture blocks input to the grid underneath.
 
 ## Loading and reconnects
 
@@ -19,7 +28,7 @@ While the title loads, the bundled relay sends a keepalive every second until th
 
 Keep pairing credentials private. With write access to `/dev/uinput`, anyone with those credentials can control the virtual mouse while the title has focus and the phone camera is active.
 
-## Pair with Android v0.5.4
+## Pair with Android v0.6.0
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.
@@ -65,7 +74,7 @@ A fresh QR replaces the previous one. Never share screenshots containing a live 
 
 BuckMe, News stories and Snapmatic comments draw a second pass with depth/stencil bound. Stock PengVIn skips that pass. The included [patch](pengvin-0.3.1-phone.patch) defers capture until the completed page when the same watched 512×1024 colour target continues with depth/stencil. It preserves the original capture interval and uses the existing Screens ABI.
 
-The Screens API omits that second pass before the mod receives a frame. The package includes a source patch and an optional update helper. The helper builds PengVIn locally. No game executable is distributed.
+The separate [post-paint patch](pengvin-post-paint.patch) adds an opt-in read of the finished frame. Existing screen watchers still receive their original pre-paint image. Only the active app on the observed screen can receive a companion press through this extension. The helper applies compatible patches to a separate local build. No game executable is distributed.
 
 ### Automatic updates on Linux
 
@@ -92,11 +101,13 @@ Disabling the mod in launcher settings also selects the original version if the 
 
 ### Manual builds
 
-For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The patch applies to 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). Run these commands from that checkout with the path to the extracted mod package.
+For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint patch was developed against 0.3.2 (`96397a9f6cb8`). Run these commands from that checkout with the path to the extracted mod package.
 
 ```sh
-patch=/path/to/ifruit-companion/pengvin-0.3.1-phone.patch
-git apply --check "$patch" && git apply "$patch"
+mod=/path/to/ifruit-companion
+for patch in "$mod/pengvin-0.3.1-phone.patch" "$mod/pengvin-post-paint.patch"; do
+    git apply --check "$patch" && git apply "$patch"
+done
 cargo build --locked --profile quick -p pengvin
 target/quick/pengvin run
 ```
@@ -270,4 +281,4 @@ Notes for anyone scripting the title:
 
 - Licensed under the **GNU General Public License v3.0 or later** (`LICENSE`).
 - Positional phone touch (`src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
-- Vendors the `pengvin-mod` ABI crate from **PengVIn** (GPL-3.0-or-later).
+- Vendors the `pengvin-mod` ABI crate from **PengVIn** revision `96397a9f6cb8` (GPL-3.0-or-later).

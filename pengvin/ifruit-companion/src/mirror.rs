@@ -1,0 +1,346 @@
+//! Read-only picture observation. The ordinary Screens API sees the title
+//! before mods paint. Ask for the composed picture and fall back cleanly on
+//! stock hosts. No tile registration, focus grab, or global key provider.
+use super::{
+    Capture, HEIGHT, Host, LatestRgba, RGBA_BYTES, ScreenWatcher, WIDTH, phone_display::Display,
+};
+use pengvin_mod::phone;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    Native,
+    Attached(Display),
+    Managed { app: u32, screen: u64 },
+    Overlay,
+    Protected,
+}
+
+impl Route {
+    pub fn select(
+        display: Option<Display>,
+        state: phone::PhoneState,
+        painted: u64,
+        composed: bool,
+    ) -> Self {
+        if let Some(surface) = display {
+            return Self::Attached(surface);
+        }
+        if state.open != 0 && composed && painted != 0 {
+            return Self::Managed {
+                app: state.open,
+                screen: painted,
+            };
+        }
+        if painted != 0 && composed {
+            return Self::Overlay;
+        }
+        if state.open != 0 || state.flags & phone::PhoneState::LANDSCAPE != 0 {
+            return Self::Protected;
+        }
+        Self::Native
+    }
+    pub fn managed(self) -> u32 {
+        if let Self::Managed { app, .. } = self {
+            app
+        } else {
+            0
+        }
+    }
+}
+
+type Press = extern "C" fn(u64, u32, u8) -> bool;
+type Read = unsafe extern "C" fn(usize, u64, *const u8, usize, bool, Press);
+
+#[repr(C)]
+struct PostWatch {
+    base: ScreenWatcher,
+    magic: u64,
+    on_post: Option<Read>,
+}
+const _: () = assert!(size_of::<PostWatch>() == 56);
+
+fn watch(
+    host: Host,
+    width: u32,
+    height: u32,
+    interval: u32,
+    user: usize,
+    on_post: Read,
+    on_read: pengvin_mod::screens::ScreenReadFn,
+) -> Option<(u64, bool)> {
+    let base = ScreenWatcher {
+        size: ScreenWatcher::SIZE_V1_4,
+        width,
+        height,
+        read_x: 0,
+        read_y: 0,
+        read_width: width,
+        read_height: height,
+        read_every_ms: interval,
+        on_read: Some(on_read),
+    };
+    let request = PostWatch {
+        // A stock host ignores appended fields but rejects the invalid region.
+        base: ScreenWatcher {
+            size: size_of::<PostWatch>() as u32,
+            read_x: u32::MAX,
+            on_read: None,
+            ..base
+        },
+        magic: 0x4946_5255_4954_0002,
+        on_post: Some(on_post),
+    };
+    let api = &host.raw().screens;
+    // SAFETY: both layouts begin with ScreenWatcher. The host copies this
+    // request synchronously. Both callback contexts outlive unwatch.
+    let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&request).cast(), user) };
+    if handle != 0 {
+        Some((handle, true))
+    } else {
+        host.screens().watch(&base, user).map(|id| (id, false))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Paint {
+    screen: AtomicU64,
+    press: OnceLock<Press>,
+}
+
+impl Paint {
+    pub fn clear(&self) {
+        self.screen.store(0, Ordering::Release);
+    }
+    pub fn screen(&self) -> u64 {
+        self.screen.load(Ordering::Acquire)
+    }
+    pub fn press(&self, expected: u64, app: u32, key: u8) -> bool {
+        let Some(action) = action(key) else {
+            return false;
+        };
+        let screen = self.screen();
+        // The renderer checks both identifiers again under the phone's own
+        // lock and queues one press directly for that app. Never fall through.
+        screen == expected
+            && screen != 0
+            && app != 0
+            && self.press.get().is_some_and(|f| f(screen, app, action))
+    }
+}
+
+pub(super) fn action(key: u8) -> Option<u8> {
+    Some(match key {
+        0x26 => phone::PRESS_UP,
+        0x28 => phone::PRESS_DOWN,
+        0x25 => phone::PRESS_LEFT,
+        0x27 => phone::PRESS_RIGHT,
+        0x0d => phone::PRESS_ACCEPT,
+        0x1b => phone::PRESS_BACK,
+        _ => return None,
+    } as u8)
+}
+
+unsafe extern "C" fn post(
+    user: usize,
+    screen: u64,
+    data: *const u8,
+    size: usize,
+    covered: bool,
+    press: Press,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if user == 0 || data.is_null() || size != RGBA_BYTES {
+            return;
+        }
+        // SAFETY: registered from a stable Companion, stopped in shutdown.
+        let capture = unsafe { &*(user as *const Capture) };
+        capture.paint.press.get_or_init(|| press);
+        capture
+            .paint
+            .screen
+            .store(if covered { screen } else { 0 }, Ordering::Release);
+        // SAFETY: the host lends the specified region for this call.
+        unsafe { super::read_screen(user, screen, data, size) };
+    }));
+}
+
+pub(super) fn phone(host: Host, capture: &Capture, interval: u32) -> Option<(u64, bool)> {
+    watch(
+        host,
+        WIDTH,
+        HEIGHT,
+        interval,
+        std::ptr::from_ref(capture) as usize,
+        post,
+        super::read_screen,
+    )
+}
+
+struct Target {
+    display: Display,
+    latest: Arc<LatestRgba>,
+    screen: AtomicU64,
+}
+
+impl Target {
+    fn frame(&self, screen: u64, bytes: &[u8]) {
+        let d = self.display;
+        if screen == 0 || !d.readable || bytes.len() != d.width as usize * d.height as usize * 4 {
+            return;
+        }
+        // Screen IDs are stable for a GPU image. Do not mix a second image
+        // of the same size into this attachment, even after the first draw.
+        let first = self
+            .screen
+            .compare_exchange(0, screen, Ordering::AcqRel, Ordering::Acquire);
+        if first.is_err_and(|id| id != screen) {
+            self.latest.reject(d.generation);
+            return;
+        }
+        self.latest
+            .publish_app(bytes, d.generation, d.width as usize, d.height as usize);
+    }
+}
+
+unsafe extern "C" fn custom(user: usize, screen: u64, data: *const u8, size: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if user == 0 || data.is_null() || size > 4096 * 4096 * 4 {
+            return;
+        }
+        // SAFETY: TargetWatch owns this stable box through unwatch. The
+        // renderer lends exactly size bytes for the duration of the callback.
+        unsafe { (&*(user as *const Target)).frame(screen, std::slice::from_raw_parts(data, size)) }
+    }));
+}
+
+unsafe extern "C" fn composed_custom(
+    user: usize,
+    screen: u64,
+    data: *const u8,
+    size: usize,
+    _: bool,
+    _: Press,
+) {
+    unsafe { custom(user, screen, data, size) }
+}
+
+pub(super) struct TargetWatch {
+    target: Box<Target>,
+    handle: u64,
+    host: Host,
+}
+
+impl Drop for TargetWatch {
+    fn drop(&mut self) {
+        self.host.screens().unwatch(self.handle);
+    }
+}
+
+impl TargetWatch {
+    pub fn sync(
+        slot: &mut Option<Self>,
+        host: Host,
+        latest: &Arc<LatestRgba>,
+        display: Option<Display>,
+    ) {
+        let display = display.filter(|d| d.readable);
+        if slot.as_ref().map(|w| w.target.display) == display {
+            return;
+        }
+        *slot = None;
+        let Some(display) = display else { return };
+        let target = Box::new(Target {
+            display,
+            latest: latest.clone(),
+            screen: AtomicU64::new(0),
+        });
+        let user = std::ptr::from_ref(&*target) as usize;
+        if let Some((handle, _)) = watch(
+            host,
+            display.width,
+            display.height,
+            1,
+            user,
+            composed_custom,
+            custom,
+        ) {
+            *slot = Some(Self {
+                target,
+                handle,
+                host,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_requires_a_registered_app_and_a_composed_frame() {
+        let native = phone::PhoneState::default();
+        let custom = phone::PhoneState { open: 77, ..native };
+        assert_eq!(Route::select(None, native, 0, true), Route::Native);
+        assert_eq!(Route::select(None, native, 9, true), Route::Overlay);
+        assert_eq!(Route::select(None, custom, 0, false), Route::Protected);
+        assert_eq!(Route::select(None, custom, 0, true), Route::Protected);
+        assert_eq!(
+            Route::select(None, custom, 9, true),
+            Route::Managed { app: 77, screen: 9 }
+        );
+        let d = Display {
+            generation: 1,
+            width: 380,
+            height: 700,
+            readable: true,
+        };
+        assert_eq!(Route::select(Some(d), custom, 9, true), Route::Attached(d));
+    }
+
+    #[test]
+    fn only_navigation_is_scoped_to_an_app() {
+        let paint = Paint::default();
+        extern "C" fn press(screen: u64, app: u32, action: u8) -> bool {
+            (screen, app, action) == (77, 12, phone::PRESS_BACK as u8)
+        }
+        paint.press.set(press).unwrap();
+        assert!(!paint.press(77, 12, 0x1b));
+        paint.screen.store(77, Ordering::Release);
+        assert!(paint.press(77, 12, 0x1b));
+        assert!(!paint.press(76, 12, 0x1b));
+        assert!(!paint.press(77, 13, 0x1b));
+        assert_eq!((0..=u8::MAX).filter(|k| action(*k).is_some()).count(), 6);
+        paint.clear();
+        assert!(!paint.press(77, 12, 0x1b));
+    }
+
+    #[test]
+    fn a_second_image_with_equal_dimensions_invalidates_the_capture() {
+        let latest = Arc::new(LatestRgba::new());
+        let target = Target {
+            display: Display {
+                generation: 8,
+                width: 7,
+                height: 11,
+                readable: true,
+            },
+            latest: latest.clone(),
+            screen: AtomicU64::new(0),
+        };
+        target.frame(10, &[11; 7 * 11 * 4]);
+        target.frame(20, &[22; 7 * 11 * 4]);
+        target.frame(10, &[33; 7 * 11 * 4]);
+        let mut out = vec![0; RGBA_BYTES];
+        latest.update_display(Some(8), 60, std::time::Instant::now());
+        assert!(
+            latest
+                .take_into(&mut out, std::time::Duration::ZERO)
+                .is_none()
+        );
+    }
+}

@@ -28,6 +28,7 @@ class RendererUpdates(unittest.TestCase):
         (src / "apps/pengvin").mkdir(parents=True)
         (src / "apps/pengvin/Cargo.toml").write_text("interpreted = []\n")
         (src / "list.rs").write_text("stock\n")
+        (src / "screens.rs").write_text("before\n")
         git = ["git", "-C", src, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                "-c", "commit.gpgsign=false"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -43,6 +44,7 @@ class RendererUpdates(unittest.TestCase):
         self.current.symlink_to(self.stock.relative_to(self.root))
         self.patch = self.mod / renderer.PATCH
         self.patch.write_text("--- a/list.rs\n+++ b/list.rs\n@@ -1 +1 @@\n-stock\n+patched\n")
+        self.post = self.mod / "pengvin-post-paint.patch"
         env = patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
         env.start()
         self.addCleanup(env.stop)
@@ -53,16 +55,76 @@ class RendererUpdates(unittest.TestCase):
         file.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         file.chmod(0o755)
 
-    def compiler(self, extra=""):
+    def compiler(self, extra="", expected="patched"):
         self.executable(self.root / "cargo", f"""
             test "$2" = --target-dir
             case "$3" in */versions/*) exit 3;; esac
-            test "$(cat list.rs)" = patched
+            test "$(cat list.rs)" = {expected}
             echo "$*" | grep -q -- '--no-default-features --features launcher'
             mkdir -p "$3/release"
             cp ../pengvin "$3/release/pengvin"
             {extra}
         """)
+
+    def post_patch(self, before="before", after="after"):
+        self.post.write_text(f"--- a/screens.rs\n+++ b/screens.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n")
+
+    def test_add_update_and_remove_post_paint_reuses_original_build(self):
+        renderer.sync(self.root)
+        original = self.current.resolve()
+        self.post_patch()
+        self.compiler('flock -n "$3/../../../update.lock" true')
+        renderer.sync(self.root)
+        combined = self.current.resolve()
+        self.assertNotEqual(original, combined)
+        self.assertEqual((combined / "source/screens.rs").read_text(), "after\n")
+        self.assertEqual((combined / renderer.MARKER).read_text(), self.stock.name)
+        self.assertEqual((self.stock / "source/screens.rs").read_text(), "before\n")
+        self.post_patch(after="newer")
+        renderer.sync(self.root)
+        self.assertNotEqual(self.current.resolve(), combined)
+        self.assertEqual((self.current / "source/screens.rs").read_text(), "newer\n")
+        self.compiler("exit 1")
+        self.post.unlink()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), original)
+        self.post_patch()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), combined)
+        renderer.sync(self.root, restore=True)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_incompatible_post_paint_keeps_original_cache(self):
+        renderer.sync(self.root)
+        original = self.current.resolve()
+        renderer.sync(self.root, restore=True)
+        self.compiler("exit 1")
+        self.post_patch(before="incompatible")
+        with patch("builtins.print") as log:
+            renderer.sync(self.root)
+        self.assertIn("post-paint", str(log.call_args_list))
+        self.assertEqual(self.current.resolve(), original)
+        self.assertEqual((original / "source/screens.rs").read_text(), "before\n")
+
+    def test_already_upstream_phone_patch_still_allows_post_paint(self):
+        self.patch.write_text("--- a/list.rs\n+++ b/list.rs\n@@ -1 +1 @@\n-older\n+stock\n")
+        self.post_patch()
+        self.compiler(expected="stock")
+        renderer.sync(self.root)
+        self.assertEqual((self.current / "source/screens.rs").read_text(), "after\n")
+        renderer.sync(self.root, restore=True)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.post_patch(before="older", after="before")
+        self.compiler("exit 1")
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_post_paint_removed_during_build_discards_result(self):
+        self.post_patch()
+        self.compiler('rm "$3/../../../mods/ifruit-companion/pengvin-post-paint.patch"')
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.assertEqual(list(self.stock.parent.iterdir()), [self.stock])
 
     def test_update_repeat_rollback_and_reenable(self):
         renderer.sync(self.root)

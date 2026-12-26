@@ -194,6 +194,8 @@ def verify():
             "README.md",
             "LICENSE",
             "renderer.py",
+            "pengvin-0.3.1-phone.patch",
+            "pengvin-post-paint.patch",
             "relay/ifruit-relay.py",
         ]:
             require(

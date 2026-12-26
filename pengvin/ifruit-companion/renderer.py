@@ -15,6 +15,7 @@ import tomllib
 
 UNIT = "ifruit-pengvin-renderer"
 PATCH = "pengvin-0.3.1-phone.patch"
+POST_PAINT = "pengvin-post-paint.patch"
 MARKER = ".ifruit-stock"
 MOD = "ifruit-companion"
 
@@ -43,11 +44,42 @@ def switch(current, old, new, work):
     print(f"Activated {new.name}. Restart PengVIn to use this version.")
 
 
-def build(root, stock, work, patch):
+def patch_files(mod):
+    # Older installations only ship PATCH. Snapshot the bytes so an upgrade
+    # cannot replace a patch between probing it and running the build.
+    files = {}
+    for name in (PATCH, POST_PAINT):
+        try:
+            files[name] = (mod / name).read_bytes()
+        except FileNotFoundError:
+            pass
+    return files
+
+
+def needed_patches(source, files):
+    def applies(data, *flags):
+        return subprocess.run(["git", "apply", "--check", *flags], input=data,
+                              cwd=source, stderr=subprocess.DEVNULL).returncode == 0
+
+    if PATCH not in files:
+        raise FileNotFoundError(f"Missing renderer patch {PATCH}")
+    patches = []
+    for name, data in files.items():
+        if applies(data, "--reverse"):
+            print(f"This renderer already includes {name}.")
+        elif name == POST_PAINT and not applies(data):
+            print("This revision does not support the post-paint patch. "
+                  "Keeping the original phone capture path.")
+        else:
+            patches.append(data)
+    return patches
+
+
+def build(root, stock, work, patches):
     version = work / "version"
     source = version / "source"
-    run("git", "apply", "--check", patch, cwd=source)
-    run("git", "apply", patch, cwd=source)
+    for data in patches:
+        run("git", "apply", input=data, cwd=source)
     target = work / "target"
     # Reuse compiler output only on copy-on-write filesystems. Cargo must
     # never write through hard links into the launcher's build cache.
@@ -103,18 +135,20 @@ def sync(root, restore=False):
             work = Path(tmp)
             if not wanted:
                 return switch(current, active, stock, work)
-            patch = root / "mods" / MOD / PATCH
-            digest = hashlib.sha256(patch.read_bytes()).hexdigest()[:12]
-            dest = versions / f"{stock.name}-ifruit-{digest}"
-            if active == dest:
-                return
             source = stock / "source"
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source).decode().strip()
             if not stock.name.startswith(head[:12] + "-") or not (source / ".git").is_dir():
                 raise RuntimeError("Source does not match the installed revision")
-            if subprocess.run(["git", "apply", "--reverse", "--check", patch],
-                              cwd=source, stderr=subprocess.DEVNULL).returncode == 0:
-                print("This renderer already includes the phone patch.")
+            mod = root / "mods" / MOD
+            files = patch_files(mod)
+            patches = needed_patches(source, files)
+            if not patches:
+                return
+            # A single patch retains its old cache key, including when the
+            # optional patch was skipped on this particular revision.
+            digest = hashlib.sha256(b"\0".join(patches)).hexdigest()[:12]
+            dest = versions / f"{stock.name}-ifruit-{digest}"
+            if active == dest:
                 return
             if subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source):
                 raise RuntimeError("Refusing to build a modified source tree")
@@ -123,12 +157,8 @@ def sync(root, restore=False):
                 # and let the launcher update or roll back during compilation.
                 identity = source.stat()
                 run("cp", "-a", "--reflink=auto", stock, work / "version")
-                local_patch = work / PATCH
-                shutil.copyfile(patch, local_patch)
-                if hashlib.sha256(local_patch.read_bytes()).hexdigest()[:12] != digest:
-                    return
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                version = build(root, stock, work, local_patch)
+                version = build(root, stock, work, patches)
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if (current.resolve() != active or not source.is_dir()
                         or not os.path.samestat(identity, source.stat())):
@@ -136,15 +166,14 @@ def sync(root, restore=False):
                 if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source).decode().strip() != head
                         or subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source)):
                     raise RuntimeError("Stock source changed. Skipping activation.")
-                if (not enabled(root) or not patch.is_file()
-                        or patch.read_bytes() != local_patch.read_bytes()):
+                if not enabled(root) or patch_files(mod) != files:
                     return
                 if not dest.exists():
                     version.rename(dest)
             if dest.is_symlink() or (dest / MARKER).read_text() != stock.name:
                 raise RuntimeError("Unrecognized cached build")
             run(dest / "pengvin", "--version")
-            if enabled(root) and hashlib.sha256(patch.read_bytes()).hexdigest()[:12] == digest:
+            if enabled(root) and patch_files(mod) == files:
                 switch(current, active, dest, work)
 
 

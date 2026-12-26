@@ -1,4 +1,4 @@
-//! VISE calls graphics natives directly through the mod API, outside the script
+//! Some mods call graphics natives directly through the mod API, outside the script
 //! interpreter's native watches. The HUD getter keeps returning the stock ID.
 //! Observe the three handlers through PengVIn's shared ABI 1.6 detour chains.
 use pengvin_mod::{
@@ -20,7 +20,17 @@ struct Targets {
     live: Vec<Surface>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Display {
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub readable: bool,
+}
+
 struct Surface {
+    width: u32,
+    height: u32,
     id: i32,
     generation: u64,
     entity: Option<Entity>,
@@ -32,15 +42,16 @@ impl Targets {
             return;
         }
         self.release(id);
-        if (width, height) == (super::APP_WIDTH, super::APP_HEIGHT) {
-            // The folder and the next app can reuse the very same title ID.
-            self.next += 1;
-            self.live.push(Surface {
-                id,
-                generation: self.next,
-                entity: None,
-            });
-        }
+        // Keep dimensions as metadata only. No image is read until a custom
+        // target is attached to slot zero of the actual phone.
+        self.next += 1;
+        self.live.push(Surface {
+            width,
+            height,
+            id,
+            generation: self.next,
+            entity: None,
+        });
     }
 
     fn attach(&mut self, entity: Entity, slot: u32, id: i32) {
@@ -60,11 +71,27 @@ impl Targets {
         self.live.retain(|s| s.id != id);
     }
 
-    fn attached(&self, phone: Entity) -> Option<u64> {
-        self.live
-            .iter()
-            .find(|s| s.entity == Some(phone))
-            .map(|s| s.generation)
+    fn attached(&self, phone: Entity, stock: i32) -> Option<Display> {
+        let active = self.live.iter().find(|s| s.entity == Some(phone))?;
+        if active.id == stock {
+            return None;
+        }
+        let (width, height) = (active.width, active.height);
+        // The SDK identifies draws by dimensions, not script IDs. Never
+        // guess which one to show when two allocations could match.
+        let readable = (width, height) != (super::WIDTH, super::HEIGHT)
+            && (1..=4096).contains(&width)
+            && (1..=4096).contains(&height)
+            && !self
+                .live
+                .iter()
+                .any(|s| s.id != active.id && (s.width, s.height) == (width, height));
+        Some(Display {
+            generation: active.generation,
+            width,
+            height,
+            readable,
+        })
     }
 }
 
@@ -74,12 +101,6 @@ static TARGETS: Mutex<Targets> = Mutex::new(Targets {
 });
 fn targets() -> std::sync::MutexGuard<'static, Targets> {
     TARGETS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-// A watcher reports a GPU image ID, not a script target. Keep pre-attachment
-// draws for the newest allocation, but don't let a draw alone activate it.
-pub fn drawing() -> Option<u64> {
-    targets().live.last().map(|s| s.generation)
 }
 
 #[repr(C)]
@@ -145,6 +166,7 @@ const SITES: [(usize, &[u8], Handler); 3] = [
 ];
 
 pub(super) struct PhoneDisplay {
+    stock_target: u64,
     phone_model: u64,
     hands: [u64; 2],
     exists: u64,
@@ -156,6 +178,7 @@ pub(super) struct PhoneDisplay {
 impl PhoneDisplay {
     pub fn resolve(n: &Natives) -> Option<Self> {
         Some(Self {
+            stock_target: n.resolve("HUD::_GET_ENTITY_RENDER_TARGET_ID")?,
             phone_model: n.resolve("MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED")?,
             hands: [
                 n.resolve("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND")?,
@@ -195,7 +218,7 @@ impl PhoneDisplay {
             if status != HOOK_OK {
                 host.log(
                     LogLevel::Warn,
-                    &format!("iFruit VISE observer {i} unavailable ({status})"),
+                    &format!("iFruit display observer {i} unavailable ({status})"),
                 );
                 self.remove(host);
                 return false;
@@ -212,7 +235,7 @@ impl PhoneDisplay {
         }
         targets().live.clear();
     }
-    pub fn sample(&self, n: &Natives, ped: &Entity) -> Option<u64> {
+    pub fn sample(&self, n: &Natives, ped: &Entity) -> Option<Display> {
         if targets().live.is_empty() {
             return None;
         }
@@ -223,7 +246,9 @@ impl PhoneDisplay {
         if current.is_some() {
             *last = current;
         }
-        targets().attached((*last)?)
+        let phone = (*last)?;
+        let stock = unsafe { n.call::<1>(self.stock_target, &[phone[0], phone[1], 0]) }?[0] as i32;
+        targets().attached(phone, stock)
     }
     fn handset(&self, n: &Natives, ped: &Entity) -> Option<Entity> {
         // Script tick only. Ped and entity handles each occupy two cells.
@@ -252,22 +277,57 @@ mod tests {
         let phone = [10, 20];
         targets.allocate(35, 512, 1024);
         targets.allocate(32767, 690, 1206);
-        assert_eq!(targets.attached(phone), None);
+        assert_eq!(targets.attached(phone, 35), None);
         targets.attach(phone, 0, 32767);
         targets.attach(phone, 1, 35);
         targets.attach([11, 22], 0, 35);
-        assert_eq!(targets.attached(phone), Some(1));
+        assert_eq!(targets.attached(phone, 35).map(|d| d.generation), Some(2));
         targets.attach(phone, 0, 35);
-        assert_eq!(targets.attached(phone), None);
+        assert_eq!(targets.attached(phone, 35), None);
         targets.release(32767);
         targets.allocate(32767, 690, 1206);
         targets.attach(phone, 0, 32767);
-        assert_eq!(targets.attached(phone), Some(2));
+        assert_eq!(targets.attached(phone, 35).map(|d| d.generation), Some(3));
         let replacement = [15, 21];
         targets.attach(replacement, 0, 32767);
-        assert_eq!(targets.attached(phone), None);
-        assert_eq!(targets.attached(replacement), Some(2));
+        assert_eq!(targets.attached(phone, 35), None);
+        assert_eq!(
+            targets.attached(replacement, 35).map(|d| d.generation),
+            Some(3)
+        );
         targets.release(32767);
-        assert_eq!(targets.attached(replacement), None);
+        assert_eq!(targets.attached(replacement, 35), None);
+    }
+
+    #[test]
+    fn native_attachments_are_identified_by_hud_not_dimensions() {
+        let mut t = Targets::default();
+        let phone = [10, 20];
+        t.allocate(35, 512, 512);
+        t.attach(phone, 0, 35);
+        assert_eq!(t.attached(phone, 35), None);
+        t.allocate(36, 512, 1024);
+        t.attach(phone, 0, 36);
+        assert!(!t.attached(phone, 35).unwrap().readable);
+    }
+
+    #[test]
+    fn any_phone_dimensions_and_no_guessing_on_collisions() {
+        let mut t = Targets::default();
+        let phone = [5, 6];
+        for (w, h) in [(414, 896), (1366, 768), (720, 720), (384, 640)] {
+            t.allocate(9, w, h);
+            t.attach(phone, 0, 9);
+            let found = t.attached(phone, 35).unwrap();
+            assert_eq!((found.width, found.height), (w, h));
+            assert!(found.readable);
+            t.allocate(10, w, h);
+            assert!(!t.attached(phone, 35).unwrap().readable);
+            t.release(10);
+            assert_eq!(t.attached(phone, 35), Some(found));
+        }
+        t.allocate(9, u32::MAX, 800);
+        t.attach(phone, 0, 9);
+        assert!(!t.attached(phone, 35).unwrap().readable);
     }
 }

@@ -1,0 +1,545 @@
+diff --git i/crates/pengvin-gpu/src/d3d12x/screens.rs w/crates/pengvin-gpu/src/d3d12x/screens.rs
+index 77cf3b52..e2faaa81 100644
+--- i/crates/pengvin-gpu/src/d3d12x/screens.rs
++++ w/crates/pengvin-gpu/src/d3d12x/screens.rs
+@@ -13,7 +13,7 @@ use std::any::Any;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+
+-use crate::screens::{Memory, Paint, Rect, Work};
++use crate::screens::{Memory, Paint, Read, Rect, Work};
+
+ use crate::d3d12x::backend::{
+     self, VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+@@ -206,6 +206,7 @@ fn paint_buffer(
+ /// ran leaves 0 there, and that read is dropped.
+ struct ReadBack {
+     watcher: u64,
++    covered: bool,
+     screen: u64,
+     memory: Option<HostMemory>,
+ }
+@@ -226,7 +227,12 @@ impl Drop for ReadBack {
+                 .read_unaligned()
+         };
+         if done == 1 {
+-            crate::screens::deliver(self.watcher, self.screen, Box::new(memory));
++            crate::screens::deliver_frame(
++                self.watcher,
++                self.screen,
++                Box::new(memory),
++                self.covered,
++            );
+         } else {
+             static SAID: std::sync::Once = std::sync::Once::new();
+             SAID.call_once(|| tracing::info!("screens: a read was dropped: its list never ran"));
+@@ -378,37 +384,16 @@ fn note_finish(screen_id: u64) {
+     (seen.screen, seen.frame, seen.times) = (screen_id, frame, 1);
+ }
+
+-/// Records `work` on `screen` into `cmd`, which is recording outside a render pass, with the image
+-/// in `VK_IMAGE_LAYOUT_GENERAL`. `hold` keeps a thing until the list has run. Whether it bound a
+-/// compute pipeline, which the list must then bind again for the title's own work.
+-pub(super) fn record(
++fn read_regions(
+     vk: &'static VkContext,
+     cmd: VkCommandBuffer,
+     screen: Screen,
+     screen_id: u64,
+-    work: &Work,
+-    mut hold: impl FnMut(Box<dyn Send>),
+-) -> bool {
+-    static SAID: std::sync::Once = std::sync::Once::new();
+-    SAID.call_once(|| {
+-        let (reads, paints) = (work.reads.len(), work.paints.len());
+-        tracing::info!(
+-            screen_id,
+-            reads,
+-            paints,
+-            "screens: the first watched screen is finished"
+-        );
+-    });
+-    note_finish(screen_id);
+-    let all_writes = (
+-        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+-        VK_ACCESS_2_MEMORY_WRITE_BIT,
+-    );
+-    unsafe { vk.order(cmd, all_writes, COPY_ANY) }
+-
++    requests: &[Read],
++    hold: &mut impl FnMut(Box<dyn Send>),
++) {
+     // Reads: every region is copied, then the word after each says it was.
+-    let reads: Vec<ReadBack> = work
+-        .reads
++    let reads: Vec<ReadBack> = requests
+         .iter()
+         .filter_map(|read| {
+             let bytes = read.rect.bytes();
+@@ -431,6 +416,7 @@ pub(super) fn record(
+             );
+             Some(ReadBack {
+                 watcher: read.watcher,
++                covered: read.covered,
+                 screen: screen_id,
+                 memory: Some(memory),
+             })
+@@ -456,6 +442,37 @@ pub(super) fn record(
+             )
+         }
+     }
++}
++
++/// Records `work` on `screen` into `cmd`, which is recording outside a render pass, with the image
++/// in `VK_IMAGE_LAYOUT_GENERAL`. `hold` keeps a thing until the list has run. Whether it bound a
++/// compute pipeline, which the list must then bind again for the title's own work.
++pub(super) fn record(
++    vk: &'static VkContext,
++    cmd: VkCommandBuffer,
++    screen: Screen,
++    screen_id: u64,
++    work: &Work,
++    mut hold: impl FnMut(Box<dyn Send>),
++) -> bool {
++    static SAID: std::sync::Once = std::sync::Once::new();
++    SAID.call_once(|| {
++        let (reads, paints) = (work.reads.len() + work.composed.len(), work.paints.len());
++        tracing::info!(
++            screen_id,
++            reads,
++            paints,
++            "screens: the first watched screen is finished"
++        );
++    });
++    note_finish(screen_id);
++    let all_writes = (
++        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++        VK_ACCESS_2_MEMORY_WRITE_BIT,
++    );
++    unsafe { vk.order(cmd, all_writes, COPY_ANY) }
++
++    read_regions(vk, cmd, screen, screen_id, &work.reads, &mut hold);
+
+     // Every paint's points are looked at in the title's picture before any paint covers them.
+     let mut points: Vec<Option<Pooled>> = work
+@@ -534,6 +551,14 @@ pub(super) fn record(
+             unsafe { vk.order(cmd, COPY_WRITE, COPY_ANY) }
+         }
+     }
++    // Plain, conditional and blended paints all finish with a buffer-to-image
++    // copy. Read the actual result, preserving the original order for every app.
++    if !work.composed.is_empty() {
++        if !work.paints.is_empty() {
++            unsafe { vk.order(cmd, COPY_WRITE, COPY_READ) }
++        }
++        read_regions(vk, cmd, screen, screen_id, &work.composed, &mut hold);
++    }
+     let everything = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+     unsafe {
+         vk.order(
+diff --git i/crates/pengvin-gpu/src/screens.rs w/crates/pengvin-gpu/src/screens.rs
+index 7aedae84..9faf86cd 100644
+--- i/crates/pengvin-gpu/src/screens.rs
++++ w/crates/pengvin-gpu/src/screens.rs
+@@ -98,6 +98,17 @@ pub struct Wanted {
+ pub trait ScreenWatch: Send + Sync {
+     /// A read of `screen` is done: the region's rows, packed, lent for the call.
+     fn read(&self, screen: u64, rgba: &[u8]);
++
++    /// Opt in to a single read after all paints instead of the usual read before them.
++    fn after_paints(&self) -> bool {
++        false
++    }
++
++    /// Whether a different watcher submitted an unconditional full-screen paint
++    /// for this picture. Narrow decorations do not take ownership of a phone.
++    fn read_frame(&self, screen: u64, rgba: &[u8], _covered: bool) {
++        self.read(screen, rgba);
++    }
+ }
+
+ /// A point of a screen and the colour it should have: each of red, green and blue within
+@@ -132,6 +143,7 @@ impl Style {
+ /// Pixels a watcher paints: the region's rows, packed, then each point's colour with its tolerance
+ /// in the top byte. The GPU layer may swap ordinary memory for its own, once.
+ pub struct Paint {
++    watcher: u64,
+     pub rect: Rect,
+     pub memory: Mutex<Box<dyn Memory>>,
+     pub style: Style,
+@@ -161,25 +173,28 @@ pub fn write_points(after_pixels: &mut [u8], points: &[Point]) {
+ pub struct Read {
+     pub watcher: u64,
+     pub rect: Rect,
++    pub covered: bool,
+ }
+
+ /// What to do on a screen the title has finished drawing: the reads first (they see the title's
+-/// picture), then the paints, in order.
++/// picture), then the paints, in order, then any reads of the composed picture.
+ #[derive(Default)]
+ pub struct Work {
+     pub reads: Vec<Read>,
+     pub paints: Vec<Arc<Paint>>,
++    pub composed: Vec<Read>,
+ }
+
+ impl Work {
+     pub fn is_empty(&self) -> bool {
+-        self.reads.is_empty() && self.paints.is_empty()
++        self.reads.is_empty() && self.paints.is_empty() && self.composed.is_empty()
+     }
+ }
+
+ struct Watcher {
+     handle: u64,
+     wanted: Wanted,
++    after_paints: bool,
+     watch: Arc<dyn ScreenWatch>,
+     /// Shared with [`deliver`]: false once unwatched; its write lock waits for reads in flight.
+     live: Arc<(AtomicBool, RwLock<()>)>,
+@@ -231,6 +246,7 @@ pub fn watch(wanted: Wanted, watch: Arc<dyn ScreenWatch>) -> u64 {
+     {
+         return 0;
+     }
++    let after_paints = watch.after_paints();
+     let mut all = watchers();
+     if all.len() >= MOST_WATCHERS {
+         return 0;
+@@ -246,6 +262,7 @@ pub fn watch(wanted: Wanted, watch: Arc<dyn ScreenWatch>) -> u64 {
+     all.push(Watcher {
+         handle,
+         wanted,
++        after_paints,
+         watch,
+         live: Arc::new((AtomicBool::new(true), RwLock::new(()))),
+         paints: BTreeMap::new(),
+@@ -332,6 +349,7 @@ pub fn paint(
+         return false;
+     }
+     let paint = Paint {
++        watcher: handle,
+         rect,
+         memory: Mutex::new(memory),
+         style,
+@@ -358,9 +376,15 @@ pub fn finished(width: u32, height: u32, screen: u64, now: Instant) -> Work {
+                 .is_none_or(|at| now.saturating_duration_since(*at) >= w.wanted.every);
+             if due {
+                 w.last_read.insert(screen, now);
+-                work.reads.push(Read {
++                let reads = if w.after_paints {
++                    &mut work.composed
++                } else {
++                    &mut work.reads
++                };
++                reads.push(Read {
+                     watcher: w.handle,
+                     rect,
++                    covered: false,
+                 });
+             }
+         }
+@@ -368,6 +392,16 @@ pub fn finished(width: u32, height: u32, screen: u64, now: Instant) -> Work {
+         work.paints
+             .extend(w.paints.get(&0).into_iter().chain(own).cloned());
+     }
++    // Decide this from the exact paints recorded for this frame, not the
++    // registry at delivery time. An app may have closed in the meantime.
++    for read in &mut work.composed {
++        read.covered = work.paints.iter().any(|paint| {
++            paint.watcher != read.watcher
++                && paint.rect.width == width
++                && paint.rect.height == height
++                && paint.style.needed == 0
++        });
++    }
+     work
+ }
+
+@@ -376,6 +410,7 @@ type Delivery = (
+     Arc<(AtomicBool, RwLock<()>)>,
+     u64,
+     Box<dyn Memory>,
++    bool,
+ );
+
+ /// One thread hands every finished read to its watcher, off the title and GPU threads, with at
+@@ -386,10 +421,10 @@ static READS: LazyLock<Option<Mutex<SyncSender<Delivery>>>> = LazyLock::new(|| {
+         .name("mod-screens".into())
+         .spawn(move || {
+             ON_READ_THREAD.set(true);
+-            for (watch, live, screen, rgba) in receive {
++            for (watch, live, screen, rgba, covered) in receive {
+                 let _reading = live.1.read().unwrap_or_else(|e| e.into_inner());
+                 if live.0.load(Ordering::Acquire) {
+-                    watch.read(screen, rgba.bytes());
++                    watch.read_frame(screen, rgba.bytes(), covered);
+                 }
+             }
+         });
+@@ -399,6 +434,10 @@ static READS: LazyLock<Option<Mutex<SyncSender<Delivery>>>> = LazyLock::new(|| {
+ /// A read the GPU layer made is done: hands it to its watcher, unless it was unwatched since or the
+ /// watchers are [`READS_WAITING`] reads behind, and the memory goes back once the watcher has it.
+ pub fn deliver(watcher: u64, screen: u64, rgba: Box<dyn Memory>) {
++    deliver_frame(watcher, screen, rgba, false);
++}
++
++pub(crate) fn deliver_frame(watcher: u64, screen: u64, rgba: Box<dyn Memory>, covered: bool) {
+     let found = watchers()
+         .iter()
+         .find(|w| w.handle == watcher)
+@@ -415,7 +454,7 @@ pub fn deliver(watcher: u64, screen: u64, rgba: Box<dyn Memory>) {
+         )
+     });
+     let reads = reads.lock().unwrap_or_else(|e| e.into_inner());
+-    if let Err(TrySendError::Full(_)) = reads.try_send((watch, live, screen, rgba)) {
++    if let Err(TrySendError::Full(_)) = reads.try_send((watch, live, screen, rgba, covered)) {
+         static BEHIND: std::sync::Once = std::sync::Once::new();
+         BEHIND.call_once(|| {
+             tracing::info!(
+diff --git i/crates/pengvin-runtime/src/mods/screens.rs w/crates/pengvin-runtime/src/mods/screens.rs
+index 095af760..09047c0d 100644
+--- i/crates/pengvin-runtime/src/mods/screens.rs
++++ w/crates/pengvin-runtime/src/mods/screens.rs
+@@ -8,17 +8,45 @@ use pengvin_mod::screens::{ScreenPaint, ScreenPoint, ScreenReadFn, ScreenWatcher
+
+ use pengvin_gpu::screens::{self, Paint, Point, Rect, ScreenWatch, Style, Wanted};
+
++// Private, opt-in extension. A stock host rejects the out-of-bounds read_x,
++// so callers can fall back without confusing a pre-paint frame for a final one.
++const POST_MAGIC: u64 = 0x4946_5255_4954_0002;
++type PressFn = extern "C" fn(u64, u32, u8) -> bool;
++type PostFn = unsafe extern "C" fn(usize, u64, *const u8, usize, bool, PressFn);
++#[repr(C)]
++struct PostWatch {
++    base: ScreenWatcher,
++    magic: u64,
++    on_post: Option<PostFn>,
++}
++const _: () = assert!(size_of::<PostWatch>() == 56);
++
+ /// A mod's read callback, copied out of its watcher at `watch`.
+ struct Ffi {
+     calls: Arc<Callbacks>,
+     on_read: Option<ScreenReadFn>,
++    on_post: Option<PostFn>,
+     user: usize,
+ }
+
+ // The callback's thread safety and its not unwinding are the mod's side of the table's contract.
+ impl ScreenWatch for Ffi {
++    fn after_paints(&self) -> bool {
++        self.on_post.is_some()
++    }
++
+     fn read(&self, screen: u64, rgba: &[u8]) {
+-        if let (Some(on_read), Some(_call)) = (self.on_read, self.calls.enter()) {
++        self.read_frame(screen, rgba, false);
++    }
++
++    fn read_frame(&self, screen: u64, rgba: &[u8], covered: bool) {
++        let Some(_call) = self.calls.enter() else {
++            return;
++        };
++        if let Some(on_post) = self.on_post {
++            // SAFETY: the pixels are lent for this call only.
++            unsafe { on_post(self.user, screen, rgba.as_ptr(), rgba.len(), covered, crate::phone::press_on_screen) }
++        } else if let Some(on_read) = self.on_read {
+             // SAFETY: the pixels are lent for this call only.
+             unsafe { on_read(self.user, screen, rgba.as_ptr(), rgba.len()) }
+         }
+@@ -62,8 +90,8 @@ unsafe fn owner<'a>(ctx: usize) -> Option<&'a Watchers> {
+ }
+
+ /// Registers a copy of the mod's watcher. 0 if it is null, its `size` is below v1.4's, the mod has
+-/// closed, or the registry refuses it; a larger `size` from a newer mod is accepted and only the
+-/// v1.4 fields read.
++/// closed, or the registry refuses it. A larger `size` is ignored unless the caller expressly
++/// requests the post-paint extension.
+ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usize) -> u64 {
+     // SAFETY: the table's `ctx`.
+     let Some(owner) = (unsafe { owner(ctx) }) else {
+@@ -78,7 +106,25 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+         return 0;
+     }
+     // SAFETY: `size` says the v1.4 fields are there; they are copied before returning.
+-    let w = unsafe { watcher.read_unaligned() };
++    let mut w = unsafe { watcher.read_unaligned() };
++    let mut on_post = None;
++    if w.read_x == u32::MAX && w.read_width != 0 {
++        if w.on_read.is_some() || size as usize != size_of::<PostWatch>() {
++            return 0;
++        }
++        let extended = watcher.cast::<PostWatch>();
++        // SAFETY: the caller lends `size` bytes. Check the marker before
++        // reading any function pointer from the extension.
++        if unsafe { (&raw const (*extended).magic).read_unaligned() } != POST_MAGIC {
++            return 0;
++        }
++        // SAFETY: the marker and size identify the callback's signature.
++        on_post = unsafe { (&raw const (*extended).on_post).read_unaligned() };
++        if on_post.is_none() {
++            return 0;
++        }
++        w.read_x = 0;
++    }
+     let read = Rect {
+         x: w.read_x,
+         y: w.read_y,
+@@ -92,7 +138,13 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+         every: Duration::from_millis(u64::from(w.read_every_ms)),
+     };
+     owner.0.register(HookKind::Screen, || {
+-        screens::watch(wanted, Arc::new(Ffi { calls: owner.0.clone(), on_read: w.on_read, user }))
++        let ffi = Ffi {
++            calls: owner.0.clone(),
++            on_read: w.on_read,
++            on_post,
++            user,
++        };
++        screens::watch(wanted, Arc::new(ffi))
+     })
+ }
+
+@@ -199,6 +251,115 @@ mod tests {
+         }
+     }
+
++    unsafe extern "C" fn receive_post(_: usize, _: u64, _: *const u8, _: usize, _: bool, _: PressFn) {}
++
++    #[test]
++    fn post_watch_requires_a_complete_explicit_request() {
++        let owner = Watchers::default();
++        let ctx = owner.api().ctx;
++        let mut request = PostWatch {
++            base: ScreenWatcher {
++                read_x: u32::MAX,
++                read_width: 1,
++                read_height: 1,
++                ..watcher(ScreenWatcher::SIZE_V1_4, 710)
++            },
++            magic: POST_MAGIC,
++            on_post: Some(receive_post),
++        };
++        // SAFETY: a live owner and complete request, with a static callback.
++        let register = |r: &PostWatch| unsafe { watch(ctx, &raw const r.base, 0) };
++        assert_eq!(register(&request), 0);
++        request.base.size = size_of::<PostWatch>() as u32;
++        request.magic = 0;
++        assert_eq!(register(&request), 0);
++        request.magic = POST_MAGIC;
++        request.on_post = None;
++        assert_eq!(register(&request), 0);
++        request.on_post = Some(receive_post);
++        assert_ne!(register(&request), 0);
++        owner.close();
++    }
++
++    #[test]
++    fn composed_read_keeps_legacy_reads_and_tracks_only_another_full_picture() {
++        let owner = Watchers::default();
++        let ctx = owner.api().ctx;
++        let base = ScreenWatcher {
++            read_width: 711,
++            read_height: 9,
++            ..watcher(ScreenWatcher::SIZE_V1_4, 711)
++        };
++        let request = PostWatch {
++            base: ScreenWatcher {
++                size: size_of::<PostWatch>() as u32,
++                read_x: u32::MAX,
++                ..base
++            },
++            magic: POST_MAGIC,
++            on_post: Some(receive_post),
++        };
++        // SAFETY: a live owner and complete requests, with a static callback.
++        let (before, after) =
++            unsafe { (watch(ctx, &base, 0), watch(ctx, &raw const request.base, 0)) };
++        assert!(before != 0 && after != 0);
++        let check = |screen, covered| {
++            let work = screens::finished(711, 9, screen, std::time::Instant::now());
++            assert_eq!(work.reads.len(), 1);
++            assert_eq!(work.reads[0].watcher, before);
++            assert_eq!(work.composed.len(), 1);
++            assert_eq!(work.composed[0].watcher, after);
++            assert_eq!(work.composed[0].rect.x, 0);
++            assert_eq!(work.composed[0].covered, covered);
++        };
++        let full = Rect {
++            x: 0,
++            y: 0,
++            width: 711,
++            height: 9,
++        };
++        let draw = |handle, screen, rect, style: Style| {
++            let pixels = screens::memory(Paint::bytes(rect, style.when.len()));
++            assert!(screens::paint(handle, screen, rect, Some((pixels, style))));
++        };
++        draw(after, 0, full, Style::default());
++        check(77, false);
++        draw(before, 77, Rect { height: 1, ..full }, Style::default());
++        check(77, false);
++        draw(
++            before,
++            77,
++            full,
++            Style {
++                needed: 1,
++                when: Box::new([Point {
++                    x: 0,
++                    y: 0,
++                    colour: [0; 3],
++                    tolerance: 0,
++                }]),
++                ..Style::default()
++            },
++        );
++        check(77, false);
++        draw(
++            before,
++            77,
++            full,
++            Style {
++                blend: true,
++                ..Style::default()
++            },
++        );
++        check(77, true);
++        check(78, false);
++        assert!(screens::paint(before, 77, full, None));
++        check(77, false);
++        draw(before, 0, full, Style::default());
++        check(78, true);
++        owner.close();
++    }
++
+     /// What a read callback of the test below needs: the mod's table, its other watcher, and
+     /// where to say how its paint went.
+     struct Reading {
+diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
+index 5a5af034..2b9988de 100644
+--- i/crates/pengvin-runtime/src/phone/mod.rs
++++ w/crates/pengvin-runtime/src/phone/mod.rs
+@@ -484,6 +484,21 @@ pub struct Doing {
+     pub side: bool,
+ }
+
++/// Only a phone app painting on this exact screen can receive this press.
++/// Do not synthesize keys or send a late press through to the home or title.
++pub(crate) extern "C" fn press_on_screen(screen: u64, app: u32, press: u8) -> bool {
++    if screen == 0 || app == 0 || !matches!(press, UP | DOWN | LEFT | RIGHT | ACCEPT | BACK) {
++        return false;
++    }
++    open_apps(|o| {
++        if o.app() != Some(app) || o.screen() != Some(screen) {
++            return false;
++        }
++        o.press(press);
++        true
++    })
++}
++
+ pub fn doing() -> Doing {
+     let side = turn::wanted();
+     if is_open(SIDE_ID) {

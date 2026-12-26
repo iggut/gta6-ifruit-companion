@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -26,6 +27,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -58,7 +60,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private ScrollView setup;
     private EditText host, token, pin;
     private CheckBox natural, haptics, hints, portrait, legacy;
-    private TextView gestureHint;
+    private TextView gestureHint, viewOnlyLabel;
     private Button connect;
     private boolean resumed, editing, sleeping, hapticsEnabled;
     private int pairingAttempt;
@@ -185,6 +187,17 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         portrait = findViewById(R.id.chkLockPortrait);
         connect = findViewById(R.id.connectBtn);
         density = getResources().getDisplayMetrics().density;
+        viewOnlyLabel = new TextView(this);
+        viewOnlyLabel.setText("View only");
+        viewOnlyLabel.setTextSize(12);
+        viewOnlyLabel.setTextColor(0xFFFFFFFF);
+        viewOnlyLabel.setBackgroundResource(R.drawable.sheet);
+        int pad = Math.round(10 * density);
+        viewOnlyLabel.setPadding(pad, pad / 5, pad, pad / 5);
+        viewOnlyLabel.setVisibility(View.GONE);
+        ((FrameLayout) handle).addView(viewOnlyLabel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         touch = new TouchController(this, density);
         screen.setOnTouchListener((v, ev) -> onStreamTouch(ev));
         standby.setOnClickListener(v -> {
@@ -357,7 +370,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         else if (editing && Config.configured(this)) {
             pairingAttempt++;
             beginViewing();
-        } else if (canTouch()) onBack(0, 0);
+        } else if (session != null && session.viewOnly()) openControls();
+        else if (canTouch()) onBack(0, 0);
         else super.onBackPressed();
     }
 
@@ -622,12 +636,22 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
-        if (current.status == null || current.status.touch != s.touch) {
+        CompanionClient.Status prior = current.status;
+        current.updateStatus(s, now());
+        if (prior == null || prior.touch != s.touch || prior.viewOnly != s.viewOnly) {
             cancelGesture();
-            gestureHint.setText(s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
+            viewOnlyLabel.setVisibility(s.viewOnly ? View.VISIBLE : View.GONE);
+            handle.setContentDescription(s.viewOnly ? "View only. Phone controls" : "Phone controls");
+            for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
+                    R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
+                View button = findViewById(id);
+                button.setEnabled(!s.viewOnly);
+                button.setAlpha(s.viewOnly ? 0.45f : 1f);
+            }
+            gestureHint.setText(s.viewOnly ? "View only. Use the game controls for this app."
+                    : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
                     : "Drag to move. Hold for X. Tap with two fingers to go back.");
         }
-        current.status = s;
         if (s.ws && wsClient == null && current.client.authHeader != null) startWs(current);
         applyCameraMode(s.camera && canTouch() && standby.getVisibility() != View.VISIBLE);
         updateConfigButtons(s);
@@ -752,7 +776,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void openControls() {
-        if (!canTouch()) return;
+        if (!liveScreen()) return;
         cancelGesture();
         feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
@@ -853,7 +877,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private static long now() { return SystemClock.elapsedRealtime(); }
-    private boolean canTouch() {
+    private boolean canTouch() { return liveScreen() && !session.viewOnly(); }
+
+    private boolean liveScreen() {
         return resumed && session != null && session.live(now()) && displayed != null;
     }
 
@@ -927,7 +953,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             startGyro();
         } else {
             stopGyro();
-            if (canTouch()) handle.setVisibility(View.VISIBLE);
+            if (liveScreen()) handle.setVisibility(View.VISIBLE);
         }
     }
 
@@ -999,7 +1025,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     gyroQueued = false;
                 }
                 CompanionClient.Status s = current.status;
-                if (wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
+                if (current.allowsInput(queuedAt) && wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
                         && current.live(now()) && now() - queuedAt <= 600) {
                     WsClient ws = wsClient;
                     if (ws != null && ws.dispatch(String.format(Locale.US,
@@ -1022,7 +1048,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         long queuedAt = now();
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
-            if (wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
+            if (current.allowsInput(queuedAt) && wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
                     && current.live(now()) && now() - queuedAt <= 1200) {
                 WsClient ws = wsClient;
                 if (ws != null && ws.dispatch("{\"t\":\"camera\",\"action\":\"" + action + "\"}")) {
@@ -1388,6 +1414,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void deliverTouch(PhoneSession current, float x, float y, boolean down, boolean cancel, long queuedAt) {
         if (!current.acceptTouch(down, queuedAt, now())) return;
+        // Only cancel the old contact. A normal lift could select a hidden icon.
+        if (!down && !current.allowsInput(queuedAt)) cancel = true;
         CompanionClient.Status s = current.status;
         WsClient ws = wsClient;
         // A socket opening mid-drag cannot cancel a press owned by HTTP.
@@ -1411,7 +1439,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void rawTouchFailed(PhoneSession current, Exception error) {
         if (current != session) return;
-        if (!canTouch()) showStandby(errorMessage(error));
+        if (!liveScreen()) showStandby(errorMessage(error));
     }
 
     @Override public void onTap(float x, float y) {
@@ -1478,6 +1506,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         long queuedAt = now();
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
+            if (!current.allowsInput(queuedAt)) return;
             if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
                 WsClient ws = wsClient;
                 if (ws != null) {
@@ -1504,7 +1533,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void commandFailed(PhoneSession current, Exception error) {
         if (current != session) return;
         navigatingUntil = 0;
-        if (!canTouch()) showStandby(errorMessage(error));
+        if (!liveScreen()) showStandby(errorMessage(error));
         else Toast.makeText(this, "Input missed · " + errorMessage(error), Toast.LENGTH_SHORT).show();
     }
 

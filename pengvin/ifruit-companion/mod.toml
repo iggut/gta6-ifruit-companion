@@ -1,5 +1,5 @@
 name = "iFruit Companion"
-version = "0.5.4"
+version = "0.6.0"
 author = "iggut"
 description = "Streams the native 512x1024 iFruit phone screen to a paired Android phone over a private local socket with low latency and 3rd-person phone camera mode."
 library = "libpengvin_ifruit_companion.so"

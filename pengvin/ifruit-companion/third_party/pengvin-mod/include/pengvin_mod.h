@@ -1,4 +1,25 @@
 /*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 PengVIn contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
  * PengVIn Native Linux Mod ABI v1 (C11 / C++11 compatible)
  *
  * Export `pengvin_mod_entry` with signature `pengvin_mod_entry_fn`:
@@ -24,9 +45,9 @@ extern "C" {
 #endif
 
 #define PENGVIN_MOD_ABI_VERSION 1u
-/* Newest minor ABI version this header describes (1.6); a mod names the one it needs as
- * `abi = "1.6"` in mod.toml, and a host refuses one newer than its own. */
-#define PENGVIN_MOD_ABI_MINOR 6u
+/* Newest minor ABI version this header describes (1.9); a mod names the one it needs as
+ * `abi = "1.8"` in mod.toml, and a host refuses one newer than its own. */
+#define PENGVIN_MOD_ABI_MINOR 9u
 #define PENGVIN_MOD_ENTRY_SYMBOL "pengvin_mod_entry"
 
 /* Borrowed UTF-8 byte view (no trailing NUL required). */
@@ -1156,7 +1177,9 @@ typedef struct pengvin_native_watch_desc {
 
 typedef struct pengvin_native_watch_api {
     uintptr_t ctx;
-    /* A nonzero handle, or 0 when refused (unknown hash). Any thread. */
+    /* A nonzero handle, or 0 when refused (unknown hash). Any thread. A watch set while mods load
+       ends, and its handle with it, when another mod changes the script interpreter so that nothing
+       can be watched. */
     uint64_t (*watch)(uintptr_t ctx, const pengvin_native_watch_desc_t *desc);
     /* Returns once no callback of the watch runs. Not from inside one of its callbacks. */
     bool (*unwatch)(uintptr_t ctx, uint64_t handle);
@@ -1349,6 +1372,233 @@ typedef struct pengvin_window_api {
                          uint8_t *out_rgba, uint32_t *out_width, uint32_t *out_height);
 } pengvin_window_api_t;
 
+/* --- ABI v1.7: apps on the in-game phone --- */
+
+/* The phone's screen, in pixels, and the largest side of an icon. */
+#define PENGVIN_PHONE_SCREEN_WIDTH 512u
+#define PENGVIN_PHONE_SCREEN_HEIGHT 1024u
+#define PENGVIN_PHONE_ICON_MOST 512u
+
+/* What was pressed, whatever it was pressed on: a pad's arrows, A, B, X and Y; the arrow keys, Enter,
+   Escape or Backspace, Space and Tab; a mouse's left and right button. A pad's left stick and WASD are
+   arrows too unless the player walks with them. */
+#define PENGVIN_PHONE_UP 1u
+#define PENGVIN_PHONE_DOWN 2u
+#define PENGVIN_PHONE_LEFT 4u
+#define PENGVIN_PHONE_RIGHT 8u
+#define PENGVIN_PHONE_ACCEPT 16u
+#define PENGVIN_PHONE_BACK 32u
+#define PENGVIN_PHONE_FIRST 64u
+#define PENGVIN_PHONE_SECOND 128u
+
+/* Why an app closed. */
+#define PENGVIN_PHONE_CLOSED_BACK 0u /* Back, or close */
+#define PENGVIN_PHONE_CLOSED_AWAY 1u /* the phone was put away */
+#define PENGVIN_PHONE_CLOSED_UNDRAWN 2u /* its screen is no longer drawn */
+#define PENGVIN_PHONE_CLOSED_MENU 3u /* a menu came up */
+#define PENGVIN_PHONE_CLOSED_CALL 4u /* a call came in */
+
+#define PENGVIN_PHONE_APP_SIZE_V1_7 120u
+#define PENGVIN_PHONE_APP_LOCKED 1u /* it cannot be opened now, and its name says so */
+#define PENGVIN_PHONE_APP_MARK 2u /* the mark of something new */
+/* It draws and reads its input itself. The home screen stays as it is until close, or until the
+   player's input reaches the home again. */
+#define PENGVIN_PHONE_APP_OVERLAY 4u
+/* The phone is on its side while the app is open: the screen is 1024 wide and 512 high. With neither
+   this nor PENGVIN_PHONE_APP_ROTATES it is upright. Once the app is closed it is as the player held it
+   before. */
+#define PENGVIN_PHONE_APP_LANDSCAPE 8u
+/* The player can turn the phone while the app is open, with the key they set for it or a pad's right
+   stick pressed, and it stays so once the app is closed. The app opens the way they hold the phone, or
+   on its side with PENGVIN_PHONE_APP_LANDSCAPE. Needs on_rotated. */
+#define PENGVIN_PHONE_APP_ROTATES 16u
+
+/* An app: a tile on the home screen, which the player can put in folders. Choosing it gives it the
+   phone's screen and the player's presses until Back. Every callback is optional, comes on the
+   title's script thread and must return at once. It can call natives, as whichever script runs then:
+   what has to belong to one script is for the mod's tick. */
+typedef struct pengvin_phone_app {
+    uint32_t size; /* sizeof(pengvin_phone_app_t) */
+    uint32_t flags; /* PENGVIN_PHONE_APP_* */
+    /* The app's own among this mod's, the same from run to run: its place is kept by it. 1 to 64
+       bytes. */
+    pengvin_utf8_t key;
+    pengvin_utf8_t name; /* 1 to 128 bytes */
+    const uint8_t *icon; /* icon_width * icon_height RGBA pixels, or NULL */
+    uint32_t icon_width;
+    uint32_t icon_height;
+    /* The key of a picture in the title's store for the tile to show, which stays empty when there
+       is none of that key; 0 for icon, or a stock one without it. With both, icon is for where
+       PengVIn draws it, such as in a folder: a picture a mod made shows there only so. */
+    uint64_t title_icon;
+    uint32_t title_app; /* the id of the title's app the tile opens, or 0 */
+    uint32_t reserved; /* 0 */
+    /* The player chose the tile, before anything comes of it; also while it is locked. */
+    void (*on_chosen)(uintptr_t user);
+    /* It has the phone's screen, which is dark until it paints. */
+    void (*on_opened)(uintptr_t user);
+    /* One PENGVIN_PHONE_UP.._SECOND; again when a held arrow repeats. A Back it returns false for
+       closes it. */
+    bool (*on_press)(uintptr_t user, uint32_t press, bool again);
+    /* The mouse wheel turned, up is positive. */
+    void (*on_wheel)(uintptr_t user, int32_t notches);
+    void (*on_closed)(uintptr_t user, uint32_t why); /* PENGVIN_PHONE_CLOSED_* */
+    uintptr_t user;
+    /* The phone is on its side for landscape, or upright, and the screen is that way round from now on:
+       the player turned it, and it shows the last picture turned with it until the app paints; or they
+       hold it another way than the app last had it, which comes before on_opened, or after on_chosen
+       with PENGVIN_PHONE_APP_OVERLAY. Only with PENGVIN_PHONE_APP_ROTATES. */
+    void (*on_rotated)(uintptr_t user, bool landscape);
+} pengvin_phone_app_t;
+
+#define PENGVIN_PHONE_STATE_HOME 1u /* the home screen is up, maybe under an app */
+#define PENGVIN_PHONE_STATE_FREE 2u /* the home screen takes the player's input */
+#define PENGVIN_PHONE_STATE_LANDSCAPE 4u /* the phone is on its side, or on its way there */
+
+typedef struct pengvin_phone_state {
+    uint32_t size; /* set by the caller: sizeof(pengvin_phone_state_t) */
+    uint32_t flags; /* PENGVIN_PHONE_STATE_* */
+    uint32_t selected; /* the id of the tile that has the focus, or 0 */
+    int32_t slot; /* its place on the grid from 0, or -1 */
+    uint32_t open; /* the id of the app a mod added that is open, or of PengVIn's own window; or 0 */
+    uint32_t reserved;
+} pengvin_phone_state_t;
+
+#define PENGVIN_PHONE_TILE_MOD 1u /* a mod or PengVIn added it */
+#define PENGVIN_PHONE_TILE_FOLDER 2u
+#define PENGVIN_PHONE_TILE_LOCKED 4u /* it cannot be opened now */
+#define PENGVIN_PHONE_TILE_MARK 8u
+#define PENGVIN_PHONE_TILE_SHOWN 16u /* it is on one of the rows that show */
+/* It has a layout for the phone on its side, as the title's apps and folders do. The phone is upright
+   while an app without one is open, and then as the player held it. */
+#define PENGVIN_PHONE_TILE_LANDSCAPE 32u
+
+typedef struct pengvin_phone_tile {
+    uint32_t id;
+    uint32_t flags; /* PENGVIN_PHONE_TILE_* */
+    uint32_t label; /* the hash of its name among the title's texts, or 0 */
+    uint32_t folder; /* the id of the folder it is in, or 0 on the home */
+    uint64_t icon; /* the key of its picture in the title's store, or 0 */
+    char name[96]; /* UTF-8 ending in a NUL, cut short when longer */
+} pengvin_phone_tile_t;
+
+/* Any thread. */
+typedef struct pengvin_phone_api {
+    uintptr_t ctx;
+    /* Makes the phone ready for apps added while the title runs. Only during pengvin_mod_entry, and
+       only needed when the mod adds none then. false when the phone takes no apps in this title. */
+    bool (*prepare)(uintptr_t ctx);
+    /* Adds an app, or changes this mod's app of the same key. Everything is copied. Its id, never
+       another app's in this run; or 0 if refused: a bad size, flag, key, name or icon, something
+       reserved, 65536 names in this run or 128 icons no app has any more from every mod together, or a
+       phone not made ready while the mod loaded. A call under way on the script thread as an app
+       changes can still end with what it was. */
+    uint32_t (*add)(uintptr_t ctx, const pengvin_phone_app_t *app);
+    /* Takes one of this mod's apps off the phone. Returns once none of its callbacks runs, or at
+       once from inside one; none starts from then on. Not under a lock its callbacks wait for. All
+       go when the mod shuts down. */
+    bool (*remove)(uintptr_t ctx, uint32_t id);
+    /* Sets PENGVIN_PHONE_APP_LOCKED and _MARK of one of this mod's apps: each it leaves out is off.
+       The other flags are ignored: add with the same key changes those. While the app is open that
+       turns the phone at once as they say, but with PENGVIN_PHONE_APP_ROTATES leaves it as it is.
+       false for a flag that is none. */
+    bool (*mark)(uintptr_t ctx, uint32_t id, uint32_t flags);
+    /* Shows 512 x 1024 RGBA pixels, or 1024 x 512 while the phone is on its side for the app, rows
+       packed, while this mod's app id has the screen. Copied. false when it has not, or len is
+       another. */
+    bool (*paint)(uintptr_t ctx, uint32_t id, const uint8_t *rgba, size_t len);
+    /* Opens this mod's app id as if the player chose it, at the home's next frame. false unless the
+       home takes input, or for one that is locked or opens the title's. */
+    bool (*open)(uintptr_t ctx, uint32_t id);
+    /* Closes this mod's app id, or says that its overlay is done. false when it is not open. */
+    bool (*close)(uintptr_t ctx, uint32_t id);
+    /* false when out is NULL or its size is below 24. */
+    bool (*state)(uintptr_t ctx, pengvin_phone_state_t *out);
+    /* Writes at most cap tiles, stride bytes apart: the home's in order, then those in each folder.
+       How many there are; 0 while the home is away or for a stride below 120. */
+    uint32_t (*tiles)(uintptr_t ctx, pengvin_phone_tile_t *out, uint32_t stride, uint32_t cap);
+} pengvin_phone_api_t;
+
+/* --- ABI v1.8: a mod's files shown in the title's folder --- */
+
+/* Any thread. Nothing is written to the title's folder. */
+typedef struct pengvin_files_api {
+    uintptr_t ctx;
+    /* Shows source, a file or a folder with all that is in it now, at path in the title's folder.
+       The title opens, stats and lists the mod's files there in place of its own files of those
+       names in any case, and beside the others; its folders and the mod's join. It cannot change,
+       move or delete them, or make files in a folder only a mod has: ERROR_ACCESS_DENIED. Files the
+       title opened before this stay as they are, so replace what it opens at its start during
+       pengvin_mod_entry. The title's executable, its DLLs, and shader warm-up read the real folder
+       directly without this. session.to_host_path returns the overlaid file, and file watchers /
+       VFS overrides continue to match the title's path.
+       path has names with '/' or '\\' between them, as "common.rpf" or "pack/mine"; empty, for a
+       folder, is the title's folder itself. source is inside the mod's folder or its data folder:
+       absolute, or relative to the mod's folder. What is in it is listed once, by this call, and is
+       to stay where it is while shown: a file added later is not shown, and one deleted later is
+       neither listed nor found, nor is the title's own file it stands for. To show what is in it
+       now, remove the overlay and add it again.
+       A handle for remove, or 0 if refused, with the reason in PengVIn's log: a path that is
+       absolute or has "..", a source elsewhere, one that is a link or goes through one in those
+       folders, a link or a special file in it, more than 65535 files and folders, a file for a
+       folder of the title's or a folder for a file, or a file that is shown there already. The
+       first mod to show a file keeps it, and mods start in the same order every time; one file
+       refused refuses all of source. */
+    uint64_t (*overlay)(uintptr_t ctx, pengvin_utf8_t path, pengvin_utf8_t source);
+    /* Takes one of this mod's overlays away; files the title has open stay open. All go when the
+       mod shuts down, after its shutdown callback. */
+    bool (*remove)(uintptr_t ctx, uint64_t handle);
+} pengvin_files_api_t;
+
+/* --- ABI v1.9: calls on the in-game phone --- */
+
+/* What on_news tells. From PENGVIN_CALL_HUNG_UP on it is the end of the call, and the last it hears. */
+#define PENGVIN_CALL_RINGS 1u /* the phone rings, or dials */
+/* It was answered. A call the player's phone dials is, by itself, after a few seconds. */
+#define PENGVIN_CALL_ANSWERED 2u
+#define PENGVIN_CALL_HUNG_UP 3u /* the player hung up */
+#define PENGVIN_CALL_DECLINED 4u /* the player declined it */
+#define PENGVIN_CALL_MISSED 5u /* the player let it ring until the title gave up, after about 17 seconds */
+#define PENGVIN_CALL_OVER 6u /* the mod ended it, or the title did: with another save it forgets its calls */
+#define PENGVIN_CALL_REFUSED 7u /* the title takes no calls from mods */
+
+#define PENGVIN_CALL_SIZE_V1_9 64u
+#define PENGVIN_CALL_DIALS 1u /* the player's phone dials instead of ringing */
+
+/* A call on the title's own call screen, with its ringtone and buttons. One is on the phone at a time
+   and the others wait, the title's first; all wait while the player has the phone out. The line of an
+   answered call stays open and silent until the player hangs up or the mod ends it: what is said is for
+   the mod to play. */
+typedef struct pengvin_call {
+    uint32_t size; /* sizeof(pengvin_call_t) */
+    uint32_t flags; /* PENGVIN_CALL_DIALS */
+    pengvin_utf8_t name; /* who it is with, 1 to 128 bytes */
+    /* picture_width * picture_height RGBA pixels, each side at most PENGVIN_PHONE_ICON_MOST; or NULL.
+       A round part of it is shown, as of the title's own contacts; best is a square one. */
+    const uint8_t *picture;
+    uint32_t picture_width;
+    uint32_t picture_height;
+    /* The key of a picture in the title's store to show in place of picture, or 0. Without either it is
+       the title's for somebody unknown. */
+    uint64_t title_picture;
+    /* One PENGVIN_CALL_RINGS.._REFUSED, on the title's script thread; must return at once. Optional. */
+    void (*on_news)(uintptr_t user, uint32_t id, uint32_t news);
+    uintptr_t user;
+} pengvin_call_t;
+
+/* Any thread. */
+typedef struct pengvin_calls_api {
+    uintptr_t ctx;
+    /* Has the phone ring or dial. Everything is copied. The call's id, never another's in this run; or
+       0 if refused: a bad size, flag, name or picture, 8 calls already, 65536 names in this run or 128
+       pictures no app has from every mod together, or a phone not made ready with phone.prepare or an
+       app during pengvin_mod_entry. */
+    uint32_t (*start)(uintptr_t ctx, const pengvin_call_t *call);
+    /* Hangs up one of this mod's calls, or takes it back before it is answered; on_news tells when it
+       is over. false when it is over or ends already. All end when the mod shuts down. */
+    bool (*end)(uintptr_t ctx, uint32_t id);
+} pengvin_calls_api_t;
+
 /* --- Root HostApi & ModCallbacks --- */
 
 typedef struct pengvin_host_api {
@@ -1403,6 +1653,12 @@ typedef struct pengvin_host_api {
     pengvin_detours_more_api_t detours_more;
     pengvin_window_api_t window;
     pengvin_http_api_t http;
+    /* ABI v1.7 */
+    pengvin_phone_api_t phone;
+    /* ABI v1.8 */
+    pengvin_files_api_t files;
+    /* ABI v1.9 */
+    pengvin_calls_api_t calls;
 } pengvin_host_api_t;
 
 typedef struct pengvin_mod_callbacks {
@@ -1481,7 +1737,14 @@ PENGVIN_STATIC_ASSERT(sizeof(pengvin_window_api_t) == 24, "pengvin_window_api_t 
 PENGVIN_STATIC_ASSERT(sizeof(pengvin_http_answer_t) == 32, "pengvin_http_answer_t size mismatch");
 PENGVIN_STATIC_ASSERT(sizeof(pengvin_http_get_t) == 72, "pengvin_http_get_t size mismatch");
 PENGVIN_STATIC_ASSERT(sizeof(pengvin_http_api_t) == 24, "pengvin_http_api_t size mismatch");
-PENGVIN_STATIC_ASSERT(sizeof(pengvin_host_api_t) == 1624, "pengvin_host_api_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_phone_app_t) == 128, "pengvin_phone_app_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_phone_state_t) == 24, "pengvin_phone_state_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_phone_tile_t) == 120, "pengvin_phone_tile_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_phone_api_t) == 80, "pengvin_phone_api_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_files_api_t) == 24, "pengvin_files_api_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_call_t) == 64, "pengvin_call_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_calls_api_t) == 24, "pengvin_calls_api_t size mismatch");
+PENGVIN_STATIC_ASSERT(sizeof(pengvin_host_api_t) == 1752, "pengvin_host_api_t size mismatch");
 #endif
 
 #ifdef __cplusplus

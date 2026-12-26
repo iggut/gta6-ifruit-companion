@@ -1,0 +1,7 @@
+name = "Phone Pattern"
+version = "0.1.0"
+author = "iFruit contributors"
+description = "Isolated test tile for the phone painting API. Never opens itself."
+library = "libphone_pattern.so"
+abi = "1.7"
+enabled = false

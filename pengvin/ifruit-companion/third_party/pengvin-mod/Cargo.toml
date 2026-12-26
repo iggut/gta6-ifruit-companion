@@ -1,7 +1,7 @@
 [package]
 name = "pengvin-mod"
-description = "Native mod ABI for PengVIn (vendored from PengVIn 0.3.1, ABI v1.6)"
-version = "0.3.1"
+description = "Native mod ABI for PengVIn (vendored from PengVIn 0.3.2 96397a9f6cb8, ABI v1.9)"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-or-later"

@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "pengvin-ifruit-companion"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "axum",
  "hyper",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "pengvin-mod"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "percent-encoding"

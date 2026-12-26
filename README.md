@@ -22,7 +22,7 @@ PengVIn, stock Vodka, Android and the relay now share [one release version](VERS
 
 ## Scan once to get started
 
-For complete News, BuckMe and Snapmatic pages on PengVIn, enable the [optional renderer helper](#pengvin) once after installing the mod.
+For PengVIn phone apps and complete News, BuckMe and Snapmatic pages, enable the [optional renderer helper](#pengvin) once after installing the mod.
 
 **Upgrading from v0.3.0** — If the old Python relay is running, it can block port 8768 and prevent the QR setup page from opening. Close the game and run `systemctl --user disable --now ifruit-companion.service` before starting the bundled relay. To keep a manual service instead, run `./relay/install-relay.sh --address <PC_IP>` with your PC’s private IPv4 address in place of `<PC_IP>` and set `IFRUIT_AUTO_RELAY=0` before launch.
 
@@ -83,6 +83,12 @@ Android or browser ── HTTP + WebSocket ──► PC relay :8768
 
 PengVIn starts the native helper through its network-enabled programs API. The title stays isolated and sends frames through a private Unix socket. The Vodka ASI runs the relay inside the game process. The legacy standalone build starts a Windows helper that connects to its loopback server. The game owns the helper’s input pipe and restarts it after failure. Run one game at a time. To share a pairing between ports, use matching credentials as described below.
 
+### Third-party apps on PengVIn
+
+Version 0.6.0 can show apps that paint through PengVIn’s phone API with the optional [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch). The companion observes the finished picture after mods paint. When PengVIn identifies the active app, directional controls, Select and Back go to that app. No app name or icon list is needed.
+
+Apps such as ViceGarage and The Contractor can attach a separate image to the handset. The companion follows the attachment and shows **View only**. Use the app’s normal in-game controls. Direct touches on the home grid stay disabled until the app closes. See [supported paths and limits](pengvin/ifruit-companion/README.md#third-party-phone-apps).
+
 ## Installation
 
 Choose one integration. Prebuilt packages already include the native helper, QR encoder, web client and signed APK. Source builds require Go 1.23+ in addition to Rust. The first build fetches the pinned Go dependency.
@@ -100,12 +106,12 @@ cargo build --release --locked --manifest-path "$mod/Cargo.toml"
 mkdir -p "$MODS/ifruit-companion"
 cp "$mod/target/release/libpengvin_ifruit_companion.so" "$mod/mod.toml" \
    "$mod/README.md" "$mod/icon.svg" "$mod/renderer.py" \
-   "$mod/pengvin-0.3.1-phone.patch" "$MODS/ifruit-companion/"
+   "$mod/pengvin-0.3.1-phone.patch" "$mod/pengvin-post-paint.patch" "$MODS/ifruit-companion/"
 ```
 
 Enable the mod and start the game once. The mod creates `<mods-dir>/.pengvin/data/ifruit-companion/companion.json` and listens on `$XDG_RUNTIME_DIR/ifruit-companion/pengvin.sock`. The game can keep its network isolation.
 
-**For complete BuckMe, News and Snapmatic pages on PengVIn 0.3.1 and 0.3.2**, enable the mod and run the bundled [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) once. This requires the Linux launcher layout, Python 3.11+, systemd user services and PengVIn’s build tools. The v0.4.1 package includes `renderer.py`.
+**For third-party phone painting on compatible PengVIn 0.3.2 builds and complete BuckMe, News and Snapmatic pages**, enable the mod and run the bundled [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) once. This requires the Linux launcher layout, Python 3.11+, systemd user services and PengVIn’s build tools. The v0.4.1 package includes `renderer.py`.
 
 ```sh
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/renderer.py" install
@@ -196,7 +202,7 @@ See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for
 | Wake | Open the companion or tap standby. Keep the desktop game focused. |
 | Touch | Tap or drag inside the picture. Starting a gesture in a margin sends no game input. |
 | Controller navigation | When direct touch is unavailable, swipe to move and hold for **X**. Setup can invert vertical swipes. |
-| VISE app menus | On PengVIn, the companion mirrors the app and blocks touches to the hidden native grid. Some VISE menus read physical input directly. Use the PC arrow keys, Enter and Backspace for these menus. Where supported, swipe to move the highlight and tap to select, or use the browser direction buttons, Select and Back. |
+| PengVIn phone apps | Swipe to navigate, tap to select and use Back when the app has scoped controls. In **View only**, use the mod’s in-game controls. |
 | Back | Tap with two fingers, use Android Back or press **Back** in the control sheet. |
 | Buttons and presets | Open the lower handle for **Select**, **X**, **Y**, **LB**, **RB**, stream presets and **Setup**. |
 | Camera | Drag or use gyro to aim, pinch to zoom, then use **Photo**, **Selfie**, **Light** or **Exit**. |
