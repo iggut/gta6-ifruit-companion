@@ -114,7 +114,7 @@ public final class CompanionClient {
         public boolean backOnly;
         public boolean landscape;
         public boolean managedApp;
-        boolean textInput;
+        boolean textInput, textClear;
         static final int APP_BUTTONS = 1, APP_WHEEL = 2, APP_ROTATE = 4;
         int appControls;
         public boolean scopedInput;
@@ -170,6 +170,7 @@ public final class CompanionClient {
                     && frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
                     && !camera && !stowing && !touch && !menuTouch && !managedApp
                     && !tapSelect && !backOnly && !promptPresent && !swipePages && appControls == 0;
+            textClear &= textInput;
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
             if (backOnly && (!menuTouch || !frameRoutes || tapSelect)) viewOnly = true;
@@ -280,6 +281,7 @@ public final class CompanionClient {
         s.backOnly = o.optBoolean("back_only", false);
         s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
         s.textInput = Boolean.TRUE.equals(o.opt("text_input"));
+        s.textClear = Boolean.TRUE.equals(o.opt("text_clear"));
         s.managedApp = o.optBoolean("managed_app", false);
         s.appControls = Status.parseAppControls(o.opt("app_controls"));
         s.scopedInput = o.optBoolean("scoped_input", false);

@@ -94,6 +94,7 @@ final class PhoneSession {
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages
                 || prev.backOnly != next.backOnly || prev.textInput != next.textInput
+                || prev.textClear != next.textClear
                 || prev.landscape != next.landscape || prev.appControls != next.appControls
                 || prev.scopedInput != next.scopedInput
                 || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;

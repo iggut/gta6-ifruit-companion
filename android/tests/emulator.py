@@ -148,6 +148,8 @@ class Fixture(BaseHTTPRequestHandler):
             status['back_only'] = True
         if getattr(server, 'text_input', False):
             status['text_input'] = True
+            if getattr(server, 'text_clear', False):
+                status['text_clear'] = True
         if server.standby_notices:
             status['standby_notices'] = True
             status['notice'] = current_notice(server)
@@ -855,7 +857,9 @@ def phone_editor(f):
     page(46)
     wait_for(lambda: views()['handle'].get('content-desc') == 'Text input. Phone controls')
     press('handle')
-    assert views()['phoneText'].get('focused') == 'true', 'Type must focus the field directly'
+    editor = views()
+    assert editor['phoneText'].get('focused') == 'true', 'Type must focus the field directly'
+    assert 'btnClearSearch' not in editor, 'Unknown field gained a delete action'
     shell('input text keyboard')
     press('btnAccept')
     assert not f.events, 'Confirm must stay disabled while the draft has text'
@@ -872,15 +876,20 @@ def phone_editor(f):
     page(47, False)
     wait_for(lambda: 'phoneText' not in views())
     assert 'btnSetup' in views()
+    f.text_clear = True
     page(48)
     wait_for(lambda: 'phoneText' in views())
     replacement = views()['phoneText']
     assert replacement.get('text') != 'stale'
     assert replacement.get('focused') != 'true', 'A new page must not open the keyboard'
-    press('btnEditBack')
+    press('btnClearSearch')
     wait_for(lambda: len(f.events) == 3)
+    assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='clear', route_id=48))
+    press('handle')
+    press('btnEditBack')
+    wait_for(lambda: len(f.events) == 4)
     assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='back', route_id=48))
-    f.view_only = f.text_input = False
+    f.view_only = f.text_input = f.text_clear = False
     f.touch = True
     print('Phone keyboard, separate confirmation and draft cancellation passed', flush=True)
 

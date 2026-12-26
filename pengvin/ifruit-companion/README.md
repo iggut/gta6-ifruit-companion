@@ -46,9 +46,13 @@ Use in-game controls for view-only apps. Closing a custom page restores native t
 
 Tap **Type** to open the Android keyboard. **Insert** adds up to 64 characters on one line. Check the result in the app before using **Confirm**. **Back** asks the app to leave the field. Closing the controls discards the unsent draft. Dismiss the keyboard to see Setup and the stream settings again.
 
+PengTube 1.1.0 starts with a search already in the box. To replace it, select the box, tap **Type** and choose **Clear search** before entering your draft. When the box is empty, tap **Type** again to add your search. **Back** restores the previous search until you confirm.
+
 This requires the v6 post-paint helper. A registered app must own the visible page, hold exclusive keyboard focus, request typed input and handle phone buttons. Pages that supply a separate touch layout keep their own controls. The app receives text through its own `drain_typed` call. The helper never types into the desktop, changes the clipboard or sends simulated game keys. Local typing takes priority.
 
 While `text_input` is true, `view_only` stays true for ordinary gestures. Use the authenticated WebSocket only after presenting the matching frame. For example, send `{"t":"phone_text","route_id":71,"action":"insert","text":"café"}` with the current route ID. Send `accept` or `back` without a `text` property. Never replay edits on reconnect or after a change of focus.
+
+Only offer `clear` when the same status also reports `text_clear`. The helper sends PengTube's documented Ctrl+Backspace directly to its own keyboard callback. It skips the command on local keyboard activity, shortcut capture or focus loss. Other apps and versions keep ordinary insertion because the meaning of that shortcut varies.
 
 When a registered phone app turns sideways or the phone displays a wide attached render target, status reports `landscape: true`. The wire image remains 512×1024, with the page packed clockwise. On a landscape display, rotate the image 90 degrees counterclockwise and map a touch at normalized display coordinates `(u, v)` to `(1 - v, u)` within the stream. Send directional buttons in the app's own orientation. Use the flag only with the corresponding frame route. A rotation in the game changes that route.
 

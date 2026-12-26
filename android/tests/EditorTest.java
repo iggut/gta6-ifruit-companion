@@ -12,6 +12,7 @@ public final class EditorTest {
     public static void main(String[] args) {
         for (int i = 0; i < 11; i++) {
             CompanionClient.Status bad = field(5);
+            bad.textClear = true;
             switch (i) {
                 case 0: bad.touch = true; break;
                 case 1: bad.camera = true; break;
@@ -26,11 +27,12 @@ public final class EditorTest {
                 case 10: bad.promptPresent = true; break;
             }
             bad.normalizeControls();
-            if (bad.textInput) throw new AssertionError("conflicting field " + i);
+            if (bad.textInput || bad.textClear) throw new AssertionError("conflicting field " + i);
         }
         PhoneSession s = new PhoneSession("", "", "");
         CompanionClient.Status edit = field(5);
         edit.normalizeControls();
+        if (edit.textClear) throw new AssertionError("default field cannot clear");
         s.updateStatus(edit, 1);
         if (!s.stageFrame(5, 2) || s.canEdit(5, 3)) throw new AssertionError("not drawn");
         s.presented(5, 4);

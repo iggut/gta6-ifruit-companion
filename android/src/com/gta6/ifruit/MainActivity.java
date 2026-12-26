@@ -282,6 +282,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             public void afterTextChanged(android.text.Editable s) { updateFieldButtons(); }
         });
         bindSheetAction(R.id.btnInsert, true, () -> editField("insert"));
+        bindSheetAction(R.id.btnClearSearch, true, () -> editField("clear"));
         bindSheetAction(R.id.btnAccept, true, () -> editField("accept"));
         bindSheetAction(R.id.btnEditBack, true, () -> editField("back"));
         bindAppKey(R.id.btnAppFirst, "APP_FIRST");
@@ -917,11 +918,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             controls.requestApplyInsets();
         }
         if (fieldRoute != 0) updateFieldButtons();
-        for (int id : new int[]{R.id.phoneText, R.id.btnEditBack, R.id.btnInsert, R.id.btnAccept}) {
+        for (int id : new int[]{R.id.phoneText, R.id.btnEditBack, R.id.btnInsert, R.id.btnAccept, R.id.btnClearSearch}) {
             View item = findViewById(id);
             item.cancelPendingInputEvents();
             item.setPressed(false);
-            item.setVisibility(nextField != 0 ? View.VISIBLE : View.GONE);
+            boolean show = nextField != 0 && (id != R.id.btnClearSearch || s.textClear);
+            item.setVisibility(show ? View.VISIBLE : View.GONE);
         }
         for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                 R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
@@ -1302,6 +1304,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         insert.setAlpha(valid ? 1f : .45f);
         accept.setEnabled(empty);
         accept.setAlpha(empty ? 1f : .45f);
+        View clear = findViewById(R.id.btnClearSearch);
+        clear.setEnabled(empty);
+        clear.setAlpha(empty ? 1f : .45f);
         if (fieldRoute != 0) gestureHint.setText(empty ? PhoneSession.ControlPhase.TEXT.hint
                 : valid ? "Insert adds text without submitting."
                 : "Use up to 64 characters on one line.");
@@ -1316,12 +1321,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         String draft = phoneText.getText().toString();
         if ("insert".equals(action) && !PhoneSession.validInsert(draft)) return;
         if ("accept".equals(action) && !draft.isEmpty()) return;
+        if ("clear".equals(action) && (!draft.isEmpty() || !page.textClear)) return;
         String text = "insert".equals(action) ? ",\"text\":" + org.json.JSONObject.quote(draft) : "";
         String message = "{\"t\":\"phone_text\",\"action\":\"" + action
                 + "\",\"route_id\":" + route + text + "}";
         closeControls();
         commands.execute(() -> {
             if (!ws.sendEdit(route, page, message, () -> current.canEdit(route, now())
+                    && (!"clear".equals(action) || current.status.textClear)
                     && now() - at < 250 && wsClient == ws)) {
                 main.post(() -> {
                     if (session == current) Toast.makeText(this,

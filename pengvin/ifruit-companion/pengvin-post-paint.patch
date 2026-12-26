@@ -709,32 +709,61 @@ index 7ebefd45..e0ea7e8a 100644
              *slot = c;
 diff --git i/crates/pengvin-runtime/src/mods/input/phone_text.rs w/crates/pengvin-runtime/src/mods/input/phone_text.rs
 new file mode 100644
-index 00000000..0297bd79
+index 00000000..8a3090e5
 --- /dev/null
 +++ w/crates/pengvin-runtime/src/mods/input/phone_text.rs
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,223 @@
 +//! A short, private insert for the phone app that already holds keyboard
 +//! focus. Never place remote characters in the shared compatibility queue.
 +use super::{InputState, state};
 +use std::sync::atomic::{AtomicU64, Ordering};
 +use std::time::{Duration, Instant};
 +
++pub(crate) enum Edit<'a> {
++    Check,
++    Insert(&'a str),
++    Read(&'a mut [u32]),
++    Clear,
++}
++
++// Clear is an app command, not a system shortcut. Only this version of
++// PengTube documents Ctrl+Backspace as clearing its entire search field.
++fn supports_clear(id: u32, owner: usize) -> bool {
++    crate::phone::app_of("pengtube/pengtube") == Some(id)
++        && crate::mods::live().is_some_and(|host| {
++            host.loaded.iter().any(|m| {
++                m.ctx.input.owner_id() == owner
++                    && m.ctx.identity.id == "pengtube"
++                    && m.ctx.identity.version.as_deref() == Some("1.1.0")
++                    && m.callbacks.on_key.is_some()
++            })
++        })
++}
++
 +#[derive(Default)]
 +pub(super) struct Editor {
 +    page: Option<(usize, u32, u64, u64)>,
 +    ticket: u64,
 +    pending: Option<(Instant, Vec<u32>)>,
++    clear: Option<Instant>,
 +}
 +
 +impl Editor {
 +    pub(super) fn cancel(&mut self, owner: usize) {
 +        if self.page.is_some_and(|p| owner == 0 || p.0 == owner) {
 +            self.page = None;
++            self.clear = None;
 +            self.pending = None;
 +        }
 +    }
 +
 +    fn expire(&mut self) {
++        if self
++            .clear
++            .is_some_and(|at| at.elapsed() >= Duration::from_millis(250))
++        {
++            self.clear = None;
++        }
 +        if self
 +            .pending
 +            .as_ref()
@@ -763,8 +792,7 @@ index 00000000..0297bd79
 +        screen: u64,
 +        serial: u64,
 +        ticket: u64,
-+        text: &str,
-+        out: Option<&mut [u32]>,
++        edit: Edit<'_>,
 +    ) -> u64 {
 +        static NEXT: AtomicU64 = AtomicU64::new(1);
 +        let typed = self.0.typed.lock().unwrap_or_else(|e| e.into_inner());
@@ -779,6 +807,7 @@ index 00000000..0297bd79
 +        let page = Some((owner, id, screen, serial));
 +        if ticket == 0 {
 +            if editor.page != page {
++                editor.clear = None;
 +                editor.page = page;
 +                editor.ticket = NEXT.fetch_add(1, Ordering::Relaxed);
 +                editor.pending = None;
@@ -789,7 +818,10 @@ index 00000000..0297bd79
 +            return 0;
 +        }
 +        editor.expire();
-+        if let Some(out) = out {
++        if editor.clear.is_some() {
++            return 0;
++        }
++        if let Edit::Read(out) = edit {
 +            let Some((_, chars)) = editor.pending.take() else {
 +                return 0;
 +            };
@@ -802,10 +834,37 @@ index 00000000..0297bd79
 +        if editor.pending.is_some() {
 +            return 0;
 +        }
-+        if !text.is_empty() {
++        if matches!(edit, Edit::Clear) {
++            editor.clear = Some(Instant::now());
++        }
++        if let Edit::Insert(text) = edit {
 +            editor.pending = Some((Instant::now(), text.chars().map(u32::from).collect()));
 +        }
 +        ticket
++    }
++
++    // Consume first, including on a local key edge. Recheck page ownership
++    // with no input locks held, then return only the current keyboard client.
++    pub(crate) fn take_phone_clear(&self, idle: bool) -> Option<usize> {
++        if !self.wants_text() {
++            return None;
++        }
++        let (owner, id, screen, ticket) = {
++            let mut editor = self.0.editor.lock().unwrap_or_else(|e| e.into_inner());
++            let at = editor.clear.take()?;
++            if !idle || at.elapsed() >= Duration::from_millis(250) {
++                return None;
++            }
++            let (who, id, screen, _) = editor.page?;
++            (who, id, screen, editor.ticket)
++        };
++        let valid = crate::phone::editor(screen, id, None, |who, serial| {
++            if owner != who {
++                return 0;
++            }
++            self.edit_phone(owner, id, screen, serial, ticket, Edit::Check)
++        });
++        (valid == ticket).then_some(owner)
 +    }
 +
 +    pub(super) fn drain_phone(&self, owner: usize, out: &mut [u32]) -> usize {
@@ -827,7 +886,7 @@ index 00000000..0297bd79
 +            if owner != who {
 +                return 0;
 +            }
-+            self.edit_phone(owner, id, screen, serial, ticket, "", Some(out))
++            self.edit_phone(owner, id, screen, serial, ticket, Edit::Read(out))
 +        }) as usize;
 +        if n == 0 {
 +            // Local navigation or a changed page wins. Do not retry this
@@ -852,8 +911,9 @@ index 00000000..0297bd79
 +    data: *const u8,
 +    len: usize,
 +) -> u64 {
-+    let text = match action {
-+        0 if ticket == 0 && len == 0 => "",
++    let edit = match action {
++        0 if ticket == 0 && len == 0 => Edit::Check,
++        4 if len == 0 && supports_clear(id, state().focus_owner()) => Edit::Clear,
 +        1 if ticket != 0 && !data.is_null() && (1..=256).contains(&len) => {
 +            // SAFETY: the caller's synchronous loan, bounded above.
 +            let Ok(s) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, len) })
@@ -866,18 +926,18 @@ index 00000000..0297bd79
 +            {
 +                return 0;
 +            }
-+            s
++            Edit::Insert(s)
 +        }
-+        2 | 3 if ticket != 0 && len == 0 => "",
++        2 | 3 if ticket != 0 && len == 0 => Edit::Check,
 +        _ => return 0,
 +    };
-+    let press = (action >= 2).then_some((ticket, action == 2));
++    let press = matches!(action, 2 | 3).then_some((ticket, action == 2));
 +    crate::phone::editor(screen, id, press, |owner, serial| {
-+        state().edit_phone(owner, id, screen, serial, ticket, text, None)
++        state().edit_phone(owner, id, screen, serial, ticket, edit)
 +    })
 +}
 diff --git i/crates/pengvin-runtime/src/mods/mod.rs w/crates/pengvin-runtime/src/mods/mod.rs
-index ab9390dd..a66ba0e3 100644
+index ab9390dd..0fb2d506 100644
 --- i/crates/pengvin-runtime/src/mods/mod.rs
 +++ w/crates/pengvin-runtime/src/mods/mod.rs
 @@ -24,7 +24,7 @@ mod files;
@@ -889,6 +949,29 @@ index ab9390dd..a66ba0e3 100644
  mod input_more;
  mod keyboard;
  mod last_load;
+@@ -2164,6 +2164,22 @@ impl ModRuntime {
+             |i| input::has_key(&held, i as u8),
+             |i, down, repeats| (i as u8, down, repeats),
+         );
++        // Do not inject keys or change the held-key state. Deliver both
++        // edges to the same client under the ordinary dispatch read guard.
++        if let Some(owner) = self.session.input_state.take_phone_clear(down.is_empty() && edges.is_empty())
++            && !self.hotkey_capture_active()
++            && let Some(m) = self.loaded.iter().find(|m| m.ctx.input.owner_id() == owner)
++            && self.session.input_state.focus_owner() == owner && self.session.input_state.window_focused()
++            && !m.keys_down.has(pengvin_mod::input::VK_BACK)
++            && let Some(on_key) = m.callbacks.on_key
++        {
++            use pengvin_mod::input::{MOD_CTRL, VK_BACK};
++            // SAFETY: same live callback and user as the local events below.
++            unsafe {
++                on_key(m.callbacks.user, VK_BACK, true, 0, MOD_CTRL);
++                on_key(m.callbacks.user, VK_BACK, false, 0, MOD_CTRL);
++            }
++        }
+         for (vk, down, repeats) in edges {
+             if down {
+                 self.type_key(vk, modifiers);
 diff --git i/crates/pengvin-runtime/src/mods/phone.rs w/crates/pengvin-runtime/src/mods/phone.rs
 index b1a9c344..8d5b7b47 100644
 --- i/crates/pengvin-runtime/src/mods/phone.rs
@@ -2169,7 +2252,7 @@ index 37788825..30c9f5cb 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
-index 5a5af034..de0582c4 100644
+index 5a5af034..357a5145 100644
 --- i/crates/pengvin-runtime/src/phone/mod.rs
 +++ w/crates/pengvin-runtime/src/phone/mod.rs
 @@ -22,7 +22,7 @@ mod pages;
@@ -2307,7 +2390,7 @@ index 5a5af034..de0582c4 100644
              News::Wheel(notches) => app.wheel(notches),
 +            News::TextPress { screen, ticket, accept } => {
 +                let valid = editor(screen, id, None, |owner, serial| {
-+                    crate::mods::input::state().edit_phone(owner, id, screen, serial, ticket, "", None)
++                    crate::mods::input::state().edit_phone(owner, id, screen, serial, ticket, crate::mods::input::phone_text::Edit::Check)
 +                });
 +                if valid != 0 {
 +                    // A declined Back must never reach the title.
@@ -2889,7 +2972,7 @@ index e9daae11..8c05764c 100644
      }
  }
 diff --git i/crates/pengvin-runtime/src/phone/tests.rs w/crates/pengvin-runtime/src/phone/tests.rs
-index 8a69c847..897f7933 100644
+index 8a69c847..c86689d7 100644
 --- i/crates/pengvin-runtime/src/phone/tests.rs
 +++ w/crates/pengvin-runtime/src/phone/tests.rs
 @@ -492,6 +492,65 @@ fn listing(name: &str, does: Does) -> Listing {
@@ -2958,7 +3041,7 @@ index 8a69c847..897f7933 100644
  /// The phone up with none, and then an app that has the focus.
  fn phone_with_late(does: Does) -> (Script, u32, Arc<Noted>) {
      let mut script = Script::new();
-@@ -532,3 +591,102 @@ fn an_app_can_be_removed_from_its_own_call() {
+@@ -532,3 +591,122 @@ fn an_app_can_be_removed_from_its_own_call() {
      script.tap(OURS);
      assert_eq!(removed.try_recv(), Ok(true));
  }
@@ -2999,6 +3082,26 @@ index 8a69c847..897f7933 100644
 +    assert_eq!(probe(), 0);
 +    state.release_focus(92);
 +    assert!(state.focus(91, true));
++    let first = probe();
++    assert_ne!(first, 0);
++    // Unrecognised fields never advertise a clear action.
++    assert_eq!(send(0, 4, ""), 0);
++    assert_eq!(send(first, 4, ""), 0);
++    let queue_clear = |ticket| super::editor(7, id, None, |owner, serial| {
++        state.edit_phone(owner, id, 7, serial, ticket, crate::mods::input::phone_text::Edit::Clear)
++    });
++    assert_eq!(queue_clear(first), first);
++    assert_eq!(send(first, 2, ""), 0);
++    assert_eq!(send(first, 1, "interleave"), 0);
++    assert_eq!(state.take_phone_clear(false), None);
++    assert_eq!(state.take_phone_clear(true), None);
++    assert_eq!(queue_clear(first), first);
++    assert_eq!(state.take_phone_clear(true), Some(91));
++    assert_eq!(state.take_phone_clear(true), None);
++    assert_eq!(queue_clear(first), first);
++    state.release_focus(91);
++    assert!(state.focus(91, true));
++    assert_eq!(state.take_phone_clear(true), None);
 +    let first = probe();
 +    assert_ne!(first, 0);
 +    assert_eq!(send(first, 1, "café 水"), first);

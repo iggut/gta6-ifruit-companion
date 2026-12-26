@@ -404,6 +404,7 @@ pub struct StatusSnapshot {
     pub landscape: bool,
     pub app_controls: u8,
     pub text_input: bool,
+    pub text_clear: bool,
     pub route_id: u32,
     #[cfg(unix)]
     notice_id: u32,
@@ -524,6 +525,7 @@ impl Bridge {
             back_only: false,
             managed_app: false,
             text_input: false,
+            text_clear: false,
             landscape: false,
             app_controls: 0,
             route_id: 1,
@@ -710,14 +712,20 @@ impl Bridge {
         let cell_cam = self.cell_cam_active.load(Ordering::Relaxed);
         let stowing = self.stow_active.load(Ordering::Relaxed);
         let viewer = self.has_viewer();
+        #[cfg(unix)]
+        let text_input = self.editor_available(&pending);
+        #[cfg(windows)]
+        let text_input = false;
         StatusSnapshot {
             visible,
             camera,
             cell_cam,
+            text_input,
             #[cfg(unix)]
-            text_input: self.editor_available(&pending),
+            text_clear: text_input
+                && matches!(pending.editor, Some(Route::Editor { clear: true, .. })),
             #[cfg(windows)]
-            text_input: false,
+            text_clear: false,
             landscape: app && visible && !camera && !cell_cam && pending.landscape,
             #[cfg(unix)]
             app_controls: if (managed_app || menu_touch) && self.app_available(&pending) {
@@ -799,6 +807,7 @@ impl Bridge {
             "landscape": snap.landscape,
             "app_controls": snap.app_controls,
             "text_input": snap.text_input,
+            "text_clear": snap.text_clear,
             "route_id": snap.route_id,
             "camera": snap.camera,
             "viewer": snap.viewer,
@@ -1799,6 +1808,7 @@ impl<'a> TouchSession<'a> {
             }
             ("accept", None) => (2, String::new()),
             ("back", None) => (3, String::new()),
+            ("clear", None) => (4, String::new()),
             _ => return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_edit")),
         };
         let mut p = self
@@ -1806,7 +1816,10 @@ impl<'a> TouchSession<'a> {
             .commands
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if route != Some(p.route()) || !self.bridge.editor_available(&p) {
+        if route != Some(p.route())
+            || !self.bridge.editor_available(&p)
+            || (action == 4 && !matches!(p.editor, Some(Route::Editor { clear: true, .. })))
+        {
             return Err(CommandError(StatusCode::CONFLICT, "field_unavailable"));
         }
         if p.insertion.is_some() {

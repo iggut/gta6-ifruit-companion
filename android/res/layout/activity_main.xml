@@ -139,6 +139,10 @@
                     <TextView android:id="@+id/stats" style="@style/Hint" android:textSize="13sp"
                         android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp"
                         android:gravity="end" android:lineSpacingExtra="0dp"/>
+                    <Button android:id="@+id/btnClearSearch" style="@android:style/Widget.Material.Button.Borderless"
+                        android:layout_width="wrap_content" android:layout_height="48dp"
+                        android:text="Clear search" android:textAllCaps="false" android:textColor="#FFD1C5FF"
+                        android:visibility="gone"/>
                     <Button android:id="@+id/closeControls" style="@android:style/Widget.Material.Button.Borderless"
                         android:layout_width="48dp" android:layout_height="48dp" android:text="×"
                         android:contentDescription="Close controls" android:textColor="#FFFFFF" android:textSize="22sp"/>

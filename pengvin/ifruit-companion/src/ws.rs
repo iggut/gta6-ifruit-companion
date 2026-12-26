@@ -940,6 +940,7 @@ mod tests {
             app: 43,
             screen: 6,
             landscape: false,
+            clear: false,
             ticket: 91,
         };
         bridge.switch_route(page);
@@ -947,6 +948,7 @@ mod tests {
         assert!(send(insert(route, "waiting")).is_some());
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         assert_eq!(status()["text_input"], true);
+        assert_eq!(status()["text_clear"], false);
         assert_eq!(status()["view_only"], true);
         for command in [
             insert(route - 1, "stale"),
@@ -955,6 +957,7 @@ mod tests {
             json!({"t":"phone_text","action":"insert","text":"no route"}),
             json!({"t":"phone_text","action":"submit","route_id":route,"text":"two actions"}),
             json!({"t":"phone_text","action":"accept","route_id":route,"text":"two actions"}),
+            json!({"t":"phone_text","action":"clear","route_id":route}),
             json!({"t":"phone_text","action":"back","route_id":route,"text":"two actions"}),
             json!({"t":"input","btn":"A","route_id":route}),
             json!({"t":"input","btn":"APP_FIRST","route_id":route}),
@@ -980,6 +983,22 @@ mod tests {
         assert_eq!(bridge.take_editor(page), None);
         assert_eq!(status()["text_input"], false);
         assert!(handle_command(&bridge, &socket, &cancel).is_some());
+        let clearable = crate::mirror::Route::Editor {
+            app: 43,
+            screen: 6,
+            landscape: false,
+            clear: true,
+            ticket: 92,
+        };
+        bridge.switch_route(clearable);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let clear = |id| json!({"t":"phone_text","action":"clear","route_id":id}).to_string();
+        let current = bridge.status_snapshot().route_id;
+        assert_eq!(status()["text_clear"], true);
+        assert!(handle_command(&bridge, &socket, &clear(route)).is_some());
+        assert!(handle_command(&bridge, &socket, &clear(current)).is_none());
+        assert_eq!(bridge.take_editor(clearable), Some((4, String::new())));
+        assert_eq!(bridge.take_editor(clearable), None);
         drop(viewer);
         assert_eq!(bridge.pop_command(), None);
     }

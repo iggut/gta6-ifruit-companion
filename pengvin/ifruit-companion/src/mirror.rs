@@ -20,6 +20,7 @@ pub(super) enum Route {
         app: u32,
         screen: u64,
         landscape: bool,
+        clear: bool,
         ticket: u64,
     },
     Attached(Display),
@@ -335,10 +336,14 @@ impl Paint {
                 // SAFETY: a probe never lends bytes.
                 let ticket = unsafe { dispatch(screen, app, 0, 0, std::ptr::null(), 0) };
                 if ticket != 0 {
+                    // SAFETY: ticket zero only queries the optional clear command.
+                    let clear =
+                        unsafe { dispatch(screen, app, 0, 4, std::ptr::null(), 0) } == ticket;
                     return Route::Editor {
                         app,
                         screen,
                         landscape,
+                        clear,
                         ticket,
                     };
                 }
@@ -371,13 +376,14 @@ impl Paint {
             app,
             screen,
             ticket,
+            clear,
             ..
         } = route
         else {
             return false;
         };
         ticket != 0
-            && action != 0
+            && (matches!(action, 1..=3) || (action == 4 && clear))
             && self.screen() == screen
             && self.stamp.load(Ordering::Acquire) == 0
             && self.text.get().is_some_and(|dispatch| {
@@ -801,6 +807,7 @@ mod tests {
         assert!(!paint.edit(base, 1, "é"));
         assert!(paint.edit(editor, 1, "é"));
         assert!(paint.edit(editor, 2, ""));
+        assert!(!paint.edit(editor, 4, ""));
         assert!(!paint.app_action(editor, 1));
         TICKET.store(6, Ordering::Release);
         assert!(!paint.edit(editor, 3, ""));
