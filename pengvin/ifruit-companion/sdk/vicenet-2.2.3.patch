@@ -1,0 +1,1474 @@
+diff --git a/ViceNet/companion/game.go b/ViceNet/companion/game.go
+index d413428..c0a3c93 100644
+--- a/ViceNet/companion/game.go
++++ b/ViceNet/companion/game.go
+@@ -459,6 +459,19 @@ func notifyAction(text string) {
+ }
+
++// Keep the time and lifetime of the originating connection through the FIFO.
++// Neither may be supplied in the JSON or reset when the worker catches up.
++type gameLine struct {
++	data     []byte
++	received time.Time
++	done     <-chan struct{}
++}
++
++func incomingGameLine(data []byte, done <-chan struct{}) gameLine {
++	return gameLine{data: data, received: time.Now(), done: done}
++}
++
+ // handleGameLine processes one JSON line from ViceNet.asi.
+-func handleGameLine(line []byte) {
++func handleGameLine(in gameLine) {
++	line := in.data
+ 	var head struct {
+ 		T string `json:"t"`
+@@ -809,4 +822,6 @@ func handleGameLine(line []byte) {
+ 			onCompanionLost(v.ID)
+ 		}
++	case "phone_touch":
++		onPhoneTouch(in)
+ 	case "phone_pad": // a controller button on the phone's display
+ 		onPhonePad(line)
+@@ -906,5 +921,5 @@ func pedProtected(id string) bool {
+ // stall ViceNet.asi's writes, and with them the game's script thread (the "stuck after unpausing" hang).
+ var (
+-	gameLines     = make(chan []byte, 4096)
++	gameLines     = make(chan gameLine, 4096)
+ 	gameLinesOnce sync.Once
+ 	lineStarted   atomic.Int64 // unix ms the current handler started (0 = idle)
+@@ -913,9 +928,14 @@ var (
+
+ func queueGameLine(line []byte) {
++	// The original Windows pipe carries no companion touch events.
++	enqueueGameLine(gameLine{data: line})
++}
++
++func enqueueGameLine(in gameLine) {
+ 	gameLinesOnce.Do(func() {
+ 		go func() {
+ 			for l := range gameLines {
+ 				lineStarted.Store(time.Now().UnixMilli())
+-				lineKind.Store(string(l[:min(len(l), 40)]))
++				lineKind.Store(string(l.data[:min(len(l.data), 40)]))
+ 				handleGameLine(l)
+ 				lineStarted.Store(0)
+@@ -925,12 +945,13 @@ func queueGameLine(line []byte) {
+ 	})
+ 	select {
+-	case gameLines <- line:
++	case gameLines <- in:
+ 	default:
+ 		// full (the handler is stuck): snapshots can go, everything else waits briefly
++		line := in.data
+ 		if bytes.Contains(line[:min(len(line), 20)], []byte(`"snap"`)) || bytes.Contains(line[:min(len(line), 20)], []byte(`"spos"`)) {
+ 			return
+ 		}
+ 		select {
+-		case gameLines <- line:
++		case gameLines <- in:
+ 		case <-time.After(50 * time.Millisecond):
+ 		}
+diff --git a/ViceNet/companion/ifruit_touch.go b/ViceNet/companion/ifruit_touch.go
+new file mode 100644
+index 0000000..5707a86
+--- /dev/null
++++ b/ViceNet/companion/ifruit_touch.go
+@@ -0,0 +1,229 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"time"
++)
++
++// Only the tile view may accept touch. Keys stay here, never on the event bus.
++// uiMu protects this snapshot, kept alongside phoneView until it is retired.
++type tilePage struct {
++	rev               int
++	head, body        string
++	page              page
++	selected, scroll  int
++	archived, mention bool
++	key, draft        string
++	rows              []string
++}
++
++var tileTouch tilePage
++
++func retireTileLocked() { tileTouch = tilePage{rev: tileTouch.rev} }
++
++func contactTap(key string) bool {
++	return key != "" && key != "newgroup" && key != "addnum"
++}
++
++func (v *tilePage) matches(rows []Contact) bool {
++	if len(rows) != len(v.rows) {
++		return false
++	}
++	for i, c := range rows {
++		if v.rows[i] != c.Key {
++			return false
++		}
++	}
++	return true
++}
++
++func (v *tilePage) current() bool {
++	if !menuOpen || !phoneFromTile || !isPhonePage(cur()) || v.page != cur() || v.selected != cursor[cur()] {
++		return false
++	}
++	switch cur() {
++	case pgPhone:
++		return v.archived == phoneArchived && v.matches(phoneRows)
++	case pgThread:
++		return v.key == phoneKey && v.scroll == phoneScroll && v.mention == mentionOn && v.draft == string(phoneTyped)
++	case pgAddNum:
++		return v.draft == string(addNum)
++	case pgGroup:
++		return v.key == grpEditID && v.draft == string(grpEditName)
++	}
++	return true
++}
++
++func tileRevisionLocked(head, body string) string {
++	v := &tileTouch
++	if !menuOpen || !phoneFromTile || !isPhonePage(cur()) {
++		retireTileLocked()
++		return ""
++	}
++	if v.head != head || v.body != body || !v.current() {
++		*v = tilePage{rev: v.rev%2147483647 + 1, head: head, body: body, page: cur(), selected: cursor[cur()],
++			key: phoneKey, archived: phoneArchived, scroll: phoneScroll, mention: mentionOn}
++		switch v.page {
++		case pgPhone:
++			v.rows = make([]string, len(phoneRows))
++			for i, c := range phoneRows {
++				v.rows[i] = c.Key
++			}
++		case pgThread:
++			v.draft = string(phoneTyped)
++		case pgGroup:
++			v.key, v.draft = grpEditID, string(grpEditName)
++		case pgAddNum:
++			v.draft = string(addNum)
++		}
++	}
++	mode := "back"
++	switch v.page {
++	case pgPhone:
++		mode = "list"
++	case pgThread:
++		mode = "thread"
++	}
++	return fmt.Sprintf("%d:%s", v.rev, mode)
++}
++
++// A stalled handler can outlive the socket, even if a reconnect shows the
++// same frame. Keep the native gate's 150 ms limit for the Go queue too.
++func (in gameLine) freshTouch() bool {
++	if in.done == nil {
++		return false
++	}
++	select {
++	case <-in.done:
++		return false
++	default:
++		age := time.Since(in.received)
++		return age >= 0 && age < 150*time.Millisecond
++	}
++}
++
++// Consume one command for the frame published by syncGameApps. This route
++// never simulates Enter, which could send a keyboard draft or save an edit.
++func onPhoneTouch(in gameLine) {
++	var t struct {
++		Rev int    `json:"rev"`
++		K   string `json:"k"`
++		Row *int   `json:"row"`
++	}
++	if !in.freshTouch() || json.Unmarshal(in.data, &t) != nil || t.Row == nil || t.Rev < 1 {
++		return
++	}
++	row := *t.Row
++	switch t.K {
++	case "back", "up", "down":
++		if row != 0 {
++			return
++		}
++	case "row":
++		if row < 1 {
++			return
++		}
++	default:
++		return
++	}
++
++	var read string
++	uiMu.Lock()
++	defer func() {
++		uiMu.Unlock()
++		if read != "" {
++			markRead(read)
++		}
++	}()
++	v := &tileTouch
++	if v.rev != t.Rev || !v.current() || phoneView == "" || !gamePhoneOn() {
++		return
++	}
++	appMu.Lock()
++	sent := phoneSent == phoneView && appPhone
++	appMu.Unlock()
++	if !sent || !in.freshTouch() {
++		return
++	}
++
++	switch v.page {
++	case pgPhone:
++		if t.K == "back" && !phoneArchived {
++			closeMenuLocked()
++			return
++		}
++		rows := phoneList()
++		if !in.freshTouch() {
++			return
++		}
++		if !v.matches(rows) {
++			// A new message may move a contact. Refresh instead of guessing.
++			phoneRows = rows
++			if cursor[pgPhone] >= len(rows) {
++				cursor[pgPhone] = 0
++			}
++		} else if t.K == "back" {
++			phoneArchived = false
++			phoneRows, cursor[pgPhone] = phoneList(), 0
++		} else if t.K == "row" {
++			if row > len(rows) || !contactTap(rows[row-1].Key) {
++				return
++			}
++			key := rows[row-1].Key
++			if key == "archived" || key == "archback" {
++				phoneArchived = key == "archived"
++				phoneRows, cursor[pgPhone] = phoneList(), 0
++			} else {
++				cursor[pgPhone] = row - 1
++				openThreadLocked(key)
++				read = key
++			}
++		} else if len(rows) > 0 {
++			delta := 1
++			if t.K == "up" {
++				delta = -1
++			}
++			cursor[pgPhone] = (cursor[pgPhone] + delta + len(rows)) % len(rows)
++		}
++	case pgThread:
++		switch t.K {
++		case "back":
++			if mentionOn {
++				mentionOn = false
++			} else {
++				rows := phoneList()
++				if !in.freshTouch() {
++					return
++				}
++				stack = []page{pgPhone}
++				phoneRows = rows
++			}
++		case "up":
++			if !mentionOn {
++				count := len(phoneParts(thread(phoneKey)))
++				if !in.freshTouch() {
++					return
++				}
++				if phoneScroll+1 < count {
++					phoneScroll++
++				}
++			}
++		case "down":
++			if !mentionOn && phoneScroll > 0 {
++				phoneScroll--
++			}
++		default:
++			return
++		}
++	case pgAddNum, pgGroup:
++		if t.K != "back" || len(stack) < 2 || !isPhonePage(stack[len(stack)-2]) {
++			return
++		}
++		stack = stack[:len(stack)-1]
++	default:
++		return
++	}
++	retireTileLocked()
++	uiDirty()
++}
+diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
+new file mode 100644
+index 0000000..323459c
+--- /dev/null
++++ b/ViceNet/companion/ifruit_touch_test.go
+@@ -0,0 +1,290 @@
++package main
++
++import (
++	"fmt"
++	"runtime"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Two synthetic chats with identical labels. No server, model, address book, or disk save.
++func touchFixture(t *testing.T) {
++	t.Helper()
++	t.Chdir(t.TempDir())
++	oldTile, oldCursor := tileTouch, cursor
++	tileTouch, cursor = tilePage{}, map[page]int{}
++	oldCfg, oldData, oldApps, oldCmd, oldDirty := cfg, phoneData, appPhone, cmdCh, dirtyCh
++	t.Cleanup(func() {
++		cfg, phoneData, appPhone, cmdCh, dirtyCh = oldCfg, oldData, oldApps, oldCmd, oldDirty
++		menuOpen, phoneFromTile, phoneArchived, mentionOn = false, false, false, false
++		phoneView, phoneSent, phoneKey, stack, phoneRows, phoneTyped, phoneScroll = "", "\x00", "", nil, nil, nil, 0
++		tileTouch, cursor = oldTile, oldCursor
++	})
++	cfg = &Config{Language: "en", GamePhone: true}
++	appPhone = true
++	cmdCh, dirtyCh = make(chan string, 16), make(chan struct{}, 1)
++	phoneData.Groups = map[string]*PhoneGroup{
++		"one": {ID: "one", Name: "Name", Created: time.Unix(2, 0)},
++		"two": {ID: "two", Name: "Name", Created: time.Unix(1, 0)},
++	}
++	phoneData.Threads = map[string][]PhoneMsg{
++		"group:two": {{Text: "First", Read: true}, {Text: "Second", Read: true}},
++		"group:one": {{Text: "First", Read: true}, {Text: "Second", Read: true}},
++	}
++	menuOpen, phoneFromTile = true, true
++	stack = []page{pgPhone}
++	phoneRows = phoneList()
++	cursor[pgPhone] = 0
++}
++
++func touchFrame(t *testing.T, mode string) int {
++	t.Helper()
++	uiMu.Lock()
++	phoneView = phoneViewLocked(time.Unix(3, 0))
++	phoneSent = phoneView
++	uiMu.Unlock()
++	head := strings.Split(strings.Split(phoneView, "\x1d")[0], "\x1f")
++	if len(head) != 9 || head[8] != "1" {
++		t.Fatalf("expected a revision before the final tile bit, got %q", head)
++	}
++	rev, got, _ := strings.Cut(head[7], ":")
++	n, err := strconv.Atoi(rev)
++	if err != nil || n < 1 || n > 2147483647 || got != mode {
++		t.Fatalf("invalid revision or mode %q", head[7])
++	}
++	return n
++}
++
++func touchLine(n int, key string, row int, done <-chan struct{}) gameLine {
++	data := []byte(fmt.Sprintf(`{"t":"phone_touch","rev":%d,"k":%q,"row":%d}`, n, key, row))
++	return incomingGameLine(data, done)
++}
++
++func touchInput(n int, key string, row int) {
++	handleGameLine(touchLine(n, key, row, make(chan struct{})))
++}
++
++func TestIFruitQueuedTouch(t *testing.T) {
++	for _, cause := range []string{"stalled", "disconnected", "unscoped"} {
++		t.Run(cause, func(t *testing.T) {
++			touchFixture(t)
++			phoneData.Threads["group:two"][0].Read = false
++			rev := touchFrame(t, "list")
++			done := make(chan struct{})
++			in := touchLine(rev, "row", 2, done)
++			switch cause {
++			case "stalled":
++				in.received = in.received.Add(-time.Second)
++			case "disconnected":
++				close(done)
++			case "unscoped":
++				in.done = nil
++			}
++			handleGameLine(in)
++			if cur() != pgPhone || cursor[pgPhone] != 0 || phoneData.Threads["group:two"][0].Read || len(cmdCh) != 0 {
++				t.Fatal("retired touch opened or marked a conversation read")
++			}
++			// A new connection can use the unchanged page. It cannot revive the previous request.
++			handleGameLine(touchLine(rev, "down", 0, make(chan struct{})))
++			if cursor[pgPhone] != 1 {
++				t.Fatal("fresh touch rejected")
++			}
++		})
++	}
++}
++
++func TestIFruitDisconnectDuringContactRefresh(t *testing.T) {
++	touchFixture(t)
++	phoneData.Threads["group:two"][0].Read = false
++	done := make(chan struct{})
++	in := touchLine(touchFrame(t, "list"), "row", 2, done)
++	// The handler takes uiMu first and then consults the contacts under phoneMu.
++	// End the connection during that second wait, with the same page still open.
++	phoneMu.Lock()
++	handled := make(chan struct{})
++	go func() {
++		handleGameLine(in)
++		close(handled)
++	}()
++	deadline := time.Now().Add(time.Second)
++	for uiMu.TryLock() {
++		uiMu.Unlock()
++		if time.Now().After(deadline) {
++			phoneMu.Unlock()
++			<-handled
++			t.Fatal("handler did not reach the contact refresh")
++		}
++		runtime.Gosched()
++	}
++	close(done)
++	phoneMu.Unlock()
++	<-handled
++	if cur() != pgPhone || cursor[pgPhone] != 0 || phoneData.Threads["group:two"][0].Read {
++		t.Fatal("contact opened after disconnect during refresh")
++	}
++}
++
++func TestIFruitPhysicalPadStillUsesGameQueue(t *testing.T) {
++	touchFixture(t)
++	touchFrame(t, "list")
++	handleGameLine(gameLine{data: []byte(`{"t":"phone_pad","k":"down"}`)})
++	if cursor[pgPhone] != 1 {
++		t.Fatal("ordinary controller input required a handset session")
++	}
++}
++
++func TestIFruitTileBrowsing(t *testing.T) {
++	touchFixture(t)
++	rev := touchFrame(t, "list")
++	if touchFrame(t, "list") != rev {
++		t.Fatal("unchanged view should keep its revision")
++	}
++	items := strings.Split(phoneView, "\x1d")
++	for i, want := range []string{"1", "1", "0", "0"} {
++		fields := strings.Split(items[i+1], "\x1f")
++		if len(fields) != 7 || fields[6] != want {
++			t.Fatalf("contact %d, touch flag %q", i, fields)
++		}
++	}
++	for _, k := range []string{"ok", "enter", "send", "delete", "group"} {
++		touchInput(rev, k, 0)
++	}
++	for _, r := range []int{-1, 0, 3, 4, 99} {
++		touchInput(rev, "row", r)
++	}
++	touchInput(rev, "back", 1)
++	if cur() != pgPhone || !menuOpen || cursor[pgPhone] != 0 {
++		t.Fatal("unexpected action")
++	}
++	touchInput(rev, "row", 2)
++	if cur() != pgThread || phoneKey != "group:two" || cursor[pgPhone] != 1 {
++		t.Fatal("row tap did not open the second chat")
++	}
++	touchInput(rev, "back", 0)
++	if cur() != pgThread {
++		t.Fatal("duplicate delivery reached the next page")
++	}
++	phoneTyped = []rune("unsent")
++	next := touchFrame(t, "thread")
++	touchInput(next, "ok", 0)
++	touchInput(next, "row", 1)
++	touchInput(next, "up", 0)
++	if string(phoneTyped) != "unsent" || len(thread(phoneKey)) != 2 || phoneScroll != 1 {
++		t.Fatal("thread actions must only browse")
++	}
++	touchInput(touchFrame(t, "thread"), "down", 0)
++	if phoneScroll != 0 {
++		t.Fatal("did not scroll back")
++	}
++	touchInput(touchFrame(t, "thread"), "back", 0)
++	if cur() != pgPhone || !menuOpen {
++		t.Fatal("Back left the phone")
++	}
++	next = touchFrame(t, "list")
++	if rev == next {
++		t.Fatal("reused a retired list revision")
++	}
++	touchInput(next, "back", 0)
++	if menuOpen || phoneFromTile || len(cmdCh) != 1 || <-cmdCh != "CAPTURE\t0" {
++		t.Fatal("Back failed to release the menu")
++	}
++	if len(cmdCh) != 0 {
++		t.Fatal("unexpected game command")
++	}
++}
++
++func TestIFruitStaleAndForeign(t *testing.T) {
++	touchFixture(t)
++	rev := touchFrame(t, "list")
++	for _, change := range []*bool{&menuOpen, &phoneFromTile, &appPhone, &cfg.GamePhone} {
++		*change = false
++		touchInput(rev, "back", 0)
++		*change = true
++		if cur() != pgPhone {
++			t.Fatal("foreign input closed the menu")
++		}
++	}
++	for _, bad := range []int{0, -1, rev + 1} {
++		touchInput(bad, "row", 1)
++	}
++	phoneSent = ""
++	touchInput(rev, "row", 1)
++	phoneSent = phoneView
++	if cur() != pgPhone {
++		t.Fatal("unpublished or stale input opened a chat")
++	}
++	phoneRows[0], phoneRows[1] = phoneRows[1], phoneRows[0]
++	touchInput(rev, "row", 2)
++	if cur() != pgPhone {
++		t.Fatal("a reordered row opened the wrong chat")
++	}
++	next := touchFrame(t, "list")
++	if rev == next {
++		t.Fatal("identical labels masked changed identities")
++	}
++	touchInput(next, "row", 1)
++	if cur() != pgPhone {
++		t.Fatal("stale list differs from current contacts")
++	}
++	phoneRows = phoneList()
++	rev = touchFrame(t, "list")
++	phoneData.Groups["two"].Created = time.Unix(4, 0)
++	touchInput(rev, "row", 2)
++	if cur() != pgPhone {
++		t.Fatal("a newer chat changed the order before delivery")
++	}
++}
++
++func TestIFruitBackOnlyAndLocalInput(t *testing.T) {
++	touchFixture(t)
++	rev := touchFrame(t, "list")
++	phonePad("down")
++	touchInput(rev, "row", 1)
++	if cur() != pgPhone || cursor[pgPhone] != 1 {
++		t.Fatal("late input overrode controller selection")
++	}
++	touchInput(touchFrame(t, "list"), "up", 0)
++	if cursor[pgPhone] != 0 {
++		t.Fatal("contact navigation failed")
++	}
++	for _, p := range []page{pgAddNum, pgGroup} {
++		stack = []page{pgPhone, p}
++		rev = touchFrame(t, "back")
++		for _, k := range []string{"ok", "up", "down", "send"} {
++			touchInput(rev, k, 0)
++		}
++		touchInput(rev, "row", 1)
++		if cur() != p || cursor[p] != 0 {
++			t.Fatal("edit page accepted a non-Back action")
++		}
++		touchInput(rev, "back", 0)
++		if cur() != pgPhone {
++			t.Fatal("Back failed to dismiss edit page")
++		}
++	}
++}
++
++func TestIFruitRetireAndReopen(t *testing.T) {
++	touchFixture(t)
++	rev := touchFrame(t, "list")
++	closeMenu()
++	menuOpen, phoneFromTile, stack = true, true, []page{pgPhone}
++	touchInput(rev, "back", 0)
++	if !menuOpen || touchFrame(t, "list") == rev {
++		t.Fatal("reopen accepted the previous launch")
++	}
++	rev = touchFrame(t, "list")
++	phoneRows[1].Last = "Another message"
++	if touchFrame(t, "list") == rev {
++		t.Fatal("new content reused a revision")
++	}
++	touchInput(touchFrame(t, "list"), "row", 1)
++	rev = touchFrame(t, "thread")
++	phoneTyped = []rune("editing")
++	touchInput(rev, "back", 0)
++	if cur() != pgThread || string(phoneTyped) != "editing" {
++		t.Fatal("stale Back interfered with local editing")
++	}
++}
+diff --git a/ViceNet/companion/link_other.go b/ViceNet/companion/link_other.go
+index f584601..40380d1 100644
+--- a/ViceNet/companion/link_other.go
++++ b/ViceNet/companion/link_other.go
+@@ -13,4 +13,5 @@ import (
+ 	"path/filepath"
+ 	"strings"
++	"sync"
+ 	"syscall"
+ 	"time"
+@@ -112,10 +113,13 @@ func serveGame(conn net.Conn) {
+ 	}
+ 	done := make(chan struct{})
++	// A failed write can end this session before its scanner sees EOF.
++	stop := sync.OnceFunc(func() { close(done) })
++	defer stop()
+ 	go func() {
+-		defer close(done)
++		defer stop()
+ 		sc := bufio.NewScanner(conn)
+ 		sc.Buffer(make([]byte, 1<<20), 8<<20)
+ 		for sc.Scan() {
+-			queueGameLine(bytes.Clone(sc.Bytes()))
++			enqueueGameLine(incomingGameLine(bytes.Clone(sc.Bytes()), done))
+ 		}
+ 	}()
+diff --git a/ViceNet/companion/phoneapp.go b/ViceNet/companion/phoneapp.go
+index ee3910c..fc5afda 100644
+--- a/ViceNet/companion/phoneapp.go
++++ b/ViceNet/companion/phoneapp.go
+@@ -184,5 +184,5 @@ func phoneViewLocked(now time.Time) string {
+ 				s = c.Label + " - " + c.Level
+ 			}
+-			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), asciiOnly(c.Role), b01(c.Manager)))
++			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), asciiOnly(c.Role), b01(c.Manager), b01(contactTap(c.Key))))
+ 		}
+ 		hint = "Up/Down choose · Enter open · Del remove · Backspace close"
+@@ -322,4 +322,7 @@ func phoneViewLocked(now time.Time) string {
+ 	c := C()
+ 	items = append(items, pvItem("g", c.PhoneGlassFoot, c.PhoneGlassCar, c.PhoneGlassFP))
+-	return strings.Join(append([]string{pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr), b01(phoneFromTile))}, items...), "\x1D") // (2.0.65) + the time; (2.1.61) + role, manager
++	head := pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr))
++	body := strings.Join(items, "\x1D")
++	// The native tile detector checks the final field before the first row.
++	return head + "\x1F" + tileRevisionLocked(head, body) + "\x1F" + b01(phoneFromTile) + "\x1D" + body
+ }
+diff --git a/ViceNet/companion/ui.go b/ViceNet/companion/ui.go
+index 9c149f0..3566c4e 100644
+--- a/ViceNet/companion/ui.go
++++ b/ViceNet/companion/ui.go
+@@ -114,4 +114,5 @@ func openPhoneFrom(fromGamePhone bool) {
+ 	}
+ 	menuOpen = true
++	retireTileLocked()
+ 	phoneFromTile = fromGamePhone
+ 	stack = []page{pgPhone}
+@@ -127,11 +128,16 @@ func openPhoneFrom(fromGamePhone bool) {
+ func openThread(key string) {
+ 	uiMu.Lock()
++	openThreadLocked(key)
++	uiMu.Unlock()
++	markRead(key)
++	uiDirty()
++}
++
++func openThreadLocked(key string) {
++	retireTileLocked()
+ 	phoneKey, phoneTyped, phoneScroll = key, nil, 0
+ 	if len(stack) == 0 || stack[len(stack)-1] != pgThread {
+ 		stack = append(stack, pgThread)
+ 	}
+-	uiMu.Unlock()
+-	markRead(key)
+-	uiDirty()
+ }
+
+@@ -452,4 +458,10 @@ var lastTypedSend time.Time
+ func closeMenu() {
+ 	uiMu.Lock()
++	closeMenuLocked()
++	uiMu.Unlock()
++}
++
++func closeMenuLocked() {
++	retireTileLocked()
+ 	pickOn, optsOn = false, false
+ 	if phoneAnimOn {
+@@ -461,5 +473,4 @@ func closeMenu() {
+ 	stack = nil
+ 	typed = nil
+-	uiMu.Unlock()
+ 	sendCmd("CAPTURE", "0")
+ 	if pausePageOn.Swap(false) { // (2.1.81) opened from the pause menu: its focus goes back to the ViceNet Settings row
+@@ -1223,4 +1234,9 @@ func render() string {
+ 	now := time.Now()
+ 	phoneView = "" // (2.0.28) the phone app's screen; empty: closed
++	defer func() {
++		if phoneView == "" {
++			retireTileLocked()
++		}
++	}()
+
+ 	if menuOpen && cur() == pgForm {
+diff --git a/port/ifruit_touch.hpp b/port/ifruit_touch.hpp
+new file mode 100644
+index 0000000..005f6aa
+--- /dev/null
++++ b/port/ifruit_touch.hpp
+@@ -0,0 +1,111 @@
++#pragma once
++
++#include <charconv>
++#include <cstdint>
++#include <string_view>
++
++namespace ifruit {
++using View = std::string_view;
++struct Action {
++    const char* key = nullptr; // only a literal from the allowlist below
++    uint32_t rev = 0, row = 0;
++};
++
++inline bool consume(View& text, View prefix) {
++    if (text.substr(0, prefix.size()) != prefix) return false;
++    text.remove_prefix(prefix.size());
++    return true;
++}
++
++inline bool number(View& text, uint32_t& value) {
++    if (text.empty()) return false;
++    const auto n = std::from_chars(text.data(), text.data() + text.size(), value);
++    if (n.ec != std::errc{} || value > 0x7fffffffU) return false;
++    const size_t size = n.ptr - text.data();
++    if (size > 1 && text.front() == '0') return false;
++    text.remove_prefix(size);
++    return true;
++}
++
++// VISE Luau serializes integer fields in compact JSON. Accept these three
++// fields in any order, without extra data, repeated keys or command strings.
++inline Action decode(View json) {
++    if (json.size() > 96 || !consume(json, "{")) return {};
++    Action action;
++    bool hasRow = false;
++    for (int i = 0; i < 3; ++i) {
++        if (i && !consume(json, ",")) return {};
++        if (!action.rev && consume(json, "\"rev\":")) {
++            if (!number(json, action.rev) || !action.rev) return {};
++        } else if (!hasRow && consume(json, "\"row\":")) {
++            if (!number(json, action.row)) return {};
++            hasRow = true;
++        } else if (!action.key && consume(json, "\"k\":")) {
++            if (consume(json, "\"up\"")) action.key = "up";
++            else if (consume(json, "\"down\"")) action.key = "down";
++            else if (consume(json, "\"row\"")) action.key = "row";
++            else if (consume(json, "\"back\"")) action.key = "back";
++            else if (consume(json, "\"cancel\"")) action.key = "cancel";
++            else return {};
++        } else return {};
++    }
++    if (!action.key || !hasRow || !action.rev || json != "}" || (View(action.key) == "row") != (action.row != 0)) return {};
++    return action;
++}
++
++// Both callbacks run on VISE's script thread. Keep one request for the next
++// controller sample. Never retain the borrowed event or any contact details.
++class Gate {
++    enum class Mode { None, List, Thread, Back };
++    Mode mode = Mode::None;
++    uint32_t rev = 0;
++    Action pending;
++    uint64_t received = 0;
++    bool conflict = false;
++public:
++    void publish(View header) {
++        // APPPHONE field eight is rev:mode. The last field marks tile origin.
++        for (int i = 0; i < 7; ++i) {
++            const auto end = header.find('\x1f');
++            if (end == View::npos) { *this = {}; return; }
++            header.remove_prefix(end + 1);
++        }
++        uint32_t next = 0;
++        if (!number(header, next) || !next) { *this = {}; return; }
++        const auto m = header == ":list\0371" ? Mode::List :
++                       header == ":thread\0371" ? Mode::Thread :
++                       header == ":back\0371" ? Mode::Back : Mode::None;
++        if (m != mode || rev != next) {
++            *this = {};
++            mode = m;
++            rev = next;
++        }
++    }
++
++    void submit(View json, uint64_t now) {
++        if (mode == Mode::None) return;
++        const auto a = decode(json);
++        if (!a.key || a.rev != rev) return;
++        if (View(a.key) == "cancel") {
++            pending = {};
++            conflict = false;
++            return;
++        }
++        if (mode == Mode::Back && View(a.key) != "back") return;
++        if (a.row && mode != Mode::List) return;
++        if (pending.key) { conflict = true; return; }
++        pending = a;
++        received = now;
++    }
++
++    bool waiting() const { return pending.key != nullptr; }
++
++    Action take(uint64_t now, bool visible, bool physical) {
++        const bool valid = visible && !physical && !conflict && now - received < 150 && pending.rev == rev;
++        const auto action = pending;
++        pending = {};
++        conflict = false;
++        return valid ? action : Action{};
++    }
++};
++} // namespace ifruit
+diff --git a/port/ifruit_touch_host_test.cpp b/port/ifruit_touch_host_test.cpp
+new file mode 100644
+index 0000000..6f8737b
+--- /dev/null
++++ b/port/ifruit_touch_host_test.cpp
+@@ -0,0 +1,52 @@
++#include <cassert>
++#include <string>
++#include "vicenet.cpp"
++const pengvin_host_api_t* g_vn_pv_host;
++VnGuard::VnGuard() noexcept { assert(false); }
++VnGuard::~VnGuard() noexcept = default;
++static uint64_t testNow = 1230;
++static int held = 0, probes = 0, locks = 0;
++static std::string sent;
++extern "C" {
++BOOL ReadProcessMemory(HANDLE,LPCVOID,LPVOID,SIZE_T,SIZE_T*) { ++probes; return false; }
++unsigned char TryAcquireSRWLockShared(void*) { ++locks; return 0; }
++void ReleaseSRWLockShared(void*) { ++locks; }
++uint64_t GetTickCount64() { return testNow; }
++short GetAsyncKeyState(int vk) {return vk==held ? short(0x8000) : 0; }
++BOOL CloseHandle(HANDLE){ return true; }
++DWORD GetLastError(){ return 0; }
++BOOL WriteFile(HANDLE,const void *msg,DWORD n,DWORD *w,void*) {
++    sent.append(static_cast<const char*>(msg),n); *w=n; return true;
++}
++}
++int main() {
++    const char* page = "Messages\037\037\037\037\037\0370\03742:list\0371\035C\037Test\037\037\037\0370\0371";
++    auto fire=[](const char* text=R"({"k":"row","rev":42,"row":1})") {
++        onPhoneTouch(nullptr, {}, {text, slen(text)});
++    };
++    auto tick=[](bool pad=false) {
++        phoneTouchTick(0, pad || phonePadTick(testNow));
++    };
++    g_pipe=reinterpret_cast<HANDLE>(1);
++    assert(!busFind());
++    busPoll(10000);
++    assert(probes == 0 && locks == 0);
++    assert(sent == "{\"t\":\"vmods\",\"bus\":false,\"mods\":[]}\n");
++    sent.clear();
++    g_running=g_capture=true;
++    appStore(true,page);
++    tick(); fire(); tick();
++    assert(sent == "{\"t\":\"phone_touch\",\"rev\":42,\"k\":\"row\",\"row\":1}\n");
++    sent.clear(); tick();
++    fire(); held=0x2E; tick(); held=0;
++    fire(); g_keyHead=1; tick(); g_keyHead=0;
++    fire(); tick(true);
++    fire(); g_pausePage=true; tick(); g_pausePage=false;
++    fire(); g_gtSame=3; tick(); g_gtSame=0;
++    fire(); g_capture=false; tick(); g_capture=true;
++    tick(); fire(); testNow+=220; tick();
++    fire(); fire(R"({"k":"cancel","rev":42,"row":0})"); tick();
++    fire(); appStore(true,""); tick();
++    appStore(true,page); tick(); fire(); closePipe(); tick();
++    assert(sent.empty());
++}
+diff --git a/port/ifruit_touch_test.cpp b/port/ifruit_touch_test.cpp
+new file mode 100644
+index 0000000..bbd1900
+--- /dev/null
++++ b/port/ifruit_touch_test.cpp
+@@ -0,0 +1,73 @@
++#include "ifruit_touch.hpp"
++#include <cassert>
++#include <initializer_list>
++
++int main() {
++    using namespace ifruit;
++    constexpr auto list = "Messages\037\037\037\037\037\0370\03742:list\0371";
++    constexpr auto row = R"({"k":"row","rev":42,"row":3})";
++    constexpr auto down = R"({"rev":42,"row":0,"k":"down"})";
++    constexpr auto back = R"({"k":"back","rev":42,"row":0})";
++
++    Gate gate;
++    auto expectBlocked = [&](const char* json) {
++        gate.submit(json, 10);
++        assert(!gate.take(11, true, false).key);
++    };
++    expectBlocked(row);
++    for (auto header : {"", "legacy\037\037\037\037\037\0370\0371",
++                        "hotkey\037\037\037\037\037\0370\03742:list\0370",
++                        "bad\037\037\037\037\037\0370\03742:list\0371\0371",
++                        "bad\037\037\037\037\037\0370\03742:unknown\0371"}) {
++        gate.publish(header);
++        expectBlocked(row);
++    }
++    gate.publish(list);
++    for (auto json : {"", "{}", R"({"k":"ok","rev":42,"row":0})",
++                      R"({"k":"row","rev":41,"row":3})", R"({"k":"row","rev":42,"row":0})",
++                      R"({"k":"back","rev":42,"row":1})", R"({"k":"row","rev":42,"row":-1})",
++                      R"({"k":"row","rev":42,"row":3.5})", R"({"k":"row","rev":42,"row":01})",
++                      R"({"k":"row","rev":42,"row":2147483648})", R"({"k":"row","rev":42,"row":3}x)",
++                      R"({"k":"row","rev":42,"row":3,"row":4})", R"({"k":"row","rev":42,"rev":42})",
++                      R"({"k":"row","rev":42,"row":3,"message":"never forward"})"})
++        expectBlocked(json);
++
++    gate.submit(row, 100);
++    gate.publish(list);
++    auto item = gate.take(115, true, false);
++    assert(item.key && std::string_view(item.key) == "row" && item.row == 3 && item.rev == 42);
++    assert(!gate.take(116, true, false).key);
++    gate.submit(row, 120);
++    gate.submit(down, 120);
++    assert(!gate.take(121, true, false).key);
++    gate.submit(down, 130);
++    assert(!gate.take(131, true, true).key);
++    assert(!gate.take(132, true, false).key);
++    gate.submit(row, 140);
++    assert(!gate.take(141, false, false).key);
++    gate.submit(row, 150);
++    assert(!gate.take(400, true, false).key);
++    gate.submit(row, 401);
++    gate.submit(R"({"rev":42,"row":0,"k":"cancel"})", 402);
++    assert(!gate.take(405, true, false).key);
++    gate.submit(row, 406);
++    gate.submit(R"({"rev":41,"row":0,"k":"cancel"})", 407);
++    assert(gate.take(408, true, false).key);
++    gate.submit(row, 410);
++    gate.publish("New\037\037\037\037\037\0370\03743:list\0371");
++    gate.publish(list);
++    assert(!gate.take(411, true, false).key);
++
++    gate.publish("Thread\037\037\037\037\037\0370\03742:thread\0371");
++    expectBlocked(row);
++    gate.submit(down, 100);
++    assert(gate.take(113, true, false).key);
++    gate.publish("Editor\037\037\037\037\037\0370\03742:back\0371");
++    expectBlocked(down);
++    expectBlocked(row);
++    gate.submit(back, 200);
++    assert(gate.take(203, true, false).key);
++    gate.submit(back, 205);
++    gate.publish({});
++    assert(!gate.take(206, true, false).key);
++}
+diff --git a/port/vicenet.cpp b/port/vicenet.cpp
+index 9b99aef..b57f6d5 100644
+--- a/port/vicenet.cpp
++++ b/port/vicenet.cpp
+@@ -13,4 +13,5 @@
+
+ #define VICEHOOK_BUILDING 1  // the ViceHook-style functions are ours (on VISE), not imported
++#include "ifruit_touch.hpp"
+ #include "natives.h"
+ #include "vise.h"
+@@ -21,4 +22,5 @@
+ #define VN_VERSION "2.2.3-pengvin.1"
+
++extern bool g_pausePage;
+ namespace {
+
+@@ -361,4 +363,6 @@ void OnKeyboard(DWORD key, WORD, BYTE scanCode, BOOL, BOOL isWithAlt, BOOL wasDo
+ // ---------------------------------------------------------------- pipe to ViceNet.exe
+ HANDLE g_pipe = INVALID_HANDLE_VALUE;
++ifruit::Gate g_phoneTouch;
++vise_handle_t g_touchSub{};
+ bool g_outsideSeats;  // (2.1.81) companions may use a car's outside seats (the hood, the back): SEATS 1
+ volatile long g_pauseClose;  // (2.1.81) PAUSEPAGE 0 came: the pause menu gets its focus back (pausePageTick)
+@@ -382,4 +386,5 @@ void closePipe(const char* why = nullptr) {
+     }
+     g_pipe = INVALID_HANDLE_VALUE;
++    g_phoneTouch = {};
+     g_inlen = 0;
+     g_pendN = 0;
+@@ -7287,4 +7292,9 @@ uint64_t g_bus; uint64_t g_busSeq; uint64_t g_busNext; bool g_busSeqInit;
+ uint64_t busMagic() { const char* m = "VIPRBUS1"; uint64_t v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | uint8_t(m[i]); return v; }
+ bool busFind() {
++#if defined(PENGVIN_NATIVE)
++    // The Linux shim has no VIper shared bus or Windows SRW locks. Probing
++    // its Windows addresses can fault the owner before phone polling runs.
++    return false;
++#else
+     if (g_bus) return true;
+     for (uint64_t a : kBusAddr) {
+@@ -7299,4 +7309,5 @@ bool busFind() {
+     }
+     return false;
++#endif
+ }
+ void busName(Out& o, const uint8_t* f, int cap) {
+@@ -7728,11 +7739,18 @@ bool padRead(Pad& p) {
+ // ViceNet.exe. What was held when it opened (the A that chose the icon) counts only once it was let go.
+ volatile bool g_phTile = false;  // the page ViceNet.exe shows was opened from the icon
+-void phonePadTick(uint64_t now) {
++void VISE_CALL onPhoneTouch(void*, vise_str_view_t, vise_str_view_t payload) noexcept {
++    if (g_running && g_phTile && g_capture && g_pipe != INVALID_HANDLE_VALUE && payload.data)
++        g_phoneTouch.submit({payload.data, payload.len}, nowMs());
++}
++
++// Return whether the physical controller had priority, including held keys.
++bool phonePadTick(uint64_t now) {
+     static bool on = false; static int was = 0; static uint64_t rep = 0;
+-    if (!g_phTile || !g_capture || g_pipe == INVALID_HANDLE_VALUE) { on = false; return; }
++    if (!g_phTile || !g_capture || g_pipe == INVALID_HANDLE_VALUE) { on = false; return true; }
+     Pad p{};
+     int b = 0;
+     if (padRead(p)) b = ((p.btn & 1) || p.ly > 16000 ? 1 : 0) | ((p.btn & 2) || p.ly < -16000 ? 2 : 0) | (p.btn & 0x1000 ? 4 : 0) | (p.btn & 0x2000 ? 8 : 0);
+-    if (!on) { on = true; was = b; rep = ~0ull; return; }
++    if (!on) { on = true; was = b; rep = ~0ull; return true; }
++    const bool physical = was || b || p.btn || p.lx > 16000 || p.lx < -16000;
+     int hit = b & ~was;
+     if (hit & 3) rep = now + 420;
+@@ -7745,4 +7763,5 @@ void phonePadTick(uint64_t now) {
+         sendLine();
+     }
++    return physical;
+ }
+ // Push-to-talk on a controller: D-Pad Left twice within 0.42 s starts it, the same again ends it. The
+@@ -8382,4 +8401,6 @@ void appStore(bool phone, const char* s) {
+         const char* e = d; while (*e && *e != 0x1D) ++e;
+         g_phTile = e - d > 2 && e[-1] == '1' && e[-2] == 0x1F;
++        // Only complete pages from the icon can receive companion input.
++        g_phoneTouch.publish(g_phTile && n + 1 < cap ? ifruit::View(d, e - d) : ifruit::View{});
+     }
+     if (phone) { g_app.phLen = uint32_t(n); ++g_app.phSeq; }
+@@ -8425,4 +8446,6 @@ void appWriteScript() {
+     appendS(src, sizeof(src), g_appSession);
+     appendS(src, sizeof(src), "\"\n");
++    appendS(src, sizeof(src), vise_handle_valid(g_touchSub) ?
++            "local touchLinked = true\n" : "local touchLinked = false\n");
+     appendS(src, sizeof(src), R"LUA(
+ local okKit, UI = pcall(require, "ui_kit")
+@@ -8563,8 +8586,15 @@ local function parseView(text)
+   local items = string.split(text, "\29")
+   local head = string.split(items[1], "\31")
+-  local v = { title = head[1] or "", sub = head[2] or "", hint = head[3] or "", status = head[4] or "", clock = head[5] or "", role = head[6] or "", mgr = head[7] == "1", tile = head[8] == "1", items = {}, thread = false }
++  local v = { title = head[1] or "", sub = head[2] or "", hint = head[3] or "", status = head[4] or "", clock = head[5] or "", role = head[6] or "", mgr = head[7] == "1", tile = head[#head] == "1", items = {}, thread = false }
++  if touchLinked and v.tile and #head == 9 and #text < 16383 then
++    local rev, mode = string.match(head[8], "^(%d+):(%a+)$")
++    local n = tonumber(rev)
++    if n and n > 0 and n <= 2147483647 and (mode == "list" or mode == "thread" or mode == "back") then
++      v.rev, v.touchMode = n, mode
++    end
++  end
+   for i = 2, #items do
+     local f = string.split(items[i], "\31")
+-    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1" }
++    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1", touchable = f[7] == "1" }
+     if it.k == "i" then v.thread = true end
+     if it.k == "g" then v.glass = it else table.insert(v.items, it) end
+@@ -9360,4 +9390,5 @@ void handleLine(char* line) {
+         if (on || !g_capturePendingUntil || nowMs() > g_capturePendingUntil) g_capture = on;
+         if (on) g_capturePendingUntil = 0;
++        else if (!g_capture) g_phoneTouch = {};
+     } else if (sstarts(cmd, "PREL")) {  // (2.1.39) a partner group learned before: PREL <model> <rel>
+         uint64_t m = uint64_t(parseI(nextField(s)));
+@@ -10097,4 +10128,21 @@ bool ready = false;
+ // no TALK prompt, no menu polling, no lip-sync lines.
+ int32_t g_lastGT = -1; int g_gtSame; bool g_quiet, g_phoneOut; uint64_t g_phoneCheckAt;
++// Never translate touches into title input or mix them with a keyboard or
++// controller action. A stale page is checked again under ViceNet's UI lock.
++void phoneTouchTick(uint32_t beforeKeys, bool physical) {
++    if (!g_phoneTouch.waiting()) return;
++    physical |= beforeKeys != __atomic_load_n(&g_keyHead, __ATOMIC_ACQUIRE);
++    for (int vk = 8; vk < 256 && !physical; ++vk)
++        physical = (GetAsyncKeyState(vk) & 0x8000) != 0;
++    const bool active = g_running && g_phTile && g_capture && !g_pausePage && g_gtSame < 3 &&
++                        g_pipe != INVALID_HANDLE_VALUE && !g_pendN;
++    auto touch = g_phoneTouch.take(nowMs(), active, physical);
++    if (!touch.key) return;
++    Out& o = g_out; o.reset();
++    o.ch('{'); o.key("t"); o.str("phone_touch"); o.ki("rev", touch.rev);
++    o.key("k"); o.str(touch.key); o.ki("row", touch.row); o.ch('}');
++    sendLine();
++}
++
+ void quietSense(uint64_t now) {
+     if (nativeOk(N_GAME_TIMER)) {
+@@ -10425,6 +10473,8 @@ void frameTick() {
+             __atomic_store_n(&g_keyTail, t, __ATOMIC_RELEASE);
+         } else {
++            const auto beforeKeys = __atomic_load_n(&g_keyTail, __ATOMIC_RELAXED);
+             forwardKeys();
+-            phonePadTick(now);
++            const bool pad = phonePadTick(now);
++            phoneTouchTick(beforeKeys, pad);
+             padPttTick(now, g_quiet);
+             ready = worldReady(now);
+@@ -11010,7 +11060,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
+     crumbInit();
+     uiWriteScript();
+-    appWriteScript();
+     vise_status_t st = host->register_tick(host->ctx, onTick, nullptr, &g_tickHandle);
+     if (st != VISE_OK) return st;
++    constexpr size_t size = offsetof(vise_host_api_v1, unsubscribe_event) + sizeof(host->unsubscribe_event);
++    static constexpr char topic[] = "ifruit_vicenet_touch";
++    if (host->abi_minor >= 3 && host->size >= size && host->subscribe_event && host->unsubscribe_event) {
++        vise_handle_t sub{};
++        if (host->subscribe_event(host->ctx, {topic, sizeof(topic) - 1}, onPhoneTouch, nullptr, &sub) == VISE_OK)
++            g_touchSub = sub;
++    }
++    appWriteScript();
+     hostLog("ViceNet " VN_VERSION ": loaded on PengVIn");
+     hostLog(("ViceNet: the companion socket is " + vn::g_companion.socketPath()).c_str());
+@@ -11025,4 +11082,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
+     g_crumb[0] = 0;  // (2.1.37) a clean exit: whatever native was last isn't the culprit of anything
+     if (host && vise_handle_valid(g_tickHandle)) host->unregister_tick(host->ctx, g_tickHandle);
++    if (host && vise_handle_valid(g_touchSub)) host->unsubscribe_event(host->ctx, g_touchSub);
++    g_touchSub = {};
+     pauseEntryUnregister(host);
+     closePipe();
+diff --git a/scripts/lib/vicenet_phone_screen.luau b/scripts/lib/vicenet_phone_screen.luau
+index 26feb8f..cd5d5fc 100644
+--- a/scripts/lib/vicenet_phone_screen.luau
++++ b/scripts/lib/vicenet_phone_screen.luau
+@@ -199,5 +199,5 @@ end
+
+ type Op = { any }
+-type Band = { y0: number, y1: number, ops: { Op }, cost: number, sig: string, cursor: boolean }
++type Band = { y0: number, y1: number, ops: { Op }, cost: number, sig: string, cursor: boolean, contact: number? }
+ local function it_is_contact(it: any): boolean
+     return it.k == "c" or it.k == "C"
+@@ -507,4 +507,5 @@ local function layout(v: any, top_row: number): ({ Band }, number)
+         end
+         if it_is_contact(it) then
++            if it.touchable == true then bands[#bands].contact = i end
+             local badge = tonumber(it.c) or 0
+             local sum = 0
+@@ -591,4 +592,18 @@ function Screen.new(log: (string) -> ()): any
+     local back: number? = nil
+     local my_frame = -2
++    local bound, touch = pcall(function() return require("ifruit_phone").bind("vicenet", {settle_home_back = true}) end)
++    if not bound or type(touch) ~= "table" or type(touch.poll) ~= "function"
++        or type(touch.close) ~= "function" then touch = nil end
++    local verified, attached, paintFailed = false, false, false
++    local drawnRev: number? = nil
++    local sentRev: number? = nil
++    local function release()
++        -- Revoke a press still waiting for the native script tick.
++        if sentRev then
++            pcall(vise.events.emit, "ifruit_vicenet_touch", { rev = sentRev, k = "cancel", row = 0 })
++            sentRev = nil
++        end
++        if touch then pcall(touch.close) end
++    end
+
+     local function once(key: string, msg: string)
+@@ -627,5 +642,5 @@ function Screen.new(log: (string) -> ()): any
+     end
+     local function put(e: any, id: number)
+-        call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
++        attached = call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
+     end
+
+@@ -698,6 +713,49 @@ function Screen.new(log: (string) -> ()): any
+     end
+
++    -- Only the attached, finished page can publish navigation. The folder can
++    -- leave the getter on its old target until the first successful readback.
++    local function navigate(e: string, v: any)
++        local mode, rev = v.touchMode, v.rev
++        if sentRev and sentRev ~= rev then release() end
++        if not attached or on ~= e or paintFailed or shown ~= v or drawnRev ~= rev or not all_seen() or v.tile ~= true
++            or type(rev) ~= "number" or rev % 1 ~= 0 or rev < 1 or rev > 2147483647
++            or (mode ~= "list" and mode ~= "thread" and mode ~= "back")
++            or (mode == "list" and v.thread) or (mode == "thread" and not v.thread) then
++            release()
++            return
++        end
++        local surface = display_of(e)
++        if surface == rt then verified = true
++        elseif verified or was < 0 or surface ~= was then release(); return end
++        local ok, state = pcall(vise.gameui.phone.screen_state)
++        if not ok or type(state) ~= "table" or state.native_overlay_busy ~= false or state.home_fill_active == true then
++            release()
++            return
++        end
++
++        local a = touch.poll(rt, shown, mode == "back")
++        if not a then return end
++        local k, row = a.kind, 0
++        if k == "tap" and mode == "list" then
++            if a.held_ms ~= nil or type(a.x) ~= "number" or type(a.y) ~= "number" then return end
++            local x, y = a.x * W, a.y * H
++            for _, b in bands do
++                if b.contact and x >= 10 and x < W - 10 and y >= b.y0 and y < b.y1 - 6 then
++                    k, row = "row", b.contact
++                    break
++                end
++            end
++            if row == 0 then return end
++        elseif k ~= "back" and (mode == "back" or (k ~= "up" and k ~= "down")) then
++            return
++        end
++        -- Never forward generic Select. It could send a draft in a thread.
++        sentRev = rev
++        pcall(vise.events.emit, "ifruit_vicenet_touch", { rev = rev, k = k, row = row })
++    end
++
+     -- gives the phone its own display back
+     function self.close()
++        release()
+         if on ~= nil and was > 0 and exists(on) then
+             put(on, was)
+@@ -707,4 +765,5 @@ function Screen.new(log: (string) -> ()): any
+         end
+         rt, on, was, frames = -1, nil, -1, 0
++        verified, attached, paintFailed, drawnRev = false, false, false, nil
+         shown, top_row = nil, 1
+         bands, todo, seen, again = {}, {}, {}, 1
+@@ -738,4 +797,6 @@ function Screen.new(log: (string) -> ()): any
+         -- so what it reads back is only logged, never a reason to leave.
+         if on ~= nil and on ~= e then -- another handset: it gets the page at once
++            release()
++            verified, attached = false, false
+             on = nil
+             put_at = -100
+@@ -779,4 +840,5 @@ function Screen.new(log: (string) -> ()): any
+                 shown, top_row = v, first :: any
+                 take(o :: any)
++                drawnRev = v.rev
+             else
+                 okd = false
+@@ -789,7 +851,9 @@ function Screen.new(log: (string) -> ()): any
+                 back = if ok and type(id) == "number" then id else 0
+             end
+-            call("HUD::SET_TEXT_RENDER_ID", "i32->", rt)
++            local set = call("HUD::SET_TEXT_RENDER_ID", "i32->", rt)
+             local ok, err = pcall(draw_bands)
+-            call("HUD::SET_TEXT_RENDER_ID", "i32->", back)
++            local restored = call("HUD::SET_TEXT_RENDER_ID", "i32->", back)
++            -- Don't trust the band's "seen" bit on this target after a failed switch.
++            if not set or not restored then paintFailed = true end
+             if not ok then
+                 okd = false
+@@ -805,4 +869,5 @@ function Screen.new(log: (string) -> ()): any
+             return false
+         end
++        if touch and not pcall(navigate, e, v) then release(); touch = nil end
+         return true
+     end
+diff --git a/tests/phone_touch.luau b/tests/phone_touch.luau
+new file mode 100644
+index 0000000..35d34e8
+--- /dev/null
++++ b/tests/phone_touch.luau
+@@ -0,0 +1,213 @@
++-- Assemble the two placeholders below with ifruit_phone.luau and the actual
++-- vicenet_phone_screen.luau. This uses fake game APIs and no companion server.
++local surface, entity, overlay, fail, skipped = 19, "handset", false, false, false
++local badTarget = false
++local page, receiver, sent = nil, nil, {}
++local cancelled = nil
++local function native(h, _, _, _, target)
++    if h == "PLAYER::PLAYER_PED_ID" then return "ped" end
++    if h == "ENTITY::DOES_ENTITY_EXIST" then return true end
++    if h == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return entity end
++    if h == "MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED" or h == "ENTITY::GET_ENTITY_MODEL" then return 53 end
++    if h == "0x1C97BB4B57671734" then return 84 end
++    if h == "0x05DB53CE80F94EE6" then return surface end
++    if h == "0x8322B5196D98C143" then surface = target end
++    if h == "0x92C93F43E72CA7D7" then return 5 end
++    if h == "0xD72A98A81AAF321E" then assert(not badTarget) end
++end
++local function noop() end
++local state = {frame=-1}
++local draw = {
++    state=state, backend=function() return "game" end,
++    begin_frame=function() state.frame += 1; state.skipped = skipped end,
++    end_frame=noop, set_screen=noop, shape=noop, rect=noop, round_rect=noop,
++    measure=function(s, size) return #s * size * 0.45 end,
++    cap_height=function(size) return size end,
++    text=function() assert(not fail) end,
++}
++local vise = {
++    native={call=native, handle_valid=function() return true end},
++    gameui={phone={screen_state=function() return {native_overlay_busy=overlay} end}},
++    ui={viewport_size=function() return 1920, 1080 end},
++    events={
++        on=function(t, f) if t == "ifruit:handset_v1" then receiver = f end end,
++        emit=function(t, e)
++            if t == "ifruit:page_v1" then page = e end
++            if t == "ifruit_vicenet_touch" then
++                if e.k=="cancel" then cancelled=e else table.insert(sent, e) end
++            end
++        end,
++    },
++}
++local function sdk()
++-- INSERT SDK
++end
++local installed = true
++local function require(name)
++    if name == "ifruit_phone" and installed then return sdk() end
++    assert(name == "ui_kit_draw")
++    return draw
++end
++local function screenModule()
++-- INSERT SCRIPT
++end
++local Screen = screenModule()
++local screen = Screen.new(noop)
++local function contacts(rev, selected)
++    local v = {rev=rev, tile=true, touchMode="list", title="Messages", hint="", status="", clock="", items={}}
++    for i=1,10 do
++        v.items[i] = {
++            a="Fictional " .. i, b="Synthetic sample preview for long lists " .. rev,
++            k=if i==selected then "C" else "c", c="0", role="", touchable=i ~= 2,
++        }
++    end
++    return v
++end
++local v = contacts(10, 1)
++local function tick(n)
++    for _=1,n or 1 do assert(screen.tick(.016, v)) end
++end
++local function probe()
++    assert(receiver, "optional handset is not bound")
++    receiver({kind="probe", target=84, challenge=62})
++    tick()
++end
++local function ready()
++    tick(12)
++    probe()
++    assert(page and page.open and page.target==84 and page.app=="vicenet" and page.settle_home_back)
++end
++local seq = 0
++local function queue(k, x, y, held)
++    seq += 1
++    receiver({
++        kind=k, target=84, challenge=62, revision=page.revision, app=page.app,
++        seq=seq, x=x and x/618, y=y and y/1080, held_ms=held,
++    })
++end
++local function check(k, row)
++    assert(#sent == 1, "expected one navigation event")
++    local e=table.remove(sent, 1)
++    assert(e.rev==v.rev and e.k==k and e.row==(row or 0))
++    for key in e do assert(key=="rev" or key=="k" or key=="row") end
++end
++local function ignored(k, x, y, held)
++    queue(k, x, y, held)
++    tick()
++    assert(#sent==0)
++end
++-- Even the fallback attachment after 30 frames cannot authorize a partial page.
++skipped=true
++tick(35)
++probe()
++assert(not page or not page.open)
++skipped=false
++ready()
++ignored("accept")
++ignored("tap", 150, 70)    -- header
++ignored("tap", 150, 253)   -- gap
++ignored("tap", 150, 305)   -- unavailable row
++ignored("tap", 150, 985)   -- blank space
++ignored("tap", 150, 170, 900)
++queue("tap", 150, 440)
++tick()
++check("row", 3)
++ready()
++queue("tap", 150, 170)
++v=contacts(11, 10)
++tick()
++assert(#sent==0 and (not page.open or page.revision > 1))
++assert(cancelled and cancelled.rev==10 and cancelled.row==0)
++cancelled=nil
++ready()
++queue("tap", 150, 170)
++tick()
++check("row", 5) -- scrolled to the last six contacts
++ready()
++queue("down")
++tick()
++check("down")
++ready()
++queue("up")
++overlay=true
++tick()
++assert(#sent==0 and not page.open)
++assert(cancelled and cancelled.rev==11 and cancelled.row==0)
++cancelled=nil
++tick()
++assert(cancelled==nil)
++overlay=false
++ready()
++queue("up")
++surface=91
++tick()
++assert(#sent==0 and not page.open)
++surface=84
++ready()
++queue("tap", 150, 170)
++v.rev=12 -- the revision changed without a newly composed page
++tick()
++assert(#sent==0 and not page.open)
++v=contacts(13, 10)
++ready()
++queue("tap", 150, 170)
++entity="other"
++tick()
++assert(#sent==0 and not page.open)
++ready()
++v={rev=14, tile=true, touchMode="thread", thread=true, title="Thread", hint="", status="", clock="",
++   items={{k="i", a="unsent draft", b="input"}}}
++ready()
++ignored("tap", 100, 1000)
++ignored("accept")
++queue("up")
++tick()
++check("up")
++ready()
++queue("back")
++tick()
++check("back")
++v=contacts(15, 1)
++v.touchMode="back"
++ready()
++assert(page.back_only)
++ignored("up")
++ignored("tap", 150, 170)
++queue("back")
++tick()
++check("back")
++v=contacts(16,1)
++v.tile=false
++tick(8)
++probe()
++assert(not page.open)
++v=contacts(0, 1)
++tick(8)
++probe()
++assert(not page.open)
++v=contacts(17,1)
++ready()
++queue("tap", 150, 170)
++entity=nil
++assert(not screen.tick(.016, v) and not page.open and #sent==0)
++entity="handset"
++badTarget=true
++tick()
++badTarget=false
++tick(12)
++probe()
++assert(not page.open)
++screen.close()
++ready()
++queue("tap", 150, 170)
++fail=true
++v=contacts(18, 1)
++assert(not screen.tick(.016, v) and not page.open and #sent==0)
++fail=false
++installed=false
++receiver=nil
++screen=screenModule().new(noop)
++tick(12)
++assert(surface==84 and receiver==nil and #sent==0)
++screen.close()
++print("ViceNet page ownership, visible contacts, navigation and passive fallback passed")

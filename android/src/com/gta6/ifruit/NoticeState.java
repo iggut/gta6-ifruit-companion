@@ -1,0 +1,32 @@
+package com.gta6.ifruit;
+
+/** Remember only the lifetime of the current standby alert, never its contents. */
+final class NoticeState {
+    enum Change { HIDE, SHOW, RESTORE, KEEP }
+
+    private int id;
+    private long until;
+    private boolean dismissed, disconnected;
+
+    void dismiss() { dismissed = true; }
+
+    void disconnected() { disconnected = true; }
+
+    long remaining(long now) { return until - now; }
+
+    Change update(CompanionClient.Notice notice, long received, long now) {
+        if (notice == null) {
+            id = 0;
+            return Change.HIDE;
+        }
+        boolean fresh = id != notice.id;
+        long deadline = received + notice.remainingMs;
+        until = fresh ? deadline : Math.min(until, deadline);
+        if (fresh) dismissed = false;
+        id = notice.id;
+        if (dismissed || until <= now) return Change.HIDE;
+        boolean restore = disconnected;
+        disconnected = false;
+        return fresh ? Change.SHOW : restore ? Change.RESTORE : Change.KEEP;
+    }
+}

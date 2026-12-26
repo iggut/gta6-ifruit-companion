@@ -637,6 +637,52 @@ public final class TransportTest {
         }
     }
 
+    private static void standbyHandoff() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(3000);
+            CountDownLatch opened = new CountDownLatch(1);
+            String base = "http://127.0.0.1:" + server.getLocalPort();
+            WsClient.Listener live = new WsClient.Listener() {
+                public void onStatus(WsClient o, CompanionClient.Status s) {}
+                public void onState(WsClient o, boolean open) { if (open) opened.countDown(); }
+            };
+            WsClient.Listener standby = new WsClient.Listener() {
+                public void onStatus(WsClient o, CompanionClient.Status s) {}
+                public void onState(WsClient o, boolean open) {}
+            };
+            WsClient ws = new WsClient(base, "tok", "1234", live);
+            Thread worker = new Thread(ws);
+            worker.start();
+            CompanionClient credentials = new CompanionClient(base, "tok", "1234", false);
+            try (Socket peer = server.accept()) {
+                upgrade(peer);
+                assert opened.await(2, TimeUnit.SECONDS);
+                assert !ws.handoff(new CompanionClient(base, "tok", "1234", true), standby);
+                assert !ws.handoff(new CompanionClient(base + "/other", "tok", "1234", false), standby);
+                assert !ws.handoff(new CompanionClient(base, "token2", "1234", false), standby);
+                PhoneSession session = new PhoneSession(credentials);
+                CompanionClient.Status page = new CompanionClient.Status();
+                page.batchInput = page.phoneVisible = page.touch = page.scopedInput = true;
+                page.routeId = 7;
+                session.updateStatus(page, 120);
+                session.lastFrame = 125;
+                assert session.acceptTouch(true, 130, 130, 7);
+                session.deliverTouch(ws, true, .2f, .3f, true, false, 0);
+                expectShortText(peer, CompanionClient.touchJson(.2f, .3f, true, false, 0, 7));
+                session.active = false;
+                assert ws.handoff(credentials, standby);
+                session.cancelSocketTouch();
+                session.cancelSocketTouch();
+                expectShortText(peer, CompanionClient.touchJson(0, 0, false, true, 0, 7));
+                assert ws.handoff(credentials, live);
+                String back = CompanionClient.inputJson("B", 55, 9);
+                assert ws.dispatch(back);
+                expectShortText(peer, back);
+            } finally { ws.stop(); worker.join(2000); }
+            assert !ws.handoff(credentials, live);
+        }
+    }
+
     // Inject a failure after bytes have reached the peer. The caller must not resend.
     private static void uncertainDelivery(boolean touch) throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -706,6 +752,7 @@ public final class TransportTest {
         configHeaderAuth();
         webSocketTransport();
         reconnectDuringTouch();
+        standbyHandoff();
         uncertainDelivery(false);
         uncertainDelivery(true);
         credentials();

@@ -4,7 +4,6 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.SoundPool;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 
@@ -74,10 +73,9 @@ final class PhoneAudio {
     // Called by the socket reader. Never queue a sound across a pause,
     // disconnect or a slow UI thread. SoundPool drops unloaded clips.
     void receive(WsClient owner, PhoneSound event) {
-        long received = SystemClock.elapsedRealtime();
         window.post(() -> {
             boolean active = pool != null && owner.isOpen() && window.hasWindowFocus();
-            if (!gate.accept(owner, event, SystemClock.elapsedRealtime() - received, active)) return;
+            if (!gate.accept(owner, event, PhoneSound.nowMs(), active)) return;
             try {
                 if (audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL
                         || audio.isStreamMute(AudioManager.STREAM_MUSIC)

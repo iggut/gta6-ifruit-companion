@@ -25,6 +25,8 @@ pub(crate) struct Page {
     back_only: bool,
     #[serde(default)]
     swipe_pages: bool,
+    #[serde(default)]
+    settle_home_back: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +103,7 @@ impl Session {
                 tap_select: false,
                 back_only: false,
                 swipe_pages: false,
+                settle_home_back: false,
             },
             now,
         );
@@ -147,6 +150,11 @@ impl Session {
     }
     pub(crate) fn back_only(&self) -> bool {
         self.owner.as_ref().is_some_and(|page| page.back_only)
+    }
+    pub(crate) fn settle_home_back(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|page| page.settle_home_back)
     }
     pub(crate) fn touching(&self) -> bool {
         self.finger.is_some()
@@ -199,6 +207,7 @@ impl Session {
                     p.tap_select,
                     p.back_only,
                     p.swipe_pages,
+                    p.settle_home_back,
                     s.conflict,
                 )
             })

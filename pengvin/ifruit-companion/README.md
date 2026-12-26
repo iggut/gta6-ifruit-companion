@@ -58,6 +58,7 @@ The same version checks apply to these additional menus.
 | VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. |
 | FruitBridge 0.2.2 | Navigate the launcher. External providers handle their own input. |
 | Real Garages VI 0.17.2-pengvin.1 | In stock Sunshine, swipe to change the highlight and tap to select it. The [separate touch build](sdk/README.md#sunshine) lets you tap visible rows and buttons directly. |
+| ViceNet 2.2.3-pengvin.1 | The [optional touch build](sdk/README.md#vicenet) lets you tap an existing conversation, scroll and go back. Editing and sending stay with ViceNet’s physical controls. |
 
 With VICEHUSTLING present, Palmshift Search skips its `[` shortcut because VICEHUSTLING interprets a read of that key as a request to block game controls. Type normally, tap a letter, or use controller X. Palmshift alone keeps its original shortcut.
 

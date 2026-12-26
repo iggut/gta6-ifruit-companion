@@ -53,6 +53,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private final ExecutorService lookExecutor = Executors.newSingleThreadExecutor();
     private final GridDetector gridDetector = new GridDetector();
     private final Runnable pollRunnable = this::poll;
+    private final Runnable staleTouchPoll = () -> poll();
     private final Runnable watchdog = this::checkFrame;
     private final Runnable longPress = this::hold;
     private PhoneScreen screen;
@@ -225,7 +226,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (session != null && session.useGamePhone(now())) return;
             if (sleeping || (session != null && now() - openedAt > 3500)) {
                 feedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                endSession(false);
+                if (session != null) endSession(false);
                 beginViewing();
             }
         });
@@ -420,7 +421,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         resumed = true;
         applyPreferences();
         if (!editing && !sleeping) beginViewing();
-        else if (!editing) listenOnStandby();
+        else if (!editing) listenOnStandby(null);
         immersive();
     }
 
@@ -602,7 +603,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         editing = sleeping = false;
-        notices.stop();
+        notices.waking();
         standbyCapable = false;
         hideKeyboard();
         setup.setVisibility(View.GONE);
@@ -626,17 +627,29 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void sleepPhone(boolean stow) {
         CompanionClient.Status last = session == null ? null : session.status;
         standbyCapable = last != null && last.standbyNotices && session.client.authHeader != null;
+        long received = standbyCapable ? session.statusReceivedAt() : 0;
+        WsClient carry = standbyCapable && last.ws ? wsClient : null;
+        if (carry != null) {
+            wsClient = null;
+            wsOpen = false;
+        }
         sleeping = true;
         endSession(stow);
         showStandby("Tap to wake");
-        listenOnStandby();
+        listenOnStandby(carry);
+        if (carry != null && notices.owns(carry)) notices.status(carry, last, received);
     }
 
-    private void listenOnStandby() {
-        if (!standbyCapable || !resumed || !sleeping || editing || session != null
-                || Config.legacyQuery(this) || !Config.configured(this)) return;
-        notices.start(new CompanionClient(Config.host(this), Config.token(this),
-                Config.pin(this), false), hapticsEnabled);
+    private void listenOnStandby(WsClient carry) {
+        if (standbyCapable && resumed && sleeping && !editing && session == null
+                && !Config.legacyQuery(this) && Config.configured(this)) {
+            notices.start(new CompanionClient(Config.host(this), Config.token(this),
+                    Config.pin(this), false), hapticsEnabled, carry);
+        }
+        if (carry != null && !notices.owns(carry)) {
+            audio.stop(carry);
+            carry.stop();
+        }
     }
 
     private void showStandby(String text) {
@@ -659,6 +672,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
         stopGyro();
         main.removeCallbacks(pollRunnable);
+        main.removeCallbacks(staleTouchPoll);
         main.removeCallbacks(watchdog);
         stopWs();
         lastPollAt = 0;
@@ -687,6 +701,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         handle.setVisibility(View.GONE);
         commands.execute(() -> {
             try {
+                old.cancelSocketTouch();
                 old.cancelHttpTouch();
                 if (stow) old.stow();
             } catch (Exception e) {
@@ -703,7 +718,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void startWs(PhoneSession current) {
         if (wsClient != null || session != current || !current.active) return;
-        WsClient client = new WsClient(current.client.base, current.client.token, current.client.pin, new WsClient.Listener() {
+        WsClient.Listener listener = new WsClient.Listener() {
             @Override public void onSound(WsClient owner, PhoneSound sound) {
                 audio.receive(owner, sound);
             }
@@ -720,6 +735,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         return;
                     }
                     applyStatus(current, current.phoneWasOpen(), s);
+                });
+            }
+            @Override public void onStaleTouch(WsClient owner) {
+                main.post(() -> {
+                    if (owner != wsClient || session != current) return;
+                    // Repeated MOVE rejections must not postpone the first
+                    // refresh or the ordinary heartbeat until the finger lifts.
+                    if (current.polling) current.refreshPending = true;
+                    else if (!main.hasCallbacks(staleTouchPoll)) main.postDelayed(staleTouchPoll, 120);
                 });
             }
             @Override public void onError(WsClient owner, String reason) {
@@ -751,10 +775,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     updateStats();
                 });
             }
-        });
-        wsClient = client;
-        audio.listen(client, false);
-        new Thread(client, "ifruit-ws").start();
+        };
+        WsClient live = notices.take(current.client, listener);
+        wsClient = live != null ? live : new WsClient(current.client.base, current.client.token,
+                current.client.pin, listener);
+        audio.listen(wsClient, false);
+        wsOpen = wsClient.isOpen();
+        if (live == null) new Thread(wsClient, "ifruit-ws").start();
     }
 
     private void stopWs() {
@@ -876,6 +903,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             present(opening);
         }
         if (s.ws && wsClient == null && current.client.authHeader != null) startWs(current);
+        else if (!s.ws) notices.stop();
         applyCameraMode(s.camera && canTouch() && standby.getVisibility() != View.VISIBLE);
         updateConfigButtons(s);
         if (wasLive && !s.phoneVisible && (s.batchInput || !current.live(now()))) {
@@ -929,6 +957,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void poll() {
         PhoneSession current = session;
         if (current == null || current.polling) return;
+        main.removeCallbacks(staleTouchPoll);
         current.polling = true;
         lastPollAt = now();
         boolean wasLive = current.phoneWasOpen();

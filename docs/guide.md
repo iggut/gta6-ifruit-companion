@@ -181,7 +181,7 @@ Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game f
 
 On Android, the 512×1024 picture keeps its proportions. Tall screens extend the page colours into the top and bottom margins. Unfolded displays can have space at the sides. For a sideways PengVIn app, turn the handset to landscape. The handle moves into the right margin when it fits. With portrait lock, hold the handset with its top edge pointing left. See [Android display and rotation](../android/README.md#live-display).
 
-When a compatible PengVIn setup shows a message or incoming call on standby, tap the preview to dismiss it locally. This leaves the message or call untouched in the game.
+When a compatible PengVIn setup shows a message or incoming call on standby, tap the preview to dismiss it locally. This leaves the message or call untouched in the game. After a brief disconnect, an active preview can return silently for the remainder of its original time. Dismissed previews stay hidden.
 
 ### Phone sounds
 

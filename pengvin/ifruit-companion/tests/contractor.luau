@@ -122,7 +122,7 @@ local old = arm()
 partial(2)
 assert(send("accept") == nil and send("tap", 90) == nil)
 expect_row(111, 1)
-assert(page.revision == old and send("back").kind == "back")
+assert(page.settle_home_back and page.revision == old and send("back").kind == "back")
 reported = 322
 assert(send("tap", 111) == nil)
 reported, rt.was = 35, -1

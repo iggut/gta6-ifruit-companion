@@ -16,6 +16,8 @@ After you put iFruit away, leave the Android app open to see brief VISE PhoneCom
 
 On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. No system notifications or notification history are created. Older hosts and legacy query pairing keep the original offline standby screen.
 
+On a paired host that supports previews, the same connection carries alerts through wake and stow. An interrupted preview can return quietly after reconnecting until its original deadline. Tapping to dismiss keeps it hidden.
+
 ## Phone sounds
 
 Compatible hosts send live navigation, message and call events. Android plays [short original effects](phone_sounds.py) locally using media volume. Only alerts play on standby. Silent mode, vibrate mode, muted media and leaving the app silence the effects. Reconnecting never replays a notification from the status screen.

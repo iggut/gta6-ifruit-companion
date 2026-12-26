@@ -1575,8 +1575,7 @@ impl Bridge {
         let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
         let event = menu.viewer_tick(display, now, current)?;
         if event["kind"] != "probe" {
-            pending.list_back =
-                (event["kind"] == "back" && event["app"] == "contractor").then_some(now);
+            pending.list_back = (event["kind"] == "back" && menu.settle_home_back()).then_some(now);
         }
         Some(event)
     }
@@ -2513,6 +2512,52 @@ mod tests {
         bridge.set_visible(true);
         assert!(bridge.try_routed(&up, false, Some(shown)).is_err());
         assert!(bridge.try_routed(&up, false, Some(route())).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_back_grace_is_opt_in_and_only_follows_a_delivered_menu_back() {
+        for (app, opt_in, pressed, expected) in [
+            ("unlisted", true, true, true),
+            ("vicenet", true, false, false),
+            ("contractor", false, true, false),
+            ("vicenet", true, true, true),
+        ] {
+            let bridge = native_phone();
+            let _viewer = bridge.latest.subscribe();
+            let screen = crate::phone_display::Display {
+                id: 11,
+                generation: 2,
+                width: 690,
+                height: 1206,
+                readable: true,
+            };
+            bridge.switch_route(Route::Attached(screen));
+            let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+            let tick = || bridge.handset_event(Some(screen), Instant::now());
+            publish();
+            let challenge = tick().unwrap()["challenge"].clone();
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":app, "target":screen.id, "challenge":challenge,
+                    "revision":1, "open":true, "settle_home_back":opt_in
+                }))
+                .unwrap(),
+            );
+            publish();
+            if pressed {
+                let route = bridge.status_snapshot().route_id;
+                assert!(
+                    bridge
+                        .try_routed(&[Control::Button(0x1b, Duration::ZERO)], false, Some(route))
+                        .is_ok()
+                );
+                assert_eq!(tick().unwrap()["kind"], "back");
+            }
+            assert!(!bridge.switch_route(Route::Protected));
+            assert_eq!(bridge.switch_route(Route::Native), expected, "{app}");
+            assert!(!bridge.switch_route(Route::Native));
+        }
     }
 
     #[cfg(unix)]

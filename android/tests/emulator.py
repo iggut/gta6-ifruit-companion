@@ -825,17 +825,39 @@ def test_standby_notices(f, launch, sounds):
     for seq, cue in enumerate(('select', 'back', 'message', 'ring', 'end'), 2):
         sounds.send(seq, cue)
         sounds.expect(cue)
-    print('Live phone sounds, invalid events and duplicates passed', flush=True)
+    # Stall the final byte well beyond the playback budget, but short of
+    # the socket timeout. The next fresh frame must still play normally.
+    delayed = b'{"t":"phone_sound","id":90,"cue":"ring"}'
+    active = f.ws_connection
+    active.sendall(bytes([0x81, len(delayed)]) + delayed[:-1])
+    time.sleep(.75)
+    active.sendall(delayed[-1:])
+    sounds.send(90, 'ring')
+    sounds.send(91, 'message')
+    sounds.expect('message')
+    assert f.ws_connection is active
+    print('Live phone sounds, invalid events, stalls and duplicates passed', flush=True)
 
+    # A retired touch refreshes state, never retries as a new command.
+    polls = len(f.polls)
+    f.events.clear()
+    started = time.monotonic()
+    for _ in range(12):
+        push_json(f, dict(t='error', command='touch', error='stale_route'))
+        time.sleep(.05)
+    assert len(f.polls) > polls and f.polls[polls] - started < .4
+    time.sleep(.25)  # Let the last coalesced refresh finish.
+    assert not f.events
     active, streams, polls = f.ws_connection, f.streams, len(f.polls)
     f.events.clear()
     f.visible = False
     push(None)
     wait_for(lambda: len(f.polls) > polls)
-    wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
+    wait_for(empty)
+    assert active not in f.ws_closed and f.ws_connection is active
     standby, polls, upgrades = f.ws_connection, len(f.polls), f.upgrades
     assert empty()
-    sounds.send(6, 'end')  # Duplicate from the previous live socket.
+    sounds.send(6, 'end')  # Duplicate from live mode.
     for seq, cue in enumerate(('move', 'select', 'back'), 7):
         sounds.send(seq, cue)
     sounds.send(10, 'message')
@@ -867,13 +889,24 @@ def test_standby_notices(f, launch, sounds):
     push(dict(notice, id=3))
     wait_for(empty, timeout=5)
 
-    # Closing the push transport alone clears a card. Reconnecting must
-    # not start a viewing session, even when another notice follows.
+    # A dropped connection hides the card. Its current snapshot can restore
+    # an ongoing call silently, unless the user actually dismissed the card.
     push(dict(call, id=4))
     wait_for(lambda: card('Marina', 'Incoming call'))
     standby.shutdown(socket.SHUT_RDWR)
     wait_for(lambda: f.ws_connection is not standby)
     wait_for(empty)
+    push(dict(call, id=4))
+    wait_for(lambda: card('Marina', 'Incoming call'))
+    sounds.expect()
+    tap(views()['noticeCard'])
+    wait_for(empty)
+    restored = f.ws_connection
+    restored.shutdown(socket.SHUT_RDWR)
+    wait_for(lambda: f.ws_connection is not restored)
+    push(dict(call, id=4))
+    assert empty(), 'dismissed call reopened after reconnect'
+    sounds.expect()
     reconnected = f.ws_connection
     push(dict(notice, id=5))
     wait_for(lambda: card('Test', notice['body']))
@@ -892,6 +925,33 @@ def test_standby_notices(f, launch, sounds):
     assert len(f.polls) == polls and f.streams == streams, 'standby restarted polling or video'
     assert not f.events and not f.visible and not f.bad_auth, f.events
     print('Standby notices, local dismissal, expiry, disconnect and pause passed', flush=True)
+
+    # Delay the first HTTP poll on wake. An alert during that request must
+    # play exactly once, while navigation stays quiet until live handoff.
+    active, before = f.ws_connection, f.upgrades
+    f.delay = .9
+    f.visible = True
+    try:
+        tap(views()['status'])
+        wait_for(lambda: len(f.polls) > polls)
+        sounds.send(92, 'ring')
+        sounds.send(93, 'move')
+        sounds.expect('ring')
+    finally:
+        f.delay = 0
+    wait_for(lambda: 'handle' in views())
+    sounds.send(92, 'ring')
+    sounds.send(94, 'move')
+    sounds.expect('move')
+    f.visible = False
+    push(None)
+    sounds.send(95, 'message')
+    wait_for(empty)
+    sounds.send(95, 'message')
+    sounds.expect('message')
+    assert active not in f.ws_closed and f.ws_connection is active and f.upgrades == before
+    assert not f.events, f.events
+    print('Foreground wake and stow kept one socket and delivered each alert once', flush=True)
 
     def toggle(enabled):
         tap(views()['standbySetup'])
@@ -914,8 +974,8 @@ def test_standby_notices(f, launch, sounds):
     active = f.ws_connection
     f.visible = False
     push(None)
-    wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
     wait_for(empty)
+    assert active not in f.ws_closed and f.ws_connection is active
     sounds.send(16, 'ring')
     sounds.expect()
     toggle(True)

@@ -1,2 +1,5 @@
 # Blank context lines in a unified diff have a required leading space.
 *.patch whitespace=-blank-at-eol
+
+# A diff context line starts with a space before the Go source tab.
+vicenet-2.2.3.patch whitespace=-blank-at-eol,-space-before-tab

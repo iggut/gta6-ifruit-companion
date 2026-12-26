@@ -5,20 +5,24 @@ final class PhoneSound {
     final int id;
     final String cue;
     final boolean alert;
+    private final long startedMs;
 
-    private PhoneSound(int id, String cue, boolean alert) {
+    private PhoneSound(int id, String cue, boolean alert, long startedMs) {
         this.id = id;
         this.cue = cue;
         this.alert = alert;
+        this.startedMs = startedMs;
     }
 
-    static PhoneSound from(Object id, Object cue) {
+    static long nowMs() { return System.nanoTime() / 1_000_000L; }
+
+    static PhoneSound from(Object id, Object cue, long startedMs) {
         if (!(id instanceof Integer) || (int)id < 1 || !(cue instanceof String)) return null;
         switch ((String)cue) {
             case "move": case "select": case "back":
-                return new PhoneSound((int)id, (String)cue, false);
+                return new PhoneSound((int)id, (String)cue, false, startedMs);
             case "message": case "ring": case "end":
-                return new PhoneSound((int)id, (String)cue, true);
+                return new PhoneSound((int)id, (String)cue, true, startedMs);
             default:
                 return null;
         }
@@ -40,13 +44,14 @@ final class PhoneSound {
             if (socket == owner) owner = null;
         }
 
-        boolean accept(Object socket, PhoneSound event, long ageMs, boolean audible) {
+        boolean accept(Object socket, PhoneSound event, long nowMs, boolean audible) {
             if (owner == null || socket != owner) return false;
             // Keep recent IDs through wake and reconnect. A muted event is
             // consumed too, so it can never be queued for later playback.
             for (int id : recent) if (id == event.id) return false;
             recent[next] = event.id;
             next = (next + 1) % recent.length;
+            long ageMs = nowMs - event.startedMs;
             return audible && (!standby || event.alert) && ageMs >= 0 && ageMs <= 250;
         }
     }

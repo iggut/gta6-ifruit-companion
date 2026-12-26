@@ -15,9 +15,8 @@ final class StandbyNotices implements WsClient.Listener {
     private final PhoneAudio audio;
     private final Runnable expire = this::clear;
     private WsClient socket;
-    private boolean haptics;
-    private int lastId;
-    private long until;
+    private boolean haptics, waking;
+    private final NoticeState state = new NoticeState();
 
     StandbyNotices(View standby, PhoneAudio audio) {
         this.audio = audio;
@@ -28,7 +27,10 @@ final class StandbyNotices implements WsClient.Listener {
         date = standby.findViewById(R.id.standbyDate);
         clock = standby.findViewById(R.id.standbyClock);
         brand = standby.findViewById(R.id.standbyBrand);
-        card.setOnClickListener(v -> clear());
+        card.setOnClickListener(v -> {
+            state.dismiss();
+            clear();
+        });
     }
 
     void resize() {
@@ -45,18 +47,46 @@ final class StandbyNotices implements WsClient.Listener {
         card.setLayoutParams(params);
     }
 
-    void start(CompanionClient connection, boolean feedback) {
+    void start(CompanionClient connection, boolean feedback, WsClient live) {
         if (socket != null || connection.authHeader == null) return;
         haptics = feedback;
+        waking = false;
+        if (live != null && live.handoff(connection, this)) {
+            socket = live;
+            audio.listen(socket, true);
+            return;
+        }
         socket = new WsClient(connection.base, connection.token, connection.pin, this);
         audio.listen(socket, true);
         new Thread(socket, "ifruit-standby").start();
+    }
+
+    // Keep receiving alerts during the stow queue and initial status
+    // request. Never show a card over the connecting or live phone.
+    void waking() {
+        waking = true;
+        state.dismiss();
+        clear();
+    }
+
+    boolean owns(WsClient owner) { return socket == owner; }
+
+    WsClient take(CompanionClient connection, WsClient.Listener target) {
+        WsClient live = socket;
+        if (live == null) return null;
+        if (!live.handoff(connection, target)) {
+            stop();
+            return null;
+        }
+        socket = null;
+        return live;
     }
 
     void stop() {
         audio.stop(socket);
         if (socket != null) socket.stop();
         socket = null;
+        state.dismiss();
         clear();
     }
 
@@ -73,42 +103,36 @@ final class StandbyNotices implements WsClient.Listener {
 
     @Override public void onState(WsClient owner, boolean open) {
         if (!open) card.post(() -> {
-            if (owner == socket) clear();
+            if (owner != socket) return;
+            state.disconnected();
+            clear();
         });
     }
 
     @Override public void onStatus(WsClient owner, CompanionClient.Status status) {
-        long received = SystemClock.elapsedRealtime();
+        status(owner, status, SystemClock.elapsedRealtime());
+    }
+
+    void status(WsClient owner, CompanionClient.Status status, long received) {
         card.post(() -> {
-            if (owner != socket) return;
+            if (owner != socket || waking || !owner.isOpen()) return;
             CompanionClient.Notice notice = status.notice;
-            if (notice == null) {
-                lastId = 0;
-                clear();
-                return;
-            }
             long now = SystemClock.elapsedRealtime();
-            boolean fresh = notice.id != lastId;
-            // Repeated status snapshots must not replay feedback, revive a
-            // dismissed alert or extend its life through a reconnect.
-            if (!fresh && card.getVisibility() != View.VISIBLE) return;
-            lastId = notice.id;
-            long deadline = received + notice.remainingMs;
-            until = fresh ? deadline : Math.min(deadline, until);
-            if (until <= now) {
+            NoticeState.Change change = state.update(notice, received, now);
+            if (change == NoticeState.Change.HIDE) {
                 clear();
                 return;
             }
-            if (fresh) {
+            if (change != NoticeState.Change.KEEP) {
                 name.setText(notice.name);
                 body.setText(notice.body);
                 icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
                 card.setVisibility(View.VISIBLE);
-                if (haptics && card.isShown())
+                if (change == NoticeState.Change.SHOW && haptics && card.isShown())
                     card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
             card.removeCallbacks(expire);
-            card.postDelayed(expire, until - now);
+            card.postDelayed(expire, state.remaining(now));
         });
     }
 }

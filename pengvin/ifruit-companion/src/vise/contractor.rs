@@ -75,7 +75,7 @@ fn screen(s: &mut String) -> Option<()> {
 local handset, controls = nil, nil
 function M.phone_bind(menu)
 	if not menu or type(menu.is_enabled) ~= "function" then return false end
-	local h = require("ifruit_phone").bind("contractor")
+	local h = require("ifruit_phone").bind("contractor", {settle_home_back = true})
 	if type(h) ~= "table" or type(h.poll) ~= "function" or type(h.close) ~= "function" then return false end
 	handset, controls = h, menu
 	return true

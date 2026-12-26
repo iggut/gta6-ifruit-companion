@@ -24,6 +24,7 @@ final class WsClient implements Runnable {
 
     interface Listener {
         default void onError(WsClient owner, String reason) {}
+        default void onStaleTouch(WsClient owner) {}
         default void onSound(WsClient owner, PhoneSound sound) {}
         void onStatus(WsClient owner, CompanionClient.Status status);
         void onState(WsClient owner, boolean open);
@@ -36,7 +37,7 @@ final class WsClient implements Runnable {
     private final String url;
     private final String authHeader;
     private final int idleTimeoutMs;
-    private final Listener listener;
+    private volatile Listener listener;
     private final SecureRandom rng = new SecureRandom();
     private final AtomicLong maskSeed;
     private final Object writeLock = new Object();
@@ -61,6 +62,15 @@ final class WsClient implements Runnable {
 
     boolean isOpen() {
         return open && running;
+    }
+
+    // A foreground change of mode can retain this subscription only for
+    // the same authenticated host. Never transfer a legacy connection.
+    boolean handoff(CompanionClient next, Listener target) {
+        if (!running || next.authHeader == null || !next.authHeader.equals(authHeader)
+                || !url.equals(next.base + "/api/ws")) return false;
+        listener = target;
+        return true;
     }
 
     void stop() {
@@ -232,6 +242,9 @@ final class WsClient implements Runnable {
                         continue;
                     }
                     if (b0 < 0) throw new EOFException();
+                    // Age a cue from the first frame byte, excluding idle
+                    // time but including a stalled body and UI dispatch.
+                    long startedMs = PhoneSound.nowMs();
                     awaitingPong = false;
                     // Remainder of an in-progress frame must arrive promptly.
                     connected.setSoTimeout(3_500);
@@ -254,7 +267,7 @@ final class WsClient implements Runnable {
                     byte[] payload = new byte[len];
                     if (len > 0) HttpWire.readFully(in, payload, len);
                     if (opcode == 0x1) {
-                        handleText(new String(payload, StandardCharsets.UTF_8));
+                        handleText(new String(payload, StandardCharsets.UTF_8), startedMs);
                     } else if (opcode == 0x9) {
                         sendFrame(0xA, payload);
                     } else if (opcode == 0x8) {
@@ -280,16 +293,21 @@ final class WsClient implements Runnable {
         }
     }
 
-    private void handleText(String text) {
+    private void handleText(String text, long startedMs) {
         try {
             JSONObject obj = new JSONObject(text);
             if ("status".equals(obj.optString("t", ""))) {
                 listener.onStatus(this, CompanionClient.parseStatus(obj));
             } else if ("phone_sound".equals(obj.opt("t"))) {
-                PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"));
+                PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs);
                 if (sound != null) listener.onSound(this, sound);
             } else if ("error".equals(obj.optString("t", ""))) {
-                listener.onError(this, obj.optString("error", "declined"));
+                String reason = obj.optString("error", "declined");
+                // A scroll can replace the page before the same finger lifts.
+                // Refresh the route without reporting the whole swipe as failed.
+                if ("stale_route".equals(reason) && "touch".equals(obj.opt("command")))
+                    listener.onStaleTouch(this);
+                else listener.onError(this, reason);
             }
         } catch (Exception ignored) {}
     }

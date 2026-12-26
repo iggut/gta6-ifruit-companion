@@ -43,6 +43,7 @@ function API.layout()
 end
 function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
+    local settleHomeBack = type(options) == "table" and options.settle_home_back == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging = false, false, false
@@ -59,6 +60,7 @@ function API.bind(name, options)
                 app = name, target = target, challenge = challenge, revision = revision, open = open,
                 tap_select = tapSelect and not restricted, back_only = restricted,
                 swipe_pages = paging,
+                settle_home_back = settleHomeBack,
             })
         end
     end

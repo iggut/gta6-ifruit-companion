@@ -285,6 +285,8 @@ final class PhoneSession {
     // A stalled picture must block new input but must not strand an existing press.
     boolean touching() { return pressed; }
 
+    long statusReceivedAt() { return lastStatusAt; }
+
     boolean acceptTouch(boolean down, long queuedAt, long now, long expectedRoute) {
         if (!active || (!down && !pressed)) return false;
         if (pressed && expectedRoute != pressedRoute) return false;
@@ -353,8 +355,18 @@ final class PhoneSession {
         }
     }
 
+    // On the serialized command queue, before stow or any replacement
+    // session. A standby handoff keeps the socket open, so an unfinished
+    // touch needs an explicit cancel on its original connection and route.
+    void cancelSocketTouch() {
+        WsClient socket = touchSocket;
+        touchSocket = null;
+        if (socket != null)
+            socket.dispatchTouch(CompanionClient.touchJson(0, 0, false, true, 0, pressedRoute), false);
+    }
+
     // Teardown invalidates queued moves/lifts immediately. Close only this session's
-    // unfinished HTTP contact before stow. WebSocket contacts end on disconnect.
+    // unfinished HTTP contact before stow.
     void cancelHttpTouch() {
         touchOverHttp = false;
         if (httpCleanupRoute < 0) return;

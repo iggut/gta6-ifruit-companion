@@ -75,3 +75,20 @@ Use the new folder as the only copy of Real Garages VI in a separate profile wit
 - Open **Apps** and tap **Sunshine**. Tap a visible button or card. If a card is cut off, the first tap scrolls it into view. Swipe or use the controls sheet to move the highlight.
 - Tap **Cancel** or use **Back** to leave a question. Tapping a positive confirmation only highlights it. Check the details and use **Select** in the controls sheet to approve. GPS and delivery also require Select. If the details change, review the action again.
 - Sunshine keeps polling the game. An identical status leaves the picture active. Each press needs a fresh picture before the next one, even after a missed tap. Physical controls retain their own input path and take priority.
+
+## ViceNet
+
+The [local builder](build_vicenet.py) adds touch to the Messages tile in ViceNet Contributors’ 2.2.3-pengvin.1. Use the [same Linux toolchain and catalog revision](#build-a-separate-copy) as the shops, plus a C++17 compiler and Go 1.24 or later. Keep `build_pandamart.py` alongside the builder. Cache the locked dependencies for `vicenet/Cargo.toml` first. Run these commands from this SDK directory.
+
+```sh
+out=$(mktemp -d)
+python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet"
+```
+
+The builder applies the [phone changes](vicenet-2.2.3.patch) in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
+
+Use the new folder as the only copy of ViceNet in a separate profile with VISE and iFruit Companion. Enable ViceNet there and restart the title. Running ViceNet still uses its own launcher, network permissions and settings. See the generated folder’s README for its model and account options. The companion package includes the builder and patch only.
+
+- Tap **Apps** and **ViceNet**. Tap an existing conversation to open it. ViceNet can mark the conversation as read.
+- Swipe vertically to change the highlighted conversation or scroll a thread. Use **Back** to return to the list, then again to close it.
+- Use ViceNet’s usual controls to compose, send, create groups and add or remove contacts. A tap on the draft or a blank area never presses Enter. Touch yields to local input and only acts on the current phone page.

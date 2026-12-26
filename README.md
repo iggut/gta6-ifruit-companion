@@ -44,6 +44,7 @@ On PengVIn, open **Apps** to use supported VISE menus. ViceGarage and The Contra
 
 - **PandaMart and Pandakea** show their shop pages with the [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch). Direct touch needs the [separate shop build](pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea).
 - **Palmshift, VI-Stance and TRAP** support direct taps on [compatible versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). **Sunshine** uses swipe and Select by default. A [separate build](pengvin/ifruit-companion/sdk/README.md#sunshine) adds direct taps.
+- **ViceNet** has an [optional PengVIn build](pengvin/ifruit-companion/sdk/README.md#vicenet) for opening conversations and scrolling messages. Compose and send with the game's usual controls.
 - **View only** means the companion can display a page but can't safely send it input. Use the game controls for that page. The screen underneath stays protected.
 
 These screenshots show the development build on a REDMAGIC 9. Check the [release notes](https://github.com/iggut/gta6-ifruit-companion/releases) for features in the published packages.
