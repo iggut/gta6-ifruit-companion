@@ -110,6 +110,20 @@ The companion checks the visible display, viewer, focus, active app and page bef
 
 If your app temporarily repurposes a stock page, keep native touch. Prefer restoring its labels and handlers whenever the page closes. If the mod also needs to know about a successful companion Back press, it can listen for `ifruit:native_back_v1`. The callback should only affect the currently open replacement page. The game has already received Back, so do not press it again. The event excludes managed applications, private menu input, camera controls and stow retries.
 
+## Phone sounds
+
+Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
+
+For a custom notification system, emit one optional event **after** the phone has played its standard alert. Skip silent notifications, custom audio, failed requests and redraws. Choose `message` for a text, `ring` for each incoming ring or `end` for the end of a connected call.
+
+```luau
+if vise.events and vise.events.emit then
+    pcall(vise.events.emit, "ifruit:sound_v1", {cue = "message"})
+end
+```
+
+The event carries only the cue name. Android uses its own short effects. It ignores filenames, extra fields and unknown names. There is no action to poll, replay or acknowledge.
+
 ## Compatibility checks
 
 1. Run the app with and without the companion. Physical controls should work in both cases.

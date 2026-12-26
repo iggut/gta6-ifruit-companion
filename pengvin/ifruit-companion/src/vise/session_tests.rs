@@ -621,3 +621,65 @@ fn a_hold_needs_both_a_stationary_client_release_and_enough_host_time() {
     s.contact(up, None, Some(930));
     assert!(s.queue.is_empty());
 }
+
+#[test]
+fn cue_follows_an_action_only_after_its_own_menu_acknowledges_a_change() {
+    use crate::cues::Cue;
+    for (keycode, expected) in [(0x28, Cue::Move), (0x0D, Cue::Select), (0x1B, Cue::Back)] {
+        let (mut s, challenge, now) = connected();
+        let next = page(challenge, 2);
+        assert!(s.buttons(&[key(keycode)], false));
+        assert_eq!(s.page_cue(&next, now), None);
+        let at = now + Duration::from_millis(20);
+        assert!(s.next_action(SCREEN.id, at).is_some());
+        assert_eq!(s.page_cue(&page(challenge, 1), at), None);
+        assert_eq!(s.page_cue(&page(challenge + 1, 2), at), None);
+        let mut other = page(challenge, 2);
+        other.app = "foreign".into();
+        assert_eq!(s.page_cue(&other, at), None);
+        assert_eq!(s.page_cue(&next, at + Duration::from_millis(350)), None);
+        assert_eq!(s.page_cue(&next, at), Some(expected));
+        assert!(s.acknowledge(next, at));
+        assert_eq!(s.page_cue(&page(challenge, 3), at), None);
+    }
+}
+
+#[test]
+fn provider_repainting_after_a_tap_drops_new_input_but_keeps_the_receipt() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    s.refresh_provider(Some((12, false)), now);
+    assert!(s.buttons(&[key(0x0D)], false));
+    assert_eq!(s.poll_provider(12, false, now), 7);
+    assert!(s.buttons(&[key(0x1b)], false));
+    let later = now + Duration::from_millis(60);
+    assert_eq!(s.poll_provider(12, true, later), 0);
+    assert_eq!(s.poll_provider(12, false, later), 0);
+    assert_eq!(s.provider_cue(12, later), Some(crate::cues::Cue::Select));
+    assert_eq!(s.provider_cue(12, now + Duration::from_millis(251)), None);
+}
+
+#[test]
+fn rejected_held_or_cancelled_provider_actions_have_no_sound() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    s.refresh_provider(Some((7, false)), now);
+    s.contact(Some((0.4, 0.5, true)), None, None);
+    s.contact(Some((0.4, 0.5, false)), None, Some(1200));
+    let at = now + Duration::from_millis(1);
+    assert_eq!(s.poll_provider(7, false, at), 0);
+    assert_eq!(s.provider_cue(7, at), None);
+    assert!(s.buttons(&[key(0x0D)], false));
+    assert_eq!(s.poll_provider(7, true, at), 0);
+    assert_eq!(s.provider_cue(7, at), None);
+    assert!(s.buttons(&[key(0x1b)], false));
+    let at = at + Duration::from_millis(50);
+    assert_eq!(s.poll_provider(7, false, at), 6);
+    assert_eq!(s.provider_cue(8, at), None);
+    s.reject_feedback(8);
+    assert_eq!(s.provider_cue(7, at), Some(crate::cues::Cue::Back));
+    s.reject_feedback(7);
+    assert_eq!(s.provider_cue(7, at), None);
+    s.cancel();
+    assert_eq!(s.provider_cue(7, at), None);
+}

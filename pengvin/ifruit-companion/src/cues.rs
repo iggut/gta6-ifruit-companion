@@ -1,0 +1,294 @@
+//! One-shot handset effects. No recorded audio, message text, filenames or
+//! persistent sound state ever enter the transport.
+use super::Bridge;
+use serde::Serialize;
+use std::sync::{Mutex, atomic::Ordering};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) enum Cue {
+    Move,
+    Select,
+    Back,
+    Message,
+    Ring,
+    End,
+}
+
+impl Cue {
+    fn navigation(self) -> bool {
+        matches!(self, Self::Move | Self::Select | Self::Back)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn alert(body: &str) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Event<'a> {
+            cue: &'a str,
+        }
+        match serde_json::from_str::<Event>(body).ok()?.cue {
+            "message" => Some(Self::Message),
+            "ring" => Some(Self::Ring),
+            "end" => Some(Self::End),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sound {
+    id: u32,
+    cue: Cue,
+    at: Instant,
+}
+
+impl Sound {
+    pub(crate) fn message(self, now: Instant) -> Option<String> {
+        let ttl = if self.cue.navigation() { 180 } else { 650 };
+        (now.saturating_duration_since(self.at) <= Duration::from_millis(ttl))
+            .then(|| serde_json::json!({"t":"phone_sound","cue":self.cue,"id":self.id}).to_string())
+    }
+}
+
+#[derive(Default)]
+struct Recent {
+    seq: u32,
+    navigation: Option<(Cue, Instant)>,
+    alert: Option<(Cue, Instant)>,
+}
+
+pub(crate) struct Sounds {
+    events: broadcast::Sender<Sound>,
+    recent: Mutex<Recent>,
+}
+
+impl Default for Sounds {
+    fn default() -> Self {
+        // Android remembers recent IDs across reconnects. Start a new game
+        // away from the last session's sequence even when the app stays up.
+        let seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u32;
+        Self {
+            events: broadcast::channel(16).0,
+            recent: Mutex::new(Recent {
+                seq,
+                ..Recent::default()
+            }),
+        }
+    }
+}
+
+impl Sounds {
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Sound> {
+        self.events.subscribe()
+    }
+
+    // A native cue and a successful control can describe the same sound.
+    // A slow client may miss a click. Never stall the game for audio.
+    fn emit(&self, cue: Cue, now: Instant) {
+        if self.events.receiver_count() == 0 {
+            return;
+        }
+        let Ok(mut state) = self.recent.try_lock() else {
+            return;
+        };
+        let (last, cooldown) = if cue.navigation() {
+            (&mut state.navigation, 65)
+        } else {
+            (&mut state.alert, 280)
+        };
+        if last.is_some_and(|(prior, at)| {
+            prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
+        }) {
+            return;
+        }
+        *last = Some((cue, now));
+        state.seq = state.seq % i32::MAX as u32 + 1;
+        let _ = self.events.send(Sound {
+            cue,
+            id: state.seq,
+            at: now,
+        });
+    }
+}
+
+impl Bridge {
+    pub(crate) fn phone_sound(&self, cue: Cue) {
+        if self.window_focused.load(Ordering::Relaxed)
+            && !self.stopping.load(Ordering::Relaxed)
+            && (!cue.navigation()
+                || (self.visible.load(Ordering::Acquire)
+                    && self.has_viewer()
+                    && !self.camera_active.load(Ordering::Relaxed)
+                    && !self.stow_active.load(Ordering::Relaxed)))
+        {
+            self.sounds.emit(cue, Instant::now());
+        }
+    }
+
+    // Only successful key-down deliveries. Key releases, retries to wake
+    // or stow the handset and gameplay controls stay silent.
+    pub(crate) fn phone_key_sound(&self, key: u8) {
+        // A slow grid can move several frames after the press. Its actual
+        // selection change supplies the click, including physical controls.
+        #[cfg(unix)]
+        if (0x25..=0x28).contains(&key)
+            && self
+                .grid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tracks_focus()
+        {
+            return;
+        }
+        match key {
+            0x25..=0x28 | b'Q' | b'E' => self.phone_sound(Cue::Move),
+            0x0d => self.phone_sound(Cue::Select),
+            0x1b => self.phone_sound(Cue::Back),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct HomeFocus(Option<u32>);
+
+#[cfg(unix)]
+impl HomeFocus {
+    pub(crate) fn changed(&mut self, current: Option<u32>) -> bool {
+        let old = std::mem::replace(&mut self.0, current);
+        matches!((old, current), (Some(a), Some(b)) if a != b)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::server::{Bridge, Config};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn sounds_are_fresh_events_never_replayed_by_login_or_status() {
+        let bridge = Bridge::new(Config::test_config());
+        let now = Instant::now();
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.sounds.emit(Cue::Message, now);
+        let mut client = bridge.sounds.subscribe();
+        assert!(client.try_recv().is_err());
+        bridge.phone_sound(Cue::Move);
+        assert!(client.try_recv().is_err(), "no video viewer");
+        bridge.phone_sound(Cue::Ring);
+        let ring = client.try_recv().unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&ring.message(Instant::now()).unwrap()).unwrap();
+        assert_eq!(value["t"], "phone_sound");
+        assert_eq!(value["cue"], "ring");
+        assert!(value["id"].as_u64().unwrap() > 0);
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert!(ring.message(now + Duration::from_secs(1)).is_none());
+        let mut reconnect = bridge.sounds.subscribe();
+        bridge.notify_status();
+        assert!(reconnect.try_recv().is_err());
+        bridge.window_focused.store(false, Ordering::Release);
+        bridge.phone_sound(Cue::Message);
+        assert!(client.try_recv().is_err());
+    }
+
+    #[test]
+    fn grid_motion_waits_for_focus_and_camera_controls_stay_silent() {
+        use pengvin_mod::phone::PhoneState;
+        let bridge = Bridge::new(Config::test_config());
+        let mut output = bridge.sounds.subscribe();
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        let home = PhoneState {
+            flags: PhoneState::HOME | PhoneState::FREE,
+            selected: 42,
+            ..Default::default()
+        };
+        bridge.grid.lock().unwrap().update(home, Vec::new);
+        bridge.phone_key_sound(0x26);
+        assert!(output.try_recv().is_err());
+        bridge.phone_key_sound(0x0d);
+        assert_eq!(output.try_recv().unwrap().cue, Cue::Select);
+        bridge
+            .grid
+            .lock()
+            .unwrap()
+            .update(PhoneState::default(), Vec::new);
+        bridge.phone_key_sound(0x26);
+        assert_eq!(output.try_recv().unwrap().cue, Cue::Move);
+        bridge.camera_active.store(true, Ordering::Release);
+        bridge.phone_key_sound(0x1b);
+        assert!(output.try_recv().is_err());
+    }
+
+    #[test]
+    fn distinct_alerts_can_follow_navigation_but_not_echoes() {
+        let sounds = Sounds::default();
+        let mut output = sounds.subscribe();
+        let now = Instant::now();
+        for (ms, cue) in [
+            (0, Cue::Move),
+            (9, Cue::Move),
+            (15, Cue::Message),
+            (50, Cue::Message),
+            (92, Cue::Move),
+            (145, Cue::Select),
+            (172, Cue::Back),
+            (320, Cue::Ring),
+            (655, Cue::End),
+        ] {
+            sounds.emit(cue, now + Duration::from_millis(ms));
+        }
+        let mut result = Vec::new();
+        while let Ok(sound) = output.try_recv() {
+            result.push(sound.cue);
+        }
+        assert_eq!(
+            result,
+            [
+                Cue::Move,
+                Cue::Message,
+                Cue::Move,
+                Cue::Select,
+                Cue::Back,
+                Cue::Ring,
+                Cue::End
+            ]
+        );
+    }
+
+    #[test]
+    fn focus_changes_only_sound_inside_a_live_home_grid() {
+        let mut focus = HomeFocus::default();
+        assert!(!focus.changed(Some(123)));
+        assert!(!focus.changed(Some(123)));
+        assert!(focus.changed(Some(200)));
+        assert!(!focus.changed(None));
+        assert!(!focus.changed(Some(121)));
+    }
+
+    #[test]
+    fn custom_paths_or_scripts_cannot_request_files_or_fake_navigation() {
+        assert_eq!(Cue::alert(r#"{"cue":"message"}"#), Some(Cue::Message));
+        for invalid in [
+            r#"{"cue":"move"}"#,
+            r#"{"cue":"other.wav"}"#,
+            r#"{"cue":"ring","path":"x"}"#,
+            r#"{"cue":"end","cue":"message"}"#,
+            "ring",
+            "null",
+        ] {
+            assert_eq!(Cue::alert(invalid), None);
+        }
+    }
+}

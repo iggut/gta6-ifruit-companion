@@ -12,13 +12,15 @@ final class StandbyNotices implements WsClient.Listener {
     private final View card, date, brand;
     private final TextView name, body, clock;
     private final ImageView icon;
+    private final PhoneAudio audio;
     private final Runnable expire = this::clear;
     private WsClient socket;
     private boolean haptics;
     private int lastId;
     private long until;
 
-    StandbyNotices(View standby) {
+    StandbyNotices(View standby, PhoneAudio audio) {
+        this.audio = audio;
         card = standby.findViewById(R.id.noticeCard);
         name = standby.findViewById(R.id.noticeName);
         body = standby.findViewById(R.id.noticeBody);
@@ -47,13 +49,19 @@ final class StandbyNotices implements WsClient.Listener {
         if (socket != null || connection.authHeader == null) return;
         haptics = feedback;
         socket = new WsClient(connection.base, connection.token, connection.pin, this);
+        audio.listen(socket, true);
         new Thread(socket, "ifruit-standby").start();
     }
 
     void stop() {
+        audio.stop(socket);
         if (socket != null) socket.stop();
         socket = null;
         clear();
+    }
+
+    @Override public void onSound(WsClient owner, PhoneSound sound) {
+        audio.receive(owner, sound);
     }
 
     private void clear() {

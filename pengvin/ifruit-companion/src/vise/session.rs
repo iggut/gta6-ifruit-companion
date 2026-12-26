@@ -1,6 +1,6 @@
 //! A gesture belongs to exactly one acknowledged menu page. Its events
 //! never enter the title's key queue, including when the receiver vanishes.
-use crate::{phone_display::Display, server::Control};
+use crate::{cues::Cue, phone_display::Display, server::Control};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -84,6 +84,7 @@ pub(crate) struct Session {
     finger: Option<Finger>,
     queue: VecDeque<(Action, Instant)>,
     sent: Option<Instant>,
+    feedback: Option<Cue>,
 }
 impl Session {
     #[cfg(test)]
@@ -106,6 +107,10 @@ impl Session {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.feedback = None;
+        self.clear_pending();
+    }
+    fn clear_pending(&mut self) {
         self.queue.clear();
         self.finger = None;
     }
@@ -148,6 +153,40 @@ impl Session {
     }
     pub(crate) fn idle_provider(&self) -> bool {
         self.provider.is_some() && self.active() && !self.touching() && self.queue.is_empty()
+    }
+    // An emitted command alone is not evidence of a hit. Wait for the same
+    // app to change its page or close it. Probes and idle redraws are silent.
+    fn recent_cue(&self, now: Instant) -> Option<Cue> {
+        if self.conflict
+            || self.expired(now)
+            || now.saturating_duration_since(self.sent?) > Duration::from_millis(250)
+        {
+            return None;
+        }
+        self.feedback
+    }
+    pub(crate) fn page_cue(&self, page: &Page, now: Instant) -> Option<Cue> {
+        let old = self.owner.as_ref()?;
+        if page.app != old.app
+            || page.target != old.target
+            || page.challenge != old.challenge
+            || page.revision < old.revision
+            || (page.open && page.revision == old.revision)
+        {
+            return None;
+        }
+        self.recent_cue(now)
+    }
+    pub(crate) fn provider_cue(&self, generation: u64, now: Instant) -> Option<Cue> {
+        if self.provider?.0 != generation {
+            return None;
+        }
+        self.recent_cue(now)
+    }
+    pub(crate) fn reject_feedback(&mut self, generation: u64) {
+        if self.provider.is_some_and(|(id, _)| id == generation) {
+            self.feedback = None;
+        }
     }
     pub(crate) fn acknowledge(&mut self, page: Page, now: Instant) -> bool {
         // Another app on the same challenge causes a conflict. A successful
@@ -468,17 +507,27 @@ impl Session {
         if self.provider.is_none_or(|(id, _)| id != generation) {
             return 0;
         }
-        if blocked || self.expired(now) {
+        if self.expired(now) {
             self.cancel();
+            return 0;
+        }
+        if blocked {
+            // A provider can poll while preparing the next frame. Drop
+            // pending input without forgetting the command already taken.
+            self.clear_pending();
             return 0;
         }
         let Some(a) = self.pop(now) else {
             return 0;
         };
         // v1 has no hold action. Never downgrade one into a tap.
+        if a.held_ms.is_some() {
+            self.feedback = None;
+            return 0;
+        }
         let xy = |v: f32| (v * 65535.).round() as u64;
         match a.kind {
-            "tap" if a.held_ms.is_none() => 1 | (xy(a.x) << 8) | (xy(a.y) << 24),
+            "tap" => 1 | (xy(a.x) << 8) | (xy(a.y) << 24),
             "up" => 2,
             "down" => 3,
             "left" => 4,
@@ -508,6 +557,14 @@ impl Session {
             }
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
+            self.feedback = match a.kind {
+                "tap" | "accept" => Some(Cue::Select),
+                "back" => Some(Cue::Back),
+                "up" | "down" | "left" | "right" | "tab_left" | "tab_right" | "scroll" => {
+                    Some(Cue::Move)
+                }
+                _ => None,
+            };
             return Some(a);
         }
         None

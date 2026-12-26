@@ -162,10 +162,11 @@
                 <Button android:id="@+id/manualSetup" style="@style/Action"
                     android:visibility="gone" android:layout_width="match_parent"
                     android:layout_weight="0" android:text="Use manual setup"/>
-                <TextView style="@style/Label" android:text="Touch and display" android:fontFamily="sans-serif-medium"
+                <TextView style="@style/Label" android:text="Touch, sound and display" android:fontFamily="sans-serif-medium"
                     android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
+                <CheckBox android:id="@+id/chkSounds" style="@style/Preference" android:text="Phone sounds"/>
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
                 <TextView style="@style/Hint" android:layout_marginTop="14dp"

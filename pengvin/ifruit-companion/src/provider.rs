@@ -22,6 +22,7 @@ pub(super) fn disconnect(bridge: &Arc<Bridge>) {
 
 struct Owner {
     id: usize,
+    predecessor: Option<u64>,
     revision: u64,
     until: Instant,
     picture: Option<Arc<Vec<u8>>>,
@@ -39,6 +40,7 @@ struct Layer {
 #[derive(Default)]
 pub(crate) struct Surface {
     owner: Option<Owner>,
+    closed: Option<u64>,
     layer: Layer,
     conflict_until: Option<Instant>,
     generation: u64,
@@ -56,12 +58,15 @@ impl Surface {
 
     fn show(&mut self, id: usize, revision: u64, data: &[u8], watching: bool, now: Instant) {
         self.expire(now);
+        self.closed = None;
         let until = now + LEASE;
+        let mut predecessor = None;
         if let Some(owner) = &mut self.owner {
             if owner.id != id {
                 // No last-writer-wins. Require a full lease without a competitor.
                 owner.picture = None;
                 owner.submitted = false;
+                owner.predecessor = None;
                 self.conflict_until = Some(until);
                 return;
             }
@@ -69,6 +74,7 @@ impl Surface {
                 return;
             }
             if owner.revision != revision {
+                predecessor = owner.submitted.then_some(self.generation);
                 self.owner = None;
             }
         }
@@ -76,6 +82,7 @@ impl Surface {
             self.generation = self.generation.wrapping_add(1) | (1 << 63);
             self.owner = Some(Owner {
                 id,
+                predecessor,
                 revision,
                 until,
                 picture: None,
@@ -87,6 +94,26 @@ impl Surface {
         o.until = until;
         if watching && self.conflict_until.is_none() && o.picture.is_none() {
             o.picture = Some(Arc::new(data.to_vec()));
+        }
+    }
+
+    // A new surface after close, conflict or expiry must never confirm
+    // a recent tap intended for the former owner, even if its ID is reused.
+    pub(super) fn predecessor(&self) -> Option<u64> {
+        self.owner
+            .as_ref()
+            .and_then(|o| o.predecessor)
+            .or(self.closed)
+    }
+
+    fn close(&mut self, id: usize, now: Instant) {
+        self.expire(now);
+        if let Some(owner) = &self.owner
+            && owner.id == id
+        {
+            self.closed =
+                (owner.submitted && self.conflict_until.is_none()).then_some(self.generation);
+            self.owner = None;
         }
     }
 
@@ -208,9 +235,7 @@ pub unsafe extern "C" fn ifruit_phone_v1(
         };
         let now = Instant::now();
         match command {
-            0 if revision == 0 && surface.owner.as_ref().is_some_and(|o| o.id == id) => {
-                surface.owner = None
-            }
+            0 if revision == 0 => surface.close(id, now),
             1 if revision != 0 && !pixels.is_null() && len == RGBA_BYTES => {
                 let data = unsafe { std::slice::from_raw_parts(pixels, len) };
                 surface.show(id, revision, data, bridge.has_viewer(), now);
@@ -233,6 +258,27 @@ mod sdk;
 mod tests {
     use super::{sdk::*, *};
     use crate::server::Control;
+
+    #[test]
+    fn feedback_requires_an_uninterrupted_change_by_the_same_owner() {
+        let mut s = Surface::default();
+        let now = Instant::now();
+        s.show(1, 1, &[1], true, now);
+        let first = s.route(Route::Native, true, false, now).0;
+        s.show(1, 2, &[2], true, now);
+        assert_eq!(Some(first), s.predecessor().map(Route::Provider));
+        s.show(2, 1, &[3], true, now);
+        assert_eq!(s.predecessor(), None);
+        s.show(1, 3, &[4], true, now + LEASE);
+        assert_eq!(s.predecessor(), None);
+        let new = s.route(Route::Native, true, false, now + LEASE).0;
+        s.close(2, now + LEASE);
+        assert_eq!(s.predecessor(), None);
+        s.close(1, now + LEASE);
+        assert_eq!(Some(new), s.predecessor().map(Route::Provider));
+        s.show(2, 2, &[5], true, now + LEASE);
+        assert_eq!(s.predecessor(), None);
+    }
 
     #[test]
     fn passive_texture_never_claims_inputs_and_replays_after_a_gap() {

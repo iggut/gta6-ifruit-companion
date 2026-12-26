@@ -1,6 +1,7 @@
 //! Optional VISE handshake. The phone display can be mirrored independently;
 //! only an attached menu which responds to a live probe gets controls.
 mod boat;
+mod comms;
 mod contractor;
 mod folder;
 mod fruitbridge;
@@ -13,6 +14,7 @@ mod stance;
 mod sunshine;
 mod trailer;
 mod trap;
+mod trap_ring;
 pub(crate) use notice::Notices;
 pub(crate) use session::{Page, Session};
 
@@ -128,6 +130,7 @@ type Adapter = fn(&str, &str) -> Option<String>;
 // Each independent provider checks the exact upstream script in adapt().
 // Share the manifest across staging, cleanup and the installed-source test.
 const APPS: &[(&str, &str, Adapter)] = &[
+    ("vise", "lib/phone_comms.luau", comms::adapt),
     ("palmshift", "palmshift_rt.luau", palmshift::adapt),
     ("fruitbridge", "fruitbridge.luau", fruitbridge::adapt),
     ("vi-stance", "lib/vise_stance_app.luau", stance::adapt),
@@ -138,6 +141,7 @@ const APPS: &[(&str, &str, Adapter)] = &[
     ),
     ("vise-trailer", "vise_trailer.luau", trailer::adapt),
     ("vicehustling", "drug_menu.luau", trap::adapt),
+    ("vicehustling", trap_ring::PATH, trap_ring::adapt),
 ];
 
 fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
@@ -543,7 +547,11 @@ end"#,
             assert_eq!(files.len(), 1, "{id}");
             let (name, adapted) = &files[0];
             assert_eq!(*name, path);
-            assert!(adapted.contains("ifruit_phone"));
+            let marker = match path {
+                "lib/phone_comms.luau" | trap_ring::PATH => "ifruit:sound_v1",
+                _ => "ifruit_phone",
+            };
+            assert!(adapted.contains(marker));
             if id == "palmshift" {
                 assert!(adapted.contains("press(0xDB,"));
             }
@@ -562,8 +570,10 @@ end"#,
                 );
             }
             let harness = match id {
+                "vise" => Some(comms::HARNESS),
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
+                "vicehustling" if path == trap_ring::PATH => Some(trap_ring::HARNESS),
                 "vicehustling" => Some(include_str!("../../tests/trap.luau")),
                 "real-garages-vi" => Some(include_str!("../../tests/sunshine.luau")),
                 _ => None,

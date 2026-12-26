@@ -1,3 +1,6 @@
+#[path = "cues.rs"]
+pub(crate) mod cues;
+
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
@@ -411,6 +414,7 @@ struct Pointer {
 }
 
 pub struct Bridge {
+    pub(crate) sounds: cues::Sounds,
     pub(crate) config: Config,
     pub commands: Mutex<PendingControls>,
     // The HTTP fallback can take over a gesture before the old socket closes.
@@ -506,6 +510,7 @@ impl Bridge {
             #[cfg(unix)]
             published_route: AtomicU32::new(0),
             status_tx,
+            sounds: cues::Sounds::default(),
             ready: AtomicBool::new(false),
             window_focused: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
@@ -850,7 +855,12 @@ impl Bridge {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
         let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-        if menu.acknowledge(page, Instant::now()) {
+        let now = Instant::now();
+        let response = menu.page_cue(&page, now);
+        if menu.acknowledge(page, now) {
+            if let Some(cue) = response {
+                self.phone_sound(cue);
+            }
             pending.next_route();
             if let Some(old) = pointer.owner.take() {
                 pointer.interrupted = Some(old);

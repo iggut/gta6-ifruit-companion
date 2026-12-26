@@ -77,6 +77,12 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == "ifruit:sound_v1" {
+                if let Some(cue) = crate::cues::Cue::alert(body) {
+                    bridge.phone_sound(cue);
+                }
+                return;
+            }
             bridge
                 .notices
                 .receive(topic, body, std::time::Instant::now());
@@ -120,6 +126,7 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
             if listen(notice::CALL_ENDED) {
                 listen(notice::CALL_STARTED);
             }
+            listen("ifruit:sound_v1");
         }
         READY.store(status == 0, Ordering::Release);
         status

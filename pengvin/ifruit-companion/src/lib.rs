@@ -5,12 +5,14 @@ mod input_queue;
 mod jpeg;
 mod managed;
 mod mirror;
+mod phone_audio;
 mod phone_display;
 mod phone_state;
 mod phone_touch;
 mod phone_view;
 mod provider;
 mod server;
+use server::cues;
 mod vise;
 mod wake;
 mod ws;
@@ -456,6 +458,7 @@ impl Watches {
 }
 
 struct Companion {
+    audio: phone_audio::PhoneAudio,
     host: Host,
     bridge: Arc<Bridge>,
     capture: Capture,
@@ -812,6 +815,7 @@ impl NativeMod for Companion {
                 visible: Arc::clone(&bridge.visible),
                 paint: mirror::Paint::default(),
             },
+            audio: phone_audio::PhoneAudio::install(host),
             bridge,
             watch: Mutex::new(None),
             route: Mutex::new(mirror::Route::Native),
@@ -1249,7 +1253,7 @@ impl NativeMod for Companion {
         let composed = watch.as_ref().is_some_and(|w| w.composed);
         let base = mirror::Route::select(display, phone, painted, composed);
         let base = self.capture.paint.direct(base);
-        let (route, pixels) = {
+        let (route, pixels, predecessor) = {
             let mut surface = self
                 .bridge
                 .surface
@@ -1258,16 +1262,58 @@ impl NativeMod for Companion {
             surface.sample_layer(
                 (watching && composed && display.is_none()).then_some(&self.capture.paint),
             );
-            surface.route(
+            let (route, pixels) = surface.route(
                 base,
                 watching,
                 self.bridge.vise_overlay.load(Ordering::Acquire),
                 Instant::now(),
-            )
+            );
+            (route, pixels, surface.predecessor())
         };
         let app = route != mirror::Route::Native;
         let mut previous = self.route.lock().unwrap();
         let changed = *previous != route;
+        let mut feedback = None;
+        if changed && !disconnect && watching {
+            // A new generation of the same private or registered page
+            // confirms that the app processed the most recent gesture.
+            let prior = match (*previous, route) {
+                (
+                    mirror::Route::Provider(id),
+                    mirror::Route::Provider(_) | mirror::Route::Protected | mirror::Route::Native,
+                ) => predecessor.filter(|&old| old == id),
+                (
+                    mirror::Route::Direct {
+                        app: a,
+                        screen: x,
+                        stamp: first,
+                        ..
+                    },
+                    mirror::Route::Direct {
+                        app: b,
+                        screen: y,
+                        stamp: next,
+                        ..
+                    },
+                ) if a == b && x == y && first != next => Some(mirror::DIRECT | first),
+                _ => None,
+            };
+            if let Some(id) = prior {
+                feedback = self
+                    .bridge
+                    .handset
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .provider_cue(id, Instant::now());
+                // A provider closing its own surface confirms Back only.
+                if matches!(route, mirror::Route::Native | mirror::Route::Protected)
+                    && feedback != Some(cues::Cue::Back)
+                {
+                    feedback = None;
+                }
+            }
+        }
+
         if changed || disconnect {
             self.host
                 .log(LogLevel::Info, &format!("iFruit phone source {route:?}"));
@@ -1344,6 +1390,10 @@ impl NativeMod for Companion {
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
         self.bridge.window_focused.store(focused, Ordering::Relaxed);
+        if let Some(cue) = feedback {
+            self.bridge.phone_sound(cue);
+        }
+        self.audio.drain(|cue| self.bridge.phone_sound(cue));
         // Set the preference before the input queue can wake the phone.
         self.phone_view.update(self.host, &self.bridge);
         if camera_mode && focused {
@@ -1376,21 +1426,28 @@ impl NativeMod for Companion {
             self.capture.paint.app_action(route, action);
         }
         let home = touch_active && !app && watching && focused && !changed;
-        self.bridge
-            .grid
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .update(if home { phone } else { Default::default() }, || {
-                self.host.phone().tiles()
-            });
+        let moved = {
+            let mut grid = self.bridge.grid.lock().unwrap_or_else(|e| e.into_inner());
+            let state = if home { phone } else { Default::default() };
+            grid.update(state, || self.host.phone().tiles());
+            grid.focus_changed(state)
+        };
+        if moved {
+            self.bridge.phone_sound(cues::Cue::Move);
+        }
         let backs = self.bridge.back_presses.load(Ordering::Relaxed);
         input.tick(
             Instant::now(),
             |key, down| {
                 if managed != 0 {
-                    if down && let mirror::Route::Managed { screen, .. } = route {
-                        self.capture.paint.press(screen, managed, key);
+                    if down
+                        && let mirror::Route::Managed { screen, .. } = route
+                        && self.capture.paint.press(screen, managed, key)
+                    {
+                        self.bridge.phone_key_sound(key);
                     }
+                    // Consume renderer rejections silently. Never retry them
+                    // against another app or pass them on to gameplay.
                     true
                 } else {
                     self.host.input_ext().inject_key(key, down)
@@ -1438,8 +1495,12 @@ impl NativeMod for Companion {
             {
                 let action = handset.poll_provider(id, !enabled, now);
                 drop(handset);
-                if action != 0 {
-                    self.capture.paint.send(screen, app, stamp, action);
+                if action != 0 && !self.capture.paint.send(screen, app, stamp, action) {
+                    self.bridge
+                        .handset
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reject_feedback(id);
                 }
             }
         } else {
@@ -1453,6 +1514,7 @@ impl NativeMod for Companion {
     }
 
     fn shutdown(&self) {
+        self.audio.shutdown();
         provider::disconnect(&self.bridge);
         vise::shutdown(self.host);
         if let Some(display) = &self.phone_display {

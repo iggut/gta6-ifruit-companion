@@ -149,6 +149,13 @@ impl InputQueue {
             }
             return;
         }
+        if matches!(control, Control::Button(..))
+            && visible
+            && interactive_open
+            && !bridge.app_screen.load(Ordering::Acquire)
+        {
+            bridge.phone_key_sound(key);
+        }
         if matches!(control, Control::Button(0x1b, _)) {
             bridge.back_presses.fetch_add(1, Ordering::Relaxed);
         }

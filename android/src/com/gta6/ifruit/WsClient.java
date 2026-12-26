@@ -24,6 +24,7 @@ final class WsClient implements Runnable {
 
     interface Listener {
         default void onError(WsClient owner, String reason) {}
+        default void onSound(WsClient owner, PhoneSound sound) {}
         void onStatus(WsClient owner, CompanionClient.Status status);
         void onState(WsClient owner, boolean open);
     }
@@ -284,6 +285,9 @@ final class WsClient implements Runnable {
             JSONObject obj = new JSONObject(text);
             if ("status".equals(obj.optString("t", ""))) {
                 listener.onStatus(this, CompanionClient.parseStatus(obj));
+            } else if ("phone_sound".equals(obj.opt("t"))) {
+                PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"));
+                if (sound != null) listener.onSound(this, sound);
             } else if ("error".equals(obj.optString("t", ""))) {
                 listener.onError(this, obj.optString("error", "declined"));
             }

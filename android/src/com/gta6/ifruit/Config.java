@@ -23,6 +23,7 @@ public final class Config {
     public static boolean legacyQuery(Context c) { return prefs(c).getBoolean("legacy_query", false); }
     public static boolean naturalScroll(Context c) { return prefs(c).getBoolean("natural_scroll", false); }
     public static boolean hapticsEnabled(Context c) { return prefs(c).getBoolean("haptics", true); }
+    public static boolean soundsEnabled(Context c) { return prefs(c).getBoolean("phone_sounds", true); }
     public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
 
@@ -39,10 +40,12 @@ public final class Config {
                 .apply();
     }
 
-    public static void savePrefs(Context c, boolean naturalScroll, boolean haptics, boolean showOverlay, boolean lockPortrait) {
+    public static void savePrefs(Context c, boolean naturalScroll, boolean haptics, boolean sounds,
+                                 boolean showOverlay, boolean lockPortrait) {
         prefs(c).edit()
                 .putBoolean("natural_scroll", naturalScroll)
                 .putBoolean("haptics", haptics)
+                .putBoolean("phone_sounds", sounds)
                 .putBoolean("show_overlay", showOverlay)
                 .putBoolean("lock_portrait", lockPortrait)
                 .apply();

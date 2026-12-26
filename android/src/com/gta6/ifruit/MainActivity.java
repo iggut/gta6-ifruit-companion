@@ -59,11 +59,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet;
     private StandbyNotices notices;
+    private PhoneAudio audio;
     private boolean standbyCapable;
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, hints, portrait, legacy;
+    private CheckBox natural, haptics, sounds, hints, portrait, legacy;
     private TextView gestureHint, viewOnlyLabel;
     private long openingSince = -1;
     private Button connect;
@@ -179,7 +180,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         screen = findViewById(R.id.stream);
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
-        notices = new StandbyNotices(standby);
+        audio = new PhoneAudio(getWindow().getDecorView());
+        notices = new StandbyNotices(standby, audio);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
         sheet = findViewById(R.id.sheet);
@@ -194,6 +196,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         gestureHint = findViewById(R.id.gestureHint);
         natural = findViewById(R.id.chkNaturalScroll);
         haptics = findViewById(R.id.chkHaptics);
+        sounds = findViewById(R.id.chkSounds);
         hints = findViewById(R.id.chkOverlay);
         portrait = findViewById(R.id.chkLockPortrait);
         connect = findViewById(R.id.connectBtn);
@@ -423,6 +426,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onPause() {
         resumed = false;
+        audio.release();
         stopGyro();
         pairingAttempt++;
         connect.setEnabled(true);
@@ -467,6 +471,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             immersive();
             if (cameraMode) startGyro();
         } else {
+            audio.silence();
             cancelGesture();
             // A dialog or system shade can take focus without pausing us.
             if (cameraMode) stopGyro();
@@ -491,6 +496,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         touch.setNaturalScroll(Config.naturalScroll(this));
         overlay.setOverlayEnabled(Config.showOverlay(this));
         hapticsEnabled = Config.hapticsEnabled(this);
+        audio.enable(Config.soundsEnabled(this));
         setRequestedOrientation(Config.lockPortrait(this) ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
@@ -513,6 +519,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pairingAttempt++;
         legacy.setChecked(Config.legacyQuery(this));
         editing = true;
+        audio.silence();
         endSession(true);
         immersive();
         host.setText(Config.host(this));
@@ -520,6 +527,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pin.setText(Config.pin(this));
         natural.setChecked(Config.naturalScroll(this));
         haptics.setChecked(Config.hapticsEnabled(this));
+        sounds.setChecked(Config.soundsEnabled(this));
         hints.setChecked(Config.showOverlay(this));
         portrait.setChecked(Config.lockPortrait(this));
         setupMsg.setVisibility(View.GONE);
@@ -563,7 +571,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
                     Config.save(this, p.host, p.token, p.pin, legacyQuery);
-                    Config.savePrefs(this, natural.isChecked(), haptics.isChecked(),
+                    Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked());
                     applyPreferences();
                     beginViewing();
@@ -692,6 +700,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void startWs(PhoneSession current) {
         if (wsClient != null || session != current || !current.active) return;
         WsClient client = new WsClient(current.client.base, current.client.token, current.client.pin, new WsClient.Listener() {
+            @Override public void onSound(WsClient owner, PhoneSound sound) {
+                audio.receive(owner, sound);
+            }
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
                     if (owner != wsClient || session != current || current.staleStatus(s)) return;
@@ -738,11 +749,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
         });
         wsClient = client;
+        audio.listen(client, false);
         new Thread(client, "ifruit-ws").start();
     }
 
     private void stopWs() {
         WsClient ws = wsClient;
+        audio.stop(ws);
         wsClient = null;
         wsOpen = false;
         if (ws != null) ws.stop();
@@ -1146,6 +1159,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // before closing the sheet, stowing, or resolving a button's command.
     private void bindSheetAction(int id, Runnable action) {
         View button = findViewById(id);
+        button.setSoundEffectsEnabled(false);
         button.setOnTouchListener((v, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
                 v.setTag(new SheetPress(event.getDownTime(), appGeneration));
@@ -1256,6 +1270,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // A shutter button held across a close and reopen belongs to the old viewfinder.
     private void bindCameraButton(int id, String action) {
         View button = findViewById(id);
+        button.setSoundEffectsEnabled(false);
         button.setOnTouchListener((v, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) v.setTag(gyroGeneration);
             return false;

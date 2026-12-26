@@ -711,14 +711,43 @@ def test_landscape(f, tagged, status):
     print('Landscape pixels, margins, touch mapping, Back and rotation cancellation passed', flush=True)
 
 
-def test_standby_notices(f, launch):
+def push_json(f, event):
+    data = json.dumps(event).encode()
+    length = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
+    f.ws_connection.sendall(b'\x81' + length + data)
+
+
+class SoundProbe:
+    """Only opt in on the disposable AVD. Observe successful SoundPool starts, never notice text."""
+    def __init__(self, f):
+        self.f = f
+        self.pid = shell('pidof', '-s', APP)
+        assert self.pid.isdigit()
+        self.expected = []
+
+    def send(self, id_, cue):
+        push_json(self.f, dict(t='phone_sound', id=id_, cue=cue))
+
+    def plays(self):
+        logs = adb('logcat', '-d', '-b', 'main', '--pid=' + self.pid, '-v', 'raw',
+                   'iFruitAudio:D', '*:S').decode()
+        return re.findall(r'^played (\w+)$', logs, re.MULTILINE)
+
+    def expect(self, *cues):
+        self.expected.extend(cues)
+        if cues:
+            wait_for(lambda: len(self.plays()) >= len(self.expected), timeout=4)
+        time.sleep(.3)  # Also catch duplicates or invalid cues queued behind the expected ones.
+        actual = self.plays()
+        assert actual == self.expected, (actual, self.expected)
+
+
+def test_standby_notices(f, launch, sounds):
     def push(notice):
         status = dict(t='status', ok=True, game_hooked=True, batch_input=True,
                       phone_visible=f.visible, viewer=f.visible, ws=True,
                       standby_notices=True, notice=notice)
-        data = json.dumps(status).encode()
-        length = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
-        f.ws_connection.sendall(b'\x81' + length + data)
+        push_json(f, status)
 
     def card(name, body):
         ui = views()
@@ -746,6 +775,17 @@ def test_standby_notices(f, launch):
     push(notice)
     live = views()
     assert 'handle' in live and 'noticeCard' not in live
+    sounds.expect()  # No sound from a notice snapshot or a local tap.
+    for value in (0, -1, 2147483648, 1.0, '1', None):
+        sounds.send(value, 'move')
+    sounds.send(1, 'custom.ogg')
+    sounds.send(1, 'move')
+    sounds.send(1, 'move')
+    sounds.expect('move')
+    for seq, cue in enumerate(('select', 'back', 'message', 'ring', 'end'), 2):
+        sounds.send(seq, cue)
+        sounds.expect(cue)
+    print('Live phone sounds, invalid events and duplicates passed', flush=True)
 
     active, streams, polls = f.ws_connection, f.streams, len(f.polls)
     f.events.clear()
@@ -755,6 +795,12 @@ def test_standby_notices(f, launch):
     wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
     standby, polls, upgrades = f.ws_connection, len(f.polls), f.upgrades
     assert empty()
+    sounds.send(6, 'end')  # Duplicate from the previous live socket.
+    for seq, cue in enumerate(('move', 'select', 'back'), 7):
+        sounds.send(seq, cue)
+    sounds.send(10, 'message')
+    sounds.send(10, 'message')
+    sounds.expect('message')
     push(notice)
     wait_for(lambda: card('Test', notice['body']))
     capture('standby-notice')
@@ -768,8 +814,12 @@ def test_standby_notices(f, launch):
     call = dict(id=2, kind='call', name='Marina', body='', remaining_ms=10000)
     push(call)
     wait_for(lambda: card('Marina', 'Incoming call'))
+    sounds.send(11, 'ring')
+    sounds.expect('ring')
     capture('standby-call')
     push(None)
+    sounds.send(12, 'end')
+    sounds.expect('end')
     wait_for(empty)
     push(dict(notice, id=3, remaining_ms=4500))
     wait_for(lambda: card('Test', notice['body']))
@@ -787,13 +837,52 @@ def test_standby_notices(f, launch):
     reconnected = f.ws_connection
     push(dict(notice, id=5))
     wait_for(lambda: card('Test', notice['body']))
+    sounds.send(12, 'end')
+    sounds.expect()
     shell('input keyevent HOME')
     wait_for(lambda: reconnected in f.ws_closed)
+    sounds.expect()
+    assert f.ws_connection is reconnected, 'sound socket reopened in background'
     shell(*launch)
     wait_for(empty)
+    wait_for(lambda: f.ws_connection is not reconnected)
+    sounds.expect()
+    sounds.send(13, 'message')
+    sounds.expect('message')
     assert len(f.polls) == polls and f.streams == streams, 'standby restarted polling or video'
     assert not f.events and not f.visible and not f.bad_auth, f.events
     print('Standby notices, local dismissal, expiry, disconnect and pause passed', flush=True)
+
+    def toggle(enabled):
+        tap(views()['standbySetup'])
+        # Bring both the checkbox and Save into the 1080x2160 viewport.
+        shell('input swipe 530 1720 530 960 500')
+        setup = views()
+        assert setup['chkSounds'].get('checked') == str(not enabled).lower()
+        assert setup['chkHaptics'].get('checked') == 'true'
+        tap(setup['chkSounds'])
+        before = f.upgrades
+        f.visible = True
+        tap(setup['connectBtn'])
+        wait_for(lambda: f.upgrades > before)
+        wait_for(lambda: 'handle' in views())
+
+    toggle(False)
+    sounds.send(14, 'message')
+    sounds.send(15, 'move')
+    sounds.expect()
+    active = f.ws_connection
+    f.visible = False
+    push(None)
+    wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
+    wait_for(empty)
+    sounds.send(16, 'ring')
+    sounds.expect()
+    toggle(True)
+    sounds.send(16, 'ring')
+    sounds.send(17, 'back')
+    sounds.expect('back')
+    print('Standby alerts, pause, reconnect and independent phone sound preference passed', flush=True)
 
 
 def test_relay(f, scratch):
@@ -1148,7 +1237,11 @@ def test_app(f, port, code, local, apk):
     assert f.upgrades == 1 and 'noticeCard' not in views(), 'legacy standby opened a socket'
     print('Stale WebSocket close ignored and real game close confirmed', flush=True)
     f.image, f.frame_route, f.menu_touch = HOME, None, False
-    test_standby_notices(f, launch)
+    shell('setprop', 'log.tag.iFruitAudio', 'DEBUG')
+    try:
+        test_standby_notices(f, launch, SoundProbe(f))
+    finally:
+        shell("setprop log.tag.iFruitAudio ''")
 
 
 def main():

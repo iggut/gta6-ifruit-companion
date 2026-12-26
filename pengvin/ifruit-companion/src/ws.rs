@@ -383,6 +383,7 @@ fn handle_command(
 async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: Arc<Bridge>) {
     let touch = server::TouchSession::new(&bridge);
     let mut status_rx = bridge.status_tx.subscribe();
+    let mut sounds = bridge.sounds.subscribe();
     let mut frame_buf = FrameReader::default();
     // Push the current snapshot immediately on connect.
     let initial = status_message(&bridge);
@@ -418,6 +419,23 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: A
                         break;
                     }
                     Err(_) => break,
+                }
+            }
+            sound = sounds.recv() => {
+                // Audio never participates in status snapshots. A slow reader
+                // skips old effects instead of hearing a burst on reconnect.
+                match sound {
+                    Ok(event) => {
+                        if let Some(msg) = event.message(std::time::Instant::now())
+                            && send_frame(&mut stream, 0x1, msg.as_bytes()).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        sounds = sounds.resubscribe();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             changed = status_rx.changed() => {
@@ -1015,6 +1033,19 @@ mod tests {
         let val: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["t"], "status");
         assert_eq!(val["ws"], true);
+
+        // A phone alert is independent from the input channel and the
+        // status snapshot. It also reaches a stowed Android WebSocket.
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.phone_sound(server::cues::Cue::Message);
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        assert_eq!(hdr[0], 0x81);
+        let mut cue = vec![0; hdr[1] as usize];
+        read_exact(&mut client, &mut cue).await.unwrap();
+        let cue = serde_json::from_slice::<Value>(&cue).unwrap();
+        let id = cue["id"].as_u64().unwrap();
+        assert!((1..=i32::MAX as u64).contains(&id));
+        assert_eq!(cue, json!({"t":"phone_sound", "id":id, "cue":"message"}));
 
         // A rejected action gets one reason on the same socket. The next
         // command must still run, with no retry of the rejected action.

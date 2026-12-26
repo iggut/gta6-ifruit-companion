@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Grid {
     active: bool,
+    focus: crate::cues::HomeFocus,
     finger: Option<Finger>,
     pending: Option<Scroll>,
 }
@@ -66,6 +67,14 @@ impl Grid {
             self.finger = None;
         }
         handled
+    }
+
+    pub fn focus_changed(&mut self, state: PhoneState) -> bool {
+        self.focus.changed(self.active.then_some(state.selected))
+    }
+
+    pub fn tracks_focus(&self) -> bool {
+        self.active
     }
 
     pub fn update(&mut self, state: PhoneState, tiles: impl FnOnce() -> Vec<PhoneTile>) {
