@@ -1362,6 +1362,49 @@ def test_live_notices(f, sounds, card):
     print('Live message layout, touch route, expiry, exclusions and silent handoff passed', flush=True)
 
 
+def test_live_call_handoff(f):
+    """Yield video only after a fresh read. No stow, key, or automatic answer."""
+    active, streams = f.ws_connection, f.streams
+    f.events.clear()
+    f.touch = False
+    f.view_only = f.viewer = f.visible = f.standby_notices = True
+    f.frame_route = 77
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:0000004D' + HOME[2:]
+    f.live_prompt = {}
+    before = len(f.polls)
+    push_json(f, dict(Fixture.status(f), t='status', call_handoff=True))
+    wait_for(lambda: len(f.polls) > before)
+    assert 'handle' in views(), 'obsolete call interrupted the stream'
+    f.live_prompt = dict(call_handoff=True)
+    push_json(f, dict(Fixture.status(f), t='status'))
+    wait_for(lambda: views().get('status', {}).get('text') == 'Tap to wake')
+    assert 'callAnswer' not in views(), 'handoff hint granted call buttons'
+    assert active not in f.ws_closed and f.ws_connection is active
+    f.viewer = False
+    f.live_prompt = {}
+    stop = threading.Event()
+
+    def heartbeat():
+        for revision in range(1, 41):
+            call = dict(id=522, name='Marina', phase='ringing', revision=revision, remaining_ms=1300)
+            push_json(f, dict(Fixture.status(f), t='status', phone_call=call))
+            if stop.wait(.3):
+                return
+
+    worker = threading.Thread(target=heartbeat)
+    worker.start()
+    try:
+        wait_for(lambda: 'callAnswer' in views())
+    finally:
+        stop.set()
+        worker.join()
+    push_json(f, dict(Fixture.status(f), t='status'))
+    wait_for(lambda: 'callCard' not in views())
+    assert f.ws_connection is active and active not in f.ws_closed
+    assert f.visible and f.streams == streams and not f.events, f.events
+    print('Live call handoff, stale hint, separate prompt and withdrawal passed', flush=True)
+
+
 def test_standby_notices(f, launch, sounds):
     def push(notice):
         status = dict(t='status', ok=True, game_hooked=True, batch_input=True,
@@ -1601,6 +1644,7 @@ def test_standby_notices(f, launch, sounds):
     sounds.send(17, 'back')
     sounds.expect('back')
     print('Standby alerts, pause, reconnect and independent phone sound preference passed', flush=True)
+    test_live_call_handoff(f)
 
 
 def test_relay(f, scratch):

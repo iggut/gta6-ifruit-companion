@@ -698,6 +698,54 @@ mod tests {
     }
 
     #[test]
+    fn only_a_protected_vise_call_can_request_the_viewer_to_yield() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        bridge.set_visible(true);
+        let viewer = bridge.latest.subscribe();
+        let now = std::time::Instant::now();
+        let report = |owner| {
+            bridge.calls.report(
+                &json!({"owner":owner,"name":"Harbor","phase":"ringing","revision":1}).to_string(),
+                &bridge.notices,
+                now,
+            )
+        };
+        let requested = || bridge.status_json()["call_handoff"] == true;
+        bridge.protect_call(true);
+        assert!(!requested(), "native call alone");
+        bridge.protect_call(false);
+        report(43);
+        assert!(!requested(), "wait for the script thread to retire input");
+        bridge.protect_call(true);
+        assert!(requested());
+        assert!(bridge.status_json()["phone_call"].is_null());
+        assert!(bridge.status_json()["view_only"] == true);
+        let other = bridge.latest.subscribe();
+        assert!(!requested(), "another stream would block the call");
+        drop(other);
+        for flag in [
+            &bridge.camera_active,
+            &bridge.app_screen,
+            &bridge.stow_active,
+        ] {
+            flag.store(true, Ordering::Release);
+            assert!(!requested());
+            flag.store(false, Ordering::Release);
+        }
+        bridge.window_focused.store(false, Ordering::Release);
+        assert!(!requested());
+        bridge.window_focused.store(true, Ordering::Release);
+        assert!(requested());
+        report(44);
+        assert!(!requested(), "competing owners");
+        drop(viewer);
+        assert!(bridge.status_json()["phone_call"].is_null());
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
     fn phone_call_commands_require_a_live_phase_and_cannot_enter_the_input_queue() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         bridge.window_focused.store(true, Ordering::Release);

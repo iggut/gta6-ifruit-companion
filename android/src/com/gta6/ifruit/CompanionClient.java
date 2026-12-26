@@ -101,7 +101,7 @@ public final class CompanionClient {
         public boolean viewer = true; // Older servers omit the subscription flag.
         public boolean batchInput;
         public boolean ws;
-        boolean standbyNotices, promptPresent;
+        boolean standbyNotices, promptPresent, callHandoff;
         Notice notice;
         PhonePrompt phonePrompt;
         public boolean config;
@@ -165,6 +165,13 @@ public final class CompanionClient {
         }
 
         void normalizeControls() {
+            // Only a protected native phone may yield video to a standby call.
+            // Check conflicts before clearing any of the other control flags.
+            callHandoff &= standbyNotices && headerAuth && ws && batchInput && gameHooked
+                    && viewer && phoneVisible && viewOnly && scopedInput && frameRoutes
+                    && routeId > 0 && routeId <= 0xffff_ffffL && !promptPresent && !stowing
+                    && !touch && !camera && !textInput && !textClear && !menuTouch && !managedApp
+                    && !tapSelect && !backOnly && !swipePages && !landscape && appControls == 0;
             // A focused app field is separate from ordinary touch and buttons.
             textInput &= ws && batchInput && gameHooked && viewer && phoneVisible && viewOnly
                     && frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
@@ -255,6 +262,7 @@ public final class CompanionClient {
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
+        s.callHandoff = Boolean.TRUE.equals(o.opt("call_handoff"));
         if (s.standbyNotices) {
             s.notice = Notice.parse(o.optJSONObject("notice"));
             s.promptPresent = !o.isNull("phone_call") || !o.isNull("phone_offer");

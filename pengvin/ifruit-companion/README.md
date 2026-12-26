@@ -23,6 +23,8 @@ For an incoming call identified by [PhoneComms](VISE.md#incoming-calls), the pai
 
 A short lease, game focus and the current script owner gate the buttons. Losing the active phone app, changing phase or missing the timing window invalidates queued actions. Native calls and unidentified callers remain preview-only. Phone navigation and stow retries stop during recognised calls. Conversation audio stays in the game.
 
+When a supported PhoneComms call takes over the native phone while one viewer is streaming, the host can send `call_handoff: true`. Android confirms this with a fresh status read before stopping video. It keeps the authenticated socket and sends no stow or call command. Only a subsequent `phone_call` on standby can enable buttons. Tap the wallpaper after the call to resume viewing.
+
 For [timed requests](VISE.md#standby-requests), `phone_offer` contains `id`, `revision`, `app`, `name`, `body`, `seconds` and `remaining_ms`. The seconds come from the mod. The shorter lifetime in milliseconds limits how long to display a card without an update. Send `{"t":"phone_offer","offer_id":14,"revision":3,"action":"later"}` on the same authenticated socket, using the current offer ID and revision. Valid actions are `accept`, `later` and `decline`. Clear the buttons on expiry, withdrawal, a call or disconnect. Never retry a tap on another card.
 
 ## Third-party phone apps

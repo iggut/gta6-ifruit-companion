@@ -414,6 +414,8 @@ pub struct StatusSnapshot {
     #[cfg(unix)]
     call_version: Option<(u32, u32)>,
     #[cfg(unix)]
+    call_handoff: bool,
+    #[cfg(unix)]
     offer_version: Option<(u32, u32)>,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
@@ -536,6 +538,8 @@ impl Bridge {
             notice_id: 0,
             #[cfg(unix)]
             call_version: None,
+            #[cfg(unix)]
+            call_handoff: false,
             #[cfg(unix)]
             offer_version: None,
             stream_fps: 60,
@@ -678,10 +682,9 @@ impl Bridge {
         #[cfg(unix)]
         let notice_id = self.notices.id(Instant::now());
         #[cfg(unix)]
-        let call_version = self
-            .calls
-            .version(Instant::now())
-            .filter(|_| self.call_available());
+        let call = self.calls.version(Instant::now());
+        #[cfg(unix)]
+        let call_version = call.filter(|_| self.call_available());
         #[cfg(unix)]
         let offer_version = self
             .offers
@@ -756,6 +759,20 @@ impl Bridge {
             notice_id,
             #[cfg(unix)]
             call_version,
+            // A single viewer can yield to the standby call UI. This hint
+            // has no action ID. Keep the no-viewer check on every command.
+            #[cfg(unix)]
+            call_handoff: pending.call_only
+                && call.is_some()
+                && viewer
+                && self.latest.receiver_count() == 1
+                && visible
+                && !app
+                && !camera
+                && !cell_cam
+                && !stowing
+                && self.window_focused.load(Ordering::Acquire)
+                && !self.stopping.load(Ordering::Acquire),
             #[cfg(unix)]
             offer_version,
             #[cfg(unix)]
@@ -835,7 +852,9 @@ impl Bridge {
             let mut status = status;
             status["standby_notices"] = Value::Bool(true);
             status["notice"] = self.notices.json(Instant::now());
-            if snap.call_version.is_some() {
+            if snap.call_handoff {
+                status["call_handoff"] = Value::Bool(true);
+            } else if snap.call_version.is_some() {
                 status["phone_call"] = self.calls.json(Instant::now());
             } else if snap.offer_version.is_some() && self.offer_available(Instant::now()) {
                 status["phone_offer"] = self.offers.json(Instant::now());

@@ -777,10 +777,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current || !owner.currentStatus(s)
                             || current.staleStatus(s)) return;
                     current.pushedStatus++;
-                    // The initial WS snapshot may predate an HTTP status and
-                    // frame received during pairing. Confirm a close with a
-                    // fresh read before tearing down a live native session.
-                    if (s.batchInput && !s.phoneVisible && current.phoneWasOpen()) {
+                    // The initial WS snapshot can predate a newer frame. Confirm
+                    // a close or call handoff before giving up the video stream.
+                    if (s.callHandoff || (s.batchInput && !s.phoneVisible && current.phoneWasOpen())) {
                         if (current.polling) current.refreshPending = true;
                         else poll();
                         return;
@@ -1004,6 +1003,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         else if (!s.ws) notices.stop();
         applyCameraMode(s.camera && canTouch() && standby.getVisibility() != View.VISIBLE);
         updateConfigButtons(s);
+        if (s.callHandoff && wsClient != null && wsClient.currentStatus(s)) {
+            // Yield only the video. The host requires a fresh standby prompt
+            // on the authenticated socket before it will accept a call action.
+            sleepPhone(false);
+            return;
+        }
         if (wasLive && !s.phoneVisible && (s.batchInput || !current.live(now()))) {
             sleepPhone(false); // closed from the game, leave it closed
             return;

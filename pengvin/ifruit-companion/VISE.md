@@ -161,6 +161,8 @@ Use the standard PhoneComms `contact:call_incoming` API and the usual answer, de
 
 A notification, ringtone or `vise.phone.call_started` event alone can only create a preview. Outgoing calls have no remote buttons. If the mod supplies its own call UI, leave that UI in control.
 
+For an incoming call over the native iFruit screen, the companion can pause a single viewer and switch to standby. Keep using the same PhoneComms callbacks. Android waits for the game to identify the call again after the video stream closes.
+
 To test with a copied save and a disposable VISE profile, copy [phone-actions.luau](tests/phone-actions.luau) into the profile's `.pengvin/data/vise/user-scripts` directory. Open iFruit and stow it with Android in the foreground. Answer the first test call, end it and decline the second. Check the VISE log for one answer, one hangup and one decline.
 
 ## Standby previews

@@ -3,6 +3,33 @@ package com.gta6.ifruit;
 import java.util.List;
 
 public class SessionTest {
+    private static void callHandoff() {
+        for (int condition = 0; condition <= 12; condition++) {
+            CompanionClient.Status s = new CompanionClient.Status();
+            s.gameHooked = s.viewer = s.phoneVisible = s.batchInput = s.viewOnly = true;
+            s.frameRoutes = s.scopedInput = s.standbyNotices = s.ws = s.headerAuth = true;
+            s.routeId = 14;
+            s.callHandoff = true;
+            switch (condition) {
+                case 1: s.camera = true; break;
+                case 2: s.stowing = true; break;
+                case 3: s.headerAuth = false; break;
+                case 4: s.scopedInput = false; break;
+                case 5: s.promptPresent = true; break;
+                case 6: s.textInput = true; break;
+                case 7: s.managedApp = true; break;
+                case 8: s.touch = true; break;
+                case 9: s.viewOnly = false; break;
+                case 10: s.routeId = 0; break;
+                case 11: s.viewer = false; break;
+                case 12: s.callHandoff = false; break;
+            }
+            s.normalizeControls();
+            if (s.callHandoff != (condition == 0))
+                throw new AssertionError("unexpected call handoff " + condition);
+        }
+    }
+
     private static void cameraRoutes() {
         PhoneSession session = new PhoneSession("", "", "");
         CompanionClient.Status first = new CompanionClient.Status();
@@ -645,6 +672,7 @@ public class SessionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        callHandoff();
         folderToApp();
         appButtons();
         swipePages();
