@@ -23,6 +23,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         back_only: false,
         swipe_pages: false,
         swipe_rows: false,
+        swipe_values: false,
         settle_home_back: false,
     }
 }
@@ -327,6 +328,46 @@ fn paged_swipes_commit_once_on_lift_and_respect_the_active_layout() {
 }
 
 #[test]
+fn adjustment_swipes_use_the_contact_origin_and_wait_for_release() {
+    let (mut s, c, now) = connected();
+    let values = |revision| {
+        serde_json::from_value(json!({
+            "app":"contractor","target":SCREEN.id,"challenge":c,"revision":revision,
+            "open":true,"swipe_values":true
+        }))
+        .unwrap()
+    };
+    assert!(s.acknowledge(values(1), now));
+    assert!(s.requires_route());
+    for x in [0.25, 0.45, 0.85] {
+        s.touch(Some((x, 0.5, true)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.95, 0.53, false)), None);
+    let a = s.next_action(SCREEN.id, now).unwrap();
+    assert_eq!(a["kind"], "adjust_right");
+    assert_eq!(a["x"], 0.25);
+    assert_eq!(a["y"], 0.5);
+    assert!(s.queue.is_empty());
+    assert_eq!(s.page_cue(&values(2), now), Some(Cue::Move));
+    s.acknowledge(values(2), now);
+    for (x, y) in [(0.79, 0.5), (0.75, 0.5), (0.5, 0.87)] {
+        s.touch(Some((0.8, 0.5, true)), None);
+        s.touch(Some((0.3, 0.5, true)), None);
+        s.touch(Some((x, y, false)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.8, 0.5, true)), None);
+    s.touch(Some((0.2, 0.5, false)), None);
+    assert!(s.buttons(&[key(0x27)], false));
+    assert_eq!(pending(&s), ["adjust_left", "right"]);
+    s.touch(Some((0.7, 0.4, true)), None);
+    assert!(s.acknowledge(page(c, 2), now));
+    s.touch(Some((0.25, 0.4, false)), None);
+    assert!(s.queue.is_empty());
+}
+
+#[test]
 fn row_swipes_commit_one_bounded_move_before_the_selection_changes() {
     let (mut s, c, now) = connected();
     let list = |rev| Page {
@@ -447,6 +488,35 @@ fn paged_swipes_use_the_wide_apps_own_axes() {
     s.touch(Some((0.3, 0.5, true)), None);
     s.touch(Some((0.39, 0.5, false)), None);
     assert_eq!(pending(&s), ["tab_right", "down"]);
+}
+
+#[test]
+fn wide_adjustments_preserve_the_packed_touch_origin() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    let screen = Display {
+        width: 1206,
+        height: 690,
+        ..SCREEN
+    };
+    let c = probe(&mut s, screen, now);
+    s.acknowledge(
+        Page {
+            swipe_values: true,
+            ..page(c, 1)
+        },
+        now,
+    );
+    s.touch(Some((0.75, 0.25, true)), None);
+    s.touch(Some((0.71, 0.85, false)), None);
+    let event = s.next_action(screen.id, now).unwrap();
+    assert_eq!(event["kind"], "adjust_right");
+    assert_eq!(event["x"], 0.75);
+    assert_eq!(event["y"], 0.25);
+    s.touch(Some((0.3, 0.8, true)), None);
+    s.cancel();
+    s.touch(Some((0.3, 0.2, false)), None);
+    assert!(s.queue.is_empty());
 }
 
 #[test]

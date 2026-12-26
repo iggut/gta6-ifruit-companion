@@ -29,6 +29,8 @@ pub(crate) struct Page {
     #[serde(default)]
     swipe_rows: bool,
     #[serde(default)]
+    swipe_values: bool,
+    #[serde(default)]
     settle_home_back: bool,
 }
 
@@ -118,6 +120,7 @@ impl Session {
                 back_only: false,
                 swipe_pages: false,
                 swipe_rows: false,
+                swipe_values: false,
                 settle_home_back: false,
             },
             now,
@@ -156,7 +159,10 @@ impl Session {
     pub(crate) fn requires_route(&self) -> bool {
         self.provider.is_some()
             || self.back_only()
-            || self.owner.as_ref().is_some_and(|p| p.swipe_rows)
+            || self
+                .owner
+                .as_ref()
+                .is_some_and(|p| p.swipe_rows || p.swipe_values)
     }
     pub(crate) fn attached_page(&self) -> bool {
         self.owner.is_some()
@@ -252,6 +258,7 @@ impl Session {
                     p.back_only,
                     p.swipe_pages,
                     p.swipe_rows,
+                    p.swipe_values,
                     p.settle_home_back,
                     s.conflict,
                 )
@@ -389,6 +396,25 @@ impl Session {
                     kind: if dx < 0. { "tab_right" } else { "tab_left" },
                     x: p[0],
                     y: p[1],
+                    held_ms: None,
+                });
+            }
+            return;
+        }
+        if finger.axis == Some(0) && self.owner.as_ref().is_some_and(|p| p.swipe_values) {
+            // One step per lift, addressed to the original painted control.
+            // Never stream repeats as the finger crosses into another row.
+            if down {
+                self.finger = Some(finger);
+            } else if (position[0] - finger.anchor[0]).abs() >= 0.10 && dx.abs() > dy.abs() {
+                self.push(Action {
+                    kind: if dx > 0. {
+                        "adjust_right"
+                    } else {
+                        "adjust_left"
+                    },
+                    x: finger.origin[0],
+                    y: finger.origin[1],
                     held_ms: None,
                 });
             }
@@ -634,9 +660,8 @@ impl Session {
             self.feedback = match a.kind {
                 "tap" | "accept" => Some(Cue::Select),
                 "back" => Some(Cue::Back),
-                "up" | "down" | "left" | "right" | "tab_left" | "tab_right" | "scroll" => {
-                    Some(Cue::Move)
-                }
+                "up" | "down" | "left" | "right" | "tab_left" | "tab_right" | "scroll"
+                | "adjust_left" | "adjust_right" => Some(Cue::Move),
                 _ => None,
             };
             return Some(a);

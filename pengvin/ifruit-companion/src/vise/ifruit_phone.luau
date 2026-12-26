@@ -21,7 +21,7 @@ function API.layout()
         landscape = if wideTarget == nil then w > h else wideTarget == true
     end
     local function add(x, y, w, h, kind, item)
-        if w > 0 and h > 0 and buttons[kind] then
+        if w > 0 and h > 0 and (buttons[kind] or kind == "adjust") then
             table.insert(regions, {x, y, x + w, y + h, kind, item})
         end
     end
@@ -46,7 +46,7 @@ function API.bind(name, options)
     local settleHomeBack = type(options) == "table" and options.settle_home_back == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
-    local repaint, restricted, paging, scrolling = false, false, false, false
+    local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
     local scrollSeq = nil
     local function scrolled()
         if scrollSeq == nil then return end
@@ -70,6 +70,7 @@ function API.bind(name, options)
                 tap_select = tapSelect and not restricted, back_only = restricted,
                 swipe_pages = paging,
                 swipe_rows = scrolling,
+                swipe_values = adjusting,
                 settle_home_back = settleHomeBack,
             })
         end
@@ -78,7 +79,7 @@ function API.bind(name, options)
         scrollSeq = nil
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
-        repaint, restricted, paging, scrolling = false, false, false, false
+        repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
         table.clear(inbox)
     end
     local function receive(d)
@@ -100,6 +101,8 @@ function API.bind(name, options)
             and d.revision == revision and type(d.seq) == "number"
             and d.seq > seq and #inbox < 4 then
             seq = d.seq
+            if (d.kind == "adjust_left" or d.kind == "adjust_right")
+                and (not adjusting or not normalized(d.x) or not normalized(d.y)) then return end
             if d.kind == "scroll" and (not scrolling or type(d.rows) ~= "number"
                 or d.rows % 1 ~= 0 or d.rows == 0 or math.abs(d.rows) > 5) then return end
             if not restricted or d.kind == "back" then table.insert(inbox, d) end
@@ -118,9 +121,11 @@ function API.bind(name, options)
         backOnly = backOnly == true
         local pages = not backOnly and type(options) == "table" and options.swipe_pages == true
         local rows = not backOnly and type(options) == "table" and options.swipe_rows == true
-        if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages or scrolling ~= rows then
+        local values = not backOnly and not pages and type(options) == "table" and options.swipe_values == true
+        if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages
+            or scrolling ~= rows or adjusting ~= values then
             target, page, revision, reply = rt, token, revision + 1, true
-            restricted, paging, scrolling = backOnly, pages, rows
+            restricted, paging, scrolling, adjusting = backOnly, pages, rows, values
             table.clear(inbox)
         end
         age += 1
@@ -154,7 +159,12 @@ function API.bind(name, options)
             scrollSeq = nil
             return nil
         end
-        if kind == "tap" then
+        if kind == "adjust_left" or kind == "adjust_right" then
+            if type(hit) ~= "function" then return nil end
+            local role, targetItem = hit(action.x, action.y, kind)
+            if role ~= "adjust" then return nil end
+            kind, item = if kind == "adjust_left" then "left" else "right", targetItem
+        elseif kind == "tap" then
             if type(hit) ~= "function" or not normalized(action.x) or not normalized(action.y) then
                 return nil
             end

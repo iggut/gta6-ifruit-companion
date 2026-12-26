@@ -159,6 +159,7 @@ local function remote(s, all, r)
     -- Swipe across tabs only on a multi-section list. Sliders and a lone
     -- section keep their normal horizontal adjustments.
     gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1
+    gestures.swipe_values = not waiting and not asking and s ~= nil and not gestures.swipe_pages
     local action = handset.poll(surface, layout, waiting)
     if not action then return end
     if waiting then return if action.kind == "back" then "back" else nil end
@@ -169,12 +170,27 @@ local function remote(s, all, r)
         if page() ~= layout then handset.scrolled() end
         return "switched"
     end
-    if action.kind ~= "tap" then return action.kind end
+    local adjusting = action.kind == "adjust_left" or action.kind == "adjust_right"
+    if not adjusting and action.kind ~= "tap" then return action.kind end
     local x, y = action.x * (1080 * W / H), action.y * 1080
     -- A control painted inside a card takes priority over the card.
     for i = #hits, 1, -1 do
         local h = hits[i]
         if x >= h.x and x < h.right and y >= h.y and y < h.bottom then
+            if adjusting then
+                -- Never turn a drag on a button into a purchase or a
+                -- change to the previously highlighted setting.
+                if not gestures.swipe_values or asking or h.kind == "tab" or h.kind == "back" then return end
+                if r then
+                    if things(r)[h.index] ~= "value" then return end
+                    row = h.index
+                else
+                    local one = s.rows[h.index]
+                    if not one or not one.change or one.slider then return end
+                    at[tab] = h.index
+                end
+                return if action.kind == "adjust_left" then "left" else "right"
+            end
             if h.kind == "back" then return "back" end
             if asking then
                 if h.kind ~= "answer" or not r or not selects(r) then return end

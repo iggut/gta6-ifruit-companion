@@ -272,6 +272,45 @@ assert(sent[#sent].back_only and not sent[#sent].swipe_rows)
 list.close()
 print("Single list moves, row bounds, opt-in and Back-only isolation passed")
 
+local adjust = {swipe_values=true}
+local form = sdk().bind("example.form", adjust)
+local fields = sdk().layout()
+fields.begin(600, 1080)
+fields.add(20, 100, 500, 80, "adjust", "volume")
+fields.add(20, 220, 500, 80, "accept", "apply")
+form.poll(77, "settings")
+probe(77, 31)
+form.poll(77, "settings")
+local formPage = sent[#sent]
+assert(formPage.swipe_values and not formPage.swipe_pages)
+local function drag(seq, kind, x, y)
+    listener({target=77, challenge=31, app="example.form", revision=formPage.revision,
+              seq=seq, kind=kind, x=x, y=y})
+end
+local function handle()
+    return form.step(77, "settings", "settings", false, {left=true, right=true, accept=true}, fields.hit)
+end
+drag(1, "adjust_left", 0.5, 0.13)
+local side, field = handle()
+assert(side == "left" and field == "volume")
+drag(2, "adjust_right", 0.5, 0.24)
+assert(handle() == nil, "drag selected a button")
+drag(3, "adjust_left", 0.5, 0.19)
+assert(handle() == nil, "drag hit a gap")
+drag(4, "adjust_left", -0.1, 0.13)
+assert(form.poll(77, "settings") == nil, "invalid drag")
+drag(5, "adjust_right", 0.4, 0.13)
+adjust.swipe_pages = true
+assert(handle() == nil and not sent[#sent].swipe_values and sent[#sent].swipe_pages)
+formPage = sent[#sent]
+drag(6, "adjust_right", 0.5, 0.13)
+assert(handle() == nil, "paging takes priority")
+adjust.swipe_pages = false
+form.poll(77, "settings", true)
+assert(sent[#sent].back_only and not sent[#sent].swipe_values)
+form.close()
+print("Opt-in adjustments, control identity and page isolation passed")
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

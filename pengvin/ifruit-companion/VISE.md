@@ -92,6 +92,18 @@ If your menu briefly blocks Cancel after closing, bind with `{settle_home_back =
 
 For a matched action, `step` also returns a third value, the hold duration in milliseconds or zero. Only stationary releases lasting at least 800 ms and at most 30 seconds can report a hold. The host checks the contact duration against the client. Reserve hold actions for controls that explicitly support them.
 
+### Adjusting the value under a finger
+
+Bind with `{swipe_values = true}` on a settings page. Mark adjustable regions while painting, using the same `boxes` layout as your tap targets. Allow `left` and `right` in `step`.
+
+```luau
+boxes.add(x, y, width, height, "adjust", setting.id)
+```
+
+A horizontal swipe across at least a tenth of the page width sends one step on release. The SDK tests where the finger started. A rightward drag returns `"right", setting.id, 0`. A leftward drag returns `"left", setting.id, 0`. Pass the returned ID to your normal adjustment handler and check that the setting is still editable. A direction button has no item ID and can still move the highlighted setting. An ordinary tap on an `"adjust"` region does nothing. For separate tap behavior, supply a hit function that returns `"adjust", id` only when its third argument is `"adjust_left"` or `"adjust_right"`.
+
+Use the current frame's `route_id` with these controls. Update the page key when a value or target changes. A changed page cancels unfinished gestures. `swipe_pages` takes priority, so switch that option off when entering a slider page. Back-only pages disable adjustments.
+
 ## Reading raw actions
 
 For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It returns an action table or `nil`. Check `action.kind` and handle physical input priority, layout validity and hit testing in your app. Call `phone.close()` when blocked to discard pending input.
@@ -125,6 +137,7 @@ Each poll returns at most one action. Ignore unknown kinds. Use the same code pa
 | `tap` | Raw `x` and `y` are normalized stream coordinates. For wide targets, convert to `(y, 1 - x)` before multiplying by the painted width and height. The layout helper already does this. Hit-test visible items from the last completed layout. Ignore gaps. `held_ms` is optional. |
 | `up`, `down`, `left`, `right` | Move the selection or adjust the current value. A vertical swipe scrolls the list and a horizontal swipe follows the finger. |
 | `accept`, `back` | Confirm the current selection or return one level. |
+| `adjust_left`, `adjust_right` | With `swipe_values`, use the starting coordinates `event.x` and `event.y` to identify one editable control. Ignore gaps and action buttons. |
 | `scroll` | With `swipe_rows`, move the highlight by `event.rows` (−5 to −1 or 1 to 5). Leave confirmation and purchases to separate presses. |
 | `tab_left`, `tab_right` | Change tabs if available. |
 

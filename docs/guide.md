@@ -179,7 +179,9 @@ Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game f
 
 **Loading…** means the next page is still opening. **Loading… · Back** means Back is already available. Early taps are discarded. Lift your finger and tap again when the label disappears. If **View only** or **Use the in-game phone** appears, use the desktop controls for that page. Closing the page restores normal touch.
 
-In **Apps**, **TRAP** and a **ViceGarage** list with several tabs, swipe left for the next page or right for the previous one. Lift your finger to switch one page. Slide back to your starting point before lifting to cancel. You can also tap the bottom handle and choose **Previous** or **Next**. Those labels disappear when you leave the paged list. Inside a ViceGarage detail screen, a horizontal swipe can still adjust a slider.
+In **Apps**, **TRAP** and a **ViceGarage** list with several tabs, swipe left for the next page or right for the previous one. Lift your finger to switch one page. Slide back to your starting point before lifting to cancel. You can also tap the bottom handle and choose **Previous** or **Next**. Those labels disappear when you leave the paged list.
+
+In **ViceGarage**, drag left or right on a price slider and lift to change it by one step. You can start on the slider even when a different button is highlighted. With only one tab installed, drag across a setting with arrows to adjust that row. Dragging across a blank area or a purchase button leaves the value alone.
 
 On Android, the 512×1024 picture keeps its proportions. Tall screens extend the page colours into the top and bottom margins. Unfolded displays can have space at the sides. For a sideways PengVIn app, turn the handset to landscape. The handle moves into the right margin when it fits. With portrait lock, hold the handset with its top edge pointing left. See [Android display and rotation](../android/README.md#live-display).
 

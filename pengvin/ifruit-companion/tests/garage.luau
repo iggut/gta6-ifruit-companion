@@ -60,10 +60,10 @@ local function run(mode)
         dispatch({target=321, kind="probe", challenge=91})
     end
     local seq = 0
-    local function send(kind, prior, delta)
+    local function send(kind, prior, delta, x, y)
         seq += 1
         dispatch({target=321, kind=kind, challenge=91, app=SELF,
-                  revision=(prior or reply).revision, seq=seq, x=0.4, y=0.18, rows=delta})
+                  revision=(prior or reply).revision, seq=seq, x=x or 0.4, y=y or 0.18, rows=delta})
     end
     local function section()
         callbacks["vicegarage.app.section"]({v=1, mod=MOD, rows={{label="Item", select="pick"}}})
@@ -87,7 +87,7 @@ local function run(mode)
         tick(.01)
         assert(open and not inside and not asking and presses == 0)
     end
-    if mode == "tabs" then
+    if mode == "tabs" or mode == "values" then
         local function sync()
             tick(.01) -- dispatch and paint
             tick(.01) -- poll the new page
@@ -109,6 +109,49 @@ local function run(mode)
         tick(1)
         sync()
         assert(tab == MOD and not reply.swipe_pages)
+        if mode == "values" then
+            assert(reply.swipe_values)
+            send("down")
+            sync()
+            assert(at[MOD] == 2)
+            send("adjust_left", nil, nil, 0.7, 0.18)
+            sync()
+            assert(presses == 1 and lastPress.row == 0 and lastPress.key == "left")
+            assert(at[MOD] == 1 and not inside, "drag changed the wrong setting")
+            send("adjust_right", nil, nil, 0.5, 0.26) -- lot opens on tap only
+            send("adjust_left", nil, nil, 0.5, 0.1) -- header
+            sync()
+            assert(presses == 1 and at[MOD] == 1 and not inside)
+            send("down")
+            sync()
+            send("accept")
+            sync()
+            assert(inside and reply.swipe_values)
+            local old = reply
+            send("down")
+            sync()
+            assert(row == 2)
+            send("adjust_right", old, nil, 0.5, 0.25)
+            send("adjust_left", nil, nil, 0.5, 0.36) -- Claim button
+            sync()
+            assert(presses == 1 and row == 2 and not asking)
+            send("adjust_right", nil, nil, 0.5, 0.25)
+            sync()
+            assert(row == 1 and presses == 2 and lastPress.row == 1 and lastPress.key == "right")
+            send("adjust_left", nil, nil, 0.5, 0.25)
+            physical = "down"
+            tick(.01)
+            physical = nil
+            sync()
+            assert(presses == 2 and row == 2, "physical control lost priority")
+            send("accept")
+            sync()
+            assert(asking and not reply.swipe_values)
+            send("adjust_right", nil, nil, 0.5, 0.25)
+            sync()
+            assert(asking and not yes and presses == 2)
+            return
+        end
         local single = reply
         send("right")
         sync()
@@ -119,7 +162,7 @@ local function run(mode)
         add(other[1], 2)
         add(other[2], 3)
         sync()
-        assert(reply.swipe_pages and reply.revision ~= single.revision)
+        assert(reply.swipe_pages and not reply.swipe_values and reply.revision ~= single.revision)
         send("right", single)
         local original = reply
         -- The host sends one tab action at lift. The highlighted option
@@ -246,5 +289,5 @@ local function run(mode)
     tick(.01)
     assert(not open and not reply.open and display == 35 and presses == 0, "restore phone on Back")
 end
-for _, mode in {"splash", "loading", "transition", "tabs", "physical", "lost"} do run(mode) end
+for _, mode in {"splash", "loading", "transition", "tabs", "values", "physical", "lost"} do run(mode) end
 print("ViceGarage startup, tab gestures, sliders, confirmation, physical priority and ownership passed")
