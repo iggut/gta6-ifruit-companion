@@ -305,6 +305,71 @@ public class SessionTest {
         if (!s.stageFrame(0, 36) || !s.allowsKeys(select, 37, 5)) throw new AssertionError("legacy route");
     }
 
+    private static void startupControls() {
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status splash = stamped(50);
+        splash.backOnly = true;
+        splash.normalizeControls();
+        s.updateStatus(splash, 1);
+        s.stageFrame(50, 2);
+        if (s.allowsKeys(List.of("B"), 3, 50)) throw new AssertionError("unseen splash");
+        s.presented(50, 4);
+        if (!s.allowsKeys(List.of("B"), 5, 50) || s.allowsKeys(List.of("B", "B"), 5, 50)
+                || s.allowsKeys(List.of("B"), 5, 49) || s.acceptTouch(true, 5, 5, 50))
+            throw new AssertionError("only scoped Back during startup");
+        for (String key : List.of("A", "LB", "RB", "UP", "DOWN", "X", "Y"))
+            if (s.allowsKeys(List.of(key), 6, 50)) throw new AssertionError("allowed startup " + key);
+        s.updateStatus(stamped(51), 7);
+        s.stageFrame(51, 8);
+        s.presented(51, 9);
+        if (s.allowsKeys(List.of("B"), 6, 50) || !s.allowsKeys(List.of("A"), 10, 51)
+                || !s.acceptTouch(true, 10, 10, 51)) throw new AssertionError("startup handoff");
+        CompanionClient.Status invalid = stamped(52);
+        invalid.menuTouch = false;
+        invalid.backOnly = true;
+        invalid.normalizeControls();
+        if (!invalid.viewOnly || invalid.nativeControls()) throw new AssertionError("unowned startup");
+    }
+
+    private static void transitionTiming() {
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status a = stamped(0xffff_ffffL), b = stamped(1);
+        s.updateStatus(a, 5000);
+        s.stageFrame(a.routeId, 5010);
+        s.presented(a.routeId, 5011);
+        // Touch timestamps use uptime. The session clock includes time spent asleep.
+        s.controlsChanged(33);
+        if (s.acceptsGesture(32) || s.acceptsGesture(33) || !s.acceptsGesture(34)
+                || s.requestFramePoll()) throw new AssertionError("first real contact");
+        if (!s.stageFrame(1, 5040) || !s.requestFramePoll() || s.requestFramePoll())
+            throw new AssertionError("one refresh per new route");
+        s.presented(1, 5041);
+        if (!s.awaitingStatus() || s.acceptsGesture(65) || !s.stageFrame(1, 5042)
+                || s.requestFramePoll()) throw new AssertionError("video ahead");
+        if (s.staleStatus(b) || !s.updateStatus(b, 5050) || s.awaitingStatus())
+            throw new AssertionError("wrapped route rejected");
+        s.controlsChanged(70);
+        if (s.acceptsGesture(68) || !s.acceptsGesture(71)
+                || !s.acceptTouch(true, 5051, 5051, 1)) throw new AssertionError("delayed DOWN");
+        if (!s.staleStatus(a) || s.updateStatus(a, 5053) || s.status != b
+                || !s.routePresented() || !s.acceptTouch(false, 5054, 5054, 1)
+                || s.cancelLift(5054, 5054)) throw new AssertionError("late push interrupted current tap");
+        CompanionClient.Status invalid = stamped(0);
+        if (s.staleStatus(invalid) || s.staleStatus(stamped(1))) throw new AssertionError("bad route filter");
+        a.stowing = true;
+        if (s.staleStatus(a)) throw new AssertionError("ignored stow");
+        a.stowing = false;
+        a.phoneVisible = false;
+        if (s.staleStatus(a)) throw new AssertionError("ignored close");
+        s.updateStatus(stamped(2), 5100);
+        if (s.awaitingStatus() || s.requestFramePoll() || s.acceptsGesture(90))
+            throw new AssertionError("polling for missing video");
+        s.stageFrame(3, 5110);
+        if (!s.requestFramePoll()) throw new AssertionError("new handoff");
+        s.videoLost(5111);
+        if (s.awaitingStatus() || s.requestFramePoll()) throw new AssertionError("poll after disconnect");
+    }
+
     private static void transientNotices() {
         CompanionClient.Notice note = CompanionClient.Notice.from(
                 17, 4000, "notice", "  Harbor\nClub\u202e", "  🛥 Dock 9  ");
@@ -334,6 +399,8 @@ public class SessionTest {
         interruptedHttpTouch();
         delayedLifts();
         displayedRoutes();
+        transitionTiming();
+        startupControls();
         scopedRoutes();
         managedInput();
         managedHandoff();

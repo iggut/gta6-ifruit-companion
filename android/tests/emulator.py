@@ -113,6 +113,8 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if getattr(server, 'back_only', False):
+            status['back_only'] = True
         if server.standby_notices:
             status['standby_notices'] = True
         if server.managed_app:
@@ -307,9 +309,28 @@ def test_frame_handoff(f, pages):
             assert not f.events, f.events
 
     f.menu_touch = f.touch = True
+    f.back_only = True
+    f.image = tagged(pages[0][1], 39)
+    status(39)
+    show_page(f, 'frame-splash', f.image)
+    tap_row()
+    shell('input swipe 540 1400 540 780 200')
+    shell('input tap 540 2460')
+    sheet = views()
+    assert 'Opening app' in sheet['gestureHint'].get('text')
+    assert not {'btnAction', 'btnY', 'btnLock', 'btnLb', 'btnRb', 'btnSelect'} & sheet.keys()
+    assert sheet['btnBack'].get('enabled') == 'true' and not f.events
+    capture('frame-splash-controls')
+    tap(sheet['btnBack'])
+    wait_for(lambda: len(f.events) >= 1)
+    assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+        ('/api/input', 'B', '39')], f.events
+    f.back_only = False
+    f.events.clear()
     f.image = tagged(pages[0][1], 40)
     status(40)
     show_page(f, 'frame-menu', f.image)
+    assert not f.events, 'startup tap leaked into the interactive menu'
     tap_row(40)
 
     # Keep status and video live while the HTTP press response stalls.
@@ -356,6 +377,10 @@ def test_frame_handoff(f, pages):
     status(42)
     show_page(f, 'frame-matched', tagged(HOME, 42))
     tap_row(42)
+    # An older response cannot roll controls back once the page is drawn.
+    status(41)
+    tap_row(42)
+    status(42)
 
     # Private app with no readable image. Status remains current and a
     # later home frame should restore interaction without reconnecting.
@@ -762,6 +787,31 @@ def test_app(f, port, code, local, apk):
     assert all(1.85 < b-a < 2.8 for a, b in zip(ticks, ticks[1:])), ticks
     print('Authenticated WebSocket and single two-second heartbeat passed', flush=True)
 
+    def push_route(route):
+        data = json.dumps(dict(t='status', batch_input=True, phone_visible=True,
+                               viewer=True, game_hooked=True, ws=True, frame_routes=True,
+                               scoped_input=True, route_id=route, menu_touch=True, touch=True)).encode()
+        f.ws_connection.sendall(b'\x81\x7e' + len(data).to_bytes(2, 'big') + data)
+
+    # Delay a push until its page has already been replaced. The newer
+    # video should trigger one status check instead of a heartbeat wait.
+    f.menu_touch = f.touch = True
+    f.frame_route = 50
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000032' + HOME[2:]
+    push_route(50)
+    wait_for(lambda: views()['handle'].get('content-desc') == 'Phone controls')
+    previous = len(f.polls)
+    wait_for(lambda: len(f.polls) > previous)
+    previous = len(f.polls)
+    f.frame_route = 51
+    f.image = LIGHT[:2] + b'\xff\xef\x00\x10IFRT1:00000033' + LIGHT[2:]
+    wait_for(lambda: len(f.polls) > previous, timeout=1.4)
+    time.sleep(.22)
+    assert len(f.polls) == previous + 1, 'repeated a status check for the same image'
+    push_route(50)
+    assert views()['handle'].get('content-desc') == 'Phone controls', 'late push disabled new page'
+    print('Video-first status recovery and stale WebSocket push passed', flush=True)
+
     # The initial push can arrive after the newer HTTP status and video.
     # Reproduce it on the actual socket, then send a real in-game close.
     hidden = b'{"t":"status","batch_input":true,"phone_visible":false,"ws":true}'
@@ -778,6 +828,7 @@ def test_app(f, port, code, local, apk):
     wait_for(lambda: f.ws_connection in f.ws_closed)
     assert f.upgrades == 1 and 'noticeCard' not in views(), 'legacy standby opened a socket'
     print('Stale WebSocket close ignored and real game close confirmed', flush=True)
+    f.image, f.frame_route, f.menu_touch = HOME, None, False
     test_standby_notices(f, launch)
 
 

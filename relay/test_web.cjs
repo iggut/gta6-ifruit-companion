@@ -300,12 +300,80 @@ const menu = {t:'status', phone_visible:true, menu_touch:true, touch:true, view_
 const normal = {t:'status', phone_visible:true, touch:true};
 const managed = {t:'status', phone_visible:true, managed_app:true, touch:false};
 const scoped = (base, route_id) => ({...base, scoped_input:true, route_id});
+const startup = {...scoped(menu,81), back_only:true};
 
 for (const socket of [true, false]) {
   const transport = socket ? 'WebSocket' : 'HTTP';
   const values = p => socket ? p.sent : p.requests.map(({url}) => {
     const [path, query] = url.split('?');
     return {t:path.slice(5), ...Object.fromEntries(new URLSearchParams(query))};
+  });
+  test(transport + ' startup accepts scoped Back only, including edge and two-finger Back', async () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    p.message({...startup, camera:true, tap_select:true});
+    p.ids.handle.click();
+    assert.ok(p.ids['cam-bar'].hidden && p.ids['managed-hint'].hidden && !p.ids['back-hint'].hidden);
+    const blocked = [...Object.values(p.buttons).filter(b => b !== p.buttons.B), p.ids['btn-stow']];
+    for (const b of blocked) {
+      assert.ok(b.disabled && b.classList.contains('hidden'));
+      b.click();
+    }
+    assert.ok(!p.buttons.B.disabled && !p.buttons.B.classList.contains('hidden'));
+    s.wheel({deltaY:1});
+    s.pointerdown(first);
+    s.pointerup(first);
+    s.pointerdown(first);
+    s.pointermove({...first, clientY:360});
+    await p.advance(20);
+    s.pointerup({...first, clientY:360});
+    s.pointerdown({...first, timeStamp:0});
+    s.pointerup({...first, timeStamp:900});
+    const edge = {...first, clientX:7};
+    s.pointerdown(edge);
+    s.pointerup(edge);
+    s.pointerdown(edge);
+    s.pointermove({...edge, clientY:300});
+    s.pointerup(first);
+    assert.deepEqual(values(p), []);
+    p.buttons.B.click();
+    s.pointerdown(edge);
+    s.pointerup(first);
+    s.pointerdown(first);
+    s.pointerdown(second);
+    s.pointerup(second);
+    s.pointerup(first);
+    assert.deepEqual(values(p).map(a => [a.t,a.btn,Number(a.route_id)]), Array(3).fill(['input','B',81]));
+    p.ids['btn-fps'].click();
+    assert.equal(values(p).at(-1).t, 'config');
+    p.message(normal);
+    assert.ok(p.ids['back-hint'].hidden && blocked.every(b => !b.disabled && !b.classList.contains('hidden')));
+  });
+  test(transport + ' startup handoff cancels the old press and drops delayed Back even on reused routes', async () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    p.message(scoped(menu,81));
+    p.buttons.B.pointerdown(first);
+    s.pointerdown(first);
+    s.pointermove({...first,clientX:160});
+    p.message(startup);
+    p.buttons.B.click();
+    s.pointerup(first);
+    await p.advance(20);
+    await new Promise(setImmediate);
+    p.buttons.B.keydown({key:'Enter'});
+    s.pointerdown(first);
+    s.pointerdown(second);
+    p.message(scoped(menu,81));
+    p.buttons.B.click();
+    s.pointerup(second);
+    s.pointerup(first);
+    assert.deepEqual(values(p).map(a => [Number(a.route_id), a.cancel ? 'cancel' : Number(a.down)]),
+      [[81,1],[81,'cancel']]);
+    p.buttons.A.click();
+    assert.equal(values(p).at(-1).btn, 'A');
   });
   test(transport + ' scopes native keys, menu gestures, wheels, holds and cancellations', async () => {
     const p = page(); p.open();
@@ -399,6 +467,18 @@ test('invalid advertised routes never downgrade to an unscoped tap or button', (
     p.ids.screen.pointerup(first);
     p.ids.screen.wheel({deltaY:1});
     p.buttons.A.click();
+  }
+  assert.deepEqual([...p.sent,...p.requests], []);
+});
+
+test('incomplete startup status cannot send an unscoped or native Back', () => {
+  const p = page(); p.open();
+  for (const status of [{...menu,back_only:true}, {...startup, route_id:0},
+                        {...startup, menu_touch:false}, {...startup, view_only:true}]) {
+    p.message(status);
+    p.buttons.B.click();
+    p.ids.screen.pointerdown({...first, clientX:6});
+    p.ids.screen.pointerup(first);
   }
   assert.deepEqual([...p.sent,...p.requests], []);
 });
@@ -719,7 +799,7 @@ test('menu controls also constrain HTTP fallback and drop queued releases on exi
   assert.deepEqual(p.sent, []);
 });
 
-for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch menu',menu], ['managed',managed]]) {
+for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch menu',menu], ['managed',managed], ['startup',startup]]) {
   test('a delayed HTTP press cannot replay queued moves across a ' + app + ' app', async () => {
     let finish;
     const pending = new Promise(resolve => { finish = resolve; });

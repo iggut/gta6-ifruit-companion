@@ -160,6 +160,34 @@ send("accept", 2, third)
 assert(menu.step(nil, "books", "books", false, allowed) == nil and not sent[#sent].open)
 print("Menu actions, physical holds, stale input, visible hits and handoff passed")
 
+-- An app can restrict one page while keeping its token. Pending presses in
+-- either direction must not survive the change in available actions.
+local startup = sdk().bind("example.startup", {tap_select=true})
+startup.poll(77, "panel")
+probe(77, 8)
+startup.poll(77, "panel", false)
+local normal = sent[#sent]
+assert(normal.open and normal.back_only == false and normal.tap_select)
+send("accept", 1, normal)
+assert(startup.poll(77, "panel", true) == nil)
+local limited = sent[#sent]
+assert(limited.revision == normal.revision + 1 and limited.back_only and not limited.tap_select)
+for i, kind in {"tap", "up", "down", "accept", "tab_left", "right"} do
+    send(kind, i + 1, limited, 0.3, 0.4)
+end
+send("back", 8, limited)
+assert(startup.poll(77, "panel", true).kind == "back", "blocked actions cannot delay Back")
+assert(startup.poll(77, "panel", true) == nil)
+send("back", 9, limited)
+assert(startup.poll(77, "panel") == nil)
+local resumed = sent[#sent]
+assert(resumed.revision == limited.revision + 1 and resumed.back_only == false and resumed.tap_select)
+send("back", 10, limited)
+send("accept", 11, resumed)
+assert(startup.poll(77, "panel", false).kind == "accept")
+startup.close()
+print("Back-only input, queue isolation and restoration on the same page passed")
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

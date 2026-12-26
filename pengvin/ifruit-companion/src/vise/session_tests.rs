@@ -20,6 +20,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         revision,
         open: true,
         tap_select: false,
+        back_only: false,
     }
 }
 
@@ -128,6 +129,34 @@ fn highlight_selection_belongs_only_to_the_current_page() {
         now,
     );
     assert!(!s.tap_select());
+}
+
+#[test]
+fn back_only_is_a_new_page_even_at_the_same_revision() {
+    let (mut s, c, now) = connected();
+    let startup = || Page {
+        back_only: true,
+        ..page(c, 1)
+    };
+    s.touch(Some((0.2, 0.3, true)), Some(1));
+    assert!(s.acknowledge(startup(), now));
+    assert!(s.active() && s.back_only() && s.requires_route());
+    assert!(!s.touching() && s.queue.is_empty());
+    assert!(s.buttons(&[key(0x1b)], false));
+    assert!(!s.acknowledge(startup(), now));
+    assert!(!s.buttons(&[key(0x1b)], false));
+    assert!(!s.buttons(&[key(0x1b); 2], true));
+    for code in [0x26, 0x28, 0x25, 0x27, 0x0d, b'Q', b'E'] {
+        assert!(!s.buttons(&[key(code)], true));
+    }
+    s.touch(Some((0.2, 0.3, true)), Some(2));
+    assert!(!s.touching());
+    s.touch(Some((0.2, 0.3, false)), None);
+    assert_eq!(pending(&s), ["back"]);
+    assert!(s.acknowledge(page(c, 1), now));
+    assert!(!s.back_only() && !s.requires_route());
+    assert!(s.queue.is_empty());
+    assert!(s.buttons(&[key(0x0d)], false));
 }
 
 #[test]

@@ -40,7 +40,7 @@ function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
-    local repaint = false
+    local repaint, restricted = false, false
     -- A static page can need another draw before the first input probe.
     -- Consume the request only when the active menu is ready to repaint.
     local function needs_paint()
@@ -51,14 +51,15 @@ function API.bind(name, options)
     local function report(open)
         if challenge ~= 0 then
             pcall(vise.events.emit, "ifruit:page_v1", {
-                app = name, target = target, challenge = challenge, revision = revision, open = open, tap_select = tapSelect,
+                app = name, target = target, challenge = challenge, revision = revision, open = open,
+                tap_select = tapSelect and not restricted, back_only = restricted,
             })
         end
     end
     local function close()
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
-        repaint = false
+        repaint, restricted = false, false
         table.clear(inbox)
     end
     local function receive(d)
@@ -79,18 +80,22 @@ function API.bind(name, options)
             and d.revision == revision and type(d.seq) == "number"
             and d.seq > seq and #inbox < 4 then
             seq = d.seq
-            table.insert(inbox, d)
+            if not restricted or d.kind == "back" then table.insert(inbox, d) end
         end
     end
     pcall(vise.events.on, "ifruit:handset_v1", receive)
-    local function poll(rt, token)
+    -- A change in the available controls invalidates queued actions even
+    -- when a loading screen and its menu use the same token.
+    local function poll(rt, token, backOnly)
         if type(rt) ~= "number" or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 or token == nil then
             if target >= 0 then close() end
             return nil
         end
         if target ~= rt then close() end
-        if target ~= rt or token ~= page then
+        backOnly = backOnly == true
+        if target ~= rt or token ~= page or restricted ~= backOnly then
             target, page, revision, reply = rt, token, revision + 1, true
+            restricted = backOnly
             table.clear(inbox)
         end
         age += 1

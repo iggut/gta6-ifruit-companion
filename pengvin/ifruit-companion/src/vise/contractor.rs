@@ -26,7 +26,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
                 r#"local real_end = SCREEN.stop
 local phone_input = false
 if ListMenu.ifruit_v1 and SCREEN.phone_bind then
-	local ok, bound = pcall(SCREEN.phone_bind)
+	local ok, bound = pcall(SCREEN.phone_bind, ListMenu)
 	phone_input = ok and bound == true
 end
 local function phone_close()
@@ -72,34 +72,82 @@ fn screen(s: &mut String) -> Option<()> {
         s,
         "local bands, gen = {}, 0",
         r#"local bands, gen = {}, 0
-local handset = nil
-function M.phone_bind()
+local handset, controls = nil, nil
+function M.phone_bind(menu)
+	if not menu or type(menu.is_enabled) ~= "function" then return false end
 	local h = require("ifruit_phone").bind("contractor")
 	if type(h) ~= "table" or type(h.poll) ~= "function" or type(h.close) ~= "function" then return false end
-	handset = h
+	handset, controls = h, menu
 	return true
 end
 local hits, composed, shown, painted, serial = {}, nil, nil, -1, 0
-local polling = false
+local polling, verified = false, false
 function M.phone_close()
+	if painted ~= gen then shown = nil end
 	if polling then
 		polling = false
 		pcall(handset.close)
 	end
 end
-local function hit(row, top, height, width)
-	hits[row] = { top, top + height, 6 + (width or 218) }
+local function hit(row, top, height, width, enabled)
+	hits[row] = { top, top + height, 6 + (width or 218), enabled ~= false }
+end
+-- Several rows share one action name. Their file or group is part of the
+-- action, even when the same table is reused and the row number is unchanged.
+local function destination(i)
+	if app.page == "cat" then return app.files[i] end
+	if app.page == "work" and M.GROUPS[i] then return M.GROUPS[i].key end
+end
+local function same_rows(layout)
+	if not layout or layout.owner ~= app or layout.acts ~= app.acts or layout.page ~= app.page
+		or layout.cat ~= app.cat or layout.offer ~= app.offer or layout.job ~= job
+		or #layout.rows ~= #app.acts then return false end
+	for i, row in layout.rows do
+		if row[1] ~= app.acts[i] or row[2] ~= destination(i)
+			or row[3] ~= controls.is_enabled(i) then return false end
+	end
+	return true
+end
+local function same_boxes(previous)
+	for i, box in hits do
+		local old = previous[i]
+		if not old or old[1] ~= box[1] or old[2] ~= box[2] or old[3] ~= box[3]
+			or old[4] ~= box[4] then return false end
+	end
+	for i in previous do if not hits[i] then return false end end
+	return true
+end
+local function remember()
+	if not controls or not app or not app.acts then return nil end
+	local car = controls.in_car()
+	if not same_rows(composed) or composed.car ~= car or not same_boxes(composed.hits) then
+		shown = nil
+		serial += 1
+		M.phone_close()
+	end
+	local rows = {}
+	for i, action in app.acts do
+		rows[i] = {action, destination(i), controls.is_enabled(i)}
+	end
+	return {owner=app, page=app.page, cat=app.cat, acts=app.acts, rows=rows, hits=hits,
+		sel=app.sel, car=car, offer=app.offer, job=job, note=app.note, flash=app.flash}
 end"#,
     )?;
     for (anchor, hit) in [
         ("local yy = y + (i - 1) * 16", "hit(i, yy - 4, 15)"),
         ("local y = 115 + (r - 1) * 21", "hit(r, y - 5, 17)"),
-        ("local y, g = 109 + (r - 1) * 12, G[r]", "hit(r, y - 3, 12)"),
+        (
+            "local c = g == nil and GRN or (open and INK or DIM)",
+            "hit(r, y - 3, 12, nil, open)",
+        ),
         (
             "local y = 113 + k * 13\n\t\tk += 1",
-            "hit(r, y - 3, 13, 214)",
+            "hit(r, y - 3, 13, 214, type(i) ~= \"number\" or is_open(i))",
         ),
-        ("local i, y = files[r], 113 + k * 13", "hit(r, y - 3, 13)"),
+        (
+            "local i, y = files[r], 113 + k * 13",
+            "hit(r, y - 3, 13, nil, type(i) ~= \"number\" or is_open(i))",
+        ),
         ("local y = 112 + (r - 1) * 13", "hit(r, y - 3, 13)"),
         (
             "local it, y = MORE.ITEMS[r], 116 + (r - 1) * gap",
@@ -111,37 +159,35 @@ end"#,
     edit(
         s,
         "local function compose()\n\tbuilding = {}",
-        "local function compose()\n\ttable.clear(hits)\n\tpainted = -1\n\tbuilding = {}",
+        "local function compose()\n\thits = {}\n\tpainted = -1\n\tbuilding = {}",
     )?;
     edit(
         s,
         "gen += 1",
         r#"gen += 1
-	local acts = app and app.acts
-	if acts ~= composed then
-		serial += 1
-		composed = acts
-	end"#,
+	local ok, next_layout = pcall(remember)
+	composed = ok and next_layout or nil
+	if not composed then shown = nil M.phone_close() end"#,
     )?;
     edit(
         s,
         "local function real_end()",
-        "local function real_end()\n\tM.phone_close()\n\tshown = nil",
+        "local function real_end()\n\tM.phone_close()\n\tshown, verified = nil, false",
     )?;
     edit(
         s,
         "if rt.ent ~= phone.ent then",
-        "if rt.ent ~= phone.ent then\n\t\tM.phone_close()\n\t\tshown = nil",
+        "if rt.ent ~= phone.ent then\n\t\tM.phone_close()\n\t\tshown, verified = nil, false",
     )?;
-    // A page may take multiple batches of rectangles to appear. Admit
-    // navigation once its first paint finishes, then keep the token stable
-    // across selection changes. Only accept a tap against a completed layout.
+    // The painter can still be finishing an earlier generation. Publish
+    // the new hit map only when its very last batch has landed.
     edit(
         s,
         "ok, why = draw_boxes()\n\tend",
         r#"ok, why = draw_boxes()
 	end
-	if ok and building == nil and (p ~= nil or (rt.gen == gen and rt.at > #rt.boxes)) then
+	if ok and composed and building == nil and (p ~= nil or (rt.gen == gen and rt.at > #rt.boxes)) then
+		composed.target, composed.entity = rt.id, rt.ent
 		shown, painted = composed, gen
 	end"#,
     )?;
@@ -151,8 +197,9 @@ end"#,
         r#"M.stop = real_end
 function M.phone_action(menu, active, blocked)
 	if active == nil or active ~= app or blocked or building ~= nil or KEYS.busy() or not menu.is_open()
-		or menu.changing == nil or menu.changing() or shown == nil or shown ~= active.acts
-		or not phone.out or rt.id < 0 or rt.ent == nil or rt.ent ~= phone.ent then
+		or menu ~= controls or menu.changing == nil or menu.changing() or shown == nil or not same_rows(shown)
+		or not phone.out or rt.id < 0 or rt.ent == nil or rt.ent ~= phone.ent
+		or shown.target ~= rt.id or shown.entity ~= rt.ent then
 		M.phone_close()
 		return
 	end
@@ -174,10 +221,24 @@ function M.phone_action(menu, active, blocked)
 		return
 	end
 	if a.kind == "tap" then
-		if painted ~= gen then return end
+		if composed.sel ~= active.sel or menu.highlighted() ~= active.sel then return end
+		if painted ~= gen then
+			-- Only positional taps on a stable list can outlive its old
+			-- highlight. Confirmations and focus-based Select wait for paint.
+			if app.page ~= "home" and app.page ~= "work" and app.page ~= "cat" then return end
+			if shown.car ~= menu.in_car() or shown.sel == active.sel
+				or shown.note ~= active.note or shown.flash ~= active.flash then return end
+			-- The host tracks the actual attachment. PengVIn's HUD getter
+			-- can still report the stock surface saved before rt_put.
+			local ok, surface = pcall(N, "HUD::_GET_ENTITY_RENDER_TARGET_ID", "h,i32->i32", phone.ent, 0)
+			if not ok or (surface ~= rt.id and (verified or rt.was < 0 or surface ~= rt.was)) then return end
+			if surface == rt.id then verified = true end
+		end
 		local x, y = a.x * 230, a.y * 402
-		for row, box in hits do
-			if x >= 6 and x < box[3] and y >= box[1] and y < box[2] and y < 366 and shown[row] ~= nil then
+		for row, box in shown.hits do
+			if x >= 6 and x < box[3] and y >= box[1] and y < box[2] and y < 366 and shown.rows[row] ~= nil then
+				local enabled = shown.rows[row][3]
+				if (painted ~= gen and not enabled) or (enabled and not box[4]) then return end
 				return {kind = "accept", row = row}
 			end
 		end
@@ -194,7 +255,11 @@ end"#,
 }
 
 fn driving(s: &mut String) -> Option<()> {
-    edit(s, "function L.update()", "function L.update(action)")?;
+    edit(
+        s,
+        "function L.update()",
+        "function L.is_enabled(row)\n\t\treturn enabled[row] == true\n\tend\n\tfunction L.update(action)",
+    )?;
     edit(
         s,
         r#"if hit("up", true) then"#,
@@ -226,7 +291,7 @@ fn driving(s: &mut String) -> Option<()> {
     edit(
         s,
         "function W.update()",
-        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action)",
+        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.is_enabled(row)\n\t\treturn now.is_enabled(row)\n\tend\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action)",
     )?;
     edit(
         s,

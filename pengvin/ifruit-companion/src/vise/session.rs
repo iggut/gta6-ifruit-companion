@@ -21,6 +21,8 @@ pub(crate) struct Page {
     open: bool,
     #[serde(default)]
     tap_select: bool,
+    #[serde(default)]
+    back_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +69,7 @@ pub(crate) struct Session {
     display: Option<Display>,
     challenge: u32,
     last_probe: Option<Instant>,
+    repaint_due: bool,
     // The first probe starts a deadline. Only a matching page response may
     // extend it, even if we keep retrying the probe while waiting for a reply.
     deadline: Option<Instant>,
@@ -91,6 +94,7 @@ impl Session {
                 revision,
                 open: true,
                 tap_select: false,
+                back_only: false,
             },
             now,
         );
@@ -107,6 +111,7 @@ impl Session {
         self.conflict = false;
         self.display = None;
         self.last_probe = None;
+        self.repaint_due = false;
         self.deadline = None;
         self.sent = None;
         self.seq = 0;
@@ -120,10 +125,18 @@ impl Session {
             && !self.expired(Instant::now())
     }
     pub(crate) fn requires_route(&self) -> bool {
-        self.provider.is_some()
+        self.provider.is_some() || self.back_only()
+    }
+    pub(crate) fn attached_page(&self) -> bool {
+        self.owner.is_some()
     }
     pub(crate) fn tap_select(&self) -> bool {
-        self.owner.as_ref().is_some_and(|page| page.tap_select)
+        self.owner
+            .as_ref()
+            .is_some_and(|page| page.tap_select && !page.back_only)
+    }
+    pub(crate) fn back_only(&self) -> bool {
+        self.owner.as_ref().is_some_and(|page| page.back_only)
     }
     pub(crate) fn touching(&self) -> bool {
         self.finger.is_some()
@@ -132,9 +145,15 @@ impl Session {
         // Another app on the same challenge causes a conflict. A successful
         // handoff always gets a fresh challenge, even on a reused target.
         let identity = |s: &Self| {
-            s.owner
-                .as_ref()
-                .map(|p| (p.challenge, p.revision, p.tap_select, s.conflict))
+            s.owner.as_ref().map(|p| {
+                (
+                    p.challenge,
+                    p.revision,
+                    p.tap_select,
+                    p.back_only,
+                    s.conflict,
+                )
+            })
         };
         let before = identity(self);
         self.apply_page(page, now);
@@ -175,6 +194,7 @@ impl Session {
         }
         if self.owner.as_ref() != Some(&page) {
             self.cancel();
+            self.repaint_due = true;
             self.owner = Some(page);
         }
         self.deadline = Some(now + TIMEOUT);
@@ -187,6 +207,9 @@ impl Session {
     pub(crate) fn buttons(&mut self, controls: &[Control], replace: bool) -> bool {
         if !self.active()
             || controls.is_empty()
+            || (self.back_only()
+                && (!matches!(controls, [Control::Button(0x1b, _)])
+                    || (!replace && !self.queue.is_empty())))
             || controls.iter().any(|c| button(c).is_none())
             || controls.len() + if replace { 0 } else { self.queue.len() } > LIMIT
         {
@@ -210,7 +233,7 @@ impl Session {
         wheel: Option<i32>,
         held_ms: Option<u32>,
     ) {
-        if !self.active() {
+        if !self.active() || self.back_only() {
             return;
         }
         if point.is_some_and(|(x, y, _)| !x.is_finite() || !y.is_finite()) {
@@ -341,6 +364,16 @@ impl Session {
             self.last_probe = Some(now);
             return Some(json!({"kind":"repaint", "target":d.id}));
         };
+        if !current {
+            // Never allow the action-first branch in tick to consume an old
+            // picture's input. An acknowledgment can arrive immediately after
+            // a probe. Ask once without waiting for the next probe interval.
+            self.cancel();
+            if self.repaint_due {
+                self.last_probe = None;
+            }
+        }
+        self.repaint_due = false;
         let mut command = self.tick(display, now)?;
         if !current && command["kind"] == "probe" {
             command["repaint"] = Value::Bool(true);

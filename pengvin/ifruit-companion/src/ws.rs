@@ -352,7 +352,7 @@ fn handle_command(
                 };
                 controls.push(Control::Button(key, duration));
             }
-            bridge.try_routed(&controls, replace, cmd.route_id)
+            bridge.try_sequence(&controls, replace, cmd.route_id)
         }
         "config" => {
             if cmd.fps.is_none() && cmd.quality.is_none() {
@@ -652,6 +652,54 @@ mod tests {
                 assert!(stream.bytes.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn back_only_rejects_even_a_single_key_sequence() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let _viewer = bridge.latest.subscribe();
+        bridge.ready.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.visible.store(true, Ordering::Release);
+        bridge.switch_route(true, 0);
+        let screen = crate::phone_display::Display {
+            id: 13,
+            generation: 1,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let now = std::time::Instant::now();
+        let probe = bridge
+            .handset
+            .lock()
+            .unwrap()
+            .tick(Some(screen), now)
+            .unwrap();
+        bridge.acknowledge_page(
+            serde_json::from_value(json!({
+                "app":"shop","target":screen.id,"challenge":probe["challenge"],
+                "revision":1,"open":true,"back_only":true
+            }))
+            .unwrap(),
+        );
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let route = bridge.status_snapshot().route_id;
+        let socket = server::TouchSession::new(&bridge);
+        let send = |command: Value| handle_command(&bridge, &socket, &command.to_string());
+        assert!(send(json!({"t":"seq","keys":["B"],"route_id":route})).is_some());
+        assert!(send(json!({"t":"input","btn":"A","route_id":route})).is_some());
+        assert!(send(json!({"t":"input","btn":"B","route_id":route})).is_none());
+        assert_eq!(
+            bridge
+                .handset
+                .lock()
+                .unwrap()
+                .tick(Some(screen), now)
+                .unwrap()["kind"],
+            "back"
+        );
+        assert!(bridge.pop_command().is_none());
     }
 
     #[test]

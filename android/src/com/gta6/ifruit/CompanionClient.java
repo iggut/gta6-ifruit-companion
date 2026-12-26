@@ -98,6 +98,7 @@ public final class CompanionClient {
         public boolean viewOnly;
         public boolean menuTouch;
         public boolean tapSelect;
+        public boolean backOnly;
         public boolean managedApp;
         public boolean scopedInput;
         public boolean frameRoutes;
@@ -123,10 +124,11 @@ public final class CompanionClient {
         void normalizeControls() {
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
+            if (backOnly && (!menuTouch || !frameRoutes || tapSelect)) viewOnly = true;
             if (frameRoutes && !scopedInput) viewOnly = true;
             if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
             if (viewOnly) touch = menuTouch = managedApp = false;
-            if (!menuTouch) tapSelect = false;
+            if (!menuTouch) tapSelect = backOnly = false;
             if (!nativeControls()) camera = false;
         }
     }
@@ -201,6 +203,7 @@ public final class CompanionClient {
         s.touch = o.optBoolean("touch", false);
         s.menuTouch = o.optBoolean("menu_touch", false);
         s.tapSelect = o.optBoolean("tap_select", false);
+        s.backOnly = o.optBoolean("back_only", false);
         s.managedApp = o.optBoolean("managed_app", false);
         s.scopedInput = o.optBoolean("scoped_input", false);
         s.frameRoutes = o.optBoolean("frame_routes", false);

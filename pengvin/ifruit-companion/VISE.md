@@ -65,6 +65,26 @@ For a matched action, `step` also returns a third value, the hold duration in mi
 
 For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It returns an action table or `nil`. Check `action.kind` and handle physical input priority, layout validity and hit testing in your app. Call `phone.close()` when blocked to discard pending input.
 
+### Startup screens
+
+If a loading screen supports Back, call `phone.poll(target, pageKey, true)` while that screen is painted and attached. ViceGarage uses this for its splash and empty section list. The third argument limits input to a single Back. Changing it clears pending actions and starts a new page revision, even on a reused target.
+
+```luau
+-- The same physical input and ownership checks apply before every poll.
+if blocked or drawnKey ~= currentKey then
+    phone.close()
+    return
+end
+local event = phone.poll(target, drawnKey, loading)
+if loading then
+    if event and event.kind == "back" then closeApp() end
+    return
+end
+if event then handleMenuInput(event) end
+```
+
+Keep the loading flag in sync with the completed paint. If an older companion ignores the third argument, the explicit Back check still protects the loading screen. Call `phone.close()` while the page has no usable controls.
+
 Each poll returns at most one action. Ignore unknown kinds. Use the same code path as a physical selection, including disabled rows, locks and confirmation dialogs.
 
 | Kind | What the app should do |

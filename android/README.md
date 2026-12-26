@@ -23,6 +23,7 @@ The app sends credentials in the Authorization header for status, MJPEG, command
 - In direct touch mode, tap and drag on the live image. Use the sheet’s **X** button for actions.
 - On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 - In a supported VISE menu, tap the visible item, swipe vertically to scroll, or swipe sideways for navigation or adjustments. Use Android Back or tap with two fingers to go back. The sheet hides X, Y and Stow until normal controls return.
+- While **Opening…** is visible, wait for the page before tapping an item. An early tap is discarded. On the ViceGarage splash screen, Back works as soon as the game presents the splash and the controls sheet shows Back alone.
 - In Palmshift, tap a vehicle to see its details. In VI-Stance, tap a preset to apply it or hold for at least 0.8 seconds to save. In Sunshine, a tap chooses the highlighted item anywhere on the screen. Check the highlight first.
 - In a PengVIn phone app with directional controls, swipe to move the highlight and tap anywhere on the image to select the highlighted item. Back and Select remain available in the controls sheet.
 - A **View only** label means the game is displaying a custom page without a compatible input path. Use its in-game controls to close it.

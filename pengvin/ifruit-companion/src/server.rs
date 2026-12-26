@@ -369,6 +369,7 @@ pub struct StatusSnapshot {
     pub view_only: bool,
     pub menu_touch: bool,
     pub tap_select: bool,
+    pub back_only: bool,
     pub managed_app: bool,
     pub route_id: u32,
     #[cfg(unix)]
@@ -462,6 +463,7 @@ impl Bridge {
             view_only: false,
             menu_touch: false,
             tap_select: false,
+            back_only: false,
             managed_app: false,
             route_id: 1,
             #[cfg(unix)]
@@ -561,15 +563,19 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let (menu_touch, tap_select) = if self.menu_ready() {
+        let (menu_touch, tap_select, back_only) = if self.menu_ready() {
             let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-            let active = menu.active();
-            (active, active && menu.tap_select())
+            let active = menu.active() && self.page_visible(&menu, pending.route());
+            (
+                active,
+                active && menu.tap_select(),
+                active && menu.back_only(),
+            )
         } else {
-            (false, false)
+            (false, false, false)
         };
         #[cfg(windows)]
-        let (menu_touch, tap_select) = (false, false);
+        let (menu_touch, tap_select, back_only) = (false, false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app && self.managed_app.load(Ordering::Acquire) != 0;
@@ -587,6 +593,7 @@ impl Bridge {
             stowing: self.stow_active.load(Ordering::Relaxed),
             menu_touch,
             tap_select,
+            back_only,
             managed_app,
             route_id: pending.route(),
             #[cfg(unix)]
@@ -634,6 +641,7 @@ impl Bridge {
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
             "tap_select": snap.tap_select,
+            "back_only": snap.back_only,
             "scoped_input": cfg!(unix),
             "frame_routes": cfg!(unix),
             "managed_app": snap.managed_app,
@@ -822,6 +830,27 @@ impl Bridge {
         replace: bool,
         route_id: Option<u32>,
     ) -> CommandResult {
+        self.route_controls(controls, replace, route_id, false)
+    }
+
+    pub(crate) fn try_sequence(
+        &self,
+        controls: &[Control],
+        replace: bool,
+        route_id: Option<u32>,
+    ) -> CommandResult {
+        self.route_controls(controls, replace, route_id, true)
+    }
+
+    fn route_controls(
+        &self,
+        controls: &[Control],
+        replace: bool,
+        route_id: Option<u32>,
+        sequence: bool,
+    ) -> CommandResult {
+        #[cfg(windows)]
+        let _ = sequence;
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         // A delayed Up from a closed app must never become a legacy wake.
         // Likewise an unscoped key cannot select an item in a newly opened app.
@@ -839,11 +868,18 @@ impl Bridge {
         #[cfg(unix)]
         if self.menu_ready() {
             let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-            if menu.requires_route() && route_id.is_none() {
+            if (menu.requires_route() && route_id.is_none())
+                || !self.page_visible(&menu, pending.route())
+            {
                 return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
             }
-            if menu.buttons(controls, replace) {
+            // Even a one-key sequence may be a remnant of a navigation
+            // gesture. Startup accepts only an explicit, scoped Back.
+            if !(sequence && menu.back_only()) && menu.buttons(controls, replace) {
                 return Ok(Json(json!({"ok":true,"menu_touch":true})));
+            }
+            if menu.back_only() {
+                return Err(CommandError(StatusCode::CONFLICT, "phone_app_back_only"));
             }
         }
         #[cfg(unix)]
@@ -1045,7 +1081,7 @@ async fn input_seq(
         }
     };
     bridge
-        .try_routed(&controls, req.replace.unwrap_or(0) != 0, req.route_id)
+        .try_sequence(&controls, req.replace.unwrap_or(0) != 0, req.route_id)
         .into_response()
 }
 
@@ -1225,25 +1261,42 @@ impl Bridge {
     }
 
     #[cfg(unix)]
+    fn picture_current(&self, route: u32) -> Option<bool> {
+        self.latest
+            .borrow()
+            .as_ref()
+            .map(|_| self.published_route.load(Ordering::Acquire) == route)
+    }
+
+    // The caller already holds commands. A page can share the previous
+    // display allocation, but it cannot borrow that page's published image.
+    #[cfg(unix)]
+    fn page_visible(&self, menu: &crate::vise::Session, route: u32) -> bool {
+        !menu.attached_page() || self.picture_current(route) == Some(true)
+    }
+
+    #[cfg(unix)]
+    fn handset_event(
+        &self,
+        display: Option<crate::phone_display::Display>,
+        now: Instant,
+    ) -> Option<Value> {
+        // Serialize the picture check and dequeue with acknowledge_page.
+        let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let display = display.filter(|_| self.menu_ready());
+        let current = display.and_then(|_| self.picture_current(pending.route()));
+        let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+        menu.viewer_tick(display, now, current)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn pump_handset(
         &self,
         host: pengvin_mod::Host,
         display: Option<crate::phone_display::Display>,
     ) {
-        let display = display.filter(|_| self.menu_ready());
-        let picture_current = display.and_then(|_| {
-            let route = self.capture_route().load(Ordering::Acquire);
-            self.latest
-                .borrow()
-                .as_ref()
-                .map(|_| self.published_route.load(Ordering::Acquire) == route)
-        });
-        let command = {
-            let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-            menu.viewer_tick(display, Instant::now(), picture_current)
-        };
         // Never call another mod under the gesture or command lock.
-        if let Some(payload) = command {
+        if let Some(payload) = self.handset_event(display, Instant::now()) {
             let message = json!({"name":"ifruit:handset_v1","payload":payload});
             host.events().emit(
                 "vise:emit_event",
@@ -1364,20 +1417,15 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     } = event;
     // Hold the route lock through dispatch, including cancellation. Lock
     // order is the same as switch_route (commands, pointer, handset).
-    let _route = if let Some(sent) = route_id {
-        let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-        if sent != pending.route() {
-            // The switch already cancelled this contact. Acknowledge its
-            // cleanup without touching the new owner's pointer.
-            if cancel == Some(1) && down == Some(0) {
-                return Ok(Json(json!({"ok":true,"touch":false})));
-            }
-            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+    let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+    if route_id.is_some_and(|sent| sent != pending.route()) {
+        // The switch already cancelled this contact. Acknowledge its
+        // cleanup without touching the new owner's pointer.
+        if cancel == Some(1) && down == Some(0) {
+            return Ok(Json(json!({"ok":true,"touch":false})));
         }
-        Some(pending)
-    } else {
-        None
-    };
+        return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+    }
     #[cfg(windows)]
     let _ = held_ms;
     if cancel == Some(1) {
@@ -1434,6 +1482,12 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
                 menu.cancel();
             }
             return Ok(Json(json!({"ok":true,"touch":false})));
+        }
+        if !bridge.page_visible(&menu, pending.route()) {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
+        if menu.back_only() {
+            return Err(CommandError(StatusCode::CONFLICT, "phone_app_back_only"));
         }
         if let Some(old) = *owner
             && old != id
@@ -1849,12 +1903,11 @@ mod tests {
             readable: true,
         };
         bridge.switch_route(true, 0);
-        let probe = bridge
-            .handset
-            .lock()
-            .unwrap()
-            .tick(Some(screen), Instant::now())
-            .unwrap();
+        let now = Instant::now();
+        let tick = || bridge.handset_event(Some(screen), now);
+        let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        publish();
+        let probe = tick().unwrap();
         let page = |revision| {
             bridge.acknowledge_page(
                 serde_json::from_value(json!({
@@ -1875,6 +1928,8 @@ mod tests {
         let select = [Control::Button(0x0d, Duration::from_millis(55))];
         page(1);
         let list = route();
+        publish();
+        assert!(bridge.try_routed(&select, false, Some(list)).is_ok());
         assert!(socket.send(down(list)).is_ok());
         page(1);
         assert_eq!(list, route());
@@ -1886,10 +1941,246 @@ mod tests {
         assert_eq!(dialog, route());
         assert!(socket.send(down(list)).is_err());
         assert!(bridge.try_routed(&select, false, Some(list)).is_err());
+        // The client can already know the dialog route from status, but
+        // the last published frame still shows the list.
+        assert!(!bridge.status_snapshot().menu_touch);
+        assert!(bridge.try_routed(&select, false, Some(dialog)).is_err());
+        assert!(
+            bridge
+                .try_routed(&select.repeat(2), true, Some(dialog))
+                .is_err()
+        );
+        assert!(bridge.try_routed(&select, true, None).is_err());
+        assert!(socket.send(down(dialog)).is_err());
+        assert!(
+            socket
+                .apply(Some(0.2), Some(0.4), Some(1), None, None, None)
+                .is_err()
+        );
+        assert!(
+            socket
+                .send(TouchEvent {
+                    wheel: Some(1),
+                    route_id: Some(dialog),
+                    ..Default::default()
+                })
+                .is_err()
+        );
         assert!(!bridge.handset.lock().unwrap().touching());
+        assert_eq!(tick().unwrap()["repaint"], true);
+        page(2);
+        assert!(tick().is_none());
+        publish();
+        assert!(bridge.status_snapshot().menu_touch);
+        assert!(tick().is_none(), "stale sequence replayed on the dialog");
         assert!(bridge.try_routed(&select, false, Some(dialog)).is_ok());
+        assert_eq!(tick().unwrap()["kind"], "accept");
         assert!(socket.send(down(dialog)).is_ok());
         assert!(bridge.handset.lock().unwrap().touching());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn back_only_requires_a_current_frame_and_explicit_scoped_back() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let now = Instant::now();
+        let tick = || bridge.handset_event(Some(screen), now);
+        let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        bridge.switch_route(true, 0);
+        publish();
+        let probe = tick().unwrap();
+        let page = |startup| {
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"shop","target":screen.id,"challenge":probe["challenge"],
+                    "revision":1,"open":true,"tap_select":true,"back_only":startup
+                }))
+                .unwrap(),
+            );
+            bridge.status_snapshot().route_id
+        };
+        let back = [Control::Button(0x1b, Duration::ZERO)];
+        let menu = page(false);
+        publish();
+        assert!(bridge.status_snapshot().tap_select);
+        let _ = socket
+            .apply(Some(0.2), Some(0.4), Some(1), Some(1), None, None)
+            .unwrap();
+        let startup = page(true);
+        assert_ne!(startup, menu);
+        assert!(!bridge.status_snapshot().back_only);
+        assert!(bridge.try_routed(&back, false, Some(startup)).is_err());
+        assert_eq!(tick().unwrap()["repaint"], true);
+        publish();
+        let status = bridge.status_json();
+        assert_eq!(status["back_only"], true);
+        assert_eq!(status["menu_touch"], true);
+        assert_eq!(status["touch"], true);
+        assert_eq!(status["tap_select"], false);
+        assert_eq!(status["view_only"], false);
+        assert!(bridge.try_routed(&back, false, Some(menu)).is_err());
+        assert!(bridge.try_routed(&back, false, None).is_err());
+        // The previous contact may finish, but it cannot activate startup.
+        assert_eq!(
+            socket
+                .apply(Some(0.2), Some(0.4), Some(0), None, None, None)
+                .unwrap()
+                .0["touch"],
+            false
+        );
+        assert!(bridge.pointer.lock().unwrap().interrupted.is_none());
+        for event in [
+            TouchEvent {
+                x: Some(0.2),
+                y: Some(0.4),
+                down: Some(1),
+                ..Default::default()
+            },
+            TouchEvent {
+                x: Some(0.2),
+                y: Some(0.4),
+                down: Some(0),
+                ..Default::default()
+            },
+            TouchEvent {
+                wheel: Some(-1),
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                socket.send(TouchEvent {
+                    route_id: Some(startup),
+                    ..event
+                }),
+                Err(CommandError(_, "phone_app_back_only"))
+            ));
+        }
+        assert!(bridge.pointer.lock().unwrap().owner.is_none());
+        assert!(
+            socket
+                .send(TouchEvent {
+                    route_id: Some(startup),
+                    down: Some(0),
+                    cancel: Some(1),
+                    ..Default::default()
+                })
+                .is_ok()
+        );
+        let request = |key| {
+            Query(
+                serde_json::from_value(json!({
+                    "t":bridge.config.token,"pin":bridge.config.pin,"route_id":startup,
+                    "btn":key,"keys":key,"replace":1
+                }))
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            input_seq(State(bridge.clone()), HeaderMap::new(), request("B"))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            input(State(bridge.clone()), HeaderMap::new(), request("A"))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert!(tick().is_none());
+        assert_eq!(
+            input(State(bridge.clone()), HeaderMap::new(), request("B"))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(page(true), startup);
+        assert_eq!(tick().unwrap()["kind"], "back");
+        assert!(bridge.pop_command().is_none());
+        let active = page(false);
+        assert_ne!(active, startup);
+        publish();
+        assert!(!bridge.status_snapshot().back_only);
+        assert!(bridge.status_snapshot().tap_select);
+        assert!(bridge.try_routed(&back, false, Some(startup)).is_err());
+        assert!(bridge.try_sequence(&back, false, Some(active)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_vise_owner_prompts_one_repaint_and_waits_for_its_captured_route() {
+        use crate::{LatestRgba, RGBA_BYTES};
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 7,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        bridge.switch_route(true, 0);
+        let mailbox = LatestRgba::with_route(bridge.capture_route());
+        let pixels = vec![7; screen.width as usize * screen.height as usize * 4];
+        let mut frame = vec![0; RGBA_BYTES];
+        let now = Instant::now();
+        let tick = || bridge.handset_event(Some(screen), now);
+        let first = bridge.status_snapshot().route_id;
+        let capture = |route, ms| {
+            mailbox.publish_on_route(&pixels, screen.generation, 690, 1206, route);
+            mailbox.update_display(Some(screen.generation), 60, now + Duration::from_millis(ms));
+        };
+        let publish = |stamp: crate::FrameStamp| {
+            bridge.publish_if(&[0xff, 0xd8, 0xff, 0xd9], stamp.route, || {
+                mailbox.current(stamp)
+            })
+        };
+        assert_eq!(tick().unwrap()["kind"], "repaint");
+        capture(first, 0);
+        let (_, opening) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        assert!(publish(opening));
+        let probe = tick().unwrap();
+        assert_eq!(probe["kind"], "probe");
+        let report = || {
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"shop","target":screen.id,"challenge":probe["challenge"],
+                    "revision":1,"open":true
+                }))
+                .unwrap(),
+            );
+        };
+        report();
+        let active = bridge.status_snapshot().route_id;
+        assert_ne!(first, active);
+        assert!(!publish(opening));
+        assert_eq!(tick().unwrap()["repaint"], true);
+        report();
+        let press = [Control::Button(0x0d, Duration::ZERO)];
+        // Exercise the dequeue guard independently of HTTP/WS admission.
+        assert!(bridge.handset.lock().unwrap().buttons(&press, true));
+        assert!(tick().is_none());
+        capture(first, 30);
+        assert!(mailbox.take_into(&mut frame, Duration::ZERO).is_none());
+        assert!(!bridge.status_snapshot().menu_touch);
+        capture(active, 40);
+        let (_, fresh) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        assert!(publish(fresh));
+        assert!(bridge.status_snapshot().menu_touch);
+        assert!(tick().is_none());
+        assert!(bridge.try_routed(&press, true, Some(active)).is_ok());
+        let event = tick().unwrap();
+        assert_eq!(event["kind"], "accept");
+        assert_eq!(event["seq"], 1);
     }
 
     #[cfg(unix)]
@@ -1951,12 +2242,14 @@ mod tests {
         assert_eq!(bridge.status_json()["scoped_input"], true);
         bridge.switch_route(true, 0);
         bridge.handset.lock().unwrap().test_page(screen, 1);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         let old = active();
         assert!(socket.send(event(native, 1)).is_err());
         assert!(bridge.try_routed(&select, false, Some(native)).is_err());
         assert!(socket.send(event(old, 1)).is_ok());
         bridge.switch_route(true, 0);
         bridge.handset.lock().unwrap().test_page(screen, 2);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         for d in [1, 0] {
             assert!(matches!(
                 socket.send(event(old, d)),
@@ -2021,6 +2314,7 @@ mod tests {
         let page = |revision| bridge.handset.lock().unwrap().test_page(screen, revision);
         bridge.switch_route(true, 0);
         page(1);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         assert!(bridge.status_snapshot().menu_touch);
         assert!(bridge.command(Control::Stow).status() == StatusCode::CONFLICT);
         assert_eq!(point(1)["menu_touch"], true);

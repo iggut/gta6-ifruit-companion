@@ -63,6 +63,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private EditText host, token, pin;
     private CheckBox natural, haptics, hints, portrait, legacy;
     private TextView gestureHint, viewOnlyLabel;
+    private long openingSince = -1;
     private Button connect;
     private boolean resumed, editing, sleeping, hapticsEnabled;
     private int pairingAttempt;
@@ -391,9 +392,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             // The app owns Back in the game. Stay connected for its return.
             return;
         } else if (session != null && session.status != null && session.status.frameRoutes
-                && !session.routePresented() && session.lastFrame != 0) {
-            // Neither leave the activity nor forward Back to an unseen page.
-            scheduleQuickPoll();
+                && session.lastFrame != 0 && (!session.routePresented()
+                || (session.viewOnly() && now() - openingSince < VIEW_ONLY_MS))) {
+            // Back during a transition must not open the controls sheet
+            // on top of the incoming page or go to the previous app.
+            showOpeningFeedback();
         } else if (session != null && session.viewOnly()) openControls();
         else if (canTouch()) onBack(0, 0);
         else super.onBackPressed();
@@ -596,6 +599,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         main.removeCallbacks(revealViewOnly);
         main.removeCallbacks(revealOpening);
+        main.removeCallbacks(framePoll);
+        openingSince = -1;
+        viewOnlyLabel.setVisibility(View.GONE);
         if (openingFrame != null) openingFrame.release();
         openingFrame = null;
         screen.setFrame(null, null);
@@ -624,7 +630,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         WsClient client = new WsClient(current.client.base, current.client.token, current.client.pin, new WsClient.Listener() {
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
-                    if (owner != wsClient || session != current) return;
+                    if (owner != wsClient || session != current || current.staleStatus(s)) return;
                     current.pushedStatus++;
                     // The initial WS snapshot may predate an HTTP status and
                     // frame received during pairing. Confirm a close with a
@@ -678,6 +684,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (ws != null) ws.stop();
     }
 
+    private static final long VIEW_ONLY_MS = 1300;
     private final Runnable revealOpening = () -> {
         viewOnlyLabel.setText("Opening…");
         viewOnlyLabel.setVisibility(View.VISIBLE);
@@ -687,20 +694,39 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         viewOnlyLabel.setVisibility(View.VISIBLE);
     };
 
+    private void showOpeningFeedback() {
+        if (openingSince >= 0 && viewOnlyLabel.getVisibility() != View.VISIBLE) {
+            main.removeCallbacks(revealOpening);
+            revealOpening.run();
+        }
+    }
+
     private void refreshControls(PhoneSession current) {
         CompanionClient.Status s = current.status;
+        current.controlsChanged(SystemClock.uptimeMillis());
         boolean waiting = !current.routePresented();
         main.removeCallbacks(revealViewOnly);
         main.removeCallbacks(revealOpening);
-        viewOnlyLabel.setVisibility(View.GONE);
         handle.setContentDescription(waiting ? "Opening phone screen" :
+                s.backOnly ? "Opening app. Back only" :
                 s.viewOnly ? "View only. Phone controls" : "Phone controls");
         // Some VISE apps show a splash before the first actionable layout.
         // Avoid flashing a permanent-looking warning on every page change.
-        if (waiting || (s.viewOnly && s.frameRoutes)) {
-            main.postDelayed(revealOpening, 220);
-            if (s.viewOnly && !waiting) main.postDelayed(revealViewOnly, 1300);
-        } else if (s.viewOnly) revealViewOnly.run();
+        if (s.phoneVisible && (waiting || s.backOnly || (s.viewOnly && s.frameRoutes))) {
+            long at = now();
+            if (openingSince < 0) openingSince = at;
+            long elapsed = at - openingSince;
+            if (elapsed >= 220 || viewOnlyLabel.getVisibility() == View.VISIBLE) revealOpening.run();
+            else main.postDelayed(revealOpening, 220 - elapsed);
+            if (!waiting && s.viewOnly) {
+                if (elapsed >= VIEW_ONLY_MS) revealViewOnly.run();
+                else main.postDelayed(revealViewOnly, VIEW_ONLY_MS - elapsed);
+            }
+        } else {
+            openingSince = -1;
+            if (s.viewOnly) revealViewOnly.run();
+            else viewOnlyLabel.setVisibility(View.GONE);
+        }
         for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                 R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
             View button = findViewById(id);
@@ -709,11 +735,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             boolean hide = (s.menuTouch || s.managedApp)
                     && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
             if (s.directional() && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
+            if (s.backOnly && id != R.id.btnBack) hide = true;
             button.setVisibility(hide ? View.GONE : View.VISIBLE);
             button.setEnabled(!waiting && !s.viewOnly && !hide);
             button.setAlpha(waiting || s.viewOnly ? 0.45f : 1f);
         }
         gestureHint.setText(waiting ? "Waiting for the current phone screen…"
+                : s.backOnly ? "Opening app. Use Back to return to the phone."
                 : s.viewOnly ? "View only. Use the game controls for this app."
                 : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
                 : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
@@ -774,6 +802,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.postDelayed(pollRunnable, delay);
     }
 
+    // A JPEG can reach the glass ahead of its WebSocket status. Give the
+    // push a few frames, then ask once for that route instead of waiting
+    // for the two-second heartbeat. Never repeat the user's gesture.
+    private final Runnable framePoll = () -> {
+        if (session == null || !session.awaitingStatus()) return;
+        if (session.polling) session.refreshPending = true;
+        else poll();
+    };
+
     private void poll() {
         PhoneSession current = session;
         if (current == null || current.polling) return;
@@ -796,7 +833,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (session != current) return;
         // A push received during the request is newer than the pending snapshot.
         if (current.pushedStatus == revision) {
-            if (error == null) applyStatus(current, wasLive, status);
+            if (error == null) {
+                if (!current.staleStatus(status)) applyStatus(current, wasLive, status);
+            }
             else if (!current.live(now())) showStandby(errorMessage(error));
         }
         current.polling = false;
@@ -852,6 +891,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         if (next.fps >= 0) fps = next.fps;
+        if (current.requestFramePoll() && !main.hasCallbacks(framePoll)) {
+            main.postDelayed(framePoll, 48);
+        }
         if (ready && !current.routePresented()) {
             cancelGesture();
             refreshControls(current);
@@ -1190,6 +1232,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Reject the whole gesture at its start, including camera drag and pinch.
         // A drag that started inside still needs its final lift outside the frame.
         if (action == MotionEvent.ACTION_DOWN && !screen.contains(x, y)) return false;
+        if (session == null || !session.acceptsGesture(event.getDownTime())) {
+            if (action == MotionEvent.ACTION_DOWN && liveScreen()) showOpeningFeedback();
+            cancelGesture();
+            return true;
+        }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
             int i = event.getActionIndex();
             if (!screen.contains(event.getX(i), event.getY(i))) {
@@ -1361,10 +1408,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawDown = false;
                 rawEdge = false;
                 rawEdgeBack = false;
+                if (session.status.backOnly) showOpeningFeedback();
                 if (x - screen.leftEdge() < EDGE_BACK_DP * density) {
                     // Starts in the back strip: hold it until it is a swipe or a tap.
                     rawEdge = true;
-                } else {
+                } else if (!session.status.backOnly) {
                     beginRawTouch(x, y);
                 }
                 break;
@@ -1384,6 +1432,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         return;
                     }
                     if (Math.abs(dy) > EDGE_BACK_SLOP_DP * density) {
+                        if (session.status.backOnly) {
+                            rawEdge = rawEdgeBack = false;
+                            return;
+                        }
                         // Not a back swipe: it is a touch that began at the edge; replay it from there.
                         float sx = rawStartX, sy = rawStartY;
                         rawEdge = false;
@@ -1420,6 +1472,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     }
                     // Only a tap may become a synthetic press at the edge.
                     // Android can deliver a vertical swipe entirely on UP.
+                    if (session.status.backOnly) return;
                     boolean drag = lift == TouchController.RawLift.DRAG;
                     if (drag && Math.abs(y - rawStartY) <= Math.abs(x - rawStartX)) return;
                     final float fx = rawStartX, fy = rawStartY;

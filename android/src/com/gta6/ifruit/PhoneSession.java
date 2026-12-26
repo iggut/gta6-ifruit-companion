@@ -27,6 +27,7 @@ final class PhoneSession {
     volatile CompanionClient.Status status;
     private volatile long inputBarrier = -1;
     private long stagedRoute; // UI thread, most recent accepted video
+    private long polledRoute, readyUptime = -1;
     private long lastStatusAt, viewOnlySince;
     private volatile boolean sawViewOnlyPhone;
     private volatile long drawnRoute;
@@ -54,6 +55,7 @@ final class PhoneSession {
 
     // Keep old commands from crossing an app boundary, even on a fast return home.
     boolean updateStatus(CompanionClient.Status next, long now) {
+        if (staleStatus(next)) return false;
         CompanionClient.Status prev = status;
         lastStatusAt = now;
         if (next.batchInput && next.phoneVisible && next.viewOnly) {
@@ -62,11 +64,12 @@ final class PhoneSession {
         }
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
-                || prev.tapSelect != next.tapSelect || prev.scopedInput != next.scopedInput
+                || prev.tapSelect != next.tapSelect || prev.backOnly != next.backOnly
+                || prev.scopedInput != next.scopedInput
                 || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;
         if (changed) inputBarrier = now;
         if (!next.frameRoutes || !next.phoneVisible || next.stowing) {
-            stagedRoute = drawnRoute = 0;
+            polledRoute = stagedRoute = drawnRoute = 0;
         }
         status = next;
         return changed;
@@ -85,6 +88,39 @@ final class PhoneSession {
 
     private static boolean older(long candidate, long reference) {
         return reference != 0 && (int)(candidate - reference) < 0;
+    }
+
+    // An initial socket snapshot can lag an HTTP reply. A hidden phone,
+    // a stow and an invalid stamp must still disable the controls.
+    private static boolean stampedPage(CompanionClient.Status s) {
+        return s != null && s.frameRoutes && s.scopedInput && s.phoneVisible
+                && !s.stowing && s.routeId > 0 && s.routeId <= 0xffff_ffffL;
+    }
+
+    boolean staleStatus(CompanionClient.Status next) {
+        CompanionClient.Status prev = status;
+        return stampedPage(prev) && stampedPage(next) && older(next.routeId, prev.routeId);
+    }
+
+    boolean awaitingStatus() {
+        CompanionClient.Status s = status;
+        return active && stampedPage(s) && stagedRoute != 0 && older(s.routeId, stagedRoute);
+    }
+
+    boolean requestFramePoll() {
+        if (!awaitingStatus() || polledRoute == stagedRoute) return false;
+        polledRoute = stagedRoute;
+        return true;
+    }
+
+    // MotionEvent downTime uses uptime, unlike the network timeout clock.
+    // Test the start of the entire contact, including later fingers and lifts.
+    void controlsChanged(long uptime) { readyUptime = uptime; }
+
+    boolean acceptsGesture(long downUptime) {
+        CompanionClient.Status s = status;
+        return active && s != null && !s.viewOnly && routePresented()
+                && (!s.frameRoutes || (readyUptime >= 0 && downUptime > readyUptime));
     }
 
     boolean stageFrame(long route, long now) {
@@ -111,7 +147,7 @@ final class PhoneSession {
 
     void videoLost(long now) {
         if (status != null && status.frameRoutes) {
-            stagedRoute = drawnRoute = 0;
+            polledRoute = stagedRoute = drawnRoute = 0;
             inputBarrier = now;
         }
     }
@@ -121,6 +157,7 @@ final class PhoneSession {
         if (s == null || s.inputRoute() != expectedRoute || !allowsInput(queuedAt)) return false;
         if (s.nativeControls()) return true;
         if (keys.size() != 1) return false;
+        if (s.backOnly) return "B".equals(keys.get(0));
         switch (keys.get(0)) {
             case "A": case "B": return true;
             case "LB": case "RB": return s.menuTouch && !s.tapSelect;
@@ -220,7 +257,7 @@ final class PhoneSession {
         if (!active || (!down && !pressed)) return false;
         if (pressed && expectedRoute != pressedRoute) return false;
         CompanionClient.Status s = status;
-        if (down && (s == null || s.managedApp || s.inputRoute() != expectedRoute
+        if (down && (s == null || s.managedApp || s.backOnly || s.inputRoute() != expectedRoute
                 || !allowsInput(queuedAt) || (pressed && !allowsInput(pressedAt))
                 || !live(now) || now - queuedAt > TOUCH_MAX_AGE_MS)) return false;
         if (!pressed) {

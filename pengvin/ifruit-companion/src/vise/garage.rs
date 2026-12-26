@@ -115,17 +115,27 @@ local function listPage(s: any, all: { any })"#,
         "local function paint()",
         "local function paint()\n    table.clear(hits)\n    layout = nil",
     )?;
+    // Match the provider's physical Back during startup. Assign the token
+    // only after painting, separately for the splash and empty section list.
+    let splash_end = "return\n    end\n    local s, all, r = now()\n    if not s then";
+    edit(
+        &mut s,
+        splash_end,
+        &format!("layout = \"splash\"\n        {splash_end}"),
+    )?;
     edit(
         &mut s,
         "else listPage(s, all) end",
-        "else listPage(s, all) end\n    if s then layout = page() end",
+        "else listPage(s, all) end\n    layout = if s then page() else \"loading\"",
     )?;
     edit(
         &mut s,
         "local function buttons()",
         r#"local keys = {"back", "accept", "up", "down", "left", "right", "tab_left", "tab_right"}
 local function remote(s, all, r)
-    if not layout or not s or layout ~= page() or surface < 0 or not phone
+    local waiting = layout == "splash" or layout == "loading"
+    local current = if splashing() then "splash" elseif not s then "loading" else page()
+    if not layout or (not waiting and layout ~= current) or surface < 0 or not phone
         or lost > 0 or not g.phone.is_open() or phoneInHand() ~= phone then
         handset.close()
         return
@@ -139,8 +149,12 @@ local function remote(s, all, r)
         return
     end
     if shown == surface then verified = true end
-    local action = handset.poll(surface, layout)
+    -- Between startup pages wait for the next paint. Polling the new token
+    -- flushes old actions without discarding the live surface challenge.
+    if waiting and layout ~= current then return end
+    local action = handset.poll(surface, layout, waiting)
     if not action then return end
+    if waiting then return if action.kind == "back" then "back" else nil end
     if action.kind ~= "tap" then return action.kind end
     local x, y = action.x * (1080 * W / H), action.y * 1080
     -- A control painted inside a card takes priority over the card.
@@ -178,6 +192,11 @@ local function buttons()"#,
     )?;
     edit(
         &mut s,
+        r#"if Input.pressed("back") then close() end"#,
+        r#"if Input.pressed("back") or remote(nil, nil, nil) == "back" then close() end"#,
+    )?;
+    edit(
+        &mut s,
         "    if not s then\n        if back then close() end",
         r#"    local key = remote(s, all, r)
     if key == "switched" then return end
@@ -200,7 +219,35 @@ local function buttons()"#,
 
 #[cfg(test)]
 mod tests {
-    use super::{shared_body, supported};
+    use super::{adapt, shared_body, supported};
+
+    #[test]
+    #[ignore = "requires IFRUIT_LUAU and IFRUIT_VISE_TEST_MODS with ViceGarage, Boats and Pics"]
+    fn installed_vicegarage_startup() {
+        use std::{env, fs, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
+
+        let mods = PathBuf::from(env::var_os("IFRUIT_VISE_TEST_MODS").unwrap());
+        let luau = env::var_os("IFRUIT_LUAU").unwrap();
+        let stage = env::temp_dir().join(format!("ifruit-garage-startup-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        for (id, path) in [
+            ("vicegarage", "vicegarage_app_vicegarage.luau"),
+            ("vicegarage-boats", "vicegarage_app_vicegarageboats.luau"),
+            ("vicegarage-pics", "vicegarage_app_vicegaragepics.luau"),
+        ] {
+            let source = super::super::read(&mods.join(id).join("scripts").join(path)).unwrap();
+            let app = adapt(path, &source.replace("\r\n", "\n")).unwrap();
+            let exercise = include_str!("../../tests/garage.luau")
+                .replace("-- INSERT SDK", super::super::MODULE)
+                .replace("-- INSERT GARAGE", &app);
+            let script = stage.join(path);
+            fs::write(&script, exercise).unwrap();
+            let result = Command::new(&luau).arg(&script).status();
+            fs::remove_file(script).unwrap();
+            assert!(result.unwrap().success(), "{id}");
+        }
+        fs::remove_dir(stage).unwrap();
+    }
 
     #[test]
     fn shared_script_requires_matching_metadata_and_known_body() {

@@ -161,6 +161,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button>
     </div>
     <p id="managed-hint" class="stats hidden">Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back.</p>
+    <p id="back-hint" class="stats hidden">While the app starts, use Back or tap with two fingers to go back.</p>
   </div>
 </div>
 <div id="setup" class="hidden">
@@ -198,6 +199,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       ['busy', 'Input queue full'], ['unfocused', 'Bring the game into focus'],
       ['loading', 'Game still loading'], ['camera_inactive', 'Open the phone camera first'],
       ['phone_app_view_only', 'Use in-game controls for this app'],
+      ['phone_app_back_only', 'Only Back is available while the app starts'],
       ['stale_route', 'Phone app changed. Input discarded.'],
       ['uinput_unavailable', 'Camera input unavailable on the PC']
     ]);
@@ -240,6 +242,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   function allowed(type, btn) {
     if (type === 'config') return true;
     if (st.view_only) return false;
+    if (st.back_only) return type === 'input' && btn === 'B';
     if (st.managed_app) return type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn);
     if (!st.menu_touch) return true;
     return type === 'touch' || (type === 'input' && (['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn)
@@ -347,12 +350,14 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const route = inputRoute(s);
     if (!Number.isInteger(route) || route < 0 || route > 0xffffffff
         || (s.scoped_input === true && !route)
+        || (s.back_only && (s.scoped_input !== true || !s.menu_touch || !s.touch || s.view_only))
         || (s.managed_app && (s.touch || s.menu_touch || s.view_only))) {
-      s = {...s, managed_app:false, view_only:true};
+      s = {...s, managed_app:false, back_only:false, view_only:true};
     }
     if (s.view_only || s.menu_touch || s.managed_app) s = {...s, camera:false};
     if (!!s.view_only !== !!st.view_only || !!s.menu_touch !== !!st.menu_touch
         || !!s.managed_app !== !!st.managed_app || !!s.tap_select !== !!st.tap_select
+        || !!s.back_only !== !!st.back_only
         || !!s.scoped_input !== !!st.scoped_input || inputRoute(s) !== inputRoute(st)) {
       // Drop queued events. Finish only a contact already handed to the transport,
       // so the host can distinguish the next press from this interrupted drag.
@@ -374,12 +379,14 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
     $('view-only').classList.toggle('hidden', !(vis && st.view_only));
     $('btn-stow').disabled = !allowed('lock');
-    const directional = st.managed_app || (st.menu_touch && st.tap_select);
-    $('btn-stow').classList.toggle('hidden', !!directional);
+    const directional = st.managed_app || (st.menu_touch && st.tap_select && !st.back_only);
+    const restricted = !!(directional || st.back_only);
+    $('btn-stow').classList.toggle('hidden', restricted);
     $('managed-hint').classList.toggle('hidden', !directional);
+    $('back-hint').classList.toggle('hidden', !st.back_only);
     document.querySelectorAll('[data-btn]').forEach(b => {
       b.disabled = !allowed('input', b.dataset.btn);
-      b.classList.toggle('hidden', !!directional && b.disabled);
+      b.classList.toggle('hidden', restricted && b.disabled);
     });
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
@@ -509,10 +516,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       return;
     }
     gesture = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, start:eventTime(ev), moved:false,
-      route:inputRoute(st), hold:st.menu_touch && st.touch && st.phone_visible};
+      route:inputRoute(st), hold:st.menu_touch && st.touch && st.phone_visible && !st.back_only};
     edgeBack = ev.clientX - screen.getBoundingClientRect().left < 24;
     edgeBackReady = false;
-    if (edgeBack || st.managed_app) return;
+    if (edgeBack || st.managed_app || st.back_only) return;
     pointerDown = true;
     const [x, y] = norm(ev);
     sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
@@ -549,6 +556,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       if (dx >= 32 && Math.abs(dy) <= 26) { edgeBackReady = true; return; }
       if (Math.abs(dy) > 26) {
         edgeBack = edgeBackReady = false;
+        if (st.back_only) return;
         pointerDown = true;
         pendingTouch = {point:norm(ev), route:gesture.route};
         scheduleFlush();
@@ -589,7 +597,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       if (Math.hypot(dx, dy) >= tapSlop) {
         press(Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : (dy > 0 ? 'DOWN' : 'UP'), start.route);
       } else if (!start.moved && dt < 420) press('A', start.route);
-    } else if (edgeBack) {
+    } else if (edgeBack && !st.back_only) {
       const [x, y] = norm({clientX:start.x, clientY:start.y});
       sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`, start.route);
       releaseAt([x,y], false, 0, start.route);

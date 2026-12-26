@@ -449,7 +449,12 @@ end"#,
             assert_eq!(*name, path);
             // The original metadata identifies the elected app and its artwork.
             assert!(source.lines().take(3).eq(adapted.lines().take(3)));
-            assert_eq!(adapted.matches("handset.poll(surface, layout)").count(), 1);
+            assert_eq!(
+                adapted
+                    .matches("handset.poll(surface, layout, waiting)")
+                    .count(),
+                1
+            );
             assert!(!supported(path, adapted));
 
             // Optional syntax check with luau-compile. Never run the mod.
