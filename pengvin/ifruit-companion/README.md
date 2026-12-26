@@ -193,9 +193,11 @@ python3 "$helper" uninstall
 
 Disabling the mod in launcher settings also selects the original version if the helper managed the active build. The launcher owns version cleanup. Keep the helper and patch together when updating the mod.
 
+Stopping the service cancels its private compiler group and removes the temporary build. After a crash, the next sync or uninstall removes abandoned build workspaces from `.ifruit-builds`. Uninstall also removes the directory when empty. A separate lock protects an active build while PengVIn updates.
+
 ### Manual builds
 
-For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint and phone view patches were developed against 0.3.2 (`96397a9f6cb8`). Run these commands from that checkout with the path to the extracted mod package.
+For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint patch targets 0.3.3 main (`868b0c824a88`). All three patches also apply together on `96397a9f6cb8` and `2a07e65b9b35`. Earlier 0.3.2 builds such as `d3d6687c` support only the page patch. Run these commands from that checkout with the path to the extracted mod package.
 
 ```sh
 mod=/path/to/ifruit-companion

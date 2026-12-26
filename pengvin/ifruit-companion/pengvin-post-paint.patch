@@ -1,5 +1,5 @@
 diff --git i/crates/pengvin-gpu/src/d3d12x/list.rs w/crates/pengvin-gpu/src/d3d12x/list.rs
-index 91a890fa..014652bd 100644
+index 0f2f8ccd..883afb34 100644
 --- i/crates/pengvin-gpu/src/d3d12x/list.rs
 +++ w/crates/pengvin-gpu/src/d3d12x/list.rs
 @@ -5121,7 +5121,12 @@ impl CommandList {

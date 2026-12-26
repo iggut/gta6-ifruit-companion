@@ -277,6 +277,9 @@ unsafe extern "C" fn stage(_: usize, _: Utf8, payload: Utf8) {
 }
 
 pub(crate) fn register(host: Host, bridge: &Arc<Bridge>) {
+    if !CREATED.load(Ordering::Acquire) {
+        prune_stages(Path::new(host.data_dir()));
+    }
     plugin::register(host, bridge);
     if host.events().subscribe(STAGE, stage, 0).is_some() {
         host.events().emit(STAGE, "0", EVENT_DEFERRED);
@@ -287,12 +290,44 @@ pub(crate) fn shutdown(host: Host) {
     if !CREATED.swap(false, Ordering::Acquire) {
         return;
     }
-    // Remove only the private session's own generated sources.
     let temp = PathBuf::from(host.data_dir()).join(format!("phone-input-{}", std::process::id()));
-    for &(_, path, _) in APPS {
-        let _ = fs::remove_file(temp.join(path));
+    remove_stage(&temp);
+}
+
+fn prune_stages(data: &Path) {
+    // An existing directory for our own PID predates this session. Never
+    // infer that another PID is dead from age or an inaccessible procfs.
+    let procfs = Path::new("/proc");
+    if !procfs.join("self").is_dir() || data.is_symlink() {
+        return;
     }
-    for p in [
+    let Ok(entries) = fs::read_dir(data) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix("phone-input-")) else {
+            continue;
+        };
+        let Ok(pid) = suffix.parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || pid.to_string() != suffix {
+            continue;
+        }
+        if pid == std::process::id() || matches!(procfs.join(suffix).try_exists(), Ok(false)) {
+            remove_stage(&entry.path());
+        }
+    }
+}
+
+fn remove_stage(temp: &Path) {
+    // Share the shutdown allowlist with crash recovery. Do not descend
+    // through links, even when an old directory contains a linked lib.
+    if !fs::symlink_metadata(temp).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let extra = [
         "lib/ifruit_phone.luau",
         "helpme.luau",
         "vise_phone_folder.luau",
@@ -304,16 +339,57 @@ pub(crate) fn shutdown(host: Host) {
         "lib/contractor_screen.luau",
         "lib/contractor_carlist.luau",
         "lib/ifruit_contractor_list.luau",
-    ] {
-        let _ = fs::remove_file(temp.join(p));
+    ];
+    let lib = temp.join("lib");
+    let real_lib = fs::symlink_metadata(&lib).is_ok_and(|m| m.is_dir());
+    for path in APPS.iter().map(|(_, path, _)| *path).chain(extra) {
+        if path.starts_with("lib/") && !real_lib {
+            continue;
+        }
+        let file = temp.join(path);
+        if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(file);
+        }
     }
-    let _ = fs::remove_dir(temp.join("lib"));
+    let _ = fs::remove_dir(lib);
     let _ = fs::remove_dir(temp);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_recovers_crashed_and_reused_pids_without_touching_live_or_linked_files() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("ifruit-prune-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let stage = |pid: u32| root.join(format!("phone-input-{pid}"));
+        let reuse = stage(std::process::id());
+        let stale = stage(u32::MAX);
+        let live = stage(1);
+        let unknown = root.join("phone-input-backup");
+        let outside = root.join("outside");
+        for dir in [&reuse, &stale, &live, &unknown, &outside] {
+            fs::create_dir_all(dir.join("lib")).unwrap();
+            fs::write(dir.join("lib/ifruit_phone.luau"), MODULE).unwrap();
+            fs::write(dir.join("palmshift_rt.luau"), "test").unwrap();
+        }
+        symlink(&outside, stage(u32::MAX - 1)).unwrap();
+        let partial = stage(u32::MAX - 2);
+        fs::create_dir(&partial).unwrap();
+        symlink(outside.join("lib"), partial.join("lib")).unwrap();
+        fs::write(partial.join("mine"), "keep").unwrap();
+        prune_stages(&root);
+        assert!(!stale.exists());
+        fs::create_dir(&reuse).expect("reused PID must be able to stage");
+        assert!(partial.join("mine").is_file() && partial.join("lib").is_symlink());
+        for dir in [&outside, &live, &unknown] {
+            assert!(dir.join("lib/ifruit_phone.luau").is_file());
+            assert!(dir.join("palmshift_rt.luau").is_file());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn duplicate_and_missing_anchors_fail_without_edits() {

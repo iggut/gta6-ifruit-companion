@@ -31,9 +31,23 @@ dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests" "$dest/sdk"
 cp "$mod"/sdk/{README.md,ifruit_phone.rs,REGISTERED.md,ifruit_app.rs,build_pandamart.py,pandamart-7.0.1.patch,LICENSE-PandaMart-MIT.txt} "$dest/sdk/"
 cp "$mod"/sdk/{build_sunshine.py,real-garages-vi-0.17.2.patch,LICENSE-Real-Garages-VI-MIT.txt} "$dest/sdk/"
-cp "$mod"/sdk/{build_vicenet.py,vicenet-2.2.3.patch} "$dest/sdk/"
-(cd "$mod" && cargo build --locked --release)
-cp "$mod"/{LICENSE,README.md,VISE.md,icon.svg,mod.toml,renderer.py,native/LICENSE.go-qrcode,target/release/libpengvin_ifruit_companion.so} "$dest/"
+cp "$mod"/sdk/{build_vicenet.py,vicenet-2.2.3.patch,LICENSE-ViceNet-MIT.txt} "$dest/sdk/"
+target=$(realpath -m "${CARGO_TARGET_DIR:-$mod/target}")
+(
+    # Apply the same mappings to dependencies and to the cdylib. Cargo's
+    # encoded form keeps each mapping intact even in a path with spaces.
+    flags=${CARGO_ENCODED_RUSTFLAGS-${RUSTFLAGS:-}}
+    if [[ ! -v CARGO_ENCODED_RUSTFLAGS ]]; then
+        flags=${flags// /$'\x1f'}
+    fi
+    for mapping in "$HOME=/builder" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$PWD=/ifruit" "$target=/target"; do
+        flags+=${flags:+$'\x1f'}"--remap-path-prefix=$mapping"
+    done
+    cd "$mod"
+    CARGO_ENCODED_RUSTFLAGS="$flags" cargo build --locked --release --target-dir "$target"
+)
+cp "$mod"/{LICENSE,README.md,VISE.md,icon.svg,mod.toml,renderer.py,native/LICENSE.go-qrcode} "$dest/"
+cp "$target/release/libpengvin_ifruit_companion.so" "$dest/"
 cp "$mod"/{pengvin-0.3.1-phone.patch,pengvin-post-paint.patch,pengvin-phone-view.patch} "$dest/"
 cp "$mod"/tests/{e2e,test_e2e}.py "$dest/tests/"
 cp "$mod"/relay/{ifruit-relay.py,install-relay.sh} "$dest/relay/"

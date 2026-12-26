@@ -3,12 +3,14 @@
 """Opt-in PengVIn renderer integration. Run as the launcher user, never as root."""
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -100,8 +102,21 @@ def build(root, stock, work, patches):
     flags = []
     if re.search(r"^interpreted\s*=", (source / "apps/pengvin/Cargo.toml").read_text(), re.M):
         flags = ["--no-default-features", "--features", "launcher"]
-    run("cargo", "build", "--target-dir", target, "--release", "--locked",
-        "-j", "4", "-p", "pengvin", *flags, cwd=source)
+    # Cargo can leave rustc workers writing into the directory after it
+    # exits. Isolate just this build so cancelling it cannot stop the launcher.
+    command = ["cargo", "build", "--target-dir", target, "--release", "--locked",
+               "-j", "4", "-p", "pengvin", *flags]
+    with subprocess.Popen(command, cwd=source, start_new_session=True) as child:
+        try:
+            status = child.wait()
+        except BaseException:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        if status:
+            raise subprocess.CalledProcessError(status, command)
     exe = target / "release/pengvin"
     run(exe, "--version")
     exe.replace(version / "pengvin")
@@ -109,7 +124,41 @@ def build(root, stock, work, patches):
     return version
 
 
+def prune(builds):
+    # Recognize the old TemporaryDirectory layout as well as incomplete
+    # copies. Never follow a link or empty an unrelated directory.
+    for work in builds.iterdir():
+        if (re.fullmatch(r"tmp[a-z0-9_]{8}", work.name)
+                and not work.is_symlink() and work.is_dir()
+                and all(p.name in {"version", "target", "current"} for p in work.iterdir())):
+            shutil.rmtree(work)
+
+
 def sync(root, restore=False):
+    builds = root / ".ifruit-builds"
+    if not (root / "current").is_symlink() and not builds.exists():
+        return
+    # Serialize helpers separately from update.lock. The launcher can still
+    # update during Cargo, but another helper never prunes a live workspace.
+    builds.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(builds, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not os.path.samestat(os.fstat(fd), builds.lstat()):
+            raise RuntimeError("Renderer workspace changed")
+        prune(builds)
+        sync_locked(root, restore, builds)
+        if restore:
+            try:
+                builds.rmdir()
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY:
+                    raise
+    finally:
+        os.close(fd)
+
+
+def sync_locked(root, restore, builds):
     current = root / "current"
     versions = root / "versions"
     if not current.is_symlink():
@@ -137,8 +186,6 @@ def sync(root, restore=False):
                 return
         # Outside the launcher's prunable versions and staging trees. A
         # stable parent also keeps the root path watcher from retriggering.
-        builds = root / ".ifruit-builds"
-        builds.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=builds) as tmp:
             work = Path(tmp)
             if not wanted:
@@ -238,7 +285,15 @@ WantedBy=default.target
     run(*ctl, "start", service.name)
 
 
+def terminate(signum, _frame):
+    # Unwind Popen and TemporaryDirectory even on systemd stop. A repeated
+    # TERM must not interrupt that cleanup.
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["install", "uninstall", "sync"])
     action = parser.parse_args().action

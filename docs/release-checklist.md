@@ -1,14 +1,23 @@
-# Open release items
+# Release checklist
 
-From [gw1337’s approval of PengVIn community PR #172](https://git.gtahub.st/pengvin-community/pengvin-community-mods/pulls/172#issuecomment-1206232) for v0.4.1. The packaging script prints unchecked items as reminders. Check them off after verification.
+The packaging script prints unchecked items as reminders. Check them off after verification.
 
-## Next catalog submission
+## Follow-ups for the release after v0.6.0
 
-- [ ] Carry the three wording fixes into the PengVIn community catalog and verify the published entry.
+From [gw1337’s review of PengVIn community PR #232](https://git.gtahub.st/pengvin-community/pengvin-community-mods/pulls/232#issuecomment-1217364). These checks cover the development tree and a local PengVIn package.
 
-Compare the community entry with [catalog.json](../catalog.json). Check that the manual relay command includes `--address <PC_IP>`, that users who installed the renderer helper run `python3 renderer.py uninstall` before removing the mod, and that the notes explain when pairing credentials allow virtual mouse control.
+- [x] Cancel the compiler group on SIGTERM and prune abandoned renderer workspaces on sync and uninstall. The helper tests cover interrupted builds, live locks, symlinks and missing stock versions.
+- [x] Recover VISE staging directories after a crash or PID reuse. The startup test preserves live sessions, symlinks and unrelated files.
+- [x] Refresh the post-paint patch against PengVIn main `868b0c824a88`. The previous patch also applied on this revision. All three patches applied and reversed together, and the patched runtime and GPU unit suites passed with five GPU tests ignored. See the [compatibility notes](../pengvin/ifruit-companion/README.md#manual-builds) for older revisions.
+- [x] Catch Rust panics in the VISE `init` and `stop` callbacks. Exercise invalid initialization and repeated shutdown.
+- [x] Ship the ViceNet MIT notice and remap local Rust paths. Verify the packaged notice against source, check the library for local paths and keep the existing `ifruit_phone_v1` export.
+- [x] Restore “Avoid other mods controlling the same phone.” in [catalog.json](../catalog.json) for the next submission. The VISE notes rewrite in `efa8448` dropped this warning. Compatible phone apps can stay enabled.
 
-## Later renderer release
+## Follow-ups from v0.4.1
+
+From [gw1337’s approval of PengVIn community PR #172](https://git.gtahub.st/pengvin-community/pengvin-community-mods/pulls/172#issuecomment-1206232).
+
+- [x] Verify the three wording fixes in the [published PengVIn catalog](https://git.gtahub.st/pengvin-community/pengvin-community-mods/src/branch/main/catalog.json). The v0.6.0 entry includes `--address <PC_IP>`, the `python3 renderer.py uninstall` step before mod removal and the conditions under which pairing credentials allow virtual mouse control.
 
 - [x] Let launcher updates and rollback proceed during a renderer build.
 

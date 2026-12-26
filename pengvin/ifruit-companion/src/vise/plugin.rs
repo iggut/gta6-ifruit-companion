@@ -128,6 +128,14 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
 }
 
 unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
+    // SAFETY: forward the loader's pointers only for this synchronous call.
+    catch_unwind(|| unsafe { init_plugin(host, info) }).unwrap_or_else(|_| {
+        READY.store(false, Ordering::Release);
+        1
+    })
+}
+
+unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
     if host.is_null() || info.is_null() {
         return 1;
     }
@@ -174,14 +182,16 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
 }
 
 unsafe extern "C" fn stop(_: *const Api) {
-    // VISE disposes of this plugin's subscriptions with its session.
-    READY.store(false, Ordering::Release);
-    if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
-        bridge.vise_overlay.store(false, Ordering::Release);
-        bridge.calls.clear();
-        bridge.offers.clear();
-        bridge.notices.clear();
-    }
+    let _ = catch_unwind(|| {
+        // VISE disposes of this plugin's subscriptions with its session.
+        READY.store(false, Ordering::Release);
+        if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+            bridge.vise_overlay.store(false, Ordering::Release);
+            bridge.calls.clear();
+            bridge.offers.clear();
+            bridge.notices.clear();
+        }
+    });
 }
 
 fn listen_native(events: Events, bridge: &Arc<Bridge>) {
@@ -308,6 +318,19 @@ mod tests {
         assert!(bridge.calls.version(start).is_none());
         assert!(bridge.offers.version(start).is_none());
         assert!(bridge.pop_command().is_none());
+        // An invalid loader cannot initialize the plugin. Shutdown may
+        // still be delivered, including more than once after a failure.
+        bridge.vise_overlay.store(true, Ordering::Release);
+        // SAFETY: init rejects null pointers before dereference and stop
+        // takes no data from the host.
+        unsafe {
+            assert_ne!(init(std::ptr::null(), std::ptr::null_mut()), 0);
+            stop(std::ptr::null());
+            stop(std::ptr::null());
+        }
+        assert!(!READY.load(Ordering::Acquire));
+        assert!(!bridge.vise_overlay.load(Ordering::Acquire));
+        assert!(bridge.notices.json(start).is_null());
         let owner = Arc::downgrade(&bridge);
         drop(bridge);
         assert!(

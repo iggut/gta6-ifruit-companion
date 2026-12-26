@@ -1,9 +1,11 @@
 """Exercise update and rollback against a real git checkout and a stub compiler."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -251,6 +253,69 @@ class RendererUpdates(unittest.TestCase):
         self.compiler('flock -n "$3/../../../update.lock" true')
         renderer.sync(self.root)
         self.assertNotEqual(self.current.resolve(), self.stock)
+
+    def test_sigterm_reaps_build_and_cleans_work_without_switching(self):
+        self.compiler('echo $$ > "$3/../../../building"; exec sleep 10')
+        (self.root / "PengVIn").symlink_to(self.root)
+        env = dict(os.environ, XDG_DATA_HOME=str(self.root))
+        with subprocess.Popen([sys.executable, renderer.__file__, "sync"], env=env) as helper:
+            try:
+                ready = self.root / "building"
+                for _ in range(250):
+                    if (ready.exists() and ready.stat().st_size) or helper.poll() is not None:
+                        break
+                    time.sleep(.02)
+                self.assertTrue(ready.exists())
+                child = int(ready.read_text())
+                # Other helpers must not prune the workspace while Cargo
+                # is running with the launcher's update lock released.
+                fd = os.open(self.root / ".ifruit-builds", os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+                helper.terminate()
+                self.assertEqual(helper.wait(timeout=5), 143)
+                self.assertFalse(Path(f"/proc/{child}").exists())
+                self.assertFalse(list(self.root.glob(".ifruit-builds/tmp*")))
+                self.assertEqual(self.current.resolve(), self.stock)
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+
+    def test_uninstall_prunes_abandoned_work_only_even_without_current(self):
+        self.current.unlink()
+        builds = self.root / ".ifruit-builds"
+        abandoned = builds / "tmp1x2y3z4_"
+        (abandoned / "target").mkdir(parents=True)
+        (abandoned / "target/file").write_text("stale")
+        (abandoned / "version").symlink_to(self.stock)
+        unrelated = builds / "tmp12345678"
+        unrelated.mkdir()
+        (unrelated / "mine").touch()
+        link = builds / "tmp00000000"
+        link.symlink_to(self.stock)
+        self.executable(self.root / "systemctl", "exit 0")
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config")):
+            renderer.configure(self.root, False)
+            self.assertFalse(abandoned.exists())
+            self.assertTrue((unrelated / "mine").exists() and link.is_symlink())
+            self.assertTrue((self.stock / "pengvin").is_file())
+            link.unlink()
+            (unrelated / "mine").unlink()
+            renderer.configure(self.root, False)
+            self.assertFalse(builds.exists())
+
+    def test_symlinked_build_root_is_untouched(self):
+        external = self.root / "elsewhere"
+        stale = external / "tmpabcdefgh/target"
+        stale.mkdir(parents=True)
+        (self.root / ".ifruit-builds").symlink_to(external)
+        with self.assertRaises(OSError):
+            renderer.sync(self.root)
+        self.assertTrue(stale.exists())
+        self.assertEqual(self.current.resolve(), self.stock)
 
     def test_pruned_stock_keeps_a_working_launcher_on_uninstall(self):
         renderer.sync(self.root)

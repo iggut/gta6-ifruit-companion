@@ -165,6 +165,64 @@ def metadata():
     }
 
 
+def verify_pengvin():
+    with tarfile.open(OUT / LINUX) as tar:
+        for name in [
+            "mod.toml",
+            "README.md",
+            "LICENSE",
+            "renderer.py",
+            "pengvin-0.3.1-phone.patch",
+            "pengvin-post-paint.patch",
+            "pengvin-phone-view.patch",
+            "sdk/README.md",
+            "sdk/ifruit_phone.rs",
+            "sdk/REGISTERED.md",
+            "sdk/ifruit_app.rs",
+            "sdk/build_pandamart.py",
+            "sdk/pandamart-7.0.1.patch",
+            "sdk/LICENSE-PandaMart-MIT.txt",
+            "sdk/build_sunshine.py",
+            "sdk/real-garages-vi-0.17.2.patch",
+            "sdk/LICENSE-Real-Garages-VI-MIT.txt",
+            "sdk/build_vicenet.py",
+            "sdk/vicenet-2.2.3.patch",
+            "sdk/LICENSE-ViceNet-MIT.txt",
+            "relay/ifruit-relay.py",
+        ]:
+            require(
+                tar.extractfile("ifruit-companion/" + name).read()
+                == (MOD / name).read_bytes(),
+                name,
+            )
+        library = tar.extractfile(
+            "ifruit-companion/libpengvin_ifruit_companion.so"
+        ).read()
+    require(
+        b"/.cargo/registry/" not in library and os.fsencode(Path.home()) + b"/" not in library,
+        "Local build paths in PengVIn library",
+    )
+    require(
+        (OUT / "ifruit-relay-linux-x86_64").read_bytes() in library,
+        "Wrong PengVIn helper",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        so = Path(tmp) / "mod.so"
+        so.write_bytes(library)
+        so.chmod(0o700)
+        symbols = output("nm", "-D", "--defined-only", so).splitlines()
+        require(
+            sorted(line.split()[-1] for line in symbols)
+            == ["ifruit_phone_v1", "pengvin_mod_entry"],
+            "Unexpected ABI",
+        )
+        require("not found" not in output("ldd", so), "Unresolved dependency")
+        glibc = re.findall(
+            r"GLIBC_(\d+)\.(\d+)", output("readelf", "--version-info", so)
+        )
+        require(max((int(a), int(b)) for a, b in glibc) <= (2, 38), "Unsupported GLIBC")
+
+
 def verify():
     versions()
     for name in ASSETS:
@@ -188,56 +246,7 @@ def verify():
         require(output(OUT / name, "--version") == VERSION, f"Wrong version in {name}")
     for name in ("ifruit-relay-linux-x86_64", "ifruit-relay-windows-x86_64.exe"):
         require(signed in (OUT / name).read_bytes(), f"Wrong APK in {name}")
-    with tarfile.open(OUT / LINUX) as tar:
-        for name in [
-            "mod.toml",
-            "README.md",
-            "LICENSE",
-            "renderer.py",
-            "pengvin-0.3.1-phone.patch",
-            "pengvin-post-paint.patch",
-            "pengvin-phone-view.patch",
-            "sdk/README.md",
-            "sdk/ifruit_phone.rs",
-            "sdk/REGISTERED.md",
-            "sdk/ifruit_app.rs",
-            "sdk/build_pandamart.py",
-            "sdk/pandamart-7.0.1.patch",
-            "sdk/LICENSE-PandaMart-MIT.txt",
-            "sdk/build_sunshine.py",
-            "sdk/real-garages-vi-0.17.2.patch",
-            "sdk/LICENSE-Real-Garages-VI-MIT.txt",
-            "sdk/build_vicenet.py",
-            "sdk/vicenet-2.2.3.patch",
-            "relay/ifruit-relay.py",
-        ]:
-            require(
-                tar.extractfile("ifruit-companion/" + name).read()
-                == (MOD / name).read_bytes(),
-                name,
-            )
-        library = tar.extractfile(
-            "ifruit-companion/libpengvin_ifruit_companion.so"
-        ).read()
-    require(
-        (OUT / "ifruit-relay-linux-x86_64").read_bytes() in library,
-        "Wrong PengVIn helper",
-    )
-    with tempfile.TemporaryDirectory() as tmp:
-        so = Path(tmp) / "mod.so"
-        so.write_bytes(library)
-        so.chmod(0o700)
-        symbols = output("nm", "-D", "--defined-only", so).splitlines()
-        require(
-            sorted(line.split()[-1] for line in symbols)
-            == ["ifruit_phone_v1", "pengvin_mod_entry"],
-            "Unexpected ABI",
-        )
-        require("not found" not in output("ldd", so), "Unresolved dependency")
-        glibc = re.findall(
-            r"GLIBC_(\d+)\.(\d+)", output("readelf", "--version-info", so)
-        )
-        require(max((int(a), int(b)) for a, b in glibc) <= (2, 38), "Unsupported GLIBC")
+    verify_pengvin()
     with zipfile.ZipFile(OUT / VISE) as z:
         plugin = z.read("plugins/ifruit-companion.asi")
         require(

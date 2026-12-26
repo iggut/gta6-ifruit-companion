@@ -35,6 +35,7 @@ class ViceNetBuilder(unittest.TestCase):
         self.mod = self.repo / "vicenet"
         self.sdk = self.root / "sdk"
         self.sdk.mkdir()
+        (self.sdk / "LICENSE-ViceNet-MIT.txt").write_text("ViceNet notice")
         (self.root / "LICENSE").write_text("GPL")
         self.diff = self.sdk / "vicenet-2.2.3.patch"
         self.diff.write_text("--- a/scripts/lib/vicenet_phone_screen.luau\n"
@@ -145,6 +146,7 @@ class ViceNetBuilder(unittest.TestCase):
         self.assertEqual(self.calls, ["compile", "run", "compile_host", "run_host", "go", "test", "build"])
         self.assertFalse(self.checker.exists())
         self.assertEqual((self.out / "libvicenet.so").read_bytes(), b"\x7fELFfixture")
+        self.assertEqual((self.out / "LICENSE-ViceNet-MIT.txt").read_text(), "ViceNet notice")
         self.assertEqual((self.out / "scripts/lib/vicenet_phone_screen.luau").read_text(), "drawn rows\n")
         self.assertTrue(os.access(self.out / "ViceNet/run-companion.sh", os.X_OK))
         for path in ("mod.toml", "README.md", "ViceNet/companion/ifruit_touch_test.go",

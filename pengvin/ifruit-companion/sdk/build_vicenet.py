@@ -119,6 +119,7 @@ def build(catalog, output):
             # Extraction strips the executable bit. Restore it in the finished mod only.
             (package / LAUNCHER).chmod(0o755)
             shutil.copy2(regular(root / "sdk/pengvin-mod/LICENSE"), package / "LICENSE-pengvin-mod-MIT.txt")
+            shutil.copy2(regular(SDK / "LICENSE-ViceNet-MIT.txt"), package / "LICENSE-ViceNet-MIT.txt")
             shutil.copy2(regular(SDK.parent / "LICENSE"), package / "LICENSE-GPL-3.0.txt")
             shutil.copy2(library, package / library.name)
             if output.exists() or output.is_symlink():

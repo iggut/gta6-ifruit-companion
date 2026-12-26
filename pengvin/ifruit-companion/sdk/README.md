@@ -118,7 +118,7 @@ python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet"
 
 The builder applies the [phone changes](vicenet-2.2.3.patch) in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
 
-Use the new folder as the only copy of ViceNet in a separate profile with VISE and iFruit Companion. Enable ViceNet there and restart the title. Running ViceNet still uses its own launcher, network permissions and settings. See the generated folder’s README for its model and account options. The companion package includes the builder and patch only.
+Use the new folder as the only copy of ViceNet in a separate profile with VISE and iFruit Companion. Enable ViceNet there and restart the title. Running ViceNet still uses its own launcher, network permissions and settings. See the generated folder’s README for its model and account options. The builder copies the [ViceNet MIT notice](LICENSE-ViceNet-MIT.txt) from the SDK into the new mod folder. Keep it with the patched sources.
 
 - Tap **Apps** and **ViceNet**. Tap an existing conversation to open it. ViceNet can mark the conversation as read.
 - Swipe vertically to change the highlighted conversation or scroll a thread. Use **Back** to return to the list, then again to close it.
