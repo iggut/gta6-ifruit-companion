@@ -44,6 +44,7 @@ final class WsClient implements Runnable {
 
     private volatile boolean running = true;
     private volatile boolean open;
+    private volatile long openedAfter;
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
     private OutputStream touchOut; // guarded by writeLock
@@ -62,6 +63,11 @@ final class WsClient implements Runnable {
 
     boolean isOpen() {
         return open && running;
+    }
+
+    // A reconnect retains the WsClient object but not the old reader's queued snapshots.
+    boolean currentStatus(CompanionClient.Status status) {
+        return isOpen() && status.receipt > openedAfter;
     }
 
     // A foreground change of mode can retain this subscription only for
@@ -223,6 +229,7 @@ final class WsClient implements Runnable {
                 }
 
                 synchronized (writeLock) { activeOut = out; }
+                openedAfter = CompanionClient.Status.latestReceipt();
                 open = true;
                 backoffMs = 400;
                 announced = true;

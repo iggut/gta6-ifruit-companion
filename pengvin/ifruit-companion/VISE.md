@@ -116,7 +116,7 @@ If your app temporarily repurposes a stock page, keep native touch. Prefer resto
 
 Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
 
-For a custom notification system, emit one optional event **after** the phone has played its standard alert. Skip silent notifications, custom audio, failed requests and redraws. Choose `message` for a text, `ring` for each incoming ring or `end` for the end of a connected call.
+For a custom notification system, emit one optional event **after** the phone has played its standard alert. Skip silent notifications, custom audio, outgoing calls, previews, failed requests and redraws. Choose `message` for an incoming text, `ring` for each incoming ring or `end` when a connected incoming call ends.
 
 ```luau
 if vise.events and vise.events.emit then
@@ -124,7 +124,7 @@ if vise.events and vise.events.emit then
 end
 ```
 
-The event carries only the cue name. Android uses its own short effects. It ignores filenames, extra fields and unknown names. There is no action to poll, replay or acknowledge.
+Android uses its own short effects. The companion accepts only the cue name in a JSON object of up to 64 UTF-8 bytes. It rejects filenames, extra fields and unknown cues. Native mods can use the [PengVIn event bus](sdk/README.md#phone-sounds) without VISE. Send each alert through one bus only. There is no action to poll, replay or acknowledge.
 
 ## Compatibility checks
 

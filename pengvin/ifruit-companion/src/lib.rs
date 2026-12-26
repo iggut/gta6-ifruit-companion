@@ -1444,7 +1444,20 @@ impl NativeMod for Companion {
         if let Some(cue) = feedback {
             self.bridge.phone_sound(cue);
         }
-        self.audio.drain(|cue| self.bridge.phone_sound(cue));
+        let mut call_cue = None;
+        self.audio.drain(|cue| {
+            if matches!(cue, cues::Cue::Ring | cues::Cue::End) {
+                call_cue = Some(cue);
+            }
+            self.bridge.phone_sound(cue);
+        });
+        self.bridge.notices.title_ring(
+            state_sample
+                .filter(|_| focused && !camera_mode)
+                .map(|s| s.1),
+            call_cue,
+            Instant::now(),
+        );
         // Set the preference before the input queue can wake the phone.
         self.phone_view.update(self.host, &self.bridge);
         if camera_mode && focused {

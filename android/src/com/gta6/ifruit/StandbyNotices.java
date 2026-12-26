@@ -65,7 +65,7 @@ final class StandbyNotices implements WsClient.Listener {
     // request. Never show a card over the connecting or live phone.
     void waking() {
         waking = true;
-        state.dismiss();
+        state.waking();
         clear();
     }
 
@@ -110,29 +110,29 @@ final class StandbyNotices implements WsClient.Listener {
     }
 
     @Override public void onStatus(WsClient owner, CompanionClient.Status status) {
-        status(owner, status, SystemClock.elapsedRealtime());
+        card.post(() -> status(owner, status));
     }
 
-    void status(WsClient owner, CompanionClient.Status status, long received) {
-        card.post(() -> {
-            if (owner != socket || waking || !owner.isOpen()) return;
+    // UI thread, including the closing snapshot and queued live pushes.
+    void status(WsClient owner, CompanionClient.Status status) {
+        if (owner != socket || waking || !owner.currentStatus(status)) return;
+        long now = SystemClock.elapsedRealtime();
+        NoticeState.Change change = state.update(status, now);
+        if (change == NoticeState.Change.IGNORE) return;
+        if (change == NoticeState.Change.HIDE) {
+            clear();
+            return;
+        }
+        if (change != NoticeState.Change.KEEP) {
             CompanionClient.Notice notice = status.notice;
-            long now = SystemClock.elapsedRealtime();
-            NoticeState.Change change = state.update(notice, received, now);
-            if (change == NoticeState.Change.HIDE) {
-                clear();
-                return;
-            }
-            if (change != NoticeState.Change.KEEP) {
-                name.setText(notice.name);
-                body.setText(notice.body);
-                icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
-                card.setVisibility(View.VISIBLE);
-                if (change == NoticeState.Change.SHOW && haptics && card.isShown())
-                    card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            }
-            card.removeCallbacks(expire);
-            card.postDelayed(expire, state.remaining(now));
-        });
+            name.setText(notice.name);
+            body.setText(notice.body);
+            icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
+            card.setVisibility(View.VISIBLE);
+            if (change == NoticeState.Change.SHOW && haptics && card.isShown())
+                card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
+        card.removeCallbacks(expire);
+        card.postDelayed(expire, state.remaining(now));
     }
 }

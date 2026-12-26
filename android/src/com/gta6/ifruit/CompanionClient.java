@@ -11,6 +11,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -73,6 +74,9 @@ public final class CompanionClient {
         static Notice from(Object id, Object ms, Object kind, Object sender, Object message) {
             if (!(id instanceof Integer) || (int)id < 1 || !(ms instanceof Integer)
                     || (int)ms < 1 || (int)ms > 10_000) return null;
+            // A title ringtone carries neither an identity nor a direction.
+            if ("ring".equals(kind))
+                return new Notice((int)id, (int)ms, "iFruit", "Ringing…", true);
             boolean call = "call".equals(kind);
             if (!call && !"notice".equals(kind) && !"sms".equals(kind)) return null;
             String name = plain(sender, 128);
@@ -83,6 +87,13 @@ public final class CompanionClient {
     }
 
     public static final class Status {
+        // Order HTTP and socket snapshots at receipt, before either can
+        // wait on the UI queue. Several can arrive in the same millisecond.
+        private static final AtomicLong receipts = new AtomicLong();
+        static long latestReceipt() { return receipts.get(); }
+        final long receipt = receipts.incrementAndGet();
+        long receivedAt;
+
         public boolean unlocked;
         public boolean stowing;
         public boolean phoneVisible;
@@ -213,6 +224,7 @@ public final class CompanionClient {
 
     static Status parseStatus(JSONObject o) {
         Status s = new Status();
+        s.receivedAt = android.os.SystemClock.elapsedRealtime();
         s.unlocked = o.optBoolean("unlocked", false);
         s.stowing = o.optBoolean("stowing", false);
         s.phoneVisible = o.optBoolean("phone_visible", false);

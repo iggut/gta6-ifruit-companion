@@ -58,7 +58,9 @@ impl Sound {
 struct Recent {
     seq: u32,
     navigation: Option<(Cue, Instant)>,
-    alert: Option<(Cue, Instant)>,
+    message: Option<(Cue, Instant)>,
+    ring: Option<(Cue, Instant)>,
+    end: Option<(Cue, Instant)>,
 }
 
 pub(crate) struct Sounds {
@@ -98,10 +100,13 @@ impl Sounds {
         let Ok(mut state) = self.recent.try_lock() else {
             return;
         };
-        let (last, cooldown) = if cue.navigation() {
-            (&mut state.navigation, 65)
-        } else {
-            (&mut state.alert, 280)
+        // The same alert can arrive from the title and a mod on opposite
+        // sides of another alert, e.g. a text arriving mid-ring.
+        let (last, cooldown) = match cue {
+            Cue::Move | Cue::Select | Cue::Back => (&mut state.navigation, 65),
+            Cue::Message => (&mut state.message, 280),
+            Cue::Ring => (&mut state.ring, 280),
+            Cue::End => (&mut state.end, 280),
         };
         if last.is_some_and(|(prior, at)| {
             prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
@@ -265,6 +270,29 @@ mod tests {
                 Cue::End
             ]
         );
+    }
+
+    #[test]
+    fn overlapping_mod_and_title_alerts_only_play_once_per_cue() {
+        let sounds = Sounds::default();
+        let mut output = sounds.subscribe();
+        let now = Instant::now();
+        for (ms, cue) in [
+            (0, Cue::Ring),
+            (8, Cue::Message),
+            (20, Cue::Ring),
+            (45, Cue::End),
+            (140, Cue::Message),
+            (280, Cue::Ring),
+            (285, Cue::End),
+            (288, Cue::Message),
+        ] {
+            sounds.emit(cue, now + Duration::from_millis(ms));
+        }
+        for cue in [Cue::Ring, Cue::Message, Cue::End, Cue::Ring, Cue::Message] {
+            assert_eq!(output.try_recv().unwrap().cue, cue);
+        }
+        assert!(output.try_recv().is_err());
     }
 
     #[test]

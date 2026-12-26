@@ -68,6 +68,12 @@ cargo fmt --manifest-path "$targets" --check
 cargo clippy --locked --manifest-path "$targets" --all-targets -- -D warnings
 cargo test --locked --manifest-path "$targets"
 
+echo "==> Testing the isolated PengVIn call fixture"
+calls=pengvin/ifruit-companion/tests/phone-calls/Cargo.toml
+cargo fmt --manifest-path "$calls" --check
+cargo clippy --locked --manifest-path "$calls" --all-targets -- -D warnings
+cargo test --locked --manifest-path "$calls"
+
 echo "==> Testing Vodka wake readiness"
 (
     temp=$(mktemp -d)

@@ -611,16 +611,21 @@ public final class TransportTest {
             server.setSoTimeout(3000);
             Thread worker = new Thread(ws);
             worker.start();
+            CompanionClient.Status queued;
             try {
                 try (Socket peer = server.accept()) {
                     upgrade(peer);
                     assert first.await(2, TimeUnit.SECONDS);
+                    queued = new CompanionClient.Status();
+                    assert ws.currentStatus(queued);
                     assert ws.dispatchTouch(down, true);
                     expectShortText(peer, down);
                 }
                 try (Socket peer = server.accept()) {
                     upgrade(peer);
                     assert second.await(2, TimeUnit.SECONDS);
+                    assert !ws.currentStatus(queued) : "previous connection took over after reconnect";
+                    assert ws.currentStatus(new CompanionClient.Status());
                     assert ws.dispatchTouch(move, false);
                     assert ws.dispatchTouch(up, false);
                     String back = CompanionClient.inputJson("B", 55, 7);
@@ -670,7 +675,9 @@ public final class TransportTest {
                 session.deliverTouch(ws, true, .2f, .3f, true, false, 0);
                 expectShortText(peer, CompanionClient.touchJson(.2f, .3f, true, false, 0, 7));
                 session.active = false;
+                CompanionClient.Status queued = new CompanionClient.Status();
                 assert ws.handoff(credentials, standby);
+                assert ws.currentStatus(queued) : "same-connection stow lost queued status";
                 session.cancelSocketTouch();
                 session.cancelSocketTouch();
                 expectShortText(peer, CompanionClient.touchJson(0, 0, false, true, 0, 7));
@@ -680,6 +687,7 @@ public final class TransportTest {
                 expectShortText(peer, back);
             } finally { ws.stop(); worker.join(2000); }
             assert !ws.handoff(credentials, live);
+            assert !ws.currentStatus(new CompanionClient.Status());
         }
     }
 

@@ -260,16 +260,19 @@ impl PhoneAudio {
             if played.at.elapsed() > Duration::from_millis(300) {
                 continue;
             }
-            if let Some(cue) = played.cue() {
-                emit(cue);
-            } else if let Some(host) = self.trace {
+            let cue = played.cue();
+            if let Some(host) = self.trace {
+                let kind = if cue.is_some() { "mapped" } else { "unmapped" };
                 host.log(
                     LogLevel::Info,
                     &format!(
-                        "iFruit unmapped phone sound bank={:#010x} cue={:#010x}",
+                        "iFruit {kind} phone sound bank={:#010x} cue={:#010x}",
                         played.bank, played.name
                     ),
                 );
+            }
+            if let Some(cue) = cue {
+                emit(cue);
             }
         }
     }

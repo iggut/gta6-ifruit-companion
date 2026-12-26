@@ -21,6 +21,24 @@ static PHONE: Provider = Provider::new();
 
 A new revision cancels the old gesture and all pending presses. A vertical swipe delivers one `Action::Scroll(rows)` on lift, up to five rows in either direction. Positive counts move down the list. Apply only navigation and redraw once. A sideways swipe sends Left or Right. The 0.6.0 client sends the route with each event. Unscoped requests cannot control these pages.
 
+## Phone sounds
+
+Native mods can opt in to Android alerts through PengVIn’s event bus. This works without VISE or a phone texture provider. Emit once after your mod successfully plays its standard incoming alert. Keep normal playback and input independent of the event result.
+
+```rust
+fn on_incoming_message(host: &pengvin_mod::Host, played_standard_alert: bool) {
+    if played_standard_alert {
+        let _ = host.events().emit("ifruit:sound_v1", r#"{"cue":"message"}"#, 0);
+    }
+}
+```
+
+Use `message` for an incoming text, `ring` for each audible incoming ring and `end` when a connected incoming call ends. PengVIn’s `CALL_RINGS` also covers outgoing calls. Check your call’s `CallDesc::DIALS` flag and skip outgoing calls. Skip silent notifications, custom audio, previews, failed requests and redraws.
+
+Send only the cue in a JSON object of up to 64 UTF-8 bytes. Keep names, message text and audio files private. The companion rejects events with unknown cues or extra fields. Use either this event or the [VISE path](../VISE.md#phone-sounds) for a given alert. Skip alerts already handled by the title’s own ringtone or PhoneComms. Never replay missed events on reconnect.
+
+The [isolated test fixture](../tests/phone-calls/README.md) exercises the message event and an independent native phone call. A sound event alone never creates a call preview or grants input.
+
 ## PandaMart and Pandakea
 
 Leering’s PandaMart 7.0.1 supplies both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.

@@ -1,5 +1,6 @@
-//! Only the current PhoneComms banner lives here. It never owns a screen or
+//! Only the current phone banner lives here. It never owns a screen or
 //! input. The status watch holds its local sequence number, not contact data.
+use crate::cues::Cue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{
@@ -21,18 +22,55 @@ struct Event {
     direction: Option<String>,
 }
 
-struct Banner {
+enum Source {
+    Message,
     // Only calls need the original contact ID, to match call_ended.
-    caller: Option<String>,
+    Call(String),
+    TitleRing,
+}
+
+struct Banner {
+    source: Source,
     name: String,
     body: String,
     until: Instant,
+}
+
+#[derive(Default, Clone, Copy)]
+enum TitleRing {
+    #[default]
+    Idle,
+    Waiting(Instant),
+    // A banner can time out or be superseded before ringing stops. Do
+    // not allocate another ID (or another haptic) during the same ring.
+    Shown,
 }
 
 #[derive(Default)]
 struct Slot {
     sequence: u32,
     current: Option<Banner>,
+    ring: TitleRing,
+}
+
+impl Slot {
+    fn expire(&mut self, now: Instant) {
+        if self.current.as_ref().is_some_and(|b| now >= b.until) {
+            self.current = None;
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.current.is_some() || !matches!(self.ring, TitleRing::Idle)
+    }
+
+    fn show(&mut self, banner: Banner) {
+        if matches!(self.ring, TitleRing::Waiting(_)) {
+            self.ring = TitleRing::Idle;
+        }
+        self.sequence = self.sequence % i32::MAX as u32 + 1;
+        self.current = Some(banner);
+    }
 }
 
 #[derive(Default)]
@@ -65,6 +103,47 @@ fn plain(text: &str, max_bytes: usize) -> String {
 }
 
 impl Notices {
+    // In the title the ringtone can start almost a second before the phone
+    // enters state 15. Neither a preview sound nor that state alone is a
+    // call signal. Never infer caller, direction or controls from either.
+    pub(crate) fn title_ring(&self, state: Option<i32>, cue: Option<Cue>, now: Instant) {
+        if cue != Some(Cue::Ring) && !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.expire(now);
+        if cue == Some(Cue::End)
+            || !matches!(state, Some(-1 | 15))
+            || (matches!(slot.ring, TitleRing::Shown) && state != Some(15))
+        {
+            slot.ring = TitleRing::Idle;
+            if matches!(
+                slot.current.as_ref().map(|b| &b.source),
+                Some(Source::TitleRing)
+            ) {
+                slot.current = None;
+            }
+        } else if slot.current.is_none() {
+            if cue == Some(Cue::Ring) && matches!(slot.ring, TitleRing::Idle) {
+                slot.ring = TitleRing::Waiting(now);
+            }
+            if let TitleRing::Waiting(start) = slot.ring {
+                if now.saturating_duration_since(start) > Duration::from_secs(2) {
+                    slot.ring = TitleRing::Idle;
+                } else if state == Some(15) {
+                    slot.ring = TitleRing::Shown;
+                    slot.show(Banner {
+                        source: Source::TitleRing,
+                        name: String::new(),
+                        body: String::new(),
+                        until: start + Duration::from_secs(10),
+                    });
+                }
+            }
+        }
+        self.active.store(slot.active(), Ordering::Release);
+    }
+
     pub(crate) fn receive(&self, topic: &str, payload: &str, now: Instant) {
         if payload.len() > MAX_EVENT || !payload.trim_start().starts_with('{') {
             return;
@@ -86,36 +165,33 @@ impl Notices {
             return;
         }
         let incoming = event.direction.as_deref() == Some("in");
-        let (caller, body, seconds) = match topic {
+        let (source, body, seconds) = match topic {
             // The public event does not distinguish app notices from SMS.
             NOTIFY => {
                 let body = plain(event.body.as_deref().unwrap_or_default(), 240);
                 if body.is_empty() {
                     return;
                 }
-                (None, body, 4)
+                (Source::Message, body, 4)
             }
-            CALL_STARTED if incoming => (Some(event.id), String::new(), 10),
+            CALL_STARTED if incoming => (Source::Call(event.id), String::new(), 10),
             CALL_ENDED if incoming => {
                 let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
                 // Contact IDs are local to each script. PhoneComms snapshots
                 // the name at call start and repeats that same name at end.
-                if slot
-                    .current
-                    .as_ref()
-                    .is_some_and(|n| n.caller.as_ref() == Some(&event.id) && n.name == name)
-                {
+                if slot.current.as_ref().is_some_and(|n| {
+                    matches!(&n.source, Source::Call(id) if id == &event.id) && n.name == name
+                }) {
                     slot.current = None;
-                    self.active.store(false, Ordering::Release);
+                    self.active.store(slot.active(), Ordering::Release);
                 }
                 return;
             }
             _ => return,
         };
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        slot.sequence = slot.sequence % i32::MAX as u32 + 1;
-        slot.current = Some(Banner {
-            caller,
+        slot.show(Banner {
+            source,
             name,
             body,
             until: now + Duration::from_secs(seconds),
@@ -125,8 +201,14 @@ impl Notices {
 
     pub(super) fn clear(&self) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        slot.current = None;
-        self.active.store(false, Ordering::Release);
+        // VISE is unloading. A native title ring has its own lifetime.
+        if !matches!(
+            slot.current.as_ref().map(|b| &b.source),
+            Some(Source::TitleRing)
+        ) {
+            slot.current = None;
+        }
+        self.active.store(slot.active(), Ordering::Release);
     }
 
     fn current<T>(&self, now: Instant, read: impl FnOnce(u32, &Banner) -> T) -> Option<T> {
@@ -134,13 +216,9 @@ impl Notices {
             return None;
         }
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        let banner = slot.current.as_ref()?;
-        if now >= banner.until {
-            slot.current = None;
-            self.active.store(false, Ordering::Release);
-            return None;
-        }
-        Some(read(slot.sequence, banner))
+        slot.expire(now);
+        self.active.store(slot.active(), Ordering::Release);
+        Some(read(slot.sequence, slot.current.as_ref()?))
     }
 
     pub(crate) fn id(&self, now: Instant) -> u32 {
@@ -151,7 +229,11 @@ impl Notices {
         self.current(now, |id, n| {
             json!({
                 "id": id,
-                "kind": if n.caller.is_some() { "call" } else { "notice" },
+                "kind": match n.source {
+                    Source::Message => "notice",
+                    Source::Call(_) => "call",
+                    Source::TitleRing => "ring",
+                },
                 "name": n.name,
                 "body": n.body,
                 "remaining_ms": n.until.saturating_duration_since(now).as_millis().clamp(1, 10_000) as u32,
@@ -166,6 +248,82 @@ mod tests {
 
     const MESSAGE: &str =
         r#"{"id":"contact_one","native_id":1827,"name":"Corner Shop","body":"Open now"}"#;
+
+    #[test]
+    fn native_ring_requires_both_recent_audio_and_a_matching_phone_state() {
+        let n = Notices::default();
+        let now = Instant::now();
+        n.title_ring(Some(15), None, now);
+        assert_eq!(n.id(now), 0);
+        n.title_ring(Some(-1), Some(Cue::Ring), now);
+        assert_eq!(n.id(now), 0);
+        let active = now + Duration::from_millis(900);
+        n.title_ring(Some(15), None, active);
+        assert_eq!(
+            n.json(active),
+            json!({
+                "id": 1, "kind": "ring", "name": "", "body": "", "remaining_ms": 9100
+            })
+        );
+        n.title_ring(Some(15), Some(Cue::Ring), active);
+        assert_eq!(n.id(active), 1);
+        n.title_ring(Some(15), Some(Cue::End), active);
+        assert_eq!(n.id(active), 0);
+        for exit in [None, Some(-1), Some(5), Some(9)] {
+            n.title_ring(Some(15), Some(Cue::Ring), now);
+            assert_ne!(n.id(now), 0);
+            n.title_ring(exit, None, active);
+            assert_eq!(n.id(active), 0);
+        }
+    }
+
+    #[test]
+    fn title_ring_respects_expiry_without_repeating_a_dismissed_call() {
+        let n = Notices::default();
+        let now = Instant::now();
+        n.receive(NOTIFY, MESSAGE, now);
+        let start = now + Duration::from_secs(4);
+        // No observer has checked the four-second message since it arrived.
+        n.title_ring(Some(15), Some(Cue::Ring), start);
+        assert_eq!(n.json(start)["kind"], "ring");
+        n.clear(); // VISE unload is independent of native ringing.
+        assert_eq!(n.id(start), 2);
+        let late = start + Duration::from_secs(11);
+        assert_eq!(n.id(late), 0);
+        n.title_ring(Some(15), Some(Cue::Ring), late);
+        assert_eq!(n.id(late), 0);
+        n.title_ring(Some(-1), None, late);
+        n.title_ring(Some(15), Some(Cue::Ring), late);
+        assert_eq!(n.id(late), 3);
+    }
+
+    #[test]
+    fn a_preview_or_a_late_sample_cannot_claim_or_replace_a_comms_banner() {
+        let n = Notices::default();
+        let now = Instant::now();
+        for state in [None, Some(9), Some(13), Some(14)] {
+            n.title_ring(state, Some(Cue::Ring), now);
+            n.title_ring(Some(15), None, now);
+            assert_eq!(n.id(now), 0);
+        }
+        n.title_ring(Some(-1), Some(Cue::Ring), now);
+        let late = now + Duration::from_secs(3);
+        n.title_ring(Some(15), None, late);
+        assert_eq!(n.id(late), 0);
+        n.title_ring(Some(-1), Some(Cue::Ring), late);
+        n.receive(CALL_STARTED, CALL, late);
+        n.title_ring(Some(15), None, late);
+        n.title_ring(Some(15), Some(Cue::Ring), late);
+        n.title_ring(Some(15), Some(Cue::End), late);
+        assert_eq!(n.json(late)["kind"], "call");
+        n.receive(CALL_ENDED, END, late);
+        n.title_ring(Some(15), None, late);
+        assert_eq!(n.id(late), 0);
+        n.title_ring(Some(15), Some(Cue::Ring), late);
+        n.receive(NOTIFY, MESSAGE, late);
+        n.title_ring(None, None, late);
+        assert_eq!(n.json(late)["kind"], "notice");
+    }
     const CALL: &str = r#"{"id":"contact_one","name":"Corner Shop","direction":"in"}"#;
     const END: &str =
         r#"{"id":"contact_one","name":"Corner Shop","direction":"in","reason":"decline"}"#;

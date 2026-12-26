@@ -133,6 +133,8 @@ class Fixture(BaseHTTPRequestHandler):
             status['back_only'] = True
         if server.standby_notices:
             status['standby_notices'] = True
+            if not server.visible:
+                status['notice'] = current_notice(server)
         if server.managed_app:
             status['managed_app'] = True
             status['route_id'] = 4294967295
@@ -757,6 +759,16 @@ def push_json(f, event):
     f.ws_connection.sendall(b'\x81' + length + data)
 
 
+def current_notice(f):
+    alert = getattr(f, 'stow_notice', None)
+    if alert:
+        deadline, notice = alert
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining > 0:
+            return dict(notice, remaining_ms=remaining)
+    return None
+
+
 class SoundProbe:
     """Only opt in on the disposable AVD. Observe successful SoundPool starts, never notice text."""
     def __init__(self, f):
@@ -850,11 +862,20 @@ def test_standby_notices(f, launch, sounds):
     assert not f.events
     active, streams, polls = f.ws_connection, f.streams, len(f.polls)
     f.events.clear()
+    # Both the closing push and the confirming HTTP read carry the same
+    # quiet alert. There is no follow-up push to rescue a missed handoff.
+    quiet = dict(id=101, kind='notice', name='Marina', body='Quiet at the marina.')
+    f.stow_notice = (time.monotonic() + 4, quiet)
     f.visible = False
-    push(None)
+    push(current_notice(f))
     wait_for(lambda: len(f.polls) > polls)
-    wait_for(empty)
+    wait_for(lambda: card(quiet['name'], quiet['body']))
+    sounds.expect()
+    wait_for(empty, timeout=5)
+    f.stow_notice = None
     assert active not in f.ws_closed and f.ws_connection is active
+    assert f.streams == streams and not f.events
+    print('Quiet preview appeared and expired across live-to-standby handoff', flush=True)
     standby, polls, upgrades = f.ws_connection, len(f.polls), f.upgrades
     assert empty()
     sounds.send(6, 'end')  # Duplicate from live mode.
@@ -883,6 +904,14 @@ def test_standby_notices(f, launch, sounds):
     sounds.send(12, 'end')
     sounds.expect('end')
     wait_for(empty)
+    # An observed ringtone is not proof of direction or caller. Its status
+    # must never play a second effect, steal input or wake the viewer.
+    push(dict(call, id=21, kind='ring', name='', body=''))
+    wait_for(lambda: card('iFruit', 'Ringing…'))
+    push(None)
+    wait_for(empty)
+    sounds.expect()
+    assert f.streams == streams and not f.events
     push(dict(notice, id=3, remaining_ms=4500))
     wait_for(lambda: card('Test', notice['body']))
     # A delayed snapshot with the same id must not extend the local deadline.

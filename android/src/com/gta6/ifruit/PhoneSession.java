@@ -285,8 +285,6 @@ final class PhoneSession {
     // A stalled picture must block new input but must not strand an existing press.
     boolean touching() { return pressed; }
 
-    long statusReceivedAt() { return lastStatusAt; }
-
     boolean acceptTouch(boolean down, long queuedAt, long now, long expectedRoute) {
         if (!active || (!down && !pressed)) return false;
         if (pressed && expectedRoute != pressedRoute) return false;

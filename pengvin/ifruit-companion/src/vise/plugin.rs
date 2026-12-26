@@ -1,8 +1,11 @@
 //! The VISE ABI 1.3 event prefix for page acknowledgements, native
-//! overlay state and optional PhoneComms notifications.
+//! overlay state and optional PhoneComms notifications. Native PengVIn
+//! mods can also report a sound directly, without a VISE session.
 use super::notice;
+use crate::cues::Cue;
 use crate::server::Bridge;
-use pengvin_mod::{Host, Utf8, events::EVENT_EXCLUDE_SELF};
+use pengvin_mod::events::{EVENT_EXCLUDE_SELF, Events};
+use pengvin_mod::{Host, Utf8};
 use std::panic::catch_unwind;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -11,6 +14,7 @@ use std::sync::{
 
 static RECEIVER: Mutex<Weak<Bridge>> = Mutex::new(Weak::new());
 pub(super) static READY: AtomicBool = AtomicBool::new(false);
+const SOUND: &str = "ifruit:sound_v1";
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -68,6 +72,24 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
     });
 }
 
+unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
+    let _ = catch_unwind(|| {
+        // SAFETY: both event buses lend the UTF-8 views for this callback
+        // only. Never retain the payload or accept arbitrary audio data.
+        let (name, body) = unsafe { (topic.text(SOUND.len()), payload.text(64)) };
+        if name != Some(SOUND) {
+            return;
+        }
+        let Some(cue) = body.and_then(Cue::alert) else {
+            return;
+        };
+        let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(bridge) = receiver {
+            bridge.phone_sound(cue);
+        }
+    });
+}
+
 unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
     let _ = catch_unwind(|| {
         // SAFETY: VISE lends both views for this callback only.
@@ -77,12 +99,6 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
-            if topic == "ifruit:sound_v1" {
-                if let Some(cue) = crate::cues::Cue::alert(body) {
-                    bridge.phone_sound(cue);
-                }
-                return;
-            }
             bridge
                 .notices
                 .receive(topic, body, std::time::Instant::now());
@@ -126,7 +142,7 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
             if listen(notice::CALL_ENDED) {
                 listen(notice::CALL_STARTED);
             }
-            listen("ifruit:sound_v1");
+            (api.subscribe)(api.ctx, Utf8::new(SOUND), sound, 0, &mut handle);
         }
         READY.store(status == 0, Ordering::Release);
         status
@@ -141,10 +157,24 @@ unsafe extern "C" fn stop(_: *const Api) {
         bridge.notices.clear();
     }
 }
-pub(super) fn register(host: Host, bridge: &Arc<Bridge>) {
-    *RECEIVER.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(bridge);
+
+fn listen_native(events: Events, bridge: &Arc<Bridge>) {
+    let next = Arc::downgrade(bridge);
+    let mut receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner());
+    if receiver.ptr_eq(&next) {
+        return;
+    }
+    *receiver = next;
+    drop(receiver);
+    // PengVIn owns these subscriptions until mod unload. VISE can start,
+    // stop or restart independently. No borrowed mod pointer crosses the ABI.
+    events.subscribe(SOUND, sound, 0);
     // An earlier load order may put the companion ahead of the VISE host.
-    host.events().subscribe("vise:ready", ready, 0);
+    events.subscribe("vise:ready", ready, 0);
+}
+
+pub(super) fn register(host: Host, bridge: &Arc<Bridge>) {
+    listen_native(host.events(), bridge);
     announce(host);
 }
 
@@ -169,4 +199,69 @@ fn announce(host: Host) {
         &message.to_string(),
         EVENT_EXCLUDE_SELF,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Config;
+    use pengvin_mod::events::EventsApi;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn pengvin_sound_is_optional_and_independent_of_vise() {
+        static LISTENERS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn subscribe(_: usize, name: Utf8, callback: Event, user: usize) -> u64 {
+            // SAFETY: subscribe lends its name for this call. The mock only
+            // offers the native sound topic and delivers a live event.
+            if unsafe { name.text(64) } != Some(SOUND) {
+                return 0;
+            }
+            LISTENERS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: both UTF-8 views live through the callback.
+            unsafe { callback(user, name, Utf8::new(r#"{"cue":"message"}"#)) };
+            1
+        }
+        unsafe extern "C" fn unsubscribe(_: usize, _: u64) -> bool {
+            false
+        }
+        unsafe extern "C" fn emit(_: usize, _: Utf8, _: Utf8, _: u32) -> bool {
+            false
+        }
+        let events = Events::new(EventsApi {
+            ctx: 0,
+            subscribe,
+            unsubscribe,
+            emit,
+        });
+        let bridge = Arc::new(Bridge::new(Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        let mut received = bridge.sounds.subscribe();
+        let start = std::time::Instant::now();
+        listen_native(events, &bridge);
+        listen_native(events, &bridge);
+        assert_eq!(LISTENERS.load(Ordering::Relaxed), 1);
+        let msg = received.try_recv().unwrap().message(start).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&msg).unwrap()["cue"],
+            "message"
+        );
+        let padded = format!(r#"{{"cue":"end"}}{}"#, " ".repeat(64));
+        for (name, body) in [
+            ("unrelated", r#"{"cue":"ring"}"#),
+            (SOUND, r#"{"cue":"move"}"#),
+            (SOUND, r#"{"cue":"ring","file":"custom"}"#),
+            (SOUND, padded.as_str()),
+        ] {
+            // SAFETY: both strings are live throughout the synchronous call.
+            unsafe { sound(0, Utf8::new(name), Utf8::new(body)) };
+        }
+        assert!(received.try_recv().is_err());
+        let owner = Arc::downgrade(&bridge);
+        drop(bridge);
+        assert!(
+            owner.upgrade().is_none(),
+            "a listener must not retain the bridge"
+        );
+    }
 }

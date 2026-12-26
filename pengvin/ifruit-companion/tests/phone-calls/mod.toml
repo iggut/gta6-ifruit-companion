@@ -1,0 +1,7 @@
+name = "Phone Calls"
+version = "0.1.0"
+author = "iFruit contributors"
+description = "One fictional in-game call for an isolated phone test."
+library = "libphone_calls.so"
+abi = "1.9"
+enabled = false

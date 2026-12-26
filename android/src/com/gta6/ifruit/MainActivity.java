@@ -627,7 +627,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void sleepPhone(boolean stow) {
         CompanionClient.Status last = session == null ? null : session.status;
         standbyCapable = last != null && last.standbyNotices && session.client.authHeader != null;
-        long received = standbyCapable ? session.statusReceivedAt() : 0;
         WsClient carry = standbyCapable && last.ws ? wsClient : null;
         if (carry != null) {
             wsClient = null;
@@ -637,7 +636,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         endSession(stow);
         showStandby("Tap to wake");
         listenOnStandby(carry);
-        if (carry != null && notices.owns(carry)) notices.status(carry, last, received);
+        if (carry != null && notices.owns(carry)) notices.status(carry, last);
     }
 
     private void listenOnStandby(WsClient carry) {
@@ -724,7 +723,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
-                    if (owner != wsClient || session != current || current.staleStatus(s)) return;
+                    // A close can transfer this socket while the push is queued.
+                    // Deliver it in place, ahead of subsequent standby pushes.
+                    if (notices.owns(owner)) {
+                        notices.status(owner, s);
+                        return;
+                    }
+                    if (owner != wsClient || session != current || !owner.currentStatus(s)
+                            || current.staleStatus(s)) return;
                     current.pushedStatus++;
                     // The initial WS snapshot may predate an HTTP status and
                     // frame received during pairing. Confirm a close with a

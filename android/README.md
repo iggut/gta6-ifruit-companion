@@ -14,6 +14,8 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap the card to dismiss it locally. This does not answer, decline or mark a message as read. Tap the wallpaper to wake iFruit as usual.
 
+When PengVIn detects both a game ringtone and the matching phone state, the card reads **iFruit · Ringing…**. This preview lasts up to ten seconds and carries no caller information. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
+
 On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. No system notifications or notification history are created. Older hosts and legacy query pairing keep the original offline standby screen.
 
 On a paired host that supports previews, the same connection carries alerts through wake and stow. An interrupted preview can return quietly after reconnecting until its original deadline. Tapping to dismiss keeps it hidden.

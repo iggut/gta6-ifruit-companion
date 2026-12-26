@@ -187,7 +187,9 @@ When a compatible PengVIn setup shows a message or incoming call on standby, tap
 
 Android plays short local effects for navigation, messages, ringing and hanging up. Leave the companion open to hear alerts with iFruit stowed. Use media volume to adjust them or turn off **Phone sounds** in **Setup** and tap **Save and connect**. Vibration has its own switch. Silent and vibrate modes also mute the sounds.
 
-The effects follow events the host can identify. PengVIn recognises selected game phone sounds and the standard VISE PhoneComms alerts on supported versions. Other mods can use the [phone integration guide](../pengvin/ifruit-companion/VISE.md). Custom ringtones, voice calls and the PC audio mix stay on the PC.
+PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
+
+Mods with their own alerts can signal the companion through [PengVIn](../pengvin/ifruit-companion/sdk/README.md#phone-sounds) or [VISE](../pengvin/ifruit-companion/VISE.md#phone-sounds). Android plays built-in effects. Custom ringtones, voice calls and the PC audio mix stay on the PC.
 
 ## Wake during cutscenes
 
