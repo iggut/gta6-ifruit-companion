@@ -618,7 +618,7 @@ index 7aedae84..47d3963a 100644
          BEHIND.call_once(|| {
              tracing::info!(
 diff --git i/crates/pengvin-runtime/src/mods/phone.rs w/crates/pengvin-runtime/src/mods/phone.rs
-index b1a9c344..4fb1867c 100644
+index b1a9c344..2a42ce34 100644
 --- i/crates/pengvin-runtime/src/mods/phone.rs
 +++ w/crates/pengvin-runtime/src/mods/phone.rs
 @@ -2,6 +2,7 @@
@@ -689,10 +689,20 @@ index b1a9c344..4fb1867c 100644
  }
 
  // SAFETY: the callbacks' thread safety is the mod's side of the table's contract; what `app` points at
-@@ -54,6 +104,17 @@ impl phone::App for Ffi {
+@@ -54,6 +104,27 @@ impl phone::App for Ffi {
          self.call(|a| a.on_press.is_some_and(|f| unsafe { f(a.user, press.into(), again) }))
      }
 
++    fn extra_controls(&self, id: u32) -> (u8, usize) {
++        if !self.calls.owns(HookKind::Phone, id.into()) {
++            return (0, 0);
++        }
++        let caps = u8::from(self.app.on_press.is_some())
++            | (u8::from(self.app.on_wheel.is_some()) << 1)
++            | (u8::from(self.app.flags & PhoneApp::ROTATES != 0 && self.app.on_rotated.is_some()) << 2);
++        (caps, self.touch.map_or(0, |t| t.ctx))
++    }
++
 +    fn touch_owner(&self, ctx: usize, id: u32) -> bool {
 +        self.touch.is_some_and(|t| t.ctx == ctx) && self.calls.owns(HookKind::Phone, id.into())
 +    }
@@ -707,7 +717,7 @@ index b1a9c344..4fb1867c 100644
      fn wheel(&self, notches: i32) {
          self.call(|a| a.on_wheel.map(|f| unsafe { f(a.user, notches) }));
      }
-@@ -169,6 +230,7 @@ unsafe extern "C" fn add(ctx: usize, app: *const PhoneApp) -> u32 {
+@@ -169,6 +240,7 @@ unsafe extern "C" fn add(ctx: usize, app: *const PhoneApp) -> u32 {
      if size < PhoneApp::SIZE_V1_7 {
          return 0;
      }
@@ -715,7 +725,7 @@ index b1a9c344..4fb1867c 100644
      let mut whole = MaybeUninit::<PhoneApp>::zeroed();
      // Whole versions of it only: a size between two would leave a part of a callback.
      let len = match size as usize {
-@@ -185,13 +247,23 @@ unsafe extern "C" fn add(ctx: usize, app: *const PhoneApp) -> u32 {
+@@ -185,13 +257,23 @@ unsafe extern "C" fn add(ctx: usize, app: *const PhoneApp) -> u32 {
      let key = unsafe { app.key.text(MOST_KEY) }.filter(|k| !k.is_empty() && !k.contains(char::is_control));
      let (Some(key), Some(listing)) = (key, unsafe { listing(&app) }) else { return 0 };
      let key = format!("{}/{key}", c.identity.id);
@@ -744,7 +754,7 @@ index b1a9c344..4fb1867c 100644
  }
 
  unsafe extern "C" fn remove(ctx: usize, id: u32) -> bool {
-@@ -217,6 +289,15 @@ unsafe extern "C" fn paint(ctx: usize, id: u32, rgba: *const u8, len: usize) ->
+@@ -217,6 +299,15 @@ unsafe extern "C" fn paint(ctx: usize, id: u32, rgba: *const u8, len: usize) ->
      phone::paint(id, unsafe { std::slice::from_raw_parts(rgba, len) })
  }
 
@@ -760,7 +770,7 @@ index b1a9c344..4fb1867c 100644
  unsafe extern "C" fn open(ctx: usize, id: u32) -> bool {
      // SAFETY: the table's `ctx`.
      unsafe { owner(ctx, id) }.is_some() && phone::open_app(id)
-@@ -289,3 +370,76 @@ unsafe extern "C" fn tiles(_: usize, out: *mut PhoneTile, stride: u32, cap: u32)
+@@ -289,3 +380,100 @@ unsafe extern "C" fn tiles(_: usize, out: *mut PhoneTile, stride: u32, cap: u32)
      }
      listed.len() as u32
  }
@@ -817,6 +827,30 @@ index b1a9c344..4fb1867c 100644
 +    }
 +
 +    #[test]
++    fn extra_controls_follow_the_current_registration() {
++        unsafe extern "C" fn press(_: usize, _: u32, _: bool) -> bool { true }
++        unsafe extern "C" fn wheel(_: usize, _: i32) {}
++        unsafe extern "C" fn turn(_: usize, _: bool) {}
++        let calls = Arc::new(Callbacks::default());
++        calls.register(HookKind::Phone, || 7);
++        let desc = descriptor();
++        let mut app = Ffi { calls: calls.clone(), app: desc.base, touch: None };
++        assert_eq!(app.extra_controls(7), (0, 0));
++        app.app.on_press = Some(press);
++        assert_eq!(app.extra_controls(7), (1, 0));
++        app.app.on_wheel = Some(wheel);
++        app.app.on_rotated = Some(turn);
++        assert_eq!(app.extra_controls(7), (3, 0));
++        app.app.flags |= PhoneApp::ROTATES;
++        let touch = extension(&desc, Does::Opens).unwrap();
++        app.touch = Some(touch);
++        assert_eq!(app.extra_controls(7), (7, touch.ctx));
++        assert_eq!(app.extra_controls(8), (0, 0));
++        calls.stop();
++        assert_eq!(app.extra_controls(7), (0, 0));
++    }
++
++    #[test]
 +    fn touch_uses_one_registration_and_the_normal_callback_guard() {
 +        let hits = AtomicUsize::new(0);
 +        let mut desc = descriptor();
@@ -838,10 +872,10 @@ index b1a9c344..4fb1867c 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/mods/screens.rs w/crates/pengvin-runtime/src/mods/screens.rs
-index 095af760..92256f43 100644
+index 095af760..a040f395 100644
 --- i/crates/pengvin-runtime/src/mods/screens.rs
 +++ w/crates/pengvin-runtime/src/mods/screens.rs
-@@ -8,17 +8,103 @@ use pengvin_mod::screens::{ScreenPaint, ScreenPoint, ScreenReadFn, ScreenWatcher
+@@ -8,17 +8,112 @@ use pengvin_mod::screens::{ScreenPaint, ScreenPoint, ScreenReadFn, ScreenWatcher
 
  use pengvin_gpu::screens::{self, Paint, Point, Rect, ScreenWatch, Style, Wanted};
 
@@ -876,6 +910,15 @@ index 095af760..92256f43 100644
 +    on_touch_frame: Option<TouchFrame>,
 +}
 +const _: () = assert!(size_of::<TouchWatch>() == 72);
++
++const EXTRA_MAGIC: u64 = 0x4946_5255_4954_0005;
++type ExtraFn = extern "C" fn(u64, u32, u64, u64, u8) -> u64;
++#[repr(C)]
++struct ExtraWatch {
++    touch: TouchWatch,
++    bind: Option<extern "C" fn(usize, ExtraFn)>,
++}
++const _: () = assert!(size_of::<ExtraWatch>() == 80);
 +
 +// Zero is no full layer, MAX is ambiguous or pending. When a revision is
 +// unchanged the caller already has these bytes. Never lend a host pointer.
@@ -946,7 +989,7 @@ index 095af760..92256f43 100644
              // SAFETY: the pixels are lent for this call only.
              unsafe { on_read(self.user, screen, rgba.as_ptr(), rgba.len()) }
          }
-@@ -62,8 +148,8 @@ unsafe fn owner<'a>(ctx: usize) -> Option<&'a Watchers> {
+@@ -62,8 +157,8 @@ unsafe fn owner<'a>(ctx: usize) -> Option<&'a Watchers> {
  }
 
  /// Registers a copy of the mod's watcher. 0 if it is null, its `size` is below v1.4's, the mod has
@@ -957,7 +1000,7 @@ index 095af760..92256f43 100644
  unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usize) -> u64 {
      // SAFETY: the table's `ctx`.
      let Some(owner) = (unsafe { owner(ctx) }) else {
-@@ -78,7 +164,43 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+@@ -78,7 +173,50 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
          return 0;
      }
      // SAFETY: `size` says the v1.4 fields are there; they are copied before returning.
@@ -966,7 +1009,9 @@ index 095af760..92256f43 100644
 +    let mut on_post = None;
 +    let mut bind = None;
 +    let mut on_touch_frame = None;
-+    let touch = size as usize == size_of::<TouchWatch>();
++    let mut bind_extra = None;
++    let extra = size as usize == size_of::<ExtraWatch>();
++    let touch = extra || size as usize == size_of::<TouchWatch>();
 +    let layers = touch || size as usize == size_of::<LayerWatch>();
 +    if w.read_x == u32::MAX && (w.read_width != 0 || layers) {
 +        if w.on_read.is_some() || (!layers && size as usize != size_of::<PostWatch>()) {
@@ -977,7 +1022,7 @@ index 095af760..92256f43 100644
 +        // reading any function pointer from the extension.
 +        let magic = unsafe { (&raw const (*extended).magic).read_unaligned() };
 +        if layers {
-+            let expected = if touch { TOUCH_MAGIC } else { LAYER_MAGIC };
++            let expected = if extra { EXTRA_MAGIC } else if touch { TOUCH_MAGIC } else { LAYER_MAGIC };
 +            if magic != expected || (w.width, w.height, w.read_width, w.read_height) != (512, 1024, 512, 1024) {
 +                return 0;
 +            }
@@ -988,6 +1033,11 @@ index 095af760..92256f43 100644
 +                // SAFETY: exact size and marker checked before reading the trailing pointer.
 +                on_touch_frame = unsafe { (&raw const (*watcher.cast::<TouchWatch>()).on_touch_frame).read_unaligned() };
 +                if on_touch_frame.is_none() { return 0; }
++                if extra {
++                    // SAFETY: exact v5 length and marker checked above.
++                    bind_extra = unsafe { (&raw const (*watcher.cast::<ExtraWatch>()).bind).read_unaligned() };
++                    if bind_extra.is_none() { return 0; }
++                }
 +            }
 +        } else if magic != POST_MAGIC {
 +            return 0;
@@ -1002,7 +1052,7 @@ index 095af760..92256f43 100644
      let read = Rect {
          x: w.read_x,
          y: w.read_y,
-@@ -91,9 +213,20 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
+@@ -91,9 +229,23 @@ unsafe extern "C" fn watch(ctx: usize, watcher: *const ScreenWatcher, user: usiz
          read: (w.read_width != 0).then_some(read),
          every: Duration::from_millis(u64::from(w.read_every_ms)),
      };
@@ -1021,12 +1071,15 @@ index 095af760..92256f43 100644
 +    });
 +    if handle != 0 && let Some(bind) = bind && let Some(_call) = owner.0.enter() {
 +        bind(user, phone_layer);
++        if let Some(bind_extra) = bind_extra {
++            bind_extra(user, crate::phone::extra_on_screen);
++        }
 +    }
 +    handle
  }
 
  /// Removes one of the mod's own watchers. The mod's list is let go before the registry waits for
-@@ -199,6 +332,251 @@ mod tests {
+@@ -199,6 +351,275 @@ mod tests {
          }
      }
 
@@ -1102,6 +1155,30 @@ index 095af760..92256f43 100644
 +        let handle = register(&v4.layer);
 +        assert_ne!(handle, 0);
 +        // SAFETY: this watcher is still owned.
++        assert!(unsafe { (api.unwatch)(api.ctx, handle) });
++        assert!(calls.lock().unwrap().pop().is_some());
++
++        use std::sync::atomic::{AtomicUsize, Ordering};
++        static EXTRA: AtomicUsize = AtomicUsize::new(0);
++        extern "C" fn remember_extra(_: usize, extra: ExtraFn) {
++            if std::ptr::fn_addr_eq(extra, crate::phone::extra_on_screen as ExtraFn) {
++                EXTRA.fetch_add(1, Ordering::Relaxed);
++            }
++        }
++        let mut v5 = ExtraWatch { touch: v4, bind: None };
++        v5.touch.layer.post.base.size = size_of::<ExtraWatch>() as u32;
++        assert_eq!(register(&v5.touch.layer), 0);
++        v5.touch.layer.post.magic = EXTRA_MAGIC;
++        assert_eq!(register(&v5.touch.layer), 0);
++        v5.bind = Some(remember_extra);
++        v5.touch.on_touch_frame = None;
++        assert_eq!(register(&v5.touch.layer), 0);
++        v5.touch.on_touch_frame = Some(receive);
++        assert_eq!(EXTRA.load(Ordering::Relaxed), 0);
++        let handle = register(&v5.touch.layer);
++        assert_ne!(handle, 0);
++        assert_eq!(EXTRA.load(Ordering::Relaxed), 1);
++        // SAFETY: the same watcher is still owned.
 +        assert!(unsafe { (api.unwatch)(api.ctx, handle) });
 +        assert!(calls.lock().unwrap().pop().is_some());
 +
@@ -1279,7 +1356,7 @@ index 095af760..92256f43 100644
      /// where to say how its paint went.
      struct Reading {
 diff --git i/crates/pengvin-runtime/src/phone/apps.rs w/crates/pengvin-runtime/src/phone/apps.rs
-index b7f74835..c510ba08 100644
+index b7f74835..c02f4b8b 100644
 --- i/crates/pengvin-runtime/src/phone/apps.rs
 +++ w/crates/pengvin-runtime/src/phone/apps.rs
 @@ -178,6 +178,7 @@ pub fn change_app(id: u32, listing: Listing, app: Arc<dyn App>) -> bool {
@@ -1290,6 +1367,42 @@ index b7f74835..c510ba08 100644
          own.app = app;
          own.face = face;
          (own.locked, own.mark) = (listing.locked, listing.mark);
+@@ -250,6 +251,35 @@ pub(super) fn told(id: u32) -> Option<Arc<dyn App>> {
+     of(id, |own| Arc::clone(&own.app))
+ }
+
++/// Keep the registration stable while validating its serial. As in
++/// change_app, take the registry before OPEN and never call a mod under either.
++pub(super) fn extra(id: u32, app: &Arc<dyn App>, e: super::open::Extra, deliver: bool) -> u64 {
++    let (caps, owner) = app.extra_controls(id);
++    if caps == 0 {
++        return 0;
++    }
++    of(id, |own| {
++        if !Arc::ptr_eq(&own.app, app) || own.does != Does::Opens || own.locked {
++            return 0;
++        }
++        let turning = matches!(e.action, 5 | 6);
++        if turning && (!own.rotates || own.landscape == (e.action == 6)) {
++            return 0;
++        }
++        super::open_apps(|o| {
++            let accepted = o.extra(id, e, caps, owner, deliver);
++            if accepted != 0 && deliver && turning {
++                // Turn this app only. The player's preference and the
++                // screen underneath the app must remain unchanged.
++                own.landscape = e.action == 6;
++                o.invalidate(id);
++            }
++            accepted
++        })
++    })
++    .unwrap_or_default()
++}
++
+ /// What app `id` does when it is chosen, and whether it is locked.
+ pub(super) fn does(id: u32) -> Option<(Does, bool)> {
+     of(id, |own| (own.does, own.locked))
 diff --git i/crates/pengvin-runtime/src/phone/draw.rs w/crates/pengvin-runtime/src/phone/draw.rs
 index 09780d0f..509dfcbf 100644
 --- i/crates/pengvin-runtime/src/phone/draw.rs
@@ -1735,7 +1848,7 @@ index 37788825..30c9f5cb 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
-index 5a5af034..10f2ce0e 100644
+index 5a5af034..fe3557ec 100644
 --- i/crates/pengvin-runtime/src/phone/mod.rs
 +++ w/crates/pengvin-runtime/src/phone/mod.rs
 @@ -22,7 +22,7 @@ mod pages;
@@ -1747,10 +1860,14 @@ index 5a5af034..10f2ce0e 100644
  mod scroll;
  mod shape;
  mod side;
-@@ -218,6 +218,12 @@ pub trait App: Send + Sync {
+@@ -218,6 +218,16 @@ pub trait App: Send + Sync {
      fn press(&self, press: u8, again: bool) -> bool;
      /// The mouse wheel turned by `notches`, up is positive.
      fn wheel(&self, _notches: i32) {}
++    /// Available controls and touch context. Only FFI registrations opt in.
++    fn extra_controls(&self, _id: u32) -> (u8, usize) {
++        (0, 0)
++    }
 +    /// Only an explicitly registered touch app can own a tagged layout.
 +    fn touch_owner(&self, _ctx: usize, _id: u32) -> bool {
 +        false
@@ -1760,7 +1877,7 @@ index 5a5af034..10f2ce0e 100644
      /// The phone is on its side or upright now, as the player holds it: its next picture is laid that
      /// way.
      fn rotated(&self, _landscape: bool) {}
-@@ -484,6 +490,79 @@ pub struct Doing {
+@@ -484,6 +494,89 @@ pub struct Doing {
      pub side: bool,
  }
 
@@ -1790,6 +1907,16 @@ index 5a5af034..10f2ce0e 100644
 +        return false;
 +    }
 +    open_apps(|o| o.legacy_press(app, screen, press))
++}
++
++/// Query with (ticket, action) = (0, 0). An action must echo the entire
++/// ticket, including the app's registration and layout serial in the high bits.
++pub(crate) extern "C" fn extra_on_screen(screen: u64, id: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
++    if screen == 0 || id == 0 || is_window(id) || (action != 0 && ASKING.load(Ordering::Acquire)) {
++        return 0;
++    }
++    let Some(app) = apps::told(id) else { return 0 };
++    apps::extra(id, &app, open::Extra { screen, stamp, ticket, action }, false)
 +}
 +
 +pub(crate) fn touch_owner(ctx: usize, id: u32) -> bool {
@@ -1840,10 +1967,21 @@ index 5a5af034..10f2ce0e 100644
  pub fn doing() -> Doing {
      let side = turn::wanted();
      if is_open(SIDE_ID) {
-@@ -925,6 +1004,38 @@ pub(crate) fn deliver() {
+@@ -925,6 +1018,49 @@ pub(crate) fn deliver() {
                  }
              }
              News::Wheel(notches) => app.wheel(notches),
++            News::Extra(e) => {
++                if ASKING.load(Ordering::Acquire) || apps::extra(id, &app, e, true) == 0 {
++                    continue;
++                }
++                match e.action {
++                    1 | 2 => { app.press(if e.action == 1 { FIRST } else { SECOND }, false); }
++                    3 | 4 => app.wheel(if e.action == 3 { 1 } else { -1 }),
++                    5 | 6 => app.rotated(e.action == 6),
++                    _ => {}
++                }
++            }
 +            News::RemotePress {
 +                screen,
 +                serial,
@@ -1879,7 +2017,7 @@ index 5a5af034..10f2ce0e 100644
              News::Over => {
                  if let Some(landscape) = apps::opens(id, open_apps(|o| o.side())) {
                      app.rotated(landscape);
-@@ -936,6 +1047,7 @@ pub(crate) fn deliver() {
+@@ -936,6 +1072,7 @@ pub(crate) fn deliver() {
              }
              News::Rotate => {
                  if let Some(landscape) = apps::rotate(id) {
@@ -1888,13 +2026,30 @@ index 5a5af034..10f2ce0e 100644
                      open_apps(|o| o.hold(landscape));
                      app.rotated(landscape);
 diff --git i/crates/pengvin-runtime/src/phone/open.rs w/crates/pengvin-runtime/src/phone/open.rs
-index deacb054..c1ad338c 100644
+index deacb054..a9031f05 100644
 --- i/crates/pengvin-runtime/src/phone/open.rs
 +++ w/crates/pengvin-runtime/src/phone/open.rs
-@@ -65,6 +65,17 @@ pub enum News {
+@@ -52,6 +52,15 @@ pub enum Why {
+     Call,
+ }
+
++/// A v5 app control and the identity of the picture on which it was requested.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Extra {
++    pub screen: u64,
++    pub stamp: u64,
++    pub ticket: u64,
++    pub action: u8,
++}
++
+ /// What an app is told.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum News {
+@@ -65,6 +74,18 @@ pub enum News {
      },
      /// Wheel notches, up is positive.
      Wheel(i32),
++    Extra(Extra),
 +    RemotePress {
 +        screen: u64,
 +        serial: u64,
@@ -1909,7 +2064,7 @@ index deacb054..c1ad338c 100644
      /// It is over the home, which it draws on itself.
      Over,
      /// The player turns the phone.
-@@ -108,6 +119,10 @@ struct Open {
+@@ -108,6 +129,10 @@ struct Open {
  #[derive(Debug, Default)]
  pub(super) struct Apps {
      open: Option<Open>,
@@ -1920,7 +2075,7 @@ index deacb054..c1ad338c 100644
      held: [Held; 3],
      /// What the last press was made on.
      source: Source,
-@@ -220,9 +235,112 @@ impl Apps {
+@@ -220,9 +245,144 @@ impl Apps {
          self.news.push_back((app, News::Opened));
      }
 
@@ -1946,7 +2101,9 @@ index deacb054..c1ad338c 100644
 +            return 0;
 +        }
 +        if revision == 0 {
-+            self.layout = None;
++            if self.layout.take().is_some() {
++                self.advance_serial();
++            }
 +            return 0;
 +        }
 +        if self.layout != Some((revision, owner)) {
@@ -2017,16 +2174,46 @@ index deacb054..c1ad338c 100644
 +            .filter(|_| self.idle() && self.matches(id, screen, stamp))
 +    }
 +
++    /// A zero stamp belongs only to the untagged path. A tagged app must
++    /// own the layout, even when the same id was registered more than once.
++    pub(super) fn extra(&mut self, id: u32, e: Extra, caps: u8, owner: usize, deliver: bool) -> u64 {
++        if self.app() != Some(id) || self.screen() != Some(e.screen) || self.serial == 0 || caps == 0 {
++            return 0;
++        }
++        match self.layout {
++            Some((_, ctx)) if ctx != 0 && ctx == owner && e.stamp == self.serial => {}
++            None if e.stamp == 0 => {}
++            _ => return 0,
++        }
++        let ticket = (self.serial << 3) | u64::from(caps);
++        let required = match e.action {
++            0 if e.ticket == 0 && !deliver => return ticket,
++            1 | 2 => 1,
++            3 | 4 => 2,
++            5 | 6 => 4,
++            _ => return 0,
++        };
++        if e.ticket != ticket || caps & required == 0 || !self.idle() {
++            return 0;
++        }
++        if !deliver {
++            self.tell(id, News::Extra(e));
++        }
++        ticket
++    }
++
      fn drop_presses(&mut self) {
 -        self.news
 -            .retain(|(_, n)| !matches!(n, News::Press { .. } | News::Wheel(_) | News::Rotate));
 +        self.epoch = self.epoch.wrapping_add(1);
++        self.advance_serial();
 +        self.layout = None;
 +        self.news.retain(|(_, n)| {
 +            !matches!(
 +                n,
 +                News::Press { .. }
 +                    | News::Wheel(_)
++                    | News::Extra(_)
 +                    | News::RemotePress { .. }
 +                    | News::Touch { .. }
 +                    | News::Rotate
@@ -2035,7 +2222,7 @@ index deacb054..c1ad338c 100644
      }
 
      /// Closes the open app; true when none has the screen after it. Presses it has not heard go
-@@ -460,3 +578,97 @@ impl Apps {
+@@ -460,3 +620,185 @@ impl Apps {
          }
      }
  }
@@ -2043,6 +2230,94 @@ index deacb054..c1ad338c 100644
 +#[cfg(test)]
 +mod stamp_tests {
 +    use super::*;
++
++    #[test]
++    fn extra_controls_require_the_exact_handler_and_visible_identity() {
++        let mut a = Apps::default();
++        let now = Instant::now();
++        let q = Extra { screen: 8, stamp: 0, ticket: 0, action: 0 };
++        a.open(3, now);
++        a.next();
++        assert_eq!(a.extra(3, q, 7, 0, false), 0);
++        assert!(a.drawn(8, now));
++        assert_eq!(a.extra(4, q, 7, 0, false), 0);
++        assert_eq!(a.extra(3, q, 0, 0, false), 0);
++        for caps in 1..=7 {
++            let ticket = a.extra(3, q, caps, 0, false);
++            assert_ne!(ticket >> 3, 0);
++            assert_eq!(ticket & 7, u64::from(caps));
++            for action in 0..=7 {
++                let cmd = Extra { ticket, action, ..q };
++                let accepted = match action {
++                    1 | 2 => caps & 1 != 0,
++                    3 | 4 => caps & 2 != 0,
++                    5 | 6 => caps & 4 != 0,
++                    _ => false,
++                };
++                if accepted {
++                    assert_eq!(a.extra(3, cmd, caps, 0, false), ticket);
++                    assert_eq!(a.extra(3, cmd, caps, 0, false), 0);
++                    assert_eq!(a.next(), Some((3, News::Extra(cmd))));
++                    assert_eq!(a.extra(3, cmd, caps, 0, true), ticket);
++                } else {
++                    assert_eq!(a.extra(3, cmd, caps, 0, false), 0);
++                }
++                assert!(!a.waiting());
++            }
++        }
++        let ticket = a.extra(3, q, 7, 0, false);
++        let cmd = Extra { ticket, action: 1, ..q };
++        assert_eq!(a.extra(3, cmd, 7, 0, false), ticket);
++        a.press(UP);
++        a.next();
++        assert_eq!(a.extra(3, cmd, 7, 0, true), 0);
++        assert_eq!(a.extra(3, q, 7, 0, false), ticket);
++        a.next();
++        a.poll(Source::Keys, UP, now, 0);
++        assert_eq!(a.extra(3, cmd, 7, 0, false), 0);
++        assert_eq!(a.extra(3, q, 7, 0, false), ticket);
++        a.poll(Source::Keys, 0, now, 0);
++        a.invalidate(3);
++        assert_ne!(a.extra(3, q, 7, 0, false), ticket);
++        assert_eq!(a.extra(3, cmd, 7, 0, false), 0);
++        let previous = a.extra(3, q, 7, 0, false);
++        a.close(Why::Back);
++        a.open(3, now);
++        a.drawn(8, now);
++        assert_ne!(a.extra(3, q, 7, 0, false), previous);
++    }
++
++    #[test]
++    fn extra_actions_cannot_cross_layout_changes_or_fall_back_to_a_folder() {
++        let mut a = Apps::default();
++        let now = Instant::now();
++        a.open(1, now);
++        a.next();
++        a.drawn(8, now);
++        let base = Extra { screen: 8, stamp: 0, ticket: 0, action: 0 };
++        let legacy = a.extra(1, base, 7, 42, false);
++        let stamp = a.tag(1, 4, 42);
++        let query = Extra { stamp, ..base };
++        let ticket = a.extra(1, query, 7, 42, false);
++        assert_eq!(ticket >> 3, stamp);
++        assert_eq!(a.tag(1, 4, 42), stamp);
++        assert_eq!(a.extra(1, query, 7, 41, false), 0);
++        assert_eq!(a.extra(1, base, 7, 42, false), 0);
++        let cmd = Extra { ticket, action: 6, ..query };
++        assert_eq!(a.extra(1, cmd, 7, 42, false), ticket);
++        a.tag(1, 5, 42);
++        a.next();
++        assert_eq!(a.extra(1, cmd, 7, 42, true), 0);
++        let stamp = a.tag(1, 6, 0);
++        assert_eq!(a.extra(1, Extra { stamp, ..base }, 7, 0, false), 0);
++        a.tag(1, 0, 0);
++        let restored = a.extra(1, base, 7, 42, false);
++        assert_ne!(restored, legacy);
++        assert_ne!(restored >> 3, stamp);
++        a.tag(1, 0, 0);
++        assert_eq!(a.extra(1, base, 7, 42, false), restored);
++        assert!(!a.side());
++    }
 +
 +    #[test]
 +    fn layout_identity_covers_owner_repaint_and_reopen() {
@@ -2256,3 +2531,73 @@ index e9daae11..8c05764c 100644
          state.painted = wanted;
      }
  }
+diff --git i/crates/pengvin-runtime/src/phone/tests.rs w/crates/pengvin-runtime/src/phone/tests.rs
+index 8a69c847..f60ee534 100644
+--- i/crates/pengvin-runtime/src/phone/tests.rs
++++ w/crates/pengvin-runtime/src/phone/tests.rs
+@@ -492,6 +492,65 @@ fn listing(name: &str, does: Does) -> Listing {
+     }
+ }
+
++#[test]
++fn extra_controls_follow_one_open_app_without_turning_the_home() {
++    #[derive(Default)]
++    struct Recording(Mutex<Vec<i32>>);
++    impl App for Recording {
++        fn opened(&self) {}
++        fn extra_controls(&self, _: u32) -> (u8, usize) {
++            (7, 41)
++        }
++        fn press(&self, press: u8, _: bool) -> bool {
++            self.0.lock().unwrap().push(i32::from(press));
++            false
++        }
++        fn wheel(&self, notches: i32) {
++            self.0.lock().unwrap().push(notches);
++        }
++        fn rotated(&self, landscape: bool) {
++            self.0.lock().unwrap().push(if landscape { 10 } else { 20 });
++        }
++    }
++    let _one = alone();
++    let app = Arc::new(Recording::default());
++    let info = Listing { rotates: true, ..listing("One", Does::Opens) };
++    let id = add_app("one", info.clone(), app.clone()).unwrap();
++    let now = std::time::Instant::now();
++    open_apps(|o| {
++        assert!(o.open(id, now));
++        o.next();
++        assert!(o.drawn(7, now));
++    });
++    let extra = |stamp, ticket, action| extra_on_screen(7, id, stamp, ticket, action);
++    let first = extra(0, 0, 0);
++    assert_ne!(first, 0);
++    assert_eq!(extra(0, first, 5), 0);
++    for action in [1, 2, 3, 4, 6] {
++        assert_eq!(extra(0, first, action), first);
++        deliver();
++    }
++    assert!(apps::landscape(id));
++    assert!(!open_apps(|o| o.side()));
++    assert_eq!(extra(0, first, 1), 0);
++    let stamp = open_apps(|o| o.tag(id, 44, 41));
++    let next = extra(stamp, 0, 0);
++    assert_ne!(next, 0);
++    assert_eq!(extra(stamp, next, 5), next);
++    deliver();
++    assert!(!apps::landscape(id));
++    assert!(!open_apps(|o| o.side()));
++    let ticket = extra(0, 0, 0);
++    assert_ne!(ticket, 0);
++    assert_eq!(extra(0, ticket, 3), ticket);
++    assert!(change_app(id, info, app.clone()));
++    deliver();
++    assert_eq!(&*app.0.lock().unwrap(), &[64, 128, 1, -1, 10, 20]);
++    assert_eq!(extra(0, ticket, 1), 0);
++    assert!(change_app(id, listing("Two", Does::Overlays), app));
++    assert_eq!(extra(0, 0, 0), 0);
++}
++
+ /// The phone up with none, and then an app that has the focus.
+ fn phone_with_late(does: Does) -> (Script, u32, Arc<Noted>) {
+     let mut script = Script::new();

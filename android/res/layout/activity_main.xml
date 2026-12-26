@@ -76,6 +76,18 @@
                     <Button android:id="@+id/btnSelect" style="@style/Action" android:text="Select"/>
                     <Button android:id="@+id/btnAction" style="@style/Action" android:text="X"/>
                     <Button android:id="@+id/btnY" style="@style/Action" android:text="Y"/>
+                    <Button android:id="@+id/btnAppFirst" style="@style/Action" android:text="X"
+                        android:contentDescription="App X" android:visibility="gone"/>
+                    <Button android:id="@+id/btnAppSecond" style="@style/Action" android:text="Y"
+                        android:contentDescription="App Y" android:visibility="gone"/>
+                </LinearLayout>
+                <LinearLayout style="@style/Row">
+                    <Button android:id="@+id/btnAppWheelUp" style="@style/Action" android:text="Wheel up"
+                        android:visibility="gone"/>
+                    <Button android:id="@+id/btnAppWheelDown" style="@style/Action" android:text="Wheel down"
+                        android:visibility="gone"/>
+                    <Button android:id="@+id/btnAppRotate" style="@style/Action" android:text="Rotate"
+                        android:visibility="gone"/>
                 </LinearLayout>
                 <LinearLayout style="@style/Row">
                     <Button android:id="@+id/btnLb" style="@style/Action" android:text="LB"/>

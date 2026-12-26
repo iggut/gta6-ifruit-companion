@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -81,6 +82,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private float density, firstX, firstY, handleY;
     private int firstPointerId;
     private boolean edgeBack;
+    private int appDisplay = -1, appRotation, appOrientation;
+    private boolean fingerDown;
+    private long cancelledAt = -1000;
+    private volatile long appGeneration;
     private boolean rawDown;
     private long rawRoute;
     private final Object moveLock = new Object();
@@ -112,7 +117,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private final Object gyroLock = new Object();
     private float pendingGyroDx, pendingGyroDy;
     private boolean gyroQueued;
-    private long gyroGeneration, pendingGyroAt;
+    private volatile long gyroGeneration;
+    private long cameraRoute, pendingGyroAt;
     private Runnable idleLook;
     private static final float GYRO_PX_PER_RAD = 900f;
     /** Gyro aiming speed against the 1:1 base mapping; the gear on the Gyro button sets it. */
@@ -122,7 +128,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private SharedPreferences prefs;
     private final SensorEventListener rotationListener = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent ev) {
-            if (!cameraMode || !gyroOn) return;
+            if (!cameraMode || !gyroOn || !gyroListening || !hasWindowFocus()) return;
             float[] v = ev.values;
             if (v == null || v.length < 3) return;
             if (rotationMatrix == null) rotationMatrix = new float[9];
@@ -240,6 +246,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindKey(R.id.btnRb, "RB");
         bindKey(R.id.btnAction, "X");
         bindKey(R.id.btnY, "Y");
+        bindAppKey(R.id.btnAppFirst, "APP_FIRST");
+        bindAppKey(R.id.btnAppSecond, "APP_SECOND");
+        bindAppKey(R.id.btnAppWheelUp, "APP_WHEEL_UP");
+        bindAppKey(R.id.btnAppWheelDown, "APP_WHEEL_DOWN");
+        bindAppKey(R.id.btnAppRotate, null);
         findViewById(R.id.btnLock).setOnClickListener(v -> {
             if (!canTouch() || !session.status.nativeControls()) return;
             feedback(HapticFeedbackConstants.LONG_PRESS);
@@ -264,20 +275,17 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             feedback(HapticFeedbackConstants.CLOCK_TICK);
             showGyroGainDialog();
         });
-        findViewById(R.id.camPhoto).setOnClickListener(v -> cameraAction("take"));
-        findViewById(R.id.camSelfie).setOnClickListener(v -> cameraAction("selfie"));
-        findViewById(R.id.camLight).setOnClickListener(v -> cameraAction("light"));
-        findViewById(R.id.camZoomOut).setOnClickListener(v -> cameraAction("zoom_out"));
-        findViewById(R.id.camZoomIn).setOnClickListener(v -> cameraAction("zoom_in"));
-        findViewById(R.id.camExit).setOnClickListener(v -> cameraAction("exit"));
+        bindCameraButton(R.id.camPhoto, "take");
+        bindCameraButton(R.id.camSelfie, "selfie");
+        bindCameraButton(R.id.camLight, "light");
+        bindCameraButton(R.id.camZoomOut, "zoom_out");
+        bindCameraButton(R.id.camZoomIn, "zoom_in");
+        bindCameraButton(R.id.camExit, "exit");
         camGyro.setOnClickListener(v -> {
             gyroOn = !gyroOn;
             camGyro.setText(gyroOn ? "Gyro on" : "Gyro off");
-            if (!gyroOn) {
-                gyroDx = gyroDy = 0f;
-                haveOrientation = false;
-                stopLook();
-            }
+            if (gyroOn) startGyro();
+            else stopGyro();
             feedback(HapticFeedbackConstants.CLOCK_TICK);
         });
         sizePanels();
@@ -326,9 +334,52 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        noteAppDisplay(config.orientation, true);
         cancelGesture();
         sizePanels();
         immersive();
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                fingerDown = true;
+                appGeneration++;
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                // Android may cancel the contact just before reporting the turn.
+                cancelledAt = now();
+                fingerDown = false;
+                break;
+            case MotionEvent.ACTION_UP:
+                fingerDown = false;
+                break;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    // Establish a baseline on each page and focus handoff. Resizing the
+    // window, starting the app sideways or receiving another frame does
+    // not constitute a user turn. A turn during a gesture is discarded.
+    private void noteAppDisplay(int orientation, boolean configChange) {
+        int oldDisplay = appDisplay, oldRotation = appRotation, oldOrientation = appOrientation;
+        appDisplay = -1;
+        if (!canTouch() || !hasWindowFocus() || editing || sleeping || cameraMode
+                || (session.status.appControls & CompanionClient.Status.APP_ROTATE) == 0
+                || Config.lockPortrait(this) || isInMultiWindowMode() || isInPictureInPictureMode()
+                || !(orientation == Configuration.ORIENTATION_LANDSCAPE
+                        || orientation == Configuration.ORIENTATION_PORTRAIT)) return;
+        Display display = screen.getDisplay();
+        if (display == null) return;
+        appDisplay = display.getDisplayId();
+        appRotation = display.getRotation();
+        appOrientation = orientation;
+        if (!configChange || appDisplay != oldDisplay || oldOrientation == orientation
+                || ((appRotation ^ oldRotation) & 1) == 0
+                || controls.getVisibility() == View.VISIBLE || standby.getVisibility() == View.VISIBLE
+                || fingerDown || rawDown || rawEdge || now() - cancelledAt < 500) return;
+        String key = orientation == Configuration.ORIENTATION_LANDSCAPE ? "APP_LANDSCAPE" : "APP_PORTRAIT";
+        if (session.status.supportsAppKey(key)) send(key);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -410,8 +461,17 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) immersive();
-        else cancelGesture();
+        appGeneration++;
+        if (focused) noteAppDisplay(getResources().getConfiguration().orientation, false);
+        else appDisplay = -1;
+        if (focused) {
+            immersive();
+            if (cameraMode) startGyro();
+        } else {
+            cancelGesture();
+            // A dialog or system shade can take focus without pausing us.
+            if (cameraMode) stopGyro();
+        }
     }
 
     private void immersive() {
@@ -709,6 +769,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void refreshControls(PhoneSession current) {
         CompanionClient.Status s = current.status;
+        appGeneration++;
+        noteAppDisplay(getResources().getConfiguration().orientation, false);
         current.controlsChanged(SystemClock.uptimeMillis());
         boolean waiting = !current.routePresented();
         main.removeCallbacks(revealViewOnly);
@@ -740,12 +802,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             button.setPressed(false);
             boolean hide = (s.menuTouch || s.managedApp)
                     && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
-            if (s.directional() && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
+            if ((s.directional() || s.appControls != 0) && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
             if (s.backOnly && id != R.id.btnBack) hide = true;
             button.setVisibility(hide ? View.GONE : View.VISIBLE);
             button.setEnabled(!waiting && !s.viewOnly && !hide);
             button.setAlpha(waiting || s.viewOnly ? 0.45f : 1f);
         }
+        int mask = waiting ? 0 : s.appControls;
+        showAppButton(R.id.btnAppFirst, mask, CompanionClient.Status.APP_BUTTONS);
+        showAppButton(R.id.btnAppSecond, mask, CompanionClient.Status.APP_BUTTONS);
+        showAppButton(R.id.btnAppWheelUp, mask, CompanionClient.Status.APP_WHEEL);
+        showAppButton(R.id.btnAppWheelDown, mask, CompanionClient.Status.APP_WHEEL);
+        showAppButton(R.id.btnAppRotate, mask, CompanionClient.Status.APP_ROTATE);
         gestureHint.setText(waiting ? "Waiting for the current phone screen…"
                 : s.backOnly ? "Opening app. Use Back to return to the phone."
                 : s.viewOnly ? "View only. Use the game controls for this app."
@@ -969,6 +1037,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void openControls() {
         if (!liveScreen()) return;
+        appGeneration++;
         cancelGesture();
         feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
@@ -1068,6 +1137,33 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
+    private void showAppButton(int id, int mask, int bit) {
+        View button = findViewById(id);
+        button.cancelPendingInputEvents();
+        button.setPressed(false);
+        button.setVisibility((mask & bit) != 0 ? View.VISIBLE : View.GONE);
+    }
+
+    // Keep these separate from native X/Y, even if the sheet is open
+    // through a page transition. A press belongs to the page it began on.
+    private void bindAppKey(int id, String key) {
+        View button = findViewById(id);
+        button.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) v.setTag(event.getDownTime());
+            return false;
+        });
+        button.setOnClickListener(v -> {
+            Object down = v.getTag();
+            v.setTag(null);
+            if (!canTouch() || !hasWindowFocus() || !v.isShown() || controls.getVisibility() != View.VISIBLE
+                    || (down instanceof Long && !session.acceptsGesture((Long)down))) return;
+            String command = key != null ? key : session.status.landscape ? "APP_PORTRAIT" : "APP_LANDSCAPE";
+            if (!session.status.supportsAppKey(command)) return;
+            closeControls();
+            send(command);
+        });
+    }
+
     private static long now() { return SystemClock.elapsedRealtime(); }
     private boolean canTouch() { return liveScreen() && session.routePresented() && !session.viewOnly(); }
 
@@ -1133,8 +1229,25 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 .show();
     }
 
+    // A shutter button held across a close and reopen belongs to the old viewfinder.
+    private void bindCameraButton(int id, String action) {
+        View button = findViewById(id);
+        button.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) v.setTag(gyroGeneration);
+            return false;
+        });
+        button.setOnClickListener(v -> {
+            Object started = v.getTag();
+            v.setTag(null);
+            if (v.isShown() && (started == null || started.equals(gyroGeneration))) cameraAction(action);
+        });
+    }
+
     private void applyCameraMode(boolean on) {
-        if (cameraMode == on) return;
+        long route = on ? session.status.inputRoute() : 0L;
+        if (cameraMode == on && cameraRoute == route) return;
+        if (cameraMode) stopGyro();
+        cameraRoute = route;
         cameraMode = on;
         camTouching = camPinching = false;
         if (cameraBar == null) return;
@@ -1143,21 +1256,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             handle.setVisibility(View.GONE);
             cancelGesture();
             startGyro();
-        } else {
-            stopGyro();
-            if (liveScreen()) handle.setVisibility(View.VISIBLE);
-        }
+        } else if (liveScreen()) handle.setVisibility(View.VISIBLE);
     }
 
     private void startGyro() {
+        if (!cameraMode || !gyroOn || !hasWindowFocus() || !canTouch()) return;
         if (sensors == null) sensors = getSystemService(SensorManager.class);
         if (rotationSensor == null && sensors != null) {
             rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
             if (rotationSensor == null) rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         }
         if (!gyroListening && sensors != null && rotationSensor != null) {
-            sensors.registerListener(rotationListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 0);
-            gyroListening = true;
+            gyroListening = sensors.registerListener(rotationListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 0);
         }
         haveOrientation = false;
         gyroDx = gyroDy = 0f;
@@ -1195,9 +1305,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void enqueueLook(float dx, float dy, long t) {
-        if (!cameraMode || (Math.abs(dx) < 0.05f && Math.abs(dy) < 0.05f)) return;
+        if (!cameraMode || !hasWindowFocus() || (Math.abs(dx) < 0.05f && Math.abs(dy) < 0.05f)) return;
         PhoneSession current = session;
         if (current == null) return;
+        long route = cameraRoute;
         synchronized (gyroLock) {
             pendingGyroDx += dx;
             pendingGyroDy += dy;
@@ -1217,13 +1328,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     gyroQueued = false;
                 }
                 CompanionClient.Status s = current.status;
-                if (current.allowsInput(queuedAt) && wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
-                        && current.live(now()) && now() - queuedAt <= 600) {
+                if (generation != gyroGeneration || !current.allowsCamera(route, queuedAt, now(), 600)) return;
+                if (wsOpen && s != null && s.batchInput) {
                     WsClient ws = wsClient;
-                    if (ws != null && ws.dispatch(String.format(Locale.US,
-                            "{\"t\":\"look\",\"dx\":%.2f,\"dy\":%.2f}", lx, ly))) return;
+                    if (ws != null && ws.dispatch(CompanionClient.lookJson(lx, ly, route))) return;
                 }
-                try { current.look(lx, ly, queuedAt); } catch (Exception ignored) {}
+                if (generation != gyroGeneration) return;
+                try { current.look(lx, ly, queuedAt, route); } catch (Exception ignored) {}
             });
         }
         if (current.status != null && !current.status.batchInput) {
@@ -1234,20 +1345,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void cameraAction(String action) {
-        if (!canTouch()) return;
+        if (!cameraMode || !hasWindowFocus() || !canTouch()) return;
         feedback(HapticFeedbackConstants.CLOCK_TICK);
         PhoneSession current = session;
-        long queuedAt = now();
+        long queuedAt = now(), route = cameraRoute, generation = gyroGeneration;
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
-            if (current.allowsInput(queuedAt) && wsOpen && s != null && s.batchInput && s.camera && s.phoneVisible
-                    && current.live(now()) && now() - queuedAt <= 1200) {
+            if (generation != gyroGeneration || !current.allowsCamera(route, queuedAt, now(), 1200)) return;
+            if (wsOpen && s != null && s.batchInput) {
                 WsClient ws = wsClient;
-                if (ws != null && ws.dispatch("{\"t\":\"camera\",\"action\":\"" + action + "\"}")) {
-                    return;
-                }
+                if (ws != null && ws.dispatch(CompanionClient.cameraJson(action, route))) return;
             }
-            try { current.cameraAction(action, queuedAt); }
+            if (generation != gyroGeneration) return;
+            try { current.cameraAction(action, queuedAt, route); }
             catch (Exception e) { main.post(() -> commandFailed(current, e)); }
         });
         scheduleQuickPoll();
@@ -1704,8 +1814,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Keep the owner the user saw, even across a delayed HTTP fallback.
         long expectedRoute = current.status.inputRoute();
         long queuedAt = now();
+        boolean appKey = keys.size() == 1 && keys.get(0).startsWith("APP_");
+        long generation = appGeneration;
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
+            if (appKey && generation != appGeneration) return;
             if (!current.allowsKeys(keys, queuedAt, expectedRoute)) return;
             if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
                 WsClient ws = wsClient;
@@ -1713,7 +1826,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     String json = keys.size() == 1
                             ? CompanionClient.inputJson(keys.get(0), 55, expectedRoute)
                             : CompanionClient.inputSeqJson(keys, 55, true, expectedRoute);
-                    if (ws.dispatch(json)) return;
+                    if (ws.dispatch(json) || appKey) return;
                 }
             }
             try { current.input(keys, queuedAt, expectedRoute); }

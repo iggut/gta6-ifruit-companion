@@ -320,23 +320,22 @@ fn handle_command(
                 && dx.is_finite()
                 && dy.is_finite()
             {
-                let _ = bridge.camera.look(
-                    bridge,
-                    dx.clamp(-4000.0, 4000.0),
-                    dy.clamp(-4000.0, 4000.0),
-                );
+                let _ = server::apply_look(bridge, dx, dy, cmd.route_id);
             }
             return None;
         }
-        "camera" => {
-            server::apply_camera_action(bridge, cmd.action.as_deref().unwrap_or_default(), None)
-        }
-        "input" => {
-            let Some(key) = cmd.btn.as_deref().and_then(server::parse_button) else {
-                return rejection("input", "invalid_button");
-            };
-            bridge.try_routed(&[Control::Button(key, duration)], replace, cmd.route_id)
-        }
+        "camera" => server::apply_camera_action(
+            bridge,
+            cmd.action.as_deref().unwrap_or_default(),
+            None,
+            cmd.route_id,
+        ),
+        "input" => bridge.try_button(
+            cmd.btn.as_deref().unwrap_or_default(),
+            duration,
+            replace,
+            cmd.route_id,
+        ),
         "seq" => {
             let keys = cmd.keys.unwrap_or_default();
             if keys.is_empty() {
@@ -655,6 +654,49 @@ mod tests {
     }
 
     #[test]
+    fn app_controls_require_a_scoped_registered_page_and_an_idle_touch() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        let viewer = bridge.latest.subscribe();
+        for flag in [&bridge.ready, &bridge.visible, &bridge.window_focused] {
+            flag.store(true, Ordering::Release);
+        }
+        let page = crate::mirror::Route::Direct {
+            app: 43,
+            screen: 6,
+            stamp: 82,
+            landscape: true,
+            ticket: 8 | 4,
+        };
+        bridge.switch_route(page);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let route = bridge.status_snapshot().route_id;
+        let socket = server::TouchSession::new(&bridge);
+        let send = |command: Value| handle_command(&bridge, &socket, &command.to_string());
+        let turn = || send(json!({"t":"input","btn":"APP_PORTRAIT","route_id":route}));
+        assert!(turn().is_some());
+        bridge.handset.lock().unwrap().refresh_provider(
+            Some((crate::mirror::DIRECT | 82, true)),
+            std::time::Instant::now(),
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&status_message(&bridge)).unwrap()["app_controls"],
+            4
+        );
+        assert!(send(json!({"t":"input","btn":"APP_FIRST","route_id":route})).is_some());
+        assert!(send(json!({"t":"seq","keys":["APP_PORTRAIT"],"route_id":route})).is_some());
+        assert!(send(json!({"t":"touch","x":0.2,"y":0.3,"down":1,"route_id":route})).is_none());
+        assert!(turn().is_some());
+        assert!(send(json!({"t":"touch","down":0,"cancel":1,"route_id":route})).is_none());
+        assert!(turn().is_none());
+        assert_eq!(bridge.take_app_action(page), Some(5));
+        assert!(turn().is_none());
+        drop(viewer);
+        assert_eq!(bridge.take_app_action(page), None);
+        assert!(turn().is_some());
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
     fn status_reports_the_active_attachment_orientation_with_its_route() {
         let bridge = Bridge::new(server::Config::test_config());
         let _viewer = bridge.latest.subscribe();
@@ -765,6 +807,7 @@ mod tests {
         bridge.window_focused.store(true, Ordering::Relaxed);
         bridge.camera.set_unavailable_for_test();
         bridge.camera_active.store(true, Ordering::Relaxed);
+        bridge.visible.store(true, Ordering::Relaxed);
         expect(
             r#"{"t":"camera","action":"take"}"#,
             "camera",
@@ -785,6 +828,42 @@ mod tests {
             bridge.commands.lock().unwrap().queue.len(),
             server::MAX_QUEUE_LEN
         );
+    }
+
+    #[test]
+    fn camera_and_look_cannot_cross_a_websocket_route_change() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Relaxed);
+        bridge.ready.store(true, Ordering::Relaxed);
+        bridge.visible.store(true, Ordering::Relaxed);
+        bridge.commands.lock().unwrap().ready = true;
+        bridge.camera.set_unavailable_for_test();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        let _viewer = bridge.latest.subscribe();
+        let touch = server::TouchSession::new(&bridge);
+        bridge.set_camera_mode(true, &latest);
+        let old = bridge.status_snapshot().route_id;
+        bridge.set_camera_mode(false, &latest);
+        bridge.set_camera_mode(true, &latest);
+        bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
+        let current = bridge.status_snapshot().route_id;
+        for action in ["exit", "selfie", "light", "take", "zoom_in"] {
+            let req = json!({"t":"camera","action":action,"route_id":old});
+            let reply = handle_command(&bridge, &touch, &req.to_string()).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap()["error"],
+                "stale_route"
+            );
+        }
+        let stale = json!({"t":"look","dx":8,"dy":12,"route_id":old});
+        assert!(handle_command(&bridge, &touch, &stale.to_string()).is_none());
+        assert!(bridge.pop_command().is_none());
+        let ok = json!({"t":"camera","action":"exit","route_id":current});
+        assert!(handle_command(&bridge, &touch, &ok.to_string()).is_none());
+        assert!(matches!(
+            bridge.pop_command(),
+            Some(Control::Button(0x1b, _))
+        ));
     }
 
     #[test]

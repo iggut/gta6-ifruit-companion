@@ -78,6 +78,13 @@ impl App for Pattern {
         true
     }
 
+    fn wheel(&self, notches: i32) {
+        self.host.log(LogLevel::Info, &format!("wheel={notches}"));
+        // Four colours, one step per notch in either direction.
+        self.step.fetch_add(notches.rem_euclid(4) as u32, Relaxed);
+        self.paint();
+    }
+
     fn rotated(&self, landscape: bool) {
         self.host
             .log(LogLevel::Info, &format!("landscape={landscape}"));

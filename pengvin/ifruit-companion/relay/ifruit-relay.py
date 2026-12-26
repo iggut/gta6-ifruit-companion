@@ -210,11 +210,11 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     noticeTimer = setTimeout(() => notice.classList.add('hidden'), 3000);
   }
   let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
-  // Older hosts scope only registered apps. New hosts scope every keyboard
-  // and touch command, including the final release of an interrupted drag.
+  // Older hosts scope only registered apps. New hosts scope keyboard, touch
+  // and camera commands, including the final release of an interrupted drag.
   const inputRoute = s => (s.scoped_input === true || s.managed_app) ? (s.route_id ?? 0) : 0;
   const withRoute = (query, route) => route ? `${query}${query ? '&' : ''}route_id=${route}` : query;
-  let inputGeneration = 0;
+  let inputGeneration = 0, focused = document.hasFocus?.() ?? true;
   let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
   let edgeBack = false, edgeBackReady = false, gesture = null;
   let rafId = 0, pendingTouch = null, pendingLookDx = 0, pendingLookDy = 0, hasPendingLook = false;
@@ -242,6 +242,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   function allowed(type, btn) {
     if (type === 'config') return true;
     if (st.view_only) return false;
+    if (type === 'look' || type === 'camera') {
+      return focused && streamLive && st.phone_visible && !st.stowing && st.camera;
+    }
     if (st.back_only) return type === 'input' && btn === 'B';
     if (st.managed_app) return type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn);
     if (!st.menu_touch) return true;
@@ -250,7 +253,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }
   const sendOrHttp = (obj, path, extra='', route=inputRoute(st)) => {
     if (!allowed(obj.t, obj.btn)) return;
-    if (obj.t === 'input' || obj.t === 'seq' || obj.t === 'touch') {
+    if (['input','seq','touch','look','camera'].includes(obj.t)) {
       if (route !== inputRoute(st)) return;
       if (route) obj = {...obj, route_id:route};
       extra = withRoute(extra, route);
@@ -492,7 +495,8 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     lastSpan = pendingLookDx = pendingLookDy = 0;
     hasPendingLook = false;
   }
-  window.addEventListener('blur', cancelTouches);
+  window.addEventListener('blur', () => { focused = false; cancelTouches(); });
+  window.addEventListener('focus', () => { focused = true; lastOri = null; });
   screen.addEventListener('pointerdown', ev => {
     if (st.view_only) return;
     screen.setPointerCapture(ev.pointerId);
@@ -648,7 +652,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     sheetBg.classList.add('hidden');
     sendOrHttp({t:'lock'}, '/api/lock');
   });
-  document.querySelectorAll('[data-btn]').forEach(b => {
+  function bindAction(b, invoke) {
     // A click can arrive after a different app takes over the same controls.
     let started;
     b.addEventListener('pointerdown', () => { started = inputGeneration; });
@@ -659,11 +663,14 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       const stale = started !== undefined && started !== inputGeneration;
       started = undefined;
       if (stale || b.disabled) return;
-      if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
-      press(b.dataset.btn);
+      invoke();
     });
-  });
-  document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
+  }
+  document.querySelectorAll('[data-btn]').forEach(b => bindAction(b, () => {
+    if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
+    press(b.dataset.btn);
+  }));
+  document.querySelectorAll('[data-cam]').forEach(b => bindAction(b, () => {
     sendOrHttp({t:'camera', action:b.dataset.cam}, '/api/camera', `action=${encodeURIComponent(b.dataset.cam)}`);
   }));
   btnFps.addEventListener('click', () => {
@@ -683,7 +690,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     btnGyro.textContent = gyroOn ? 'Gyro on' : 'Gyro off';
   });
   window.addEventListener('deviceorientation', ev => {
-    if (st.view_only || !streamLive || !gyroOn || !st.camera || ev.alpha == null || ev.beta == null) return;
+    if (!allowed('look') || !gyroOn || ev.alpha == null || ev.beta == null) return;
     if (lastOri) {
       let da = ev.alpha - lastOri[0]; if (da > 180) da -= 360; else if (da < -180) da += 360;
       const db = ev.beta - lastOri[1];

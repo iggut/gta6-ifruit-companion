@@ -190,7 +190,6 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     bridge.ready.store(ready, Relaxed);
     bridge.window_focused.store(focused, Relaxed);
     bridge.interactive.store(touch_active, Relaxed);
-    bridge.camera_active.store(camera, Relaxed);
     bridge.cell_cam_active.store(camera, Relaxed);
     if !visible || camera || !bridge.has_viewer() {
         bridge.app_screen.store(false, Relaxed);
@@ -202,6 +201,17 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
         key: 0,
     })).lock().unwrap_or_else(|error| error.into_inner());
     let Controls { queue, key } = &mut *controls;
+    if bridge.camera_active.load(Relaxed) != camera {
+        // The Vodka shutter and zoom share the normal button queue. Retire
+        // old presses under the same lock as camera admission, keeping stow.
+        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        pending.queue.retain(|control| !control.is_button());
+        bridge.camera.clear();
+        bridge.camera_active.store(camera, std::sync::atomic::Ordering::Release);
+        if let Some((_, release, _)) = &mut queue.held {
+            *release = now;
+        }
+    }
     queue.tick(now, |code, down| {
         *key = if down { code } else { 0 };
         if down {

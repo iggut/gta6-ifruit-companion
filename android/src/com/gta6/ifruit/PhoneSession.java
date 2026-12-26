@@ -28,7 +28,8 @@ final class PhoneSession {
     private volatile long inputBarrier = -1;
     private long stagedRoute; // UI thread, most recent accepted video
     private long polledRoute, readyUptime = -1;
-    private long lastStatusAt, viewOnlySince;
+    private volatile long lastStatusAt;
+    private long viewOnlySince;
     private volatile boolean sawViewOnlyPhone;
     private volatile long drawnRoute;
     boolean wakeSent;
@@ -65,7 +66,7 @@ final class PhoneSession {
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.backOnly != next.backOnly
-                || prev.landscape != next.landscape
+                || prev.landscape != next.landscape || prev.appControls != next.appControls
                 || prev.scopedInput != next.scopedInput
                 || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;
         if (changed) inputBarrier = now;
@@ -156,12 +157,17 @@ final class PhoneSession {
     boolean allowsKeys(List<String> keys, long queuedAt, long expectedRoute) {
         CompanionClient.Status s = status;
         if (s == null || s.inputRoute() != expectedRoute || !allowsInput(queuedAt)) return false;
+        for (String key : keys) {
+            if (key.startsWith("APP_"))
+                return keys.size() == 1 && expectedRoute != 0 && stampedPage(s) && !s.nativeControls()
+                        && live(queuedAt) && queuedAt - lastStatusAt < STATUS_TIMEOUT_MS && s.supportsAppKey(key);
+        }
         if (s.nativeControls()) return true;
         if (keys.size() != 1) return false;
         if (s.backOnly) return "B".equals(keys.get(0));
         switch (keys.get(0)) {
             case "A": case "B": return true;
-            case "LB": case "RB": return s.menuTouch && !s.tapSelect;
+            case "LB": case "RB": return s.menuTouch && !s.tapSelect && s.appControls == 0;
             case "LEFT": case "RIGHT": case "UP": case "DOWN": return s.directional();
             default: return false;
         }
@@ -333,14 +339,19 @@ final class PhoneSession {
         } catch (Exception ignored) {}
     }
 
-    /** One gyro look step while the phone camera is up; stale steps are dropped. */
-    void look(float dx, float dy, long queuedAt) throws Exception {
-        long now = SystemClock.elapsedRealtime();
-        if (!allowsInput(queuedAt) || !live(now) || now - queuedAt > 600) return;
+    boolean allowsCamera(long route, long queuedAt, long now, long maxAge) {
         CompanionClient.Status s = status;
-        if (s == null || !s.camera || !s.phoneVisible) return;
+        return s != null && s.inputRoute() == route && s.nativeControls()
+                && s.camera && s.phoneVisible && !s.stowing
+                && allowsInput(queuedAt) && live(now) && now - queuedAt <= maxAge;
+    }
+
+    /** One gyro look step while the original viewfinder is visible. */
+    void look(float dx, float dy, long queuedAt, long route) throws Exception {
+        CompanionClient.Status s = status;
+        if (s == null || !allowsCamera(route, queuedAt, SystemClock.elapsedRealtime(), 600)) return;
         if (s.batchInput) {
-            check(client.look(dx, dy));
+            check(client.look(dx, dy, route));
         } else {
             fruitBowlAimActive = true; // The position may have arrived even if its reply is lost.
             check(client.fruitBowlAim(dx, dy));
@@ -355,16 +366,14 @@ final class PhoneSession {
     }
 
     /** One phone camera button press. */
-    void cameraAction(String action, long queuedAt) throws Exception {
-        long now = SystemClock.elapsedRealtime();
-        if (!allowsInput(queuedAt) || !live(now) || now - queuedAt > 1200) return;
+    void cameraAction(String action, long queuedAt, long route) throws Exception {
         CompanionClient.Status s = status;
-        if (s == null || !s.camera || !s.phoneVisible) return;
+        if (s == null || !allowsCamera(route, queuedAt, SystemClock.elapsedRealtime(), 1200)) return;
         if (s.batchInput) {
-            check(client.cameraAction(action));
+            check(client.cameraAction(action, route));
         } else {
             stopLook();
-            check(client.fruitBowlCameraAction(action, s.inputRoute()));
+            check(client.fruitBowlCameraAction(action, route));
         }
     }
 

@@ -40,13 +40,18 @@ function page(onRequest) {
     }
     now = end;
   }
-  const buttons = {};
+  const buttons = {}, cameras = {}, window = element();
   for (const [, btn] of html.matchAll(/<button data-btn="([A-Z]+)">/g)) {
     buttons[btn] = {...element(), dataset:{btn}};
   }
+  for (const [, cam] of html.matchAll(/data-cam="([a-z_]+)"/g)) {
+    cameras[cam] = {...element(), dataset:{cam}};
+  }
   vm.runInNewContext(source, {
-    document:{getElementById:id => ids[id] ??= element(), querySelectorAll:selector => selector === '[data-btn]' ? Object.values(buttons) : []},
-    window:element(), location:{hash:'', protocol:'http:', host:'localhost'},
+    document:{getElementById:id => ids[id] ??= element(),
+      querySelectorAll:selector => selector === '[data-btn]' ? Object.values(buttons)
+        : selector === '[data-cam]' ? Object.values(cameras) : []},
+    window, location:{hash:'', protocol:'http:', host:'localhost'},
     localStorage:{getItem:() => 'fixture', setItem() {}},
     WebSocket:class {
       constructor() { ws = this; }
@@ -69,7 +74,7 @@ function page(onRequest) {
     message({t:'status', phone_visible:true});
     ids.screen.onload();
   }
-  return {ids, buttons, advance, open, close:() => ws.close(), message, sent, requests, streams};
+  return {ids, buttons, cameras, window, advance, open, close:() => ws.close(), message, sent, requests, streams};
 }
 
 test('fast socket failures cannot postpone HTTP polling or churn a pending stream', async () => {
@@ -307,6 +312,39 @@ for (const socket of [true, false]) {
   const values = p => socket ? p.sent : p.requests.map(({url}) => {
     const [path, query] = url.split('?');
     return {t:path.slice(5), ...Object.fromEntries(new URLSearchParams(query))};
+  });
+  test(transport + ' camera controls follow the viewfinder and gyro resets on focus loss', async () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    p.cameras.take.click();
+    p.message(scoped({...normal, camera:true}, 82));
+    p.cameras.zoom_in.click();
+    s.pointerdown(first);
+    s.pointermove({...first, clientX:160});
+    await p.advance(20);
+    assert.deepEqual(values(p).map(a => [a.t, Number(a.route_id)]), [['camera',82],['look',82]]);
+    s.pointermove({...first, clientX:221});
+    p.cameras.exit.pointerdown();
+    p.message(scoped({...normal, camera:true}, 83));
+    p.cameras.exit.click();
+    await p.advance(25);
+    assert.equal(values(p).length, 2);
+    p.ids['btn-gyro'].click();
+    p.window.blur();
+    p.window.deviceorientation({alpha:80, beta:60});
+    p.window.deviceorientation({alpha:84, beta:61});
+    p.window.focus();
+    p.window.deviceorientation({alpha:89, beta:61});
+    await p.advance(20);
+    assert.equal(values(p).length, 2);
+    p.window.deviceorientation({alpha:92, beta:61});
+    await p.advance(20);
+    assert.deepEqual(values(p).slice(2).map(a => [a.t, Number(a.route_id)]), [['look',83]]);
+    p.message({...normal, camera:true});
+    p.cameras.exit.click();
+    assert.equal(values(p).at(-1).action, 'exit');
+    assert.equal(values(p).at(-1).route_id, undefined);
   });
   test(transport + ' startup accepts scoped Back only, including edge and two-finger Back', async () => {
     const p = page(); p.open();

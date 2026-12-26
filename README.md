@@ -89,6 +89,8 @@ Version 0.6.0 can show apps that paint through PengVIn’s phone API with the op
 
 With the updated helper, tap an icon or the settings gear inside an upright PengVIn folder. Registered apps can also [accept taps on their own buttons](pengvin/ifruit-companion/sdk/REGISTERED.md). Each tap belongs to the displayed page. When a page changes, lift your finger and tap again.
 
+On Android, open the controls sheet for the app's extra buttons, wheel and rotation controls. Apps that support turning can follow your handset while you use them. Turning a registered app from Android keeps the game’s home screen in its original orientation. The [available actions](pengvin/ifruit-companion/README.md#registered-app-controls) depend on the app and the installed renderer helper.
+
 On supported VISE versions you can open **Apps**, tap **ViceGarage** or **The Contractor**, and use the menu right on the stream. Tap a row, swipe to scroll and use Android Back or a two-finger tap to go back. The mod still presents its own confirmations. No renderer patch is required for these menus.
 
 Palmshift, VI-Stance, Trailer Hoes, TRAP and the FruitBridge launcher also support direct touch on the [tested versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). In Sunshine, swipe to move the highlight and tap to select it. Check the highlighted option before tapping.
@@ -267,6 +269,7 @@ Use the desktop relay as the base URL. Authenticate with `Authorization: Bearer 
 | `POST /api/unlock` | Request a conditional wake when ready and hidden. |
 | `POST /api/lock` | Request stow. Watch visibility and the stow flag to confirm completion. |
 | `POST /api/input?btn=A&ms=55` | Send A, B, X, Y, LB, RB, UP, DOWN, LEFT or RIGHT. Holds are clamped to 30–180 ms. |
+| `POST /api/input?btn=APP_FIRST&route_id=42` | Request an [app-specific action](pengvin/ifruit-companion/README.md#registered-app-controls). Use the route of the displayed frame and check `app_controls` first. |
 | `POST /api/input/seq?keys=RIGHT,A&replace=1` | Queue up to 16 buttons. Use `replace=1` to replace queued input. |
 | `POST /api/touch?x=0.5&y=0.5&down=1` | Use normalized image coordinates. Release with `down=0` or cancel with `down=0&cancel=1`. |
 | `POST /api/look?dx=1&dy=0` | Send relative camera movement. |

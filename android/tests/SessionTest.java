@@ -3,6 +3,32 @@ package com.gta6.ifruit;
 import java.util.List;
 
 public class SessionTest {
+    private static void cameraRoutes() {
+        PhoneSession session = new PhoneSession("", "", "");
+        CompanionClient.Status first = new CompanionClient.Status();
+        first.batchInput = first.camera = first.phoneVisible = true;
+        first.scopedInput = first.frameRoutes = true;
+        first.routeId = 50;
+        session.updateStatus(first, 100);
+        session.stageFrame(50, 110);
+        if (session.allowsCamera(50, 111, 112, 600)) throw new AssertionError("unseen camera");
+        session.presented(50, 113);
+        if (!session.allowsCamera(50, 115, 116, 600)) throw new AssertionError("fresh aim");
+        if (session.allowsCamera(50, 115, 716, 600)) throw new AssertionError("expired aim");
+        CompanionClient.Status reopened = new CompanionClient.Status();
+        reopened.batchInput = reopened.camera = reopened.phoneVisible = true;
+        reopened.scopedInput = reopened.frameRoutes = true;
+        reopened.routeId = 52;
+        session.updateStatus(reopened, 120);
+        session.stageFrame(52, 125);
+        session.presented(52, 130);
+        if (session.allowsCamera(50, 131, 132, 1200) || session.allowsCamera(52, 115, 132, 1200))
+            throw new AssertionError("old camera command");
+        if (!session.allowsCamera(52, 131, 132, 1200)) throw new AssertionError("new camera");
+        reopened.stowing = true;
+        if (session.allowsCamera(52, 131, 132, 600)) throw new AssertionError("stowing camera");
+    }
+
     private static void managedInput() throws Exception {
         CompanionClient.Status controller = new CompanionClient.Status();
         controller.batchInput = controller.phoneVisible = true;
@@ -393,6 +419,86 @@ public class SessionTest {
             throw new AssertionError("unsafe or unsupported notice");
     }
 
+    private static void appButtons() {
+        for (Object raw : new Object[]{null, "7", 1.0, 1.2, -1, 8, 0x1_0000_0007L, true})
+            if (CompanionClient.Status.parseAppControls(raw) != 0)
+                throw new AssertionError("invalid capabilities " + raw);
+        for (int mask = 0; mask <= 7; mask++) {
+            if (CompanionClient.Status.parseAppControls(mask) != mask
+                    || CompanionClient.Status.parseAppControls((long) mask) != mask)
+                throw new AssertionError("valid capabilities " + mask);
+            for (boolean managed : new boolean[]{false, true}) {
+                CompanionClient.Status page = stamped(98);
+                page.managedApp = managed;
+                page.menuTouch = page.touch = !managed;
+                page.appControls = mask;
+                page.normalizeControls();
+                PhoneSession s = new PhoneSession("", "", "");
+                s.updateStatus(page, 1);
+                s.stageFrame(98, 2);
+                if (s.allowsKeys(List.of("APP_FIRST"), 3, 98)) throw new AssertionError("before draw");
+                s.presented(98, 4);
+                for (String key : List.of("APP_FIRST", "APP_SECOND", "APP_WHEEL_UP", "APP_WHEEL_DOWN",
+                        "APP_LANDSCAPE", "APP_PORTRAIT", "APP_UNKNOWN", "X", "Y", "LB", "RB")) {
+                    boolean expected;
+                    switch (key) {
+                        case "APP_FIRST": case "APP_SECOND": expected = (mask & 1) != 0; break;
+                        case "APP_WHEEL_UP": case "APP_WHEEL_DOWN": expected = (mask & 2) != 0; break;
+                        case "APP_LANDSCAPE": expected = (mask & 4) != 0; break;
+                        case "LB": case "RB": expected = mask == 0 && !managed; break;
+                        default: expected = false;
+                    }
+                    if (s.allowsKeys(List.of(key), 5, 98) != expected || s.allowsKeys(List.of(key), 5, 0)
+                            || s.allowsKeys(List.of(key), 5, 97) || s.allowsKeys(List.of(key, "A"), 5, 98))
+                        throw new AssertionError("app button " + key + " mask " + mask + " managed " + managed);
+                }
+            }
+        }
+        for (int i = 0; i < 12; i++) {
+            CompanionClient.Status page = stamped(100);
+            page.appControls = 7;
+            if (i == 0) page.frameRoutes = false;
+            if (i == 1) page.scopedInput = false;
+            if (i == 2) page.phoneVisible = false;
+            if (i == 3) page.menuTouch = false;
+            if (i == 4) page.routeId = 0;
+            if (i == 5) page.camera = true;
+            if (i == 6) page.backOnly = true;
+            if (i == 7) page.viewOnly = true;
+            if (i == 8) page.stowing = true;
+            if (i == 9) page.tapSelect = true;
+            if (i == 10) page.viewer = false;
+            if (i == 11) page.touch = false;
+            page.normalizeControls();
+            if (page.appControls != 0) throw new AssertionError("unsafe buttons " + i);
+        }
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status app = stamped(81);
+        app.appControls = 7;
+        app.landscape = true;
+        s.updateStatus(app, 1);
+        s.stageFrame(81, 2);
+        s.presented(81, 3);
+        if (!s.allowsKeys(List.of("APP_PORTRAIT"), 4, 81)
+                || s.allowsKeys(List.of("APP_LANDSCAPE"), 4, 81))
+            throw new AssertionError("absolute rotate");
+        if (!s.updateStatus(stamped(81), 5) || !s.updateStatus(app, 6)
+                || s.allowsKeys(List.of("APP_FIRST"), 4, 81))
+            throw new AssertionError("button replay after mask change");
+        s.stageFrame(81, 5000);
+        if (s.allowsKeys(List.of("APP_FIRST"), 5001, 81)) throw new AssertionError("stale status");
+        s.updateStatus(app, 5002);
+        if (s.allowsKeys(List.of("APP_FIRST"), 7000, 81)) throw new AssertionError("stale video");
+        CompanionClient.Status home = stamped(82);
+        home.menuTouch = false;
+        s.updateStatus(home, 7010);
+        s.stageFrame(82, 7011);
+        s.presented(82, 7012);
+        if (s.allowsKeys(List.of("APP_FIRST"), 7013, 82)
+                || s.allowsKeys(List.of("A", "APP_SECOND"), 7013, 82))
+            throw new AssertionError("app button leaked into native controls");
+    }
+
     private static void landscapeStatus() {
         CompanionClient.Status wide = stamped(78);
         wide.landscape = true;
@@ -418,6 +524,7 @@ public class SessionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        appButtons();
         landscapeStatus();
         transientNotices();
         unavailableApp();
@@ -428,6 +535,7 @@ public class SessionTest {
         startupControls();
         scopedRoutes();
         managedInput();
+        cameraRoutes();
         managedHandoff();
         menuInput();
         CompanionClient.Status game = new CompanionClient.Status();

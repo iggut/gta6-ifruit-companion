@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::server::{Bridge, Control, MAX_QUEUE_LEN};
+use crate::server::{Bridge, Control, MAX_QUEUE_LEN, PendingControls};
 
 pub const SHUTTER: u8 = 0xf0;
 
@@ -50,17 +50,15 @@ impl Controller {
         *self.last_look.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub fn click(&self, bridge: &Bridge) -> Result<(), &'static str> {
-        self.button(bridge, SHUTTER, 90)
+    pub fn click(&self, controls: &mut PendingControls) -> Result<(), &'static str> {
+        self.button(controls, SHUTTER, 90)
     }
 
-    pub fn wheel(&self, bridge: &Bridge, steps: i32) -> Result<(), &'static str> {
-        self.button(bridge, if steps > 0 { 0x26 } else { 0x28 }, 70)
+    pub fn wheel(&self, controls: &mut PendingControls, steps: i32) -> Result<(), &'static str> {
+        self.button(controls, if steps > 0 { 0x26 } else { 0x28 }, 70)
     }
 
-    fn button(&self, bridge: &Bridge, key: u8, ms: u64) -> Result<(), &'static str> {
-        bridge.camera_mouse_allowed()?;
-        let mut controls = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+    fn button(&self, controls: &mut PendingControls, key: u8, ms: u64) -> Result<(), &'static str> {
         if controls.queue.len() >= MAX_QUEUE_LEN {
             return Err("busy");
         }

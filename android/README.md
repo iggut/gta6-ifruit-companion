@@ -6,7 +6,9 @@ Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build
 
 The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, the top and bottom margins follow the colours of the current page. Each side samples a row just inside the bezel and diffuses its colours outward. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags.
 
-When a PengVIn app opens sideways, turn your Android phone to landscape. With auto-rotate enabled, wide pages fill the available width or height and the controls handle moves into the right margin when it fits. Taps and swipes follow the displayed layout. The game keeps its own rotation controls. Turning either screen during a drag cancels that gesture. With portrait lock, turn the handset so its top edge points left to read a sideways page. Upright apps and older hosts keep the portrait frame.
+When a PengVIn app opens sideways, turn your Android phone to landscape. With auto-rotate enabled, wide pages fill the available width or height and the controls handle moves into the right margin when it fits. Taps and swipes follow the displayed layout. With portrait lock, turn the handset so its top edge points left to read a sideways page. Upright apps and older hosts keep the portrait frame.
+
+If the app supports **Rotate**, turning Android while the page is active also asks the game to turn that app. Opening the app, resuming, resizing a window, using split screen or turning with the controls sheet open leaves it alone. Turning during a drag cancels the gesture. Use **Rotate** in the sheet to switch the app explicitly, including with portrait lock. The game's own controls still work.
 
 ## Standby
 
@@ -28,6 +30,7 @@ The app sends credentials in the Authorization header for status, MJPEG, command
 - While **Opening…** is visible, wait for the page before tapping an item. An early tap is discarded. On the ViceGarage splash screen, Back works as soon as the game presents the splash and the controls sheet shows Back alone.
 - In Palmshift, tap a vehicle to see its details. In VI-Stance, tap a preset to apply it or hold for at least 0.8 seconds to save. In Sunshine, a tap chooses the highlighted item anywhere on the screen. Check the highlight first.
 - In a PengVIn phone app with directional controls, swipe to move the highlight and tap anywhere on the image to select the highlighted item. Back and Select remain available in the controls sheet.
+- A compatible PengVIn app can offer **X**, **Y**, **Wheel up**, **Wheel down** and **Rotate** in the controls sheet. These commands go only to the app on the current page. The sheet hides controls the app does not offer.
 - A **View only** label means the game is displaying a custom page without a compatible input path. Use its in-game controls to close it.
 - In controller mode, drag to move, long-press to send **X**, and optionally invert vertical swipes in Setup.
 - Tap with two fingers or use Android Back to go back. The handle opens buttons, stream presets, Setup and Stow.

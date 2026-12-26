@@ -57,9 +57,21 @@ class Fixture(BaseHTTPRequestHandler):
             server.ws_connection = self.connection
             server.upgrades += 1
             try:
-                first = self.rfile.read(1)
-                if first and (first[0] & 0x0f) in (1, 2):
-                    server.events.append(('/api/ws', {'opcode': first[0] & 0x0f}))
+                # Companion commands are short, masked, single-frame JSON.
+                while True:
+                    header = self.rfile.read(2)
+                    if len(header) != 2 or header[0] == 0x88:
+                        break
+                    size = header[1] & 127
+                    if header[0] != 0x81 or not header[1] & 128 or size >= 126:
+                        server.events.append(('/api/ws', {'opcode': header[0] & 15}))
+                        break
+                    mask = self.rfile.read(4)
+                    data = self.rfile.read(size)
+                    if len(mask) != 4 or len(data) != size:
+                        break
+                    decoded = bytes(v ^ mask[i % 4] for i, v in enumerate(data))
+                    server.events.append(('/api/ws', json.loads(decoded)))
             except OSError:
                 pass
             finally:
@@ -115,6 +127,8 @@ class Fixture(BaseHTTPRequestHandler):
             status['menu_touch'] = True
         if server.landscape:
             status['landscape'] = True
+        if getattr(server, 'app_controls', 0):
+            status['app_controls'] = server.app_controls
         if getattr(server, 'back_only', False):
             status['back_only'] = True
         if server.standby_notices:
@@ -424,12 +438,116 @@ def test_frame_handoff(f, pages):
     wait_for(lambda: len(f.events) >= 1)
     assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
         ('/api/input', 'RIGHT', '47')], f.events
+    test_app_controls(f, tagged, status, pages[0][1])
     f.landscape = f.managed_app = False
     f.touch = True
+    f.camera = True
+    f.image = tagged(HOME, 52)
+    status(52)
+    f.events.clear()
+    buttons = views()
+    tap(buttons['camZoomIn'])
+    shell('input swipe 220 600 660 600 250')
+    wait_for(lambda: any(p == '/api/camera' and a.get('action') == 'zoom_in' for p, a in f.events)
+             and any(p == '/api/look' and abs(float(a['dx'])) > 2 for p, a in f.events))
+    assert all(a.get('route_id') == '52' for p, a in f.events), f.events
+    # Closing and reopening between polls must also cancel a held shutter.
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', buttons['camPhoto'].get('bounds')))
+    pos = f'{(x1+x2)//2} {(y1+y2)//2}'
+    shell('input motionevent DOWN ' + pos)
+    try:
+        f.image = tagged(HOME, 54)
+        status(54)
+    finally:
+        shell('input motionevent UP ' + pos)
+    assert 'camPhoto' in views() and not any(a.get('action') == 'take' for _, a in f.events), f.events
+    f.camera = False
+    print('Scoped HTTP zoom, camera pan and stale shutter cancellation passed', flush=True)
     status(None)
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_app_controls(f, tagged, status, page):
+    """Exercise scoped controls on a managed page and a direct touch page."""
+    def sent(command, route):
+        wait_for(lambda: len(f.events) >= 1)
+        assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+            ('/api/input', command, str(route))], f.events
+        f.events.clear()
+
+    def turn(side):
+        shell(f'wm user-rotation lock {side}')
+        expected = (2520, 1080) if side else (1080, 2520)
+        wait_for(lambda: screenshot().size == expected)
+        time.sleep(.45)
+
+    def sheet():
+        shell('input tap 540 2460')
+        buttons = views()
+        assert not {'btnAction', 'btnY', 'btnLock', 'btnLb', 'btnRb'} & buttons.keys()
+        return buttons
+
+    # The app opens sideways while Android remains in portrait. A fresh
+    # status is not a request to rotate the game into portrait.
+    f.events.clear()
+    f.app_controls = 7
+    f.image = tagged(page, 48)
+    status(48)
+    for key, command in [('First', 'FIRST'), ('Second', 'SECOND'), ('WheelUp', 'WHEEL_UP'),
+                         ('WheelDown', 'WHEEL_DOWN'), ('Rotate', 'PORTRAIT')]:
+        buttons = sheet()
+        assert not f.events, f.events
+        if key == 'First':
+            capture('app-controls')
+        tap(buttons['btnApp' + key])
+        sent('APP_' + command, 48)
+
+    # A button held across an app handoff cannot fire on the next app.
+    buttons = sheet()
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', buttons['btnAppFirst'].get('bounds')))
+    pos = f'{(x1+x2)//2} {(y1+y2)//2}'
+    shell('input motionevent DOWN ' + pos)
+    try:
+        f.managed_app = f.landscape = False
+        f.menu_touch = f.touch = True
+        f.image = tagged(page, 49)
+        status(49)
+    finally:
+        shell('input motionevent UP ' + pos)
+    assert 'btnAppFirst' in views() and not f.events, f.events
+
+    auto_rotate = shell('settings get system accelerometer_rotation') == '1'
+    try:
+        turn(1)  # sheet still open
+        assert not f.events, f.events
+        shell('input keyevent BACK')
+        turn(0)  # already upright
+        assert not f.events, f.events
+        turn(1)
+        sent('APP_LANDSCAPE', 49)
+        f.landscape = True
+        f.app_controls = 4
+        f.image = tagged(page, 50)
+        status(50)
+        turn(0)
+        sent('APP_PORTRAIT', 50)
+        buttons = sheet()
+        assert 'btnAppRotate' in buttons
+        assert not {'btnAppFirst', 'btnAppSecond', 'btnAppWheelUp', 'btnAppWheelDown'} & buttons.keys()
+        shell('input keyevent BACK')
+        f.landscape = False
+        status(51)  # status first, but still displaying the old page
+        turn(1)
+        assert not f.events, f.events
+    finally:
+        f.app_controls = 0
+        f.menu_touch = False
+        turn(0)
+        if auto_rotate:
+            shell('wm user-rotation free')
+    print('App buttons, wheel, explicit and automatic turns, stale controls and frame checks passed', flush=True)
 
 
 def test_landscape(f, tagged, status):
@@ -507,6 +625,8 @@ def test_landscape(f, tagged, status):
         # Returning the device to portrait must cancel the original contact
         # even when the app itself has not changed routes.
         f.events.clear()
+        f.app_controls = 4
+        status(45)
         shell('input motionevent DOWN 828 270')
         try:
             wait_for(lambda: len(f.events) >= 1)
@@ -515,6 +635,7 @@ def test_landscape(f, tagged, status):
             wait_for(lambda: len(f.events) >= 2)
         finally:
             shell('input motionevent UP 828 270')
+            f.app_controls = 0
         f.landscape = f.menu_touch = False
         status(46)
         show_page(f, 'landscape-return-home', tagged(HOME, 46))
@@ -906,11 +1027,27 @@ def test_app(f, port, code, local, apk):
     assert all(1.85 < b-a < 2.8 for a, b in zip(ticks, ticks[1:])), ticks
     print('Authenticated WebSocket and single two-second heartbeat passed', flush=True)
 
-    def push_route(route):
+    def push_route(route, camera=False):
         data = json.dumps(dict(t='status', batch_input=True, phone_visible=True,
                                viewer=True, game_hooked=True, ws=True, frame_routes=True,
-                               scoped_input=True, route_id=route, menu_touch=True, touch=True)).encode()
+                               scoped_input=True, route_id=route, camera=camera,
+                               menu_touch=not camera, touch=True)).encode()
         f.ws_connection.sendall(b'\x81\x7e' + len(data).to_bytes(2, 'big') + data)
+
+    f.events.clear()
+    f.frame_route = 49
+    f.camera = True
+    f.menu_touch = False
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000031' + HOME[2:]
+    push_route(49, camera=True)
+    wait_for(lambda: 'camPhoto' in views())
+    tap(views()['camZoomOut'])
+    shell('input swipe 200 600 640 600 250')
+    wait_for(lambda: any(a.get('action') == 'zoom_out' for p, a in f.events)
+             and any(a.get('t') == 'look' and abs(float(a['dx'])) > 2 for p, a in f.events))
+    assert all(p == '/api/ws' and a.get('route_id') == 49 for p, a in f.events), f.events
+    f.camera = False
+    print('Scoped WebSocket zoom and camera pan passed', flush=True)
 
     # Delay a push until its page has already been replaced. The newer
     # video should trigger one status check instead of a heartbeat wait.

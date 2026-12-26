@@ -1,6 +1,6 @@
 # Pattern
 
-An independent test tile for PengVIn's phone API. It registers a single tile and waits for the user to open it. The app paints only when it opens, rotates or receives a press. It has no global input listener.
+An independent test tile for PengVIn's phone API. It registers a single tile and waits for the user to open it. The app paints only when it opens, rotates or receives a press or wheel event. It has no global input listener.
 
 ## Build and load
 
@@ -21,6 +21,7 @@ Copy `phone-pattern` to an isolated test profile’s mod directory. Enable `phon
 2. Disconnect and reconnect an idle viewer. The same pattern should remain visible without another press.
 3. Press Down once. Each quadrant advances by one colour. The log should show `press=2` followed by a successful step 1 paint.
 4. Turn the phone with the configured rotate control (default R). The pattern should still have its white stripe at the top when looking at the rotated handset. The log should show `paint 1024x512`. Turn it back.
+   With the v5 helper, try the sheet's X and Y buttons. Expect one `press=64` and one `press=128`. Wheel up and down should log `wheel=1` and `wheel=-1`, returning to the same colours. Rotate from the sheet and confirm the change happens in Pattern alone. Closing the app should leave the host home screen in its original orientation.
 5. Press Back. Expect a single `closed reason=0` and a working phone home screen. Check the isolated profile's `.pengvin/logs/phone-pattern.log` for unexpected presses or rejected paints.
 
 The optional JPEG check uses Python 3 and Pillow. Use the step reported for the captured frame, with `--orientation turned` only for raw landscape images packed clockwise into the portrait texture.

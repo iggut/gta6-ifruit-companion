@@ -2756,6 +2756,7 @@ mod touch_tests {
         bridge.window_focused.store(true, Ordering::Release);
         assert!(bridge.accepts_native_touch());
         bridge.switch_route(crate::mirror::Route::Managed {
+            ticket: 0,
             app: 123,
             screen: 1,
             landscape: false,

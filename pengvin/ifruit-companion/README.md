@@ -32,7 +32,7 @@ The authenticated status response advertises `standby_notices` and includes the 
 
 Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch`, `menu_touch` and `managed_app` separately.
 
-When a registered phone app turns sideways or the phone displays a wide attached render target, status reports `landscape: true`. The wire image remains 512×1024, with the page packed clockwise. On a landscape display, rotate the image 90 degrees counterclockwise and map a touch at normalized display coordinates `(u, v)` to `(1 - v, u)` within the stream. Send directional buttons in the app's own orientation. Use the flag only with the corresponding frame route. A rotation in the game changes that route. Android follows the current page without sending a rotation command to the game.
+When a registered phone app turns sideways or the phone displays a wide attached render target, status reports `landscape: true`. The wire image remains 512×1024, with the page packed clockwise. On a landscape display, rotate the image 90 degrees counterclockwise and map a touch at normalized display coordinates `(u, v)` to `(1 - v, u)` within the stream. Send directional buttons in the app's own orientation. Use the flag only with the corresponding frame route. A rotation in the game changes that route.
 
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
@@ -66,6 +66,18 @@ The direct attachment observer checks the phone entity, slot zero and the stock 
 PandaMart and Pandakea use a separate texture layer. With the updated renderer helper the original apps can show their pages on Android. Use the game controls to navigate them. The [local builder](sdk/README.md#pandamart-and-pandakea) adds touch controls to a separate build of PandaMart 7.0.1. In this build a phone tap on **The full list** opens an index of the shop’s listings. The physical controller still opens the original desktop panel. The folder adapter blocks the grid while VISE reports a native overlay. A mod drawing outside all observed paths without reporting ownership cannot be detected reliably.
 
 The texture reader checks for a single complete layer submitted to the observed phone screen. It skips icons, banners and partial updates. If another layer competes with a full page, or a provider supplies a different picture, controls stay disabled. For an unreadable page Android shows “Use the in-game phone” and waits for the next readable picture. Closing the page in the game restores the native controls.
+
+### Registered app controls
+
+With the v5 post-paint helper, registered apps that own the displayed phone screen can also receive the following commands through their existing PengVIn callbacks. The Android controls sheet checks the `app_controls` bitmask in status. A missing or zero value means that no extra controls are available. An app can leave individual actions unused even when its SDK installs a callback.
+
+| Bit value | Single-button commands | App receives |
+| --- | --- | --- |
+| 1 | `APP_FIRST`, `APP_SECOND` | X or Y through `on_press` |
+| 2 | `APP_WHEEL_UP`, `APP_WHEEL_DOWN` | One positive or negative notch through `on_wheel` |
+| 4 | `APP_PORTRAIT`, `APP_LANDSCAPE` | A new orientation through `on_rotated` for an app that declares `ROTATES` |
+
+Send a single `input` request over WebSocket or HTTP with the displayed frame’s `route_id` and the command in `btn`. Commands in a sequence are rejected. Orientation requests specify the desired orientation, so a second request cannot toggle it back. Wait for the new frame before sending further input. App actions bypass the game's key queue and do not change the home screen's rotation preference. The helper checks ownership and local input again on the script thread before dispatch.
 
 ## Loading and reconnects
 

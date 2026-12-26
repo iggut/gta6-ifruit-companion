@@ -1362,6 +1362,14 @@ impl NativeMod for Companion {
         }
         *previous = route;
         let managed = route.managed();
+        if route.ticket() != 0
+            && let Some(action) = self.bridge.take_app_action(route)
+            && focused
+            && watching
+            && input.held.is_none()
+        {
+            self.capture.paint.app_action(route, action);
+        }
         let home = touch_active && !app && watching && focused && !changed;
         self.bridge
             .grid

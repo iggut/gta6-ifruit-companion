@@ -341,6 +341,11 @@ pub fn enqueue_controls(
 pub struct PendingControls {
     route_id: Arc<AtomicU32>,
     landscape: bool,
+    #[cfg(unix)]
+    app_ticket: u64,
+    // Separate from Control so no app-only command can become a game key.
+    #[cfg(unix)]
+    app_action: Option<(u8, Instant)>,
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
@@ -352,6 +357,7 @@ impl PendingControls {
     }
     #[cfg(unix)]
     fn next_route(&mut self) {
+        self.app_action = None;
         // Writers hold commands. The capture callbacks only need the ID.
         self.route_id
             .store(self.route().wrapping_add(1).max(1), Ordering::Release);
@@ -375,6 +381,7 @@ pub struct StatusSnapshot {
     pub back_only: bool,
     pub managed_app: bool,
     pub landscape: bool,
+    pub app_controls: u8,
     pub route_id: u32,
     #[cfg(unix)]
     notice_id: u32,
@@ -470,6 +477,7 @@ impl Bridge {
             back_only: false,
             managed_app: false,
             landscape: false,
+            app_controls: 0,
             route_id: 1,
             #[cfg(unix)]
             notice_id: 0,
@@ -486,6 +494,10 @@ impl Bridge {
             commands: Mutex::new(PendingControls {
                 route_id: Arc::new(AtomicU32::new(1)),
                 landscape: false,
+                #[cfg(unix)]
+                app_ticket: 0,
+                #[cfg(unix)]
+                app_action: None,
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
@@ -540,10 +552,38 @@ impl Bridge {
         if !self.window_focused.load(Ordering::Relaxed) || !host_focused {
             return Err("unfocused");
         }
-        if !self.camera_active.load(Ordering::Relaxed) {
+        if !self.camera_active.load(Ordering::Acquire)
+            || !self.visible.load(Ordering::Acquire)
+            || self.app_screen.load(Ordering::Acquire)
+            || self.stow_active.load(Ordering::Acquire)
+        {
+            return Err("camera_inactive");
+        }
+        #[cfg(unix)]
+        if self.vise_overlay.load(Ordering::Acquire) {
             return Err("camera_inactive");
         }
         Ok(())
+    }
+
+    // Keep the same lock as set_camera_mode until the request enters its
+    // own queue. Checking camera_active alone misses a close and reopen.
+    fn camera_request(
+        &self,
+        route_id: Option<u32>,
+    ) -> Result<std::sync::MutexGuard<'_, PendingControls>, CommandError> {
+        let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if route_id.is_some_and(|id| id != pending.route()) {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
+        self.camera_mouse_allowed().map_err(camera_error)?;
+        #[cfg(unix)]
+        if route_id.is_some()
+            && (!self.has_viewer() || self.picture_current(pending.route()) != Some(true))
+        {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
+        Ok(pending)
     }
 
     #[cfg(unix)]
@@ -597,6 +637,14 @@ impl Bridge {
             camera,
             cell_cam,
             landscape: app && visible && !camera && !cell_cam && pending.landscape,
+            #[cfg(unix)]
+            app_controls: if (managed_app || menu_touch) && self.app_available(&pending) {
+                (pending.app_ticket & 7) as u8
+            } else {
+                0
+            },
+            #[cfg(windows)]
+            app_controls: 0,
             viewer: self.has_viewer(),
             ready: self.ready.load(Ordering::Relaxed),
             first_person: self.first_person_active.load(Ordering::Relaxed),
@@ -658,6 +706,7 @@ impl Bridge {
             "frame_routes": cfg!(unix),
             "managed_app": snap.managed_app,
             "landscape": snap.landscape,
+            "app_controls": snap.app_controls,
             "route_id": snap.route_id,
             "camera": snap.camera,
             "viewer": snap.viewer,
@@ -764,6 +813,7 @@ impl Bridge {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         pending.next_route();
         pending.queue.retain(|c| !c.is_button());
+        self.camera.clear_pending();
         self.camera_active.store(active, Ordering::Release);
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = pointer.owner.take() {
@@ -816,6 +866,7 @@ impl Bridge {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         pending.next_route();
         pending.landscape = route.landscape();
+        pending.app_ticket = route.ticket();
         pending.queue.clear();
         pending.opening_until = None;
         pending.ready = false;
@@ -833,6 +884,85 @@ impl Bridge {
         self.managed_app.store(route.managed(), Ordering::Release);
         self.app_screen
             .store(route != Route::Native, Ordering::Release);
+    }
+
+    #[cfg(unix)]
+    fn app_available(&self, pending: &PendingControls) -> bool {
+        pending.app_ticket >> 3 != 0
+            && self.app_screen.load(Ordering::Acquire)
+            && self.visible.load(Ordering::Acquire)
+            && self.window_focused.load(Ordering::Acquire)
+            && self.ready.load(Ordering::Acquire)
+            && !self.camera_active.load(Ordering::Acquire)
+            && !self.cell_cam_active.load(Ordering::Acquire)
+            && !self.vise_overlay.load(Ordering::Acquire)
+            && self.has_viewer()
+            && self.picture_current(pending.route()) == Some(true)
+    }
+
+    #[cfg(unix)]
+    fn app_idle(&self, pending: &PendingControls) -> bool {
+        self.app_available(pending)
+            && pending.queue.is_empty()
+            && (self.managed_app.load(Ordering::Acquire) != 0
+                || self
+                    .handset
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .idle_provider())
+    }
+
+    /// The game tick consumes the request at most once. The renderer then
+    /// checks the owner again before invoking an app on its script thread.
+    #[cfg(unix)]
+    pub(crate) fn take_app_action(&self, route: Route) -> Option<u8> {
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let (action, at) = pending.app_action.take()?;
+        (route.ticket() == pending.app_ticket
+            && at.elapsed() < Duration::from_millis(250)
+            && self.app_idle(&pending))
+        .then_some(action)
+    }
+
+    pub(crate) fn try_button(
+        &self,
+        name: &str,
+        duration: Duration,
+        replace: bool,
+        route_id: Option<u32>,
+    ) -> CommandResult {
+        if let Some(key) = parse_button(name) {
+            return self.try_routed(&[Control::Button(key, duration)], replace, route_id);
+        }
+        // These names are never valid in sequences or on the native screen.
+        #[cfg(unix)]
+        if name.starts_with("APP_") {
+            let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+            if route_id != Some(pending.route()) {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+            }
+            let (cap, action) = match name {
+                "APP_FIRST" => (1, 1),
+                "APP_SECOND" => (1, 2),
+                "APP_WHEEL_UP" => (2, 3),
+                "APP_WHEEL_DOWN" => (2, 4),
+                "APP_PORTRAIT" if pending.landscape => (4, 5),
+                "APP_LANDSCAPE" if !pending.landscape => (4, 6),
+                "APP_PORTRAIT" | "APP_LANDSCAPE" => {
+                    return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+                }
+                _ => return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_button")),
+            };
+            if pending.app_ticket & cap == 0 || !self.app_idle(&pending) {
+                return Err(CommandError(StatusCode::CONFLICT, "app_unavailable"));
+            }
+            if pending.app_action.is_some() {
+                return Err(CommandError(StatusCode::CONFLICT, "busy"));
+            }
+            pending.app_action = Some((action, Instant::now()));
+            return Ok(Json(json!({"ok":true})));
+        }
+        Err(CommandError(StatusCode::BAD_REQUEST, "invalid_button"))
     }
 
     pub(crate) fn try_enqueue(&self, controls: &[Control], replace: bool) -> CommandResult {
@@ -988,20 +1118,48 @@ async fn status(
 
 // A browser can open separate HTTP connections for press and release. Losing
 // one such connection does not end a gesture. Losing the last live viewer does.
-// Fields drop in declaration order, so the cleanup sees the updated viewer count.
+// Serialize the last unsubscribe with new subscribers and camera requests.
+// Otherwise an immediate reconnect can hide the gap from the cleanup.
 struct ViewerStream {
-    frames: WatchStream<Option<Bytes>>,
-    _cleanup: ViewerCleanup,
+    frames: Option<WatchStream<Option<Bytes>>>,
+    bridge: Arc<Bridge>,
 }
 
-struct ViewerCleanup(Arc<Bridge>);
+impl ViewerStream {
+    fn new(bridge: Arc<Bridge>) -> Self {
+        let frames = {
+            let _pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+            WatchStream::new(bridge.latest.subscribe())
+        };
+        Self {
+            frames: Some(frames),
+            bridge,
+        }
+    }
+}
 
-impl Drop for ViewerCleanup {
+impl Drop for ViewerStream {
     fn drop(&mut self) {
-        if !self.0.has_viewer() {
-            self.0.cancel_owned_touch(HTTP_TOUCH);
+        let bridge = &self.bridge;
+        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.frames.take());
+        if !bridge.has_viewer() {
+            if bridge.camera_active.load(Ordering::Acquire) {
+                // The native phone watcher is absent in camera mode. Invalidate
+                // the picture and any shutter still waiting for uinput here.
+                pending.queue.retain(|c| !c.is_button());
+                #[cfg(unix)]
+                {
+                    pending.next_route();
+                    bridge.camera.clear_pending();
+                    bridge.latest.send_replace(None);
+                }
+                #[cfg(windows)]
+                bridge.camera.clear();
+            }
+            bridge.cancel_owned_touch(HTTP_TOUCH);
             #[cfg(unix)]
-            self.0
+            bridge
                 .handset
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1017,7 +1175,7 @@ impl tokio_stream::Stream for ViewerStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.frames).poll_next(cx)
+        std::pin::Pin::new(self.frames.as_mut().expect("stream is live until drop")).poll_next(cx)
     }
 }
 
@@ -1029,11 +1187,7 @@ async fn stream(
     if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    let frames = ViewerStream {
-        frames: WatchStream::new(bridge.latest.subscribe()),
-        _cleanup: ViewerCleanup(bridge),
-    }
-    .filter_map(|frame| frame.map(Ok::<_, Infallible>));
+    let frames = ViewerStream::new(bridge).filter_map(|frame| frame.map(Ok::<_, Infallible>));
     (
         [
             (
@@ -1059,20 +1213,14 @@ async fn input(
     if !request_authorized(&headers, &req, &bridge.config) {
         return rejected();
     }
-    let Some(key) = req.btn.as_deref().and_then(parse_button) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "invalid_button"})),
-        )
-            .into_response();
-    };
     let ms = req
         .ms
         .unwrap_or(DEFAULT_BUTTON_MS)
         .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
     bridge
-        .try_routed(
-            &[Control::Button(key, Duration::from_millis(ms))],
+        .try_button(
+            req.btn.as_deref().unwrap_or_default(),
+            Duration::from_millis(ms),
             req.replace.unwrap_or(0) != 0,
             req.route_id,
         )
@@ -1223,32 +1371,65 @@ async fn look(
         )
             .into_response();
     }
-    if let Err(reason) = bridge.camera.look(
-        &bridge,
-        dx.clamp(-4000.0, 4000.0),
-        dy.clamp(-4000.0, 4000.0),
-    ) {
-        return camera_error(reason).into_response();
+    if let Err(error) = apply_look(&bridge, dx, dy, req.route_id) {
+        return error.into_response();
     }
     Json(json!({"ok": true})).into_response()
+}
+
+pub(crate) fn apply_look(
+    bridge: &Arc<Bridge>,
+    dx: f32,
+    dy: f32,
+    route_id: Option<u32>,
+) -> Result<(), CommandError> {
+    let _pending = bridge.camera_request(route_id)?;
+    bridge
+        .camera
+        .look(bridge, dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0))
+        .map_err(camera_error)
 }
 
 pub(crate) fn apply_camera_action(
     bridge: &Arc<Bridge>,
     action: &str,
     vk: Option<u32>,
+    route_id: Option<u32>,
 ) -> CommandResult {
-    match action {
-        "take" => bridge.camera.click(bridge).map_err(camera_error)?,
-        "zoom_in" => bridge.camera.wheel(bridge, 1).map_err(camera_error)?,
-        "zoom_out" => bridge.camera.wheel(bridge, -1).map_err(camera_error)?,
-        _ => {
-            let vk = parse_camera_key_action(action, vk)
-                .ok_or(CommandError(StatusCode::BAD_REQUEST, "invalid_action"))?;
-            return bridge.try_enqueue(&[Control::Button(vk, Duration::from_millis(55))], false);
+    if matches!(action, "take" | "zoom_in" | "zoom_out") {
+        // Vodka uses the input queue for the shutter and zoom, so pass the
+        // already-locked queue rather than acquiring the same mutex twice.
+        #[cfg(windows)]
+        let mut pending = bridge.camera_request(route_id)?;
+        #[cfg(windows)]
+        let target = &mut *pending;
+        #[cfg(unix)]
+        let _pending = bridge.camera_request(route_id)?;
+        #[cfg(unix)]
+        let target = bridge;
+        match action {
+            "take" => bridge.camera.click(target),
+            "zoom_in" => bridge.camera.wheel(target, 1),
+            _ => bridge.camera.wheel(target, -1),
         }
+        .map_err(camera_error)?;
+        return Ok(Json(json!({"ok": true, "action": action})));
     }
-    Ok(Json(json!({"ok": true, "action": action})))
+    let vk = parse_camera_key_action(action, vk)
+        .ok_or(CommandError(StatusCode::BAD_REQUEST, "invalid_action"))?;
+    let mut pending = bridge.camera_request(route_id)?;
+    if !pending.ready {
+        return Err(camera_error("unfocused"));
+    }
+    // Never send an old camera Exit through the general menu Back handler.
+    if !enqueue_controls(
+        &mut pending.queue,
+        &[Control::Button(vk, Duration::from_millis(55))],
+        false,
+    ) {
+        return Err(CommandError(StatusCode::TOO_MANY_REQUESTS, "busy"));
+    }
+    Ok(Json(json!({"ok":true, "queued":pending.queue.len()})))
 }
 
 /// The phone camera's on-screen buttons: `take` (shutter), `selfie`, `light`,
@@ -1262,7 +1443,7 @@ async fn camera_action(
         return rejected();
     }
     let action = req.action.as_deref().unwrap_or_default();
-    apply_camera_action(&bridge, action, req.vk).into_response()
+    apply_camera_action(&bridge, action, req.vk, req.route_id).into_response()
 }
 
 const HTTP_TOUCH: u64 = 0;
@@ -1731,6 +1912,7 @@ mod tests {
         Route::Managed {
             app,
             screen: 9,
+            ticket: 0,
             landscape,
         }
     }
@@ -1866,6 +2048,90 @@ mod tests {
         assert!(bridge.pop_command().is_none());
     }
 
+    #[tokio::test]
+    async fn registered_actions_need_the_live_frame_and_never_use_the_key_queue() {
+        let (bridge, mut req) = paired();
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        let app = |ticket| Route::Managed {
+            app: 123,
+            screen: 99,
+            landscape: false,
+            ticket,
+        };
+        let page = app(8 | 7);
+        bridge.switch_route(page);
+        let id = bridge.status_snapshot().route_id;
+        let send = |name: &str| bridge.try_button(name, Duration::ZERO, false, Some(id));
+        assert_eq!(bridge.status_json()["app_controls"], 0);
+        assert!(send("APP_FIRST").is_err());
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert_eq!(bridge.status_json()["app_controls"], 7);
+        assert!(
+            bridge
+                .try_button("APP_FIRST", Duration::ZERO, false, None)
+                .is_err()
+        );
+        req.btn = Some("APP_FIRST".into());
+        req.route_id = Some(id);
+        assert_eq!(
+            input(State(bridge.clone()), HeaderMap::new(), req)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert!(send("APP_SECOND").is_err());
+        assert_eq!(bridge.take_app_action(page), Some(1));
+        for (name, code) in [
+            ("APP_SECOND", 2),
+            ("APP_WHEEL_UP", 3),
+            ("APP_WHEEL_DOWN", 4),
+            ("APP_LANDSCAPE", 6),
+        ] {
+            assert!(parse_key_seq(name, 55).is_err());
+            assert!(send(name).is_ok());
+            assert_eq!(bridge.take_app_action(page), Some(code));
+            assert_eq!(bridge.take_app_action(page), None);
+        }
+        assert!(send("APP_PORTRAIT").is_err()); // already upright
+        assert!(send("APP_FIRST").is_ok());
+        bridge.window_focused.store(false, Ordering::Release);
+        assert_eq!(bridge.take_app_action(page), None);
+        assert!(send("APP_SECOND").is_err());
+        bridge.window_focused.store(true, Ordering::Release);
+        assert!(send("APP_SECOND").is_ok());
+        bridge.switch_route(app(16 | 1));
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert_eq!(bridge.take_app_action(app(16 | 1)), None);
+        assert!(send("APP_FIRST").is_err());
+        let fresh = Some(bridge.status_snapshot().route_id);
+        assert!(
+            bridge
+                .try_button("APP_WHEEL_UP", Duration::ZERO, false, fresh)
+                .is_err()
+        );
+        assert!(
+            bridge
+                .try_button("APP_LANDSCAPE", Duration::ZERO, false, fresh)
+                .is_err()
+        );
+        bridge.switch_route(Route::Native);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert!(
+            bridge
+                .try_button(
+                    "APP_FIRST",
+                    Duration::ZERO,
+                    false,
+                    Some(bridge.status_snapshot().route_id)
+                )
+                .is_err()
+        );
+        assert_eq!(bridge.status_json()["app_controls"], 0);
+        assert_eq!(bridge.pop_command(), None);
+    }
+
     fn native_phone() -> Arc<Bridge> {
         let (bridge, _) = paired();
         bridge.visible.store(true, Ordering::Release);
@@ -1923,6 +2189,7 @@ mod tests {
                 app: 4,
                 screen: 7,
                 stamp: 91,
+                ticket: 0,
                 landscape,
             });
             bridge.handset.lock().unwrap().refresh_provider(
@@ -2717,6 +2984,146 @@ mod tests {
         assert!(bridge.try_routed(&select, false, Some(home)).is_err());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn camera_requests_belong_to_the_visible_viewfinder() {
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        let _viewer = bridge.latest.subscribe();
+        bridge.camera.set_unavailable_for_test();
+        let request = |action: &str, route: Option<u32>| {
+            let bridge = Arc::clone(&bridge);
+            let query = Query(
+                serde_json::from_value(json!({
+                    "t": bridge.config.token, "pin": bridge.config.pin,
+                    "action": action, "dx": 1.0, "dy": 2.0, "route_id": route
+                }))
+                .unwrap(),
+            );
+            let aiming = action == "look";
+            async move {
+                if aiming {
+                    look(State(bridge), HeaderMap::new(), query).await.status()
+                } else {
+                    camera_action(State(bridge), HeaderMap::new(), query)
+                        .await
+                        .status()
+                }
+            }
+        };
+        for key in ["selfie", "light", "exit", "back"] {
+            assert_eq!(request(key, None).await, StatusCode::CONFLICT, "{key}");
+        }
+        assert!(bridge.pop_command().is_none());
+        assert!(bridge.set_camera_mode(true, &latest));
+        let first = bridge.status_snapshot().route_id;
+        assert_eq!(request("exit", Some(first)).await, StatusCode::CONFLICT);
+        bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
+        for (action, key) in [("selfie", 0x43), ("light", 0x51), ("exit", 0x1b)] {
+            assert_eq!(request(action, Some(first)).await, StatusCode::OK);
+            assert_eq!(
+                bridge.pop_command(),
+                Some(Control::Button(key, Duration::from_millis(55)))
+            );
+        }
+        // An unstamped legacy client still works while the camera is active.
+        assert_eq!(request("exit", None).await, StatusCode::OK);
+        assert!(bridge.set_camera_mode(false, &latest));
+        assert_eq!(request("exit", Some(first)).await, StatusCode::CONFLICT);
+        assert!(bridge.pop_command().is_none());
+        assert!(bridge.set_camera_mode(true, &latest));
+        bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
+        let second = bridge.status_snapshot().route_id;
+        assert_ne!(first, second);
+        for action in [
+            "look", "take", "zoom_in", "zoom_out", "selfie", "light", "exit",
+        ] {
+            assert_eq!(
+                request(action, Some(first)).await,
+                StatusCode::CONFLICT,
+                "{action}"
+            );
+        }
+        // Current camera requests reached the mock unavailable mouse, stale ones did not.
+        assert_eq!(
+            request("look", Some(second)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            request("take", Some(second)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(bridge.pop_command().is_none());
+        bridge.switch_route(Route::Protected);
+        assert_eq!(request("exit", None).await, StatusCode::CONFLICT);
+        assert_eq!(request("take", None).await, StatusCode::CONFLICT);
+        assert!(bridge.pop_command().is_none());
+    }
+
+    #[test]
+    fn camera_scoped_requests_require_a_live_viewer_even_with_a_cached_picture() {
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        bridge.camera.set_unavailable_for_test();
+        bridge.set_camera_mode(true, &latest);
+        let route = bridge.status_snapshot().route_id;
+        let receiver = bridge.latest.subscribe();
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        drop(receiver); // Exercise admission independently of stream cleanup.
+        assert_eq!(bridge.picture_current(route), Some(true));
+        assert_eq!(
+            apply_look(&bridge, 1., 2., Some(route)).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        for action in ["take", "zoom_in", "zoom_out", "exit"] {
+            assert_eq!(
+                apply_camera_action(&bridge, action, None, Some(route))
+                    .unwrap_err()
+                    .0,
+                StatusCode::CONFLICT
+            );
+        }
+        // Legacy controllers can use the camera independently of MJPEG.
+        assert_eq!(
+            apply_look(&bridge, 1., 2., None).unwrap_err().0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(apply_camera_action(&bridge, "exit", None, None).is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn camera_final_viewer_drop_invalidates_keys_picture_and_in_flight_mouse_batch() {
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        let connect = || {
+            let query = Query(
+                serde_json::from_value(json!({
+                    "t": bridge.config.token, "pin": bridge.config.pin
+                }))
+                .unwrap(),
+            );
+            stream(State(bridge.clone()), HeaderMap::new(), query)
+        };
+        bridge.set_camera_mode(true, &latest);
+        let first = connect().await;
+        let last = connect().await;
+        let route = bridge.status_snapshot().route_id;
+        let generation = bridge.camera.generation_for_test();
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        drop(first);
+        assert!(apply_camera_action(&bridge, "exit", None, Some(route)).is_ok());
+        assert_eq!(bridge.camera.generation_for_test(), generation);
+        drop(last);
+        let _new = connect().await;
+        assert_ne!(bridge.camera.generation_for_test(), generation);
+        assert!(bridge.pop_command().is_none());
+        assert_eq!(bridge.picture_current(route), None);
+        let fresh = bridge.status_snapshot().route_id;
+        assert_ne!(fresh, route);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert!(apply_camera_action(&bridge, "exit", None, Some(route)).is_err());
+        assert!(apply_camera_action(&bridge, "exit", None, Some(fresh)).is_ok());
+    }
+
     #[test]
     fn stow_resumes_after_returning_from_camera_to_the_phone() {
         let (bridge, _) = paired();
@@ -3402,6 +3809,7 @@ mod tests {
 
         // Ready but unfocused -> 503
         bridge.ready.store(true, Ordering::Relaxed);
+        bridge.visible.store(true, Ordering::Relaxed);
         bridge.window_focused.store(false, Ordering::Relaxed);
         bridge.camera_active.store(true, Ordering::Relaxed);
         assert_eq!(
@@ -3496,7 +3904,8 @@ mod tests {
         #[cfg(not(debug_assertions))]
         assert_eq!(parse_camera_key_action("key", Some(0x41)), None);
 
-        let (bridge, _) = paired();
+        let bridge = native_phone();
+        bridge.camera_active.store(true, Ordering::Relaxed);
         let query = Query(
             serde_json::from_value(json!({
                 "t": bridge.config.token,

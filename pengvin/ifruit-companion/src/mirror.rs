@@ -21,6 +21,7 @@ pub(super) enum Route {
         screen: u64,
         stamp: u64,
         landscape: bool,
+        ticket: u64,
     },
     // A complete private texture. It supplies pixels only, never actions.
     Layer,
@@ -28,6 +29,7 @@ pub(super) enum Route {
         app: u32,
         screen: u64,
         landscape: bool,
+        ticket: u64,
     },
     Overlay,
     Protected,
@@ -58,6 +60,7 @@ impl Route {
                 app,
                 screen: painted,
                 landscape,
+                ticket: 0,
             };
         }
         if painted != 0 && composed {
@@ -82,6 +85,12 @@ impl Route {
             app
         } else {
             0
+        }
+    }
+    pub fn ticket(self) -> u64 {
+        match self {
+            Self::Managed { ticket, .. } | Self::Direct { ticket, .. } => ticket,
+            _ => 0,
         }
     }
     pub fn landscape(self) -> bool {
@@ -121,6 +130,25 @@ struct TouchWatch {
     on_touch_frame: Option<TouchFrame>,
 }
 const _: () = assert!(size_of::<TouchWatch>() == 72);
+
+// v5 can post secondary controls to the script thread of the registered
+// app. A probe (ticket and action zero) returns an opaque identity with
+// three capability bits. The identity itself never goes over the wire.
+type ExtraFn = extern "C" fn(u64, u32, u64, u64, u8) -> u64;
+#[repr(C)]
+struct AppWatch {
+    touch: TouchWatch,
+    bind: Option<extern "C" fn(usize, ExtraFn)>,
+}
+const _: () = assert!(size_of::<AppWatch>() == 80);
+
+extern "C" fn bind_app(user: usize, dispatch: ExtraFn) {
+    if user != 0 {
+        // SAFETY: same synchronous registration contract as bind_layer.
+        let capture = unsafe { &*(user as *const Capture) };
+        let _ = capture.paint.extra.set(dispatch);
+    }
+}
 
 extern "C" fn bind_layer(user: usize, reader: LayerFn) {
     if user != 0 {
@@ -176,10 +204,21 @@ fn watch(
             },
             bind: Some(bind_layer),
         };
-        let mut touch = TouchWatch {
-            layer: extended,
-            on_touch_frame: Some(touch_frame),
+        let mut app = AppWatch {
+            touch: TouchWatch {
+                layer: extended,
+                on_touch_frame: Some(touch_frame),
+            },
+            bind: Some(bind_app),
         };
+        app.touch.layer.post.base.size = size_of::<AppWatch>() as u32;
+        app.touch.layer.post.magic = 0x4946_5255_4954_0005;
+        // SAFETY: complete v5 descriptor, including all previous prefixes.
+        let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&app).cast(), user) };
+        if handle != 0 {
+            return Some((handle, true));
+        }
+        let mut touch = app.touch;
         touch.layer.post.base.size = size_of::<TouchWatch>() as u32;
         touch.layer.post.magic = 0x4946_5255_4954_0004;
         // SAFETY: the host copies the request synchronously. A host without
@@ -215,6 +254,7 @@ pub(super) struct Paint {
     reader: OnceLock<LayerFn>,
     press: OnceLock<Press>,
     touch: OnceLock<Touch>,
+    extra: OnceLock<ExtraFn>,
     stamp: AtomicU64,
 }
 
@@ -240,24 +280,56 @@ impl Paint {
     }
     pub fn direct(&self, base: Route) -> Route {
         let stamp = self.stamp.load(Ordering::Acquire);
-        if stamp == 0 || matches!(base, Route::Attached(_)) {
-            return base;
-        }
         if let Route::Managed {
             app,
             screen,
             landscape,
+            ..
         } = base
-            && self.send(screen, app, stamp, 0)
         {
-            return Route::Direct {
-                app,
-                screen,
-                stamp,
-                landscape,
+            if stamp != 0 && !self.send(screen, app, stamp, 0) {
+                return Route::Protected;
+            }
+            let ticket = self.extra.get().map_or(0, |f| f(screen, app, stamp, 0, 0));
+            return if stamp == 0 {
+                Route::Managed {
+                    app,
+                    screen,
+                    landscape,
+                    ticket,
+                }
+            } else {
+                Route::Direct {
+                    app,
+                    screen,
+                    stamp,
+                    landscape,
+                    ticket,
+                }
             };
         }
+        if stamp == 0 || matches!(base, Route::Attached(_)) {
+            return base;
+        }
         Route::Protected
+    }
+    pub fn app_action(&self, route: Route, action: u8) -> bool {
+        let (screen, app, stamp) = match route {
+            Route::Managed { screen, app, .. } => (screen, app, 0),
+            Route::Direct {
+                screen, app, stamp, ..
+            } => (screen, app, stamp),
+            _ => return false,
+        };
+        let ticket = route.ticket();
+        ticket != 0
+            && action != 0
+            && screen == self.screen()
+            && stamp == self.stamp.load(Ordering::Acquire)
+            && self
+                .extra
+                .get()
+                .is_some_and(|f| f(screen, app, stamp, ticket, action) == ticket)
     }
     pub fn send(&self, screen: u64, app: u32, stamp: u64, action: u64) -> bool {
         (1..DIRECT).contains(&stamp)
@@ -525,6 +597,7 @@ mod tests {
             Route::Managed {
                 app: 77,
                 screen: 9,
+                ticket: 0,
                 landscape: false
             }
         );
@@ -608,6 +681,56 @@ mod tests {
     }
 
     #[test]
+    fn app_controls_pin_the_painted_owner_and_reject_changed_bindings() {
+        static GENERATION: AtomicU64 = AtomicU64::new(15);
+        extern "C" fn extras(screen: u64, app: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
+            let current = GENERATION.load(Ordering::Relaxed);
+            if (screen, app) == (12, 41)
+                && matches!(stamp, 0 | 17)
+                && ((action == 0 && ticket == 0) || (action == 4 && ticket == current))
+            {
+                current
+            } else {
+                0
+            }
+        }
+        extern "C" fn touch(_: u64, _: u32, stamp: u64, action: u64) -> bool {
+            (stamp, action) == (17, 0)
+        }
+        let paint = Paint::default();
+        paint.screen.store(12, Ordering::Release);
+        let base = Route::Managed {
+            app: 41,
+            screen: 12,
+            landscape: false,
+            ticket: 0,
+        };
+        assert_eq!(paint.direct(base).ticket(), 0);
+        assert!(!paint.app_action(base, 4));
+        paint.extra.set(extras).unwrap();
+        paint.touch.set(touch).unwrap();
+        let first = paint.direct(base);
+        assert_eq!(first.ticket(), 15);
+        assert!(!paint.app_action(Route::Layer, 4));
+        assert!(!paint.app_action(first, 0));
+        assert!(paint.app_action(first, 4));
+        GENERATION.store(23, Ordering::Relaxed);
+        assert!(!paint.app_action(first, 4));
+        let next = paint.direct(base);
+        assert_ne!(first, next);
+        assert!(paint.app_action(next, 4));
+        paint.stamp.store(17, Ordering::Release);
+        let tagged = paint.direct(base);
+        assert!(!paint.app_action(next, 4));
+        assert!(paint.app_action(tagged, 4));
+        paint.stamp.store(18, Ordering::Release);
+        assert!(!paint.app_action(tagged, 4));
+        assert_eq!(paint.direct(base), Route::Protected);
+        paint.clear();
+        assert!(!paint.app_action(next, 4));
+    }
+
+    #[test]
     fn direct_input_is_scoped_to_one_visible_layout() {
         extern "C" fn touch(screen: u64, app: u32, stamp: u64, action: u64) -> bool {
             (screen, app, stamp) == (22, 3, 5) && matches!(action, 0 | 6)
@@ -634,6 +757,7 @@ mod tests {
         let base = Route::Managed {
             app: 3,
             screen: 22,
+            ticket: 0,
             landscape: false,
         };
         let now = std::time::Instant::now();
@@ -649,6 +773,7 @@ mod tests {
                 app: 3,
                 screen: 22,
                 stamp: 5,
+                ticket: 0,
                 landscape: false,
             }
         );
@@ -656,6 +781,7 @@ mod tests {
         let rotated = paint.direct(Route::Managed {
             app: 3,
             screen: 22,
+            ticket: 0,
             landscape: true,
         });
         assert_ne!(rotated, route);
@@ -666,6 +792,7 @@ mod tests {
             paint.direct(Route::Managed {
                 app: 4,
                 screen: 22,
+                ticket: 0,
                 landscape: false
             }),
             Route::Protected

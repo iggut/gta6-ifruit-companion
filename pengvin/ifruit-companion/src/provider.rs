@@ -333,6 +333,7 @@ mod tests {
             Route::Managed {
                 app: 1,
                 screen: 1,
+                ticket: 0,
                 landscape: false,
             },
         ] {

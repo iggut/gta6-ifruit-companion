@@ -321,13 +321,15 @@ public final class TransportTest {
     }
 
     private static void managedRoute() throws Exception {
-        String[] buttons = {"LEFT", "RIGHT", "UP", "DOWN", "A", "B"};
+        String[] buttons = {"LEFT", "RIGHT", "UP", "DOWN", "A", "B",
+                "APP_FIRST", "APP_SECOND", "APP_WHEEL_UP", "APP_WHEEL_DOWN", "APP_PORTRAIT", "APP_LANDSCAPE"};
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             String url = "http://127.0.0.1:" + server.getLocalPort();
             FutureTask<Void> task = new FutureTask<>(() -> {
                 try (Socket peer = server.accept()) {
                     for (long route : new long[]{0, 0xffff_ffffL}) {
                         for (String button : buttons) {
+                            if (route == 0 && button.startsWith("APP_")) continue;
                             String line = readRequest(peer);
                             String suffix = route == 0 ? "" : "&route_id=4294967295";
                             assert ("POST /api/input?btn=" + button + "&ms=55" + suffix + " HTTP/1.1").equals(line) : line;
@@ -341,12 +343,62 @@ public final class TransportTest {
             CompanionClient client = new CompanionClient(url, "tok", "", false);
             for (long route : new long[]{0, 0xffff_ffffL}) {
                 for (String button : buttons) {
+                    if (route == 0 && button.startsWith("APP_")) {
+                        try {
+                            client.input(button, 55, route);
+                            throw new AssertionError("unscoped app button over HTTP");
+                        } catch (IllegalArgumentException expected) {}
+                        try {
+                            CompanionClient.inputJson(button, 55, route);
+                            throw new AssertionError("unscoped app button over WebSocket");
+                        } catch (IllegalArgumentException expected) {}
+                        continue;
+                    }
                     client.input(button, 55, route);
                     String suffix = route == 0 ? "" : ",\"route_id\":4294967295";
                     String json = CompanionClient.inputJson(button, 55, route);
                     assert ("{\"t\":\"input\",\"btn\":\"" + button + "\",\"ms\":55" + suffix + "}").equals(json) : json;
                 }
             }
+            task.get(2, TimeUnit.SECONDS);
+        } finally {
+            CompanionClient.closeAll();
+        }
+    }
+
+    private static void scopedCamera() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                // Motion and buttons have independent keep-alive connections.
+                try (Socket aim = server.accept()) {
+                    for (String scope : List.of("", "&route_id=4294967295")) {
+                        String line = readRequest(aim);
+                        assert ("POST /api/look?dx=1.50&dy=-2.25" + scope + " HTTP/1.1").equals(line) : line;
+                        aim.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
+                }
+                try (Socket keys = server.accept()) {
+                    for (String scope : List.of("", "&route_id=4294967295")) {
+                        String line = readRequest(keys);
+                        assert ("POST /api/camera?action=exit" + scope + " HTTP/1.1").equals(line) : line;
+                        keys.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
+                }
+                return null;
+            });
+            new Thread(task).start();
+            CompanionClient client = new CompanionClient(url, "tok", "", false);
+            for (long route : new long[]{0, 0xffff_ffffL}) {
+                client.look(1.5f, -2.25f, route);
+                String suffix = route == 0 ? "" : ",\"route_id\":4294967295";
+                assert CompanionClient.lookJson(1.5f, -2.25f, route)
+                        .equals("{\"t\":\"look\",\"dx\":1.50,\"dy\":-2.25" + suffix + "}");
+                assert CompanionClient.cameraJson("exit", route)
+                        .equals("{\"t\":\"camera\",\"action\":\"exit\"" + suffix + "}");
+            }
+            client.cameraAction("exit", 0);
+            client.cameraAction("exit", 0xffff_ffffL);
             task.get(2, TimeUnit.SECONDS);
         } finally {
             CompanionClient.closeAll();
@@ -648,6 +700,7 @@ public final class TransportTest {
         cancelBlockedInput();
         tlsHostname();
         fruitBowlCamera();
+        scopedCamera();
         managedRoute();
         scopedControls();
         configHeaderAuth();

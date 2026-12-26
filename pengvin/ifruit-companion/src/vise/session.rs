@@ -143,6 +143,9 @@ impl Session {
     pub(crate) fn touching(&self) -> bool {
         self.finger.is_some()
     }
+    pub(crate) fn idle_provider(&self) -> bool {
+        self.provider.is_some() && self.active() && !self.touching() && self.queue.is_empty()
+    }
     pub(crate) fn acknowledge(&mut self, page: Page, now: Instant) -> bool {
         // Another app on the same challenge causes a conflict. A successful
         // handoff always gets a fresh challenge, even on a reused target.

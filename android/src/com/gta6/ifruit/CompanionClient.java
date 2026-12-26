@@ -101,6 +101,8 @@ public final class CompanionClient {
         public boolean backOnly;
         public boolean landscape;
         public boolean managedApp;
+        static final int APP_BUTTONS = 1, APP_WHEEL = 2, APP_ROTATE = 4;
+        int appControls;
         public boolean scopedInput;
         public boolean frameRoutes;
         public long routeId;
@@ -122,12 +124,32 @@ public final class CompanionClient {
 
         long inputRoute() { return scopedInput || managedApp ? routeId : 0L; }
 
+        static int parseAppControls(Object value) {
+            if (!(value instanceof Integer || value instanceof Long)) return 0;
+            long bits = ((Number)value).longValue();
+            return (bits & ~(APP_BUTTONS | APP_WHEEL | APP_ROTATE)) == 0 ? (int)bits : 0;
+        }
+
+        boolean supportsAppKey(String key) {
+            switch (key) {
+                case "APP_FIRST": case "APP_SECOND": return (appControls & APP_BUTTONS) != 0;
+                case "APP_WHEEL_UP": case "APP_WHEEL_DOWN": return (appControls & APP_WHEEL) != 0;
+                case "APP_PORTRAIT": return (appControls & APP_ROTATE) != 0 && landscape;
+                case "APP_LANDSCAPE": return (appControls & APP_ROTATE) != 0 && !landscape;
+                default: return false;
+            }
+        }
+
         void normalizeControls() {
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
             if (backOnly && (!menuTouch || !frameRoutes || tapSelect)) viewOnly = true;
             if (frameRoutes && !scopedInput) viewOnly = true;
             if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
+            // Check conflicting camera/mode reports before clearing their flags.
+            if (!frameRoutes || !scopedInput || !phoneVisible || !viewer || stowing || camera
+                    || viewOnly || backOnly || (!managedApp && !(menuTouch && !tapSelect)))
+                appControls = 0;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = backOnly = false;
             landscape &= frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
@@ -209,6 +231,7 @@ public final class CompanionClient {
         s.backOnly = o.optBoolean("back_only", false);
         s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
         s.managedApp = o.optBoolean("managed_app", false);
+        s.appControls = Status.parseAppControls(o.opt("app_controls"));
         s.scopedInput = o.optBoolean("scoped_input", false);
         s.frameRoutes = o.optBoolean("frame_routes", false);
         s.routeId = o.optLong("route_id", 0L);
@@ -284,12 +307,19 @@ public final class CompanionClient {
         return input(btn, ms, 0L);
     }
 
+    private static void checkAppRoute(String button, long routeId) {
+        if (button.startsWith("APP_") && (routeId < 1 || routeId > 0xffff_ffffL))
+            throw new IllegalArgumentException("App command needs a page");
+    }
+
     String input(String btn, int ms, long routeId) throws Exception {
+        checkAppRoute(btn, routeId);
         String extra = "btn=" + enc(btn) + "&ms=" + ms + (routeId == 0 ? "" : "&route_id=" + routeId);
         return execute(CONTROL_CONN, url("/api/input", extra), "POST", true);
     }
 
     static String inputJson(String btn, int ms, long routeId) {
+        checkAppRoute(btn, routeId);
         return "{\"t\":\"input\",\"btn\":\"" + btn + "\",\"ms\":" + ms
                 + (routeId == 0 ? "" : ",\"route_id\":" + routeId) + "}";
     }
@@ -325,9 +355,15 @@ public final class CompanionClient {
         return execute(CONTROL_CONN, url("/api/touch", touchQuery(x, y, down, cancel, heldMs, routeId)), "POST", false);
     }
 
+    static String lookJson(float dx, float dy, long routeId) {
+        return String.format(Locale.US, "{\"t\":\"look\",\"dx\":%.2f,\"dy\":%.2f%s}", dx, dy,
+                routeId == 0 ? "" : ",\"route_id\":" + routeId);
+    }
+
     /** Gyro aiming in the phone camera: moves the host look mouse by dx,dy counts. */
-    String look(float dx, float dy) throws Exception {
-        String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy);
+    String look(float dx, float dy, long routeId) throws Exception {
+        String extra = String.format(Locale.US, "dx=%.2f&dy=%.2f", dx, dy)
+                + (routeId == 0 ? "" : "&route_id=" + routeId);
         return execute(LOOK_CONN, url("/api/look", extra), "POST", false);
     }
 
@@ -351,9 +387,15 @@ public final class CompanionClient {
         }
     }
 
+    static String cameraJson(String action, long routeId) {
+        return "{\"t\":\"camera\",\"action\":\"" + action + "\""
+                + (routeId == 0 ? "" : ",\"route_id\":" + routeId) + "}";
+    }
+
     /** Phone camera button: take, selfie, light, zoom_in, zoom_out, exit. */
-    String cameraAction(String action) throws Exception {
-        return execute(CONTROL_CONN, url("/api/camera", "action=" + enc(action)), "POST", false);
+    String cameraAction(String action, long routeId) throws Exception {
+        String extra = "action=" + enc(action) + (routeId == 0 ? "" : "&route_id=" + routeId);
+        return execute(CONTROL_CONN, url("/api/camera", extra), "POST", false);
     }
 
     String streamUrl() {
