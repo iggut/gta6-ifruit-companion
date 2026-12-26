@@ -1,5 +1,66 @@
+diff --git a/port/entry.cpp b/port/entry.cpp
+index 7b15577..56577d1 100644
+--- a/port/entry.cpp
++++ b/port/entry.cpp
+@@ -3,6 +3,30 @@
+
+ namespace {
+ const vise_host_api_v1* g_running = nullptr;
++struct Updates {
++    vise_tick_fn search, jammer, loadout, phone;
++};
++Updates g_updates{};
++
++// Keep VISE's native fault guard around the plugin. A C++ exception must
++// neither cross the host ABI nor prevent the next feature from running.
++void update(vise_tick_fn fn, double dt, const char* error) noexcept
++{
++    if (!fn) return;
++    try {
++        fn(nullptr, dt);
++    } catch (...) {
++        vise::Host(g_running).log(VISE_LOG_ERROR, error);
++    }
++}
++
++void VISE_CALL on_tick(void*, double dt) noexcept
++{
++    update(g_updates.search, dt, "real garages: vehicle search tick failed");
++    update(g_updates.jammer, dt, "real garages: jammer tick failed");
++    update(g_updates.loadout, dt, "real garages: loadout tick failed");
++    update(g_updates.phone, dt, "real garages: phone tick failed");
++}
+ }
+
+ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -12,11 +36,12 @@ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* h
+     if (g_running) return VISE_ERR_ALREADY_REGISTERED;
+     if (const auto st = vise::fill_info(info, "real-garages-vi", "0.17.2", "korpsicle"); st != VISE_OK) return st;
+     if (!rg::host().pengvin) return VISE_ERR_UNAVAILABLE;
++    // VISE 0.9.10 shares 16 tick slots across all plugins. Reserve just one
++    // before installing hooks, subscribing to events or starting the phone.
++    vise_handle_t tick{};
++    if (const auto st = api.register_tick(&on_tick, nullptr, &tick); st != VISE_OK) return st;
+     g_running = host;
+-    vehicle_search_start(api);
+-    jammer_start(api);
+-    loadout_start(api);
+-    phone_start(api);
++    g_updates = {vehicle_search_start(api), jammer_start(api), loadout_start(api), phone_start(api)};
+     return VISE_OK;
+ }
+
+@@ -24,6 +49,7 @@ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* h
+ extern "C" void VISE_CALL rg_vise_plugin_shutdown(const vise_host_api_v1* host)
+ {
+     if (g_running != host) return;
+-    phone_stop();
++    if (g_updates.phone) phone_stop();
++    g_updates = {};
+     g_running = nullptr;
+ }
 diff --git a/port/phone.cpp b/port/phone.cpp
-index 2d32e7f..c2bb081 100644
+index 2d32e7f..9e127e5 100644
 --- a/port/phone.cpp
 +++ b/port/phone.cpp
 @@ -70,6 +70,12 @@ void drop_pictures()
@@ -41,6 +102,145 @@ index 2d32e7f..c2bb081 100644
  }
 
  void VISE_CALL on_to_host(void*, vise_str_view_t, vise_str_view_t payload)
+@@ -121,11 +129,11 @@ extern "C" bool rg_phone_emit(const char* json, size_t len)
+     return g_api && g_api.emit_event("rgvi_phone.host", {json, len}, VISE_EVENT_EMIT_DEFERRED) == VISE_OK;
+ }
+
+-void phone_start(const vise::Host& api)
++vise_tick_fn phone_start(const vise::Host& api)
+ {
+     if (!api.has_events()) {
+         api.log(VISE_LOG_WARN, "real garages: this VISE has no events; there's no Sunshine on the phone");
+-        return;
++        return nullptr;
+     }
+     {
+         const std::lock_guard lock(g_api_lock);
+@@ -133,8 +141,8 @@ void phone_start(const vise::Host& api)
+     }
+     vise_handle_t h{};
+     api.subscribe_event("rgvi_phone.to_host", &on_to_host, nullptr, &h);
+-    api.register_tick(&on_tick, nullptr, &h);
+     rg::host().phone_start();
++    return &on_tick;
+ }
+
+ void phone_stop()
+diff --git a/port/platform.h b/port/platform.h
+index ddc3a4a..aa12b34 100644
+--- a/port/platform.h
++++ b/port/platform.h
+@@ -56,10 +56,10 @@ bool matches(uintptr_t at, const uint8_t* bytes, size_t n);
+
+ } // namespace rg
+
+-// The three parts, each upstream plugin of its own. They start with a checked host.
+-void jammer_start(const vise::Host& api);
+-void loadout_start(const vise::Host& api);
+-void phone_start(const vise::Host& api);
++// Each part returns its original tick callback, or nullptr if disabled.
++vise_tick_fn jammer_start(const vise::Host& api);
++vise_tick_fn loadout_start(const vise::Host& api);
++vise_tick_fn phone_start(const vise::Host& api);
+ void phone_stop();
+ // The port's own (vehicle_search.cpp).
+-void vehicle_search_start(const vise::Host& api);
++vise_tick_fn vehicle_search_start(const vise::Host& api);
+diff --git a/port/rgvi_jammer.cpp b/port/rgvi_jammer.cpp
+index 235e02f..fdefe70 100644
+--- a/port/rgvi_jammer.cpp
++++ b/port/rgvi_jammer.cpp
+@@ -156,12 +156,12 @@ void VISE_CALL on_tick(void*, double)
+
+ } // namespace
+
+-void jammer_start(const vise::Host& api)
++vise_tick_fn jammer_start(const vise::Host& api)
+ {
+     g_api = api;
+     if (!api.has_hooks() || !api.has_events()) {
+         api.log(VISE_LOG_WARN, "rgvi-jammer: this VISE has no hooks or events; Rafi's jammer is off");
+-        return;
++        return nullptr;
+     }
+     vise_handle_t hook{};
+     vise_target_image_info_v1 image{};
+@@ -173,12 +173,12 @@ void jammer_start(const vise::Host& api)
+                           std::span(kAreaTypeQueryStart).first(kMoved)) != VISE_OK) {
+         api.log(VISE_LOG_WARN, "rgvi-jammer: the game's zone check isn't where this build expects it (another game "
+                                "version?); Rafi's jammer is off");
+-        return;
++        return nullptr;
+     }
+     vise_handle_t h{};
+     api.subscribe_event("rgvi.jammer", &on_zone, nullptr, &h);
+     api.subscribe_event("rgvi.jammer.hello", &on_hello, nullptr, &h);
+-    api.register_tick(&on_tick, nullptr, &h);
+     on_hello(nullptr, {}, {});
+     api.log(VISE_LOG_INFO, "rgvi-jammer 1.0.0 loaded: hooked the game's zone check");
++    return &on_tick;
+ }
+diff --git a/port/rgvi_loadout.cpp b/port/rgvi_loadout.cpp
+index 215d425..d98b25f 100644
+--- a/port/rgvi_loadout.cpp
++++ b/port/rgvi_loadout.cpp
+@@ -717,12 +717,12 @@ void VISE_CALL on_untag(void*, vise_str_view_t, vise_str_view_t payload)
+
+ extern "C" void rg_settings_changed() { g_tell = true; }
+
+-void loadout_start(const vise::Host& api)
++vise_tick_fn loadout_start(const vise::Host& api)
+ {
+     g_api = api;
+     if (!api.has_events()) {
+         api.log(VISE_LOG_WARN, "rgvi-loadout: this VISE has no events; Loadout on Sunshine cars is off");
+-        return;
++        return nullptr;
+     }
+     vise_handle_t h{};
+     resolve();
+@@ -746,7 +746,6 @@ void loadout_start(const vise::Host& api)
+         api.log(VISE_LOG_WARN, "rgvi-loadout: the game's vehicle store isn't where this build expects it; it may put copies "
+                                "of your last vehicle back");
+     }
+-    api.register_tick(&on_tick, nullptr, &h);
+     api.subscribe_event("rgvi.loadout", &on_cars, nullptr, &h);
+     api.subscribe_event("rgvi.own", &on_own, nullptr, &h);
+     api.subscribe_event("rgvi.loadout.hello", &on_hello, nullptr, &h);
+@@ -756,4 +755,5 @@ void loadout_start(const vise::Host& api)
+     api.subscribe_event("rgvi.delete", &on_delete, nullptr, &h);
+     on_hello(nullptr, {}, {});
+     api.log(VISE_LOG_INFO, "rgvi-loadout 2.3.0 loaded");
++    return &on_tick;
+ }
+diff --git a/port/vehicle_search.cpp b/port/vehicle_search.cpp
+index 71b3cad..86d80a1 100644
+--- a/port/vehicle_search.cpp
++++ b/port/vehicle_search.cpp
+@@ -98,7 +98,7 @@ void VISE_CALL on_tick(void*, double)
+
+ } // namespace
+
+-void vehicle_search_start(const vise::Host& api)
++vise_tick_fn vehicle_search_start(const vise::Host& api)
+ {
+     g_api = api;
+     vise_target_image_info_v1 image{};
+@@ -116,12 +116,12 @@ void vehicle_search_start(const vise::Host& api)
+             g_seats = reinterpret_cast<SeatsFn*>(base + kSeatsRva);
+             g_occupant = reinterpret_cast<OccupantFn*>(base + kOccupantRva);
+             if (api.register_hook(kFilterRva, &on_filter, &g_original, &h, std::span(kFilterStart).first(kMoved)) == VISE_OK) {
+-                api.register_tick(&on_tick, nullptr, &h);
+                 api.log(VISE_LOG_INFO, "real-garages-vi: half-made vehicles are kept out of the title's search");
+-                return;
++                return &on_tick;
+             }
+         }
+     }
+     api.log(VISE_LOG_WARN, "real-garages-vi: the title's vehicle search isn't where this build expects it; a delivery may "
+                            "fail now and then");
++    return nullptr;
+ }
 diff --git a/src/phone/app.rs b/src/phone/app.rs
 index 8c9d4b9..f7619a6 100644
 --- a/src/phone/app.rs
@@ -443,10 +643,116 @@ index bd2cfbc..34a7fd2 100644
      assert_eq!(p.shot("still"), first);
  }
 diff --git a/tests/fake_vise.cpp b/tests/fake_vise.cpp
-index 4dd3215..58fc2f5 100644
+index 4dd3215..b29dbf7 100644
 --- a/tests/fake_vise.cpp
 +++ b/tests/fake_vise.cpp
-@@ -780,7 +780,7 @@ void pictures_go_to_the_phone()
+@@ -331,6 +331,8 @@ struct Listener {
+ };
+ std::vector<Listener> listeners;
+ std::vector<std::pair<vise_tick_fn, void*>> ticks;
++size_t tick_limit = 16, tick_requests = 0;
++std::string tick_trace;
+ struct Hook {
+     void* detour;
+     Bytes expected;
+@@ -387,8 +389,13 @@ const vise_host_api_v1* vise_host()
+         a.size = sizeof a;
+         a.abi_major = VISE_ABI_MAJOR;
+         a.abi_minor = VISE_ABI_MINOR;
+-        a.log = [](void*, vise_log_level_t, vise_str_view_t m) { log_text += text(m) + '\n'; };
++        a.log = [](void*, vise_log_level_t, vise_str_view_t m) {
++            log_text += text(m) + '\n';
++            if (text(m).find("half-made vehicle(s)") != std::string::npos) tick_trace += " search";
++        };
+         a.register_tick = [](void*, vise_tick_fn fn, void* user, vise_handle_t* h) {
++            ++tick_requests;
++            if (ticks.size() >= tick_limit) return VISE_ERR_OUT_OF_MEMORY;
+             ticks.emplace_back(fn, user);
+             h->id = ticks.size();
+             return VISE_OK;
+@@ -400,6 +407,7 @@ const vise_host_api_v1* vise_host()
+             return VISE_OK;
+         };
+         a.emit_event = [](void*, vise_str_view_t name, vise_str_view_t payload, uint32_t) {
++            tick_trace += " " + text(name);
+             events.push_back({text(name), text(payload)});
+             return VISE_OK;
+         };
+@@ -487,6 +495,73 @@ std::string list(const char* key, std::initializer_list<int> which)
+     return s + "]";
+ }
+
++void all_features_share_one_tick_in_order()
++{
++    tick_limit = 1;
++    start();
++    seated[1] = peds[1].raw;
++    ped_whole = false;
++    CHECK(!hooked<RG_MSABI bool(const uint8_t*, int, uint32_t)>(kFilter)(cars[0].raw, 7, 0x1230567));
++    send("rgvi.jammer", R"({"on":true,"x":0,"y":0,"z":0,"r":10})");
++    CHECK(area(0, 0, 0));
++    rg_settings_changed();
++    frame_waits = true;
++    tick_trace.clear();
++    tick();
++    CHECK(tick_trace == " search rgvi.jammer.state rgvi.loadout.ready rgvi_phone.host");
++    CHECK(tick_requests == 1 && ticks.size() == 1);
++}
++
++void full_tick_table_leaves_no_partial_install()
++{
++    build_title();
++    rg_set_host(rg_host());
++    vise_plugin_info_v1 info{};
++    tick_limit = 0;
++    CHECK(rg_vise_plugin_init(vise_host(), &info) == VISE_ERR_OUT_OF_MEMORY);
++    CHECK(ticks.empty() && hooks.empty() && listeners.empty() && events.empty() && phone_running == 0);
++    tick_limit = 1;
++    CHECK(rg_vise_plugin_init(vise_host(), &info) == VISE_OK);
++    CHECK(tick_requests == 2 && ticks.size() == 1 && phone_running == 1);
++}
++
++void no_events_skip_disabled_features()
++{
++    build_title();
++    rg_set_host(rg_host());
++    auto api = *vise_host();
++    api.query_capability = [](void*, vise_str_view_t name, int32_t* on) {
++        *on = text(name) != "events";
++        return VISE_OK;
++    };
++    vise_plugin_info_v1 info{};
++    CHECK(rg_vise_plugin_init(&api, &info) == VISE_OK);
++    CHECK(ticks.size() == 1 && hooks.size() == 1 && hooks.count(kFilter));
++    rg_settings_changed();
++    frame_waits = true;
++    tick();
++    CHECK(frame_waits && listeners.empty() && events.empty() && phone_running == 0);
++    rg_vise_plugin_shutdown(&api);
++    CHECK(phone_running == 0);
++}
++
++void loadout_exception_cannot_skip_the_phone()
++{
++    start();
++    auto host = *rg_host();
++    host.armored_vehicles = []() -> bool { throw 1; };
++    rg_set_host(&host);
++    rg_settings_changed();
++    frame_waits = true;
++    tick();
++    CHECK(logged("loadout tick failed") && pictures.size() == 1);
++    rg_set_host(rg_host());
++    (void)heard("rgvi.loadout.ready");
++    rg_settings_changed();
++    tick();
++    CHECK(!heard("rgvi.loadout.ready").empty());
++}
++
+ void everything_is_put_in_place()
+ {
+     start();
+@@ -780,7 +855,7 @@ void pictures_go_to_the_phone()
      CHECK(pictures.size() == 5 && released.empty());
      CHECK(pictures[0].name == "rgvi_frame_1" && pictures[1].name == "rgvi_frame_2" && pictures[2].name == "rgvi_frame_0" &&
            pictures[3].name == "rgvi_frame_1");
@@ -455,3 +761,29 @@ index 4dd3215..58fc2f5 100644
      // the app was put away: the three that are left go
      send("rgvi_phone.to_host", R"({"t":"free"})");
      CHECK(released.empty() && app_messages.empty());
+@@ -829,6 +904,10 @@ void nothing_runs_after_the_end()
+
+ const std::map<std::string, void (*)()> cases{
+ #define CASE(f) {#f, f}
++    CASE(all_features_share_one_tick_in_order),
++    CASE(full_tick_table_leaves_no_partial_install),
++    CASE(no_events_skip_disabled_features),
++    CASE(loadout_exception_cannot_skip_the_phone),
+     CASE(everything_is_put_in_place),
+     CASE(other_bytes_leave_the_title_alone),
+     CASE(detours_keep_the_titles_registers),
+diff --git a/tests/plugin.rs b/tests/plugin.rs
+index 6e2aa9b..bb84c31 100644
+--- a/tests/plugin.rs
++++ b/tests/plugin.rs
+@@ -29,6 +29,10 @@ macro_rules! cases {
+ }
+
+ cases!(
++    all_features_share_one_tick_in_order,
++    full_tick_table_leaves_no_partial_install,
++    no_events_skip_disabled_features,
++    loadout_exception_cannot_skip_the_phone,
+     everything_is_put_in_place,
+     other_bytes_leave_the_title_alone,
+     detours_keep_the_titles_registers,

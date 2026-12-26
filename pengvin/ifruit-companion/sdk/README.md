@@ -54,6 +54,8 @@ Keep the original notices, GPL and MIT licenses with local builds. The patch inc
 
 Use this optional build for direct touch in Real Garages VI 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
 
+VISE 0.9.10 has 16 native tick slots for all plugins. This build shares one slot across vehicle search, the jammer, loadouts and the phone. It runs those updates in their original order and leaves three more slots available for other mods. If the table is already full, setup stops before installing any of those features.
+
 ### Build a separate garage mod
 
 Use the [same Linux toolchain and pinned community catalog](#build-a-separate-copy) as the shops, plus a C++ compiler and the original [real-garages-vi-0.17.2.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.17.2) from korpsicle. Cache the dependencies from that catalog revision with `cargo fetch --locked --manifest-path real-garages-vi/Cargo.toml` if needed. From this SDK directory run the following.

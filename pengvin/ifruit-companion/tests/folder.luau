@@ -42,14 +42,15 @@ local vise = {
     joaat=function() return 888 end,
     on_tick=function(fn) tick = fn end,
 }
-local icons, labels = {}, {}
+local icons, labels, joins = {}, {}, {}
 local width = 1080 * 690 / 1206
 local draw = {
     width=function() return width end, backend=function() return "game" end,
-    begin_frame=function() table.clear(icons) table.clear(labels) selected = nil end,
+    begin_frame=function() table.clear(icons) table.clear(labels) table.clear(joins) selected = nil end,
     end_frame=noop, set_screen=noop, rect=noop, shape=noop, round_rect=noop,
     image=function(pic, x, y, w, h)
-        icons[pic.name] = {(x + w / 2) / width, (y + h / 2) / 1080}
+        icons[pic.name] = {(x + w / 2) / width, (y + h / 2) / 1080, top=y / 1080}
+        joins[pic.name] = {(x + w / 2) / width, (y + h + h / 24) / 1080}
     end,
     text=function(text, x, y, style)
         if string.match(text, "^App ") then
@@ -116,6 +117,9 @@ assert(selected == "App 1" and labels["App 9"] and not labels["App 10"])
 send("tap", labels["App 5"], page, 900) step()
 tap(icons["App 3"]) step()
 tap(labels["App 3"]) step()
+tap(joins["App 3"]) step()
+tap({(joins["App 1"][1] + joins["App 2"][1]) / 2, joins["App 1"][2]}) step()
+tap({labels["App 1"][1], (labels["App 1"][2] + icons["App 4"].top) / 2}) step()
 tap({(icons["App 1"][1] + icons["App 2"][1]) / 2, icons["App 1"][2]}) step()
 assert(selected == "App 1" and #launches == 0, "held tap, locked icon, label or gap acted on a tile")
 
@@ -193,4 +197,7 @@ tap(icons["App 5"]) step()
 assert(not page.open and surface == 35 and #launches == 2 and launches[2] == 105, "native launch")
 step(5)
 assert(#launches == 2 and not watched, "duplicate launch or stuck Select")
-print("Folder labels, icons, page changes, input priority and handover passed")
+open()
+tap(joins["App 7"]) step(6)
+assert(#launches == 3 and launches[3] == 107 and not watched, "tap between icon and its label missed")
+print("Folder labels, icons, same-tile taps, page changes, input priority and handover passed")

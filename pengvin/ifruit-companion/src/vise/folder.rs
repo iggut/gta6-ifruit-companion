@@ -147,7 +147,9 @@ local function read_handset(sig, pressed)
             local dx, dy = (action.x - icon.x) / icon.rx, (action.y - icon.y) / icon.ry
             local label = math.abs(action.x - icon.x) < icon.half
                 and action.y >= icon.top and action.y < icon.bottom
-            if dx * dx + dy * dy <= 1 or label then
+            -- Join each icon to its own label without growing into the next cell.
+            local under = math.abs(dx) <= 1 and dy >= 1 and action.y < icon.top
+            if dx * dx + dy * dy <= 1 or under or label then
                 if hit ~= nil then return end
                 hit = idx
             end
