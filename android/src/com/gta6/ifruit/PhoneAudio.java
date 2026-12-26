@@ -17,7 +17,7 @@ final class PhoneAudio {
     private final View window;
     private final AudioManager audio;
     private SoundPool pool;
-    // A near-simultaneous Back click must not cut off a call transition.
+    // Allow one navigation, outgoing call, incoming call and text effect at once.
     private final int[] streams = new int[PhoneSound.Channel.values().length];
 
     PhoneAudio(View window) {
@@ -96,7 +96,7 @@ final class PhoneAudio {
                 if (clip == 0) return;
                 int channel = event.channel.ordinal();
                 stopStream(channel);
-                int priority = event.channel == PhoneSound.Channel.ALERT ? 2 : 1;
+                int priority = event.channel.alert() ? 2 : 1;
                 int playing = pool.play(clip, 1f, 1f, priority, 0, 1f);
                 streams[channel] = playing;
                 if (playing != 0 && Log.isLoggable(TAG, Log.DEBUG))

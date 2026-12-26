@@ -2,7 +2,15 @@ package com.gta6.ifruit;
 
 /** A transient phone event. The server can only select a built-in effect. */
 final class PhoneSound {
-    enum Channel { NAVIGATION, OUTGOING, ALERT }
+    // A new clip replaces only the last sound on its own channel. A call
+    // ending should interrupt its ring even when a text arrived in between.
+    enum Channel {
+        NAVIGATION, OUTGOING, INCOMING, MESSAGE;
+
+        boolean alert() {
+            return this == INCOMING || this == MESSAGE;
+        }
+    }
 
     final int id;
     final String cue;
@@ -25,8 +33,10 @@ final class PhoneSound {
                 return new PhoneSound((int)id, (String)cue, Channel.NAVIGATION, startedMs);
             case "ringback": case "pickup": case "hangup":
                 return new PhoneSound((int)id, (String)cue, Channel.OUTGOING, startedMs);
-            case "message": case "ring": case "end":
-                return new PhoneSound((int)id, (String)cue, Channel.ALERT, startedMs);
+            case "ring": case "end":
+                return new PhoneSound((int)id, (String)cue, Channel.INCOMING, startedMs);
+            case "message":
+                return new PhoneSound((int)id, (String)cue, Channel.MESSAGE, startedMs);
             default:
                 return null;
         }
@@ -58,7 +68,7 @@ final class PhoneSound {
             recent[next] = event.id;
             next = (next + 1) % recent.length;
             long ageMs = nowMs - event.startedMs;
-            return audible && (!standby || event.channel == Channel.ALERT) && ageMs >= 0 && ageMs <= 250;
+            return audible && (!standby || event.channel.alert()) && ageMs >= 0 && ageMs <= 250;
         }
     }
 }

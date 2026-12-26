@@ -9,6 +9,26 @@ public final class PhoneSoundTest {
         return PhoneSound.from(id, cue, 0);
     }
 
+    private static void overlappingAlerts() {
+        Object owner = new Object();
+        PhoneSound.Gate gate = new PhoneSound.Gate();
+        int id = 30;
+        for (boolean standby : new boolean[] {false, true}) {
+            gate.listen(owner, standby);
+            PhoneSound ring = event(id++, "ring");
+            PhoneSound text = event(id++, "message");
+            PhoneSound end = event(id++, "end");
+            require(gate.accept(owner, ring, 1, true), "incoming ring");
+            require(gate.accept(owner, text, 15, true), "text during ring");
+            require(gate.accept(owner, end, 29, true), "end during text");
+            require(ring.channel == end.channel, "ending the call must stop its ring");
+            require(text.channel != ring.channel, "call transitions must leave texts playing");
+            require(text.channel != event(1, "move").channel
+                    && text.channel != event(2, "pickup").channel, "independent message stream");
+            require(!gate.accept(owner, text, 32, true), "no replay after call");
+        }
+    }
+
     private static void outgoingCalls() {
         Object socket = new Object(), old = new Object();
         PhoneSound.Gate gate = new PhoneSound.Gate();
@@ -39,6 +59,7 @@ public final class PhoneSoundTest {
     }
 
     public static void main(String[] args) {
+        overlappingAlerts();
         outgoingCalls();
         for (String cue : new String[] {"move", "select", "back", "message", "ring", "end"}) {
             PhoneSound event = event(Integer.MAX_VALUE, cue);

@@ -32,7 +32,7 @@ On a paired host that supports previews, the same connection carries alerts thro
 
 ## Phone sounds
 
-Compatible hosts send live navigation, message and call events. Android plays [short original effects](phone_sounds.py) locally using media volume. Only alerts play on standby. Silent mode, vibrate mode, muted media and leaving the app silence the effects. Reconnecting never replays a notification from the status screen.
+Compatible hosts send live navigation, message and call events. Android plays [short original effects](phone_sounds.py) locally using media volume. Texts and incoming calls can sound together, including on standby. Ending a call stops its ring and lets the text chime finish. Silent mode, vibrate mode, muted media and leaving the app silence the effects. Reconnecting never replays a notification from the status screen.
 
 With iFruit open, supported mods can play short outgoing ringback, pickup and hangup sounds. Android gives these effects a separate playback stream so that a tap or a message can sound at the same time. Outgoing effects stop when you put iFruit away.
 
