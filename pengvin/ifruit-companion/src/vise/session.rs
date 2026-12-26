@@ -71,6 +71,7 @@ pub(crate) struct Session {
     // extend it, even if we keep retrying the probe while waiting for a reply.
     deadline: Option<Instant>,
     owner: Option<Page>,
+    provider: Option<u64>,
     conflict: bool,
     seq: u32,
     finger: Option<Finger>,
@@ -102,6 +103,7 @@ impl Session {
     pub(crate) fn reset(&mut self) {
         self.cancel();
         self.owner = None;
+        self.provider = None;
         self.conflict = false;
         self.display = None;
         self.last_probe = None;
@@ -113,7 +115,12 @@ impl Session {
         self.deadline.is_some_and(|until| now >= until)
     }
     pub(crate) fn active(&self) -> bool {
-        !self.conflict && self.owner.is_some() && !self.expired(Instant::now())
+        !self.conflict
+            && (self.owner.is_some() || self.provider.is_some())
+            && !self.expired(Instant::now())
+    }
+    pub(crate) fn requires_route(&self) -> bool {
+        self.provider.is_some()
     }
     pub(crate) fn tap_select(&self) -> bool {
         self.owner.as_ref().is_some_and(|page| page.tap_select)
@@ -238,6 +245,30 @@ impl Session {
         if finger.axis.is_none() && dx.hypot(dy) >= 0.021 {
             finger.axis = Some(usize::from(dy.abs() >= dx.abs()));
         }
+        if self.provider.is_some()
+            && let Some(axis) = finger.axis
+        {
+            // Private layers often repaint after every step. Dispatch the
+            // entire swipe once on release, against the original revision.
+            if down {
+                self.finger = Some(finger);
+            } else if axis == 1 && dy.abs() >= 0.04 {
+                self.push(Action {
+                    kind: "scroll",
+                    x: 0.,
+                    y: -dy,
+                    held_ms: None,
+                });
+            } else if axis == 0 && dx.abs() >= 0.05 {
+                self.push(Action {
+                    kind: if dx > 0. { "right" } else { "left" },
+                    x: 0.,
+                    y: 0.,
+                    held_ms: None,
+                });
+            }
+            return;
+        }
         if let Some(axis) = finger.axis {
             // Drag the list with the finger. Horizontal movement follows
             // the direction of the gesture (folder navigation and steppers).
@@ -287,7 +318,7 @@ impl Session {
 
     pub(crate) fn tick(&mut self, display: Option<Display>, now: Instant) -> Option<Value> {
         let display = display.filter(|d| d.readable && d.id >= 0);
-        if self.display != display || self.expired(now) {
+        if self.provider.is_some() || self.display != display || self.expired(now) {
             self.reset();
             self.display = display;
             if display.is_some() {
@@ -316,7 +347,57 @@ impl Session {
     }
 
     fn next_action(&mut self, target: i32, now: Instant) -> Option<Value> {
+        self.owner.as_ref()?;
+        let a = self.pop(now)?;
         let owner = self.owner.as_ref()?;
+        let mut event = json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
+                "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y});
+        if let Some(ms) = a.held_ms {
+            event["held_ms"] = ms.into();
+        }
+        Some(event)
+    }
+
+    pub(crate) fn refresh_provider(&mut self, generation: Option<u64>, now: Instant) {
+        if self.provider != generation || generation.is_none() || self.expired(now) {
+            self.reset();
+        }
+        self.provider = generation;
+        self.deadline = generation.map(|_| now + TIMEOUT);
+    }
+
+    pub(crate) fn poll_provider(&mut self, generation: u64, blocked: bool, now: Instant) -> u64 {
+        if self.provider != Some(generation) {
+            return 0;
+        }
+        if blocked || self.expired(now) {
+            self.cancel();
+            return 0;
+        }
+        let Some(a) = self.pop(now) else {
+            return 0;
+        };
+        // v1 has no hold action. Never downgrade one into a tap.
+        let xy = |v: f32| (v * 65535.).round() as u64;
+        match a.kind {
+            "tap" if a.held_ms.is_none() => 1 | (xy(a.x) << 8) | (xy(a.y) << 24),
+            "up" => 2,
+            "down" => 3,
+            "left" => 4,
+            "right" => 5,
+            "back" => 6,
+            "accept" => 7,
+            "tab_left" => 8,
+            "tab_right" => 9,
+            "scroll" => {
+                let steps = (a.y.abs() / 0.085).round().clamp(1., 5.) as u64;
+                (if a.y > 0. { 10 } else { 11 }) | (steps << 8)
+            }
+            _ => 0,
+        }
+    }
+
+    fn pop(&mut self, now: Instant) -> Option<Action> {
         if self
             .sent
             .is_some_and(|sent| now.duration_since(sent) < Duration::from_millis(42))
@@ -329,12 +410,7 @@ impl Session {
             }
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
-            let mut event = json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
-                "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y});
-            if let Some(ms) = a.held_ms {
-                event["held_ms"] = ms.into();
-            }
-            return Some(event);
+            return Some(a);
         }
         None
     }

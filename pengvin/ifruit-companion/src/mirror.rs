@@ -15,6 +15,7 @@ use std::sync::{
 pub(super) enum Route {
     Native,
     Attached(Display),
+    Provider(u64),
     Managed { app: u32, screen: u64 },
     Overlay,
     Protected,

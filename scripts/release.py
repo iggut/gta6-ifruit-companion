@@ -196,6 +196,10 @@ def verify():
             "renderer.py",
             "pengvin-0.3.1-phone.patch",
             "pengvin-post-paint.patch",
+            "sdk/README.md",
+            "sdk/ifruit_phone.rs",
+            "sdk/pandamart-7.0.1.patch",
+            "sdk/LICENSE-PandaMart-MIT.txt",
             "relay/ifruit-relay.py",
         ]:
             require(
@@ -216,7 +220,8 @@ def verify():
         so.chmod(0o700)
         symbols = output("nm", "-D", "--defined-only", so).splitlines()
         require(
-            len(symbols) == 1 and symbols[0].endswith(" pengvin_mod_entry"),
+            sorted(line.split()[-1] for line in symbols)
+            == ["ifruit_phone_v1", "pengvin_mod_entry"],
             "Unexpected ABI",
         )
         require("not found" not in output("ldd", so), "Unresolved dependency")

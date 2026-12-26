@@ -8,6 +8,7 @@ mod mirror;
 mod phone_display;
 mod phone_state;
 mod phone_touch;
+mod provider;
 mod server;
 mod vise;
 mod wake;
@@ -173,7 +174,16 @@ impl LatestRgba {
     // The encoder may be finishing a JPEG from the old app while the
     // script thread changes screens. Invalidate it before clearing the cache.
     fn invalidate(&self) {
+        self.retire(false);
+    }
+
+    fn retire(&self, protect: bool) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A native callback racing the switch must not enter the new epoch
+        // while the target watcher is still being reconfigured.
+        if protect {
+            slots.attached = Some(0);
+        }
         self.epoch.fetch_add(1, Ordering::Release);
         slots.pending = FrameKind::None;
     }
@@ -219,26 +229,30 @@ impl LatestRgba {
         if slots.rejected == Some(generation) || slots.attached.is_some_and(|id| id != generation) {
             return;
         }
-        // The wire and phone clients use a portrait canvas. Pack a landscape
-        // surface clockwise just as PengVIn does for its rotated apps.
-        for (y, row) in slots
-            .app_buf
-            .as_chunks_mut::<{ WIDTH as usize * 4 }>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (sx, sy) = if width > height {
-                    (
-                        y * width / HEIGHT as usize,
-                        height - 1 - x * height / WIDTH as usize,
-                    )
-                } else {
-                    (x * width / WIDTH as usize, y * height / HEIGHT as usize)
-                };
-                let i = (sy * width + sx) * 4;
-                pixel.copy_from_slice(&data[i..i + 4]);
+        if data.len() == RGBA_BYTES && width == WIDTH as usize && height == HEIGHT as usize {
+            slots.app_buf.copy_from_slice(data);
+        } else {
+            // The wire and phone clients use a portrait canvas. Pack a landscape
+            // surface clockwise just as PengVIn does for its rotated apps.
+            for (y, row) in slots
+                .app_buf
+                .as_chunks_mut::<{ WIDTH as usize * 4 }>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (sx, sy) = if width > height {
+                        (
+                            y * width / HEIGHT as usize,
+                            height - 1 - x * height / WIDTH as usize,
+                        )
+                    } else {
+                        (x * width / WIDTH as usize, y * height / HEIGHT as usize)
+                    };
+                    let i = (sy * width + sx) * 4;
+                    pixel.copy_from_slice(&data[i..i + 4]);
+                }
             }
         }
         slots.buffered_app = Some(generation);
@@ -733,6 +747,7 @@ impl NativeMod for Companion {
             })
             .map_err(|error| error.to_string())?;
 
+        provider::connect(&bridge);
         Ok(Self {
             host,
             capture: Capture {
@@ -1171,25 +1186,39 @@ impl NativeMod for Companion {
         }
         let painted = self.capture.paint.screen();
         let composed = watch.as_ref().is_some_and(|w| w.composed);
-        let route = mirror::Route::select(display, phone, painted, composed)
-            .guard_overlay(watching && self.bridge.vise_overlay.load(Ordering::Acquire));
+        let base = mirror::Route::select(display, phone, painted, composed);
+        let (route, pixels) = self
+            .bridge
+            .surface
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .route(
+                base,
+                watching,
+                self.bridge.vise_overlay.load(Ordering::Acquire),
+                Instant::now(),
+            );
         let app = route != mirror::Route::Native;
         let mut previous = self.route.lock().unwrap();
         let changed = *previous != route;
         if changed || disconnect {
             self.host
                 .log(LogLevel::Info, &format!("iFruit phone source {route:?}"));
+            self.capture.latest.retire(matches!(
+                route,
+                mirror::Route::Attached(_) | mirror::Route::Protected | mirror::Route::Provider(_)
+            ));
             self.bridge.switch_route(app, route.managed());
-            self.capture.latest.invalidate();
             self.bridge.latest.send_replace(None);
         }
-        if let Some(handles) = watch.as_mut() {
+        if watching {
             // Reconfigure the mailbox before registering a new callback.
             // Never hold its lock while waiting for an old callback to stop.
             // Generation zero is reserved for a protected, unobservable
             // display. Never relay the live native grid behind it.
             let active = match route {
                 mirror::Route::Protected => Some(0),
+                mirror::Route::Provider(id) => Some(id),
                 mirror::Route::Attached(d) if !d.readable => {
                     if changed {
                         self.capture.latest.forget_app();
@@ -1201,6 +1230,16 @@ impl NativeMod for Companion {
             self.capture
                 .latest
                 .update_display(active, target_fps, Instant::now());
+            if let (mirror::Route::Provider(id), Some(rgba)) = (route, pixels) {
+                self.capture
+                    .latest
+                    .publish_app(&rgba, id, WIDTH as usize, HEIGHT as usize);
+                self.capture
+                    .latest
+                    .update_display(Some(id), target_fps, Instant::now());
+            }
+        }
+        if let Some(handles) = watch.as_mut() {
             mirror::TargetWatch::sync(
                 &mut handles.target,
                 self.host,
@@ -1278,12 +1317,25 @@ impl NativeMod for Companion {
             vise::native_back(self.host);
         }
         let can_control = watching && focused && self.bridge.latest.borrow().is_some();
-        self.bridge
-            .pump_handset(self.host, display.filter(|d| d.readable && can_control));
+        if let mirror::Route::Provider(id) = route {
+            let enabled = can_control && self.bridge.menu_ready();
+            self.bridge
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .refresh_provider(enabled.then_some(id), Instant::now());
+        } else {
+            self.bridge.pump_handset(
+                self.host,
+                display
+                    .filter(|d| d.readable && can_control && route == mirror::Route::Attached(*d)),
+            );
+        }
         self.bridge.notify_status();
     }
 
     fn shutdown(&self) {
+        provider::disconnect(&self.bridge);
         vise::shutdown(self.host);
         if let Some(display) = &self.phone_display {
             display.remove(self.host);
@@ -1445,6 +1497,24 @@ declare_mod!(Companion);
 mod tests {
     use super::*;
     const APP_BYTES: usize = 690 * 1206 * 4;
+
+    #[test]
+    fn a_native_frame_during_handoff_cannot_cover_a_private_app() {
+        let mailbox = LatestRgba::new();
+        let mut frame = vec![1; RGBA_BYTES];
+        mailbox.retire(true);
+        mailbox.publish_phone(&frame);
+        assert!(mailbox.take_into(&mut frame, Duration::ZERO).is_none());
+        let now = Instant::now();
+        mailbox.update_display(Some(5), 60, now);
+        mailbox.publish_app(&vec![2; RGBA_BYTES], 5, 512, 1024);
+        mailbox.update_display(Some(5), 60, now);
+        assert!(matches!(
+            mailbox.take_into(&mut frame, Duration::ZERO),
+            Some((TakenFrame::App, _))
+        ));
+        assert!(frame.iter().all(|v| *v == 2));
+    }
 
     #[test]
     fn phone_cam_byte_verification_matches_expected() {

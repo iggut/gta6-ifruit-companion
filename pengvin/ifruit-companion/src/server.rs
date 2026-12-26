@@ -411,6 +411,8 @@ pub struct Bridge {
     managed_app: AtomicU32,
     #[cfg(unix)]
     pub(crate) handset: Mutex<crate::vise::Session>,
+    #[cfg(unix)]
+    pub(crate) surface: Mutex<crate::provider::Surface>,
     pub cell_cam_active: AtomicBool,
     pub camera_active: AtomicBool,
     pub camera: crate::camera::Controller,
@@ -480,6 +482,8 @@ impl Bridge {
             managed_app: AtomicU32::new(0),
             #[cfg(unix)]
             handset: Mutex::default(),
+            #[cfg(unix)]
+            surface: Mutex::default(),
             cell_cam_active: AtomicBool::new(false),
             camera_active: AtomicBool::new(false),
             camera: crate::camera::Controller::new(),
@@ -748,14 +752,14 @@ impl Bridge {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
         }
         #[cfg(unix)]
-        if self.menu_ready()
-            && self
-                .handset
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .buttons(controls, replace)
-        {
-            return Ok(Json(json!({"ok":true,"menu_touch":true})));
+        if self.menu_ready() {
+            let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+            if menu.requires_route() && route_id.is_none() {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+            }
+            if menu.buttons(controls, replace) {
+                return Ok(Json(json!({"ok":true,"menu_touch":true})));
+            }
         }
         #[cfg(unix)]
         if self.vise_overlay.load(Ordering::Acquire) {
@@ -1125,7 +1129,7 @@ const HTTP_TOUCH: u64 = 0;
 
 impl Bridge {
     #[cfg(unix)]
-    fn menu_ready(&self) -> bool {
+    pub(crate) fn menu_ready(&self) -> bool {
         self.app_screen.load(Ordering::Acquire)
             && self.managed_app.load(Ordering::Acquire) == 0
             && self.ready.load(Ordering::Acquire)
@@ -1326,6 +1330,9 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     #[cfg(unix)]
     if bridge.app_screen.load(Ordering::Acquire) {
         let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());
+        if menu.requires_route() && route_id.is_none() {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
         if !bridge.menu_ready() || !menu.active() || (*owner == Some(id) && !menu.touching()) {
             // A page change discarded the original press. Further moves or
             // the lift may not start or activate an item on the new page.
@@ -1756,6 +1763,38 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn private_surface_never_accepts_unscoped_or_previous_page_input() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let select = [Control::Button(0x0d, Duration::ZERO)];
+        let touch = |route_id| TouchEvent {
+            route_id,
+            x: Some(0.3),
+            y: Some(0.75),
+            down: Some(1),
+            ..Default::default()
+        };
+        let mut old = None;
+        for page in 1..=2 {
+            bridge.switch_route(true, 0);
+            bridge
+                .handset
+                .lock()
+                .unwrap()
+                .refresh_provider(Some(page), Instant::now());
+            assert!(bridge.try_routed(&select, false, old).is_err());
+            assert!(socket.send(touch(old)).is_err());
+            let id = Some(bridge.status_snapshot().route_id);
+            assert!(socket.send(touch(id)).is_ok());
+            assert!(bridge.try_routed(&select, false, id).is_ok());
+            old = id;
+        }
+        bridge.switch_route(false, 0);
+        assert!(bridge.pop_command().is_none());
+    }
+
     #[tokio::test]
     async fn delayed_vise_requests_cannot_act_on_a_different_app_or_cancel_a_new_touch() {
         let bridge = native_phone();

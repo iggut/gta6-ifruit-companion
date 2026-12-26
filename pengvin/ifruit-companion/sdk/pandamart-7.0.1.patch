@@ -1,0 +1,1218 @@
+diff --git a/port/crates/larp-gpu/src/phonescreen/page.rs b/port/crates/larp-gpu/src/phonescreen/page.rs
+index 413b829..9a76ce8 100644
+--- a/port/crates/larp-gpu/src/phonescreen/page.rs
++++ b/port/crates/larp-gpu/src/phonescreen/page.rs
+@@ -14,6 +14,34 @@ use super::text::{Font, Surface};
+ #[path = "pandakea.rs"]
+ mod pandakea;
+ 
++/// Indices are absolute within the painted Page, before scrolling.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub enum Hit {
++    Row(usize),
++    Tab(usize),
++    Back,
++    Accept,
++    Left,
++    Right,
++    Up,
++    Down,
++}
++
++pub(super) struct Target {
++    rect: [i32; 4],
++    radius: f32,
++    pub(super) hit: Option<Hit>,
++}
++
++impl Target {
++    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
++        let [l, t, r, b] = self.rect.map(|v| v as f32);
++        if x < l || x >= r || y < t || y >= b { return false; }
++        let d = self.radius.min((r - l) * 0.5).min((b - t) * 0.5);
++        d == 0.0 || (x - x.clamp(l + d, r - d)).powi(2) + (y - y.clamp(t + d, b - d)).powi(2) <= d * d
++    }
++}
++
+ /// The ids select illustrations without using translated names or prices.
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum Showroom {
+@@ -395,6 +423,10 @@ pub fn draw(page: &Page, width: u32, height: u32) -> Vec<[u8; 4]> {
+ /// As [`draw`], over `base` (RGBA rows of the same size) where the page
+ /// leaves the picture as it is (the home-screen icon's surroundings).
+ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -> Vec<[u8; 4]> {
++    draw_frame(page, width, height, base).0
++}
++
++pub(super) fn draw_frame(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -> (Vec<[u8; 4]>, Vec<Target>) {
+     let mut c = Canvas::new(width, height);
+     if let Some(base) = base.filter(|b| b.len() == (width * height) as usize) {
+         c.fill_from(base);
+@@ -444,12 +476,13 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
+             }
+         }
+     }
+-    px
++    (px, c.targets)
+ }
+ 
+ /// The picture (32-bit, top-down) the page is drawn into.
+ struct Canvas {
+     surface: Surface,
++    targets: Vec<Target>,
+     lang: larp_i18n::Lang,
+     w: i32,
+     h: i32,
+@@ -471,7 +504,11 @@ struct Canvas {
+ impl Canvas {
+     fn new(width: u32, height: u32) -> Canvas {
+         let (w, h) = (width.max(1) as i32, height.max(1) as i32);
+-        Canvas { surface: Surface::new(w, h), lang: larp_i18n::current(), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
++        Canvas { surface: Surface::new(w, h), targets: Vec::new(), lang: larp_i18n::current(), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
++    }
++
++    fn target(&mut self, rect: [i32; 4], hit: Hit) {
++        self.targets.push(Target { rect, radius: 0.0, hit: Some(hit) });
+     }
+ 
+     /// The bitmap takes `base`'s pixels (RGBA, w x h).
+@@ -710,7 +747,10 @@ impl Canvas {
+                 Some(to) => format!("\u{2039}  {to}"),
+                 None => "\u{2039}".to_owned(),
+             };
+-            self.text(margin, self.px(HEAD_Y), 14.0, 400, SANS, SOFT, &back, (w - 2 * margin - money_w - self.px(12.0)).max(self.px(30.0)), 0);
++            let max = (w - 2 * margin - money_w - self.px(12.0)).max(self.px(30.0));
++            self.text(margin, self.px(HEAD_Y), 14.0, 400, SANS, SOFT, &back, max, 0);
++            let width = self.measure(&self.font(14.0, 400, SANS), &back).clamp(self.px(24.0), max);
++            self.target([margin - self.px(6.0), self.px(5.0), margin + width, self.px(KICK_Y)], Hit::Back);
+         }
+         // The kicker (green) and the title (serif). A long name gets smaller
+         // (to 60 %) before it is cut.
+@@ -733,6 +773,8 @@ impl Canvas {
+             self.text(self.px(4.0), top + self.px(8.0), 8.5, 400, SANS, DIM, "LB", hint, 0);
+             self.text(w - self.px(4.0), top + self.px(8.0), 8.5, 400, SANS, DIM, "RB", hint, 2);
+             let (x0, x1) = (self.px(18.0), w - self.px(18.0));
++            self.target([0, top, x0, top + row_h], Hit::Left);
++            self.target([x1, top, w, top + row_h], Hit::Right);
+             // The largest type at which all the names fit with a gap between
+             // them; each name's cell as wide as the name, the room left shared.
+             let gap = self.px(6.0);
+@@ -753,6 +795,9 @@ impl Canvas {
+                 let cell = widths[i] + spare;
+                 let cx = x + cell / 2;
+                 let chosen = i == page.tab;
++                if widths[i] > 0 && x + cell <= x1 {
++                    self.target([x, top, x + cell, top + row_h], Hit::Tab(i));
++                }
+                 self.text(cx, top + self.px(14.0 - size * 0.55), size, 400, SANS, if chosen { TEXT } else { DIM }, name, cell + gap, 1);
+                 if chosen {
+                     self.round_rect(cx - widths[i] / 2, top + row_h - self.px(2.5), cx + widths[i] / 2, top + row_h, 0.0, ACCENT);
+@@ -823,11 +868,33 @@ impl Canvas {
+             self.text(w / 2, y + ph / 2 - self.px(10.0), 15.0, 400, SERIF, DIM, none, w - 2 * margin, 1);
+         }
+         y += lead;
++        let fade = self.px(20.0).max(1);
++        let visible_top = if off > 0 { top + fade } else { top };
++        let visible_bottom = if content - off > room { bottom - fade } else { bottom };
+         let mut last_hair = None;
+         for (i, row) in page.rows.iter().enumerate() {
+             let rh = heights[i];
+             if y + rh > top && y < bottom {
+                 self.row(row, page.chosen == Some(i), margin, y, w - margin, y + rh);
++                if !row.disabled && matches!(row.kind, RowKind::Item | RowKind::Button) {
++                    let inset = if row.kind == RowKind::Button { self.px(5.0) } else { 0 };
++                    let first = (y + inset).max(visible_top);
++                    let last = (y + rh - inset).min(visible_bottom);
++                    if first < last {
++                        self.target([margin, first, w - margin, last], Hit::Row(i));
++                        // The parking lot's selected search character is a stepper.
++                        if page.chosen == Some(i) && row.kind == RowKind::Item
++                            && let Some(v) = row.value.as_ref().filter(|v| v.starts_with("< ") && v.ends_with(" >"))
++                        {
++                            let font = self.font(14.5, 400, SANS);
++                            let right = w - margin;
++                            let left = right - self.measure(&font, v);
++                            let arrow = self.measure(&font, "< ");
++                            self.target([left, first, left + arrow, last], Hit::Left);
++                            self.target([right - arrow, first, right, last], Hit::Right);
++                        }
++                    }
++                }
+             }
+             last_hair = matches!(row.kind, RowKind::Item | RowKind::State | RowKind::Bar).then_some(y + rh);
+             y += rh;
+@@ -844,7 +911,6 @@ impl Canvas {
+             }
+         }
+         // The fades: above when scrolled, below when more follows.
+-        let fade = self.px(20.0).max(1);
+         if off > 0 {
+             for k in 0..fade {
+                 for x in 0..w {
+@@ -876,6 +942,8 @@ impl Canvas {
+             let nh = self.px(22.0 + 19.0 * lines.len().min(4) as f32);
+             // (Under the title, so the page's name stays readable.)
+             let y0 = self.px(TITLE_Y + TITLE_SIZE + 10.0);
++            // The notice occludes any tabs and rows below it.
++            self.targets.push(Target { rect: [x0, y0, x1, y0 + nh], radius: 0.0, hit: None });
+             self.round_rect(x0, y0, x1, y0 + nh, 0.0, NOTICE);
+             let edge = if page.notice_refused { 0xd9a441 } else { 0x6a6f78 };
+             self.outline(x0, y0, x1, y0 + nh, self.px(1.0).max(1), edge, 1.0);
+diff --git a/port/crates/larp-gpu/src/phonescreen/pandakea.rs b/port/crates/larp-gpu/src/phonescreen/pandakea.rs
+index cb5a5a3..a79749f 100644
+--- a/port/crates/larp-gpu/src/phonescreen/pandakea.rs
++++ b/port/crates/larp-gpu/src/phonescreen/pandakea.rs
+@@ -1,6 +1,6 @@
+ //! Pandakea's phone pages. All positions are logical phone units, using
+ //! the same texture and input as the other phone apps.
+-use super::{Canvas, Page, SANS, Showroom, Source, scaled_photo};
++use super::{Canvas, Hit, Page, RowKind, SANS, Showroom, Source, Target, scaled_photo};
+ 
+ const NAVY: u32 = 0x092b54;
+ const BLUE: u32 = 0x0055b8;
+@@ -17,6 +17,28 @@ impl Shop<'_> {
+         c.round_rect(c.px(x), c.px(y), c.px(x + w), c.px(y + h), r * c.u, color);
+     }
+ 
++    fn control(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: u32, hit: Option<Hit>) {
++        self.block(x, y, w, h, r, color);
++        let c = &mut self.0;
++        if hit.is_some() && y + h <= 587. {
++            c.targets.push(Target {
++                rect: [c.px(x), c.px(y), c.px(x + w), c.px(y + h)],
++                radius: r * c.u,
++                hit,
++            });
++        }
++    }
++
++    fn back(&mut self, p: &Page, y: f32, width: f32, size: f32) {
++        let label = format!("‹  {}", p.back_to.as_deref().unwrap_or("Back"));
++        self.print(15., y, width, size, 600, BLUE, &label, 0);
++        if p.back {
++            let c = &mut self.0;
++            let w = c.measure(&c.font(size, 600, SANS), &label).min(c.px(width));
++            c.target([c.px(10.), c.px(67.), c.px(15.) + w, c.px(97.)], Hit::Back);
++        }
++    }
++
+     fn print(
+         &mut self,
+         x: f32,
+@@ -90,16 +112,7 @@ impl Shop<'_> {
+         let visible = if home { 8 } else { 5 };
+         let start = (at / visible) * visible;
+         let end = (start + visible).min(p.rows.len());
+-        self.print(
+-            15.,
+-            76.,
+-            284.,
+-            13.5,
+-            600,
+-            BLUE,
+-            &format!("‹  {}", p.back_to.as_deref().unwrap_or("Back")),
+-            0,
+-        );
++        self.back(p, 76., 284., 13.5);
+         self.print(15., 97., 223., 22., 800, NAVY, &p.title, 0);
+         self.print(
+             305.,
+@@ -116,7 +129,8 @@ impl Shop<'_> {
+             let active = at == index;
+             let bg = if active { SUN } else { WHITE };
+             let fg = if row.disabled { MUTED } else { NAVY };
+-            self.block(11., y, 298., height - 4., 4., bg);
++            let hit = (!row.disabled && row.kind == RowKind::Item).then_some(Hit::Row(index));
++            self.control([11., y, 298., height - 4.], 4., bg, hit);
+             if home {
+                 if let Some(&kind) = icons.get(index) {
+                     self.art(kind, 16., y + 5., 65., 38.);
+@@ -189,20 +203,22 @@ impl Shop<'_> {
+             );
+         }
+         let total = p.rows.len().div_ceil(visible).max(1);
+-        self.print(
+-            15.,
+-            558.,
+-            199.,
+-            13.,
+-            600,
+-            BLUE,
+-            if total > 1 {
+-                "‹  Previous    ·    Next  ›"
+-            } else {
+-                "Choose a piece"
+-            },
+-            0,
+-        );
++        const NAV: &str = "‹  Previous    ·    Next  ›";
++        self.print(15., 558., 199., 13., 600, BLUE, if total > 1 { NAV } else { "Choose a piece" }, 0);
++        if total > 1 {
++            let c = &mut self.0;
++            let font = c.font(13., 600, SANS);
++            let (x, y, bottom) = (c.px(15.), c.px(553.), c.px(585.));
++            let width = c.measure(&font, NAV);
++            if width <= c.px(199.) {
++                if start > 0 {
++                    c.target([x, y, x + c.measure(&font, "‹  Previous"), bottom], Hit::Left);
++                }
++                if end < p.rows.len() {
++                    c.target([x + c.measure(&font, "‹  Previous    ·    "), y, x + width, bottom], Hit::Right);
++                }
++            }
++        }
+         self.print(
+             304.,
+             558.,
+@@ -216,16 +232,7 @@ impl Shop<'_> {
+     }
+ 
+     fn product(&mut self, p: &Page, id: u16) {
+-        self.print(
+-            15.,
+-            75.,
+-            200.,
+-            14.,
+-            600,
+-            BLUE,
+-            &format!("‹  {}", p.back_to.as_deref().unwrap_or("Back")),
+-            0,
+-        );
++        self.back(p, 75., 200., 14.);
+         self.print(
+             305.,
+             77.,
+@@ -289,7 +296,8 @@ impl Shop<'_> {
+             let on = Some(i) == p.chosen;
+             let y = 454. + i as f32 * 57.;
+             let fg = if on { WHITE } else { BLUE };
+-            self.block(12., y, 296., 50., 25., if on { BLUE } else { 0xdfe8f2 });
++            let hit = (!row.disabled && row.kind == RowKind::Button).then_some(Hit::Row(i));
++            self.control([12., y, 296., 50.], 25., if on { BLUE } else { 0xdfe8f2 }, hit);
+             self.print(29., y + 12., 170., 17., 700, fg, &row.label, 0);
+             self.print(
+                 292.,
+diff --git a/port/crates/larp-hle/src/settings/lotpage.rs b/port/crates/larp-hle/src/settings/lotpage.rs
+index 521d692..ba56b01 100644
+--- a/port/crates/larp-hle/src/settings/lotpage.rs
++++ b/port/crates/larp-hle/src/settings/lotpage.rs
+@@ -44,6 +44,19 @@ const SORT: usize = 1;
+ const FIRST: usize = 2;
+ 
+ impl Browser {
++    #[cfg(target_os = "linux")]
++    pub(super) fn touch(&mut self, page: &Page, i: usize, allow_confirm: bool) -> Option<(u32, bool)> {
++        if !self.open || page.chosen != Some(self.at) || page.rows.get(i)?.kind != RowKind::Item {
++            return None;
++        }
++        // Focus Search once before adding its currently visible character.
++        // A vehicle tap must never set or remove a waypoint.
++        let confirm = i == SORT || (i == SEARCH && self.at == SEARCH);
++        if confirm && !allow_confirm { return None; }
++        self.at = i;
++        Some((if confirm { CONFIRM } else { 0 }, i >= FIRST))
++    }
++
+     fn found<'a>(&self, inv: &'a Inventory) -> Vec<&'a Vehicle> {
+         let mut rows: Vec<_> = inv.cars.iter().filter(|c| c.matches(&self.query)).collect();
+         match self.sort {
+@@ -218,6 +231,27 @@ mod tests {
+         assert_eq!(b.found(&inv)[0].number(), 100);
+     }
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn touch_selects_a_bay_without_setting_a_waypoint_or_typing_blindly() {
++        let mut b = Browser { open: true, at: SORT, ..Browser::default() };
++        let mut page = Page {
++            rows: vec![Row::item(None, "Search"), Row::item(None, "Sort"), Row::item(None, "Car")],
++            chosen: Some(SORT),
++            ..Page::default()
++        };
++        assert_eq!(b.touch(&page, FIRST, true), Some((0, true)));
++        assert_eq!(b.at, FIRST);
++        assert_eq!(b.touch(&page, SEARCH, true), None);
++        page.chosen = Some(FIRST);
++        assert_eq!(b.touch(&page, FIRST, true), Some((0, true)));
++        assert_eq!(b.touch(&page, SEARCH, true), Some((0, false)));
++        page.chosen = Some(SEARCH);
++        assert_eq!(b.touch(&page, SEARCH, true), Some((CONFIRM, false)));
++        assert_eq!(b.touch(&page, SORT, false), None);
++        assert_eq!(b.at, SEARCH);
++    }
++
+     #[test]
+     fn page_jumps_wrap_and_erase_are_separate() {
+         let inv = full();
+diff --git a/port/crates/larp-hle/src/settings/pandakea.rs b/port/crates/larp-hle/src/settings/pandakea.rs
+index 7fe6816..4e6f3c5 100644
+--- a/port/crates/larp-hle/src/settings/pandakea.rs
++++ b/port/crates/larp-hle/src/settings/pandakea.rs
+@@ -7,6 +7,8 @@ use shop::furniture::{self, Product, Store};
+ 
+ #[derive(Default)]
+ pub(super) struct Browser {
++    #[cfg(target_os = "linux")]
++    shown_home: Option<u32>,
+     screen: Screen,
+     aisle: usize,
+     item: usize,
+@@ -794,6 +796,46 @@ fn actions(store: &Store, p: &Product) -> Vec<(Row, Action)> {
+ }
+ 
+ impl Browser {
++    #[cfg(target_os = "linux")]
++    pub(super) fn current(&self, page: &Page, store: &Store) -> bool {
++        if self.shown_home != store.home { return false; }
++        let depts = departments(store);
++        match (&self.screen, &page.showroom) {
++            (Screen::Departments, Some(Showroom::Departments(ids))) => {
++                depts.iter().map(|p| p.kind).eq(ids.iter().copied())
++            }
++            (Screen::Products, Some(Showroom::Products(ids))) => depts.get(self.aisle).is_some_and(|first| {
++                products(store, first.department).iter().map(|p| p.kind).eq(ids.iter().copied())
++            }),
++            (Screen::Detail, Some(Showroom::Item(kind))) => self.shown.as_ref().is_some_and(|(_, p, slots)| {
++                *kind == p.kind && *slots == store.free && store.items.contains(p)
++            }),
++            _ => false,
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn touch(&mut self, page: &Page, i: usize, allow_confirm: bool) -> Option<(u32, bool)> {
++        let row = page.rows.get(i)?;
++        if row.disabled { return None; }
++        let (at, confirm) = match (&self.screen, page.showroom.as_ref()?) {
++            (Screen::Departments, Showroom::Departments(ids)) if i <= ids.len() && row.kind == RowKind::Item => {
++                (&mut self.aisle, i < ids.len())
++            }
++            (Screen::Products, Showroom::Products(ids)) if i < ids.len() && row.kind == RowKind::Item => {
++                (&mut self.item, true)
++            }
++            (Screen::Detail, Showroom::Item(_)) if row.kind == RowKind::Button => {
++                // Away from home the sole button is Back to collection.
++                (&mut self.button, self.shown.as_ref()?.0.is_none())
++            }
++            _ => return None,
++        };
++        if confirm && !allow_confirm { return None; }
++        *at = i;
++        Some((if confirm { CONFIRM } else { 0 }, !confirm))
++    }
++
+     pub(super) fn act(&mut self, act: u32, store: &Store) -> Action {
+         if act & BACK != 0 {
+             self.screen = match self.screen {
+@@ -861,6 +903,8 @@ impl Browser {
+     }
+ 
+     pub(super) fn page(&mut self, store: &Store, money: Option<String>) -> Page {
++        #[cfg(target_os = "linux")]
++        { self.shown_home = store.home; }
+         let depts = departments(store);
+         let mut out = Page {
+             back: true,
+@@ -1023,6 +1067,54 @@ mod browse_tests {
+         assert_eq!(b.act(CONFIRM, &s), Action::Stay);
+     }
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn direct_browse_never_previews_from_a_tap_or_a_stale_quote() {
++        let mut b = Browser::default();
++        let mut store = showroom(None);
++        let page = b.page(&store, None);
++        assert_eq!(b.touch(&page, 1, true), None); // My furniture is disabled.
++        assert_eq!(b.touch(&page, 0, true), Some((CONFIRM, false)));
++        b.act(CONFIRM, &store);
++        let page = b.page(&store, None);
++        assert_eq!(b.touch(&page, 6, false), None);
++        assert_eq!(b.item, 0);
++        assert_eq!(b.touch(&page, 6, true), Some((CONFIRM, false)));
++        b.act(CONFIRM, &store);
++        let page = b.page(&store, None);
++        assert_eq!(page.showroom, Some(Showroom::Item(6)));
++        assert_eq!(b.touch(&page, 0, true), Some((CONFIRM, false))); // Back to collection.
++        store.home = Some(123);
++        assert!(!b.current(&page, &store));
++        let page = b.page(&store, None);
++        assert!(b.current(&page, &store));
++        assert_eq!(b.touch(&page, 1, true), None); // Price line.
++        for _ in 0..2 {
++            assert_eq!(b.touch(&page, 0, true), Some((0, true)));
++        }
++        store.items[6].price += 1;
++        assert!(!b.current(&page, &store));
++        store.items[6].price -= 1;
++        assert_eq!(b.act(CONFIRM, &store), Action::Preview(123, 6, false));
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn department_arrows_page_by_eight_and_edit_needs_select() {
++        let mut b = Browser::default();
++        let mut store = showroom(Some(123));
++        for (item, department) in store.items.iter_mut().zip(["A", "B", "C", "D", "E", "F", "G", "H"]) {
++            item.department = department;
++        }
++        let page = b.page(&store, None);
++        assert_eq!(b.touch(&page, 8, true), Some((0, true)));
++        b.act(LEFT, &store);
++        assert_eq!(b.aisle, 0);
++        b.act(RIGHT, &store);
++        assert_eq!(b.aisle, 8);
++        assert_eq!(b.act(CONFIRM, &store), Action::Edit(123));
++    }
++
+     #[test]
+     fn buying_an_extra_copy_is_a_separate_choice_and_requires_space() {
+         let mut b = Browser::default();
+diff --git a/port/crates/larp-hle/src/settings/phoneapp.rs b/port/crates/larp-hle/src/settings/phoneapp.rs
+index 7fb4785..fa8ad4e 100644
+--- a/port/crates/larp-hle/src/settings/phoneapp.rs
++++ b/port/crates/larp-hle/src/settings/phoneapp.rs
+@@ -73,6 +73,8 @@ enum Level {
+ 
+ #[derive(Default)]
+ struct App {
++    #[cfg(target_os = "linux")]
++    remote: RemoteState,
+     lot: lotpage::Browser,
+     pandakea: Option<pandakea::Browser>,
+     open: bool,
+@@ -451,6 +453,8 @@ fn open_app(browser: Option<pandakea::Browser>) {
+             return false;
+         }
+         a.pandakea = browser;
++        #[cfg(target_os = "linux")]
++        { a.remote = RemoteState::default(); }
+         a.open = true;
+         a.acquisition = None;
+         a.lot = Default::default();
+@@ -478,6 +482,8 @@ fn open_app(browser: Option<pandakea::Browser>) {
+ 
+ pub(super) fn close() {
+     let was = with(|a| {
++        #[cfg(target_os = "linux")]
++        { a.remote = RemoteState::default(); }
+         if shop::vise_managed() {
+             // Invalidate the worker's frame before the script releases the token.
+             screen::hide();
+@@ -811,6 +817,8 @@ fn follow_screen(now: shop::Screen) {
+ /// claim the phone without a screen transition or another controller poll.
+ pub(super) fn interrupt() {
+     let was_open = with(|a| {
++        #[cfg(target_os = "linux")]
++        { a.remote = RemoteState::default(); }
+         PANEL.store(false, std::sync::atomic::Ordering::Release);
+         shop::set_phone_page(false);
+         a.pandakea = None;
+@@ -834,6 +842,8 @@ pub(crate) fn screen_changed() {
+         interrupt();
+     } else if s != shop::Screen::Home && with(|a| a.open) {
+         with(|a| {
++            #[cfg(target_os = "linux")]
++            { a.remote = RemoteState::default(); }
+             shop::set_phone_page(false);
+             a.open = false;
+             a.pandakea = None;
+@@ -928,6 +938,57 @@ impl App {
+ mod navigation_tests {
+     use super::*;
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn touch_uses_real_rows_and_never_submits_a_setting_on_repeat() {
++        use screen::Hit;
++        let mut app = App { open: true, ..App::default() };
++        let mut touch = Remote {
++            number: 7, hit: Hit::Row(1), key: 0, steps: 1,
++            page: Page {
++                rows: vec![
++                    Row::item(None, "Cars"),
++                    Row::of(RowKind::Note, None, "An explanation"),
++                    Row::item(None, "Price"),
++                    Row::item(None, "The full list"),
++                ],
++                chosen: Some(0),
++                tabs: vec!["Vehicles".into(), "Homes".into()],
++                ..Page::default()
++            },
++        };
++        assert_eq!(touch.prepare(&mut app, true), None);
++        touch.hit = Hit::Row(2);
++        for _ in 0..2 {
++            assert_eq!(touch.prepare(&mut app, true), Some(0));
++            assert_eq!(app.home_at, 1);
++            assert!(app.remote.hint);
++        }
++        touch.hit = Hit::Accept;
++        touch.page.chosen = Some(2);
++        assert_eq!(touch.prepare(&mut app, false), None);
++        assert_eq!(touch.prepare(&mut app, true), Some(CONFIRM));
++        assert!(!app.remote.hint);
++        touch.page.chosen = Some(3);
++        assert_eq!(touch.prepare(&mut app, true), Some(0));
++        assert!(app.remote.hint);
++        touch.page.chosen = Some(2);
++        touch.page.rows[2].disabled = true;
++        assert_eq!(touch.prepare(&mut app, true), None);
++        touch.hit = Hit::Row(0);
++        assert_eq!(touch.prepare(&mut app, false), None);
++        assert_eq!(app.home_at, 1);
++        assert_eq!(touch.prepare(&mut app, true), Some(CONFIRM));
++        touch.hit = Hit::Tab(2);
++        assert_eq!(touch.prepare(&mut app, true), None);
++        touch.hit = Hit::Tab(1);
++        assert_eq!(touch.prepare(&mut app, true), Some(0));
++        assert_eq!(app.tab, 1);
++        app.level = Level::List;
++        touch.hit = Hit::Tab(0);
++        assert_eq!(touch.prepare(&mut app, true), None);
++    }
++
+     #[test]
+     fn layout_editor_is_an_explicit_non_purchase_action_on_the_owned_page() {
+         let mut buttons = Vec::new();
+@@ -1040,9 +1101,153 @@ mod navigation_tests {
+     }
+ }
+ 
++#[cfg(target_os = "linux")]
++#[derive(Default)]
++struct RemoteState {
++    hint: bool,
++    confirmed: Option<Instant>,
++}
++
++#[cfg(target_os = "linux")]
++struct Remote {
++    number: u64,
++    page: Page,
++    hit: screen::Hit,
++    key: u32,
++    steps: u8,
++}
++
++#[cfg(target_os = "linux")]
++impl Remote {
++    fn available() -> bool {
++        on_home() && shop::phone_page_open() && !shop::vise_blocked()
++            && !DIRTY.load(std::sync::atomic::Ordering::Acquire)
++            && !PANEL.load(std::sync::atomic::Ordering::Acquire)
++    }
++
++    fn read(busy: bool) -> Option<Self> {
++        use crate::ifruit::Action;
++        use screen::Hit;
++        let busy = busy || !Self::available();
++        let (number, action) = crate::ifruit::poll(busy)?;
++        if busy { return None; }
++        let (action, steps) = match action {
++            Action::Scroll(n) if (1..=5).contains(&n.unsigned_abs()) =>
++                (if n > 0 { Action::Down } else { Action::Up }, n.unsigned_abs()),
++            Action::Scroll(_) => return None,
++            other => (other, 1),
++        };
++        let (hit, key) = match action {
++            Action::TabLeft => (Hit::Left, PREV_PAGE),
++            Action::TabRight => (Hit::Right, NEXT_PAGE),
++            other => {
++                let hit = match other {
++                    Action::Tap(x, y) => {
++                        let h = screen::phone_hit(number, x, y)?;
++                        // Only an explicit Select may submit a transaction.
++                        if h == Hit::Accept { return None; }
++                        h
++                    }
++                    Action::Up => Hit::Up,
++                    Action::Down => Hit::Down,
++                    Action::Left => Hit::Left,
++                    Action::Right => Hit::Right,
++                    Action::Back => Hit::Back,
++                    Action::Accept => Hit::Accept,
++                    _ => return None,
++                };
++                let key = match hit {
++                    Hit::Up => UP, Hit::Down => DOWN, Hit::Left => LEFT, Hit::Right => RIGHT,
++                    Hit::Back => BACK, Hit::Accept => CONFIRM, _ => 0,
++                };
++                (hit, key)
++            }
++        };
++        let page = screen::phone_page(number)?;
++        // A shop update can precede the next paint. Never apply a row or a
++        // Select to a changed catalogue, sort order, inventory or quote.
++        if page.showroom.is_none() && matches!(hit, Hit::Row(_) | Hit::Accept) {
++            redraw();
++        }
++        Some(Self { number, page, hit, key, steps })
++    }
++
++    fn current(&self, a: &App) -> bool {
++        a.open && self.page.showroom.is_some() == a.pandakea.is_some()
++            && Self::available() && self.number == screen::number()
++    }
++
++    fn row(&self, at: usize) -> Option<&Row> {
++        self.page.rows.get(at).filter(|r| !r.disabled && matches!(r.kind, RowKind::Item | RowKind::Button))
++    }
++
++    fn physical_panel(page: &Page, index: usize) -> bool {
++        page.showroom.is_none() && !page.tabs.is_empty() && page.tab == 0
++            && page.rows.iter().rposition(|row| row.kind == RowKind::Item) == Some(index)
++    }
++
++    // Some(0) redraws a focus change without invoking any game action.
++    fn prepare(&self, a: &mut App, allow_confirm: bool) -> Option<u32> {
++        use screen::Hit;
++        let page = &self.page;
++        let (act, hint) = match self.hit {
++            Hit::Tab(i) => {
++                if a.level != Level::Home || a.pandakea.is_some() || a.lot.open
++                    || page.tab != a.tab || i >= TABS.len() || i >= page.tabs.len() { return None; }
++                if a.tab != i { a.tab = i; a.home_at = 0; }
++                (0, false)
++            }
++            Hit::Row(i) => {
++                let row = self.row(i)?;
++                if let Some(b) = &mut a.pandakea {
++                    b.touch(page, i, allow_confirm)?
++                } else if a.lot.open {
++                    a.lot.touch(page, i, allow_confirm)?
++                } else {
++                    let at = page.rows[..i].iter().filter(|r| r.kind == row.kind && !r.disabled).count();
++                    match a.level {
++                        Level::Home if row.kind == RowKind::Item && page.tab == a.tab => {
++                            let n = page.rows.iter().filter(|r| r.kind == RowKind::Item).count();
++                            let extra = a.tab == 0 && at >= n.saturating_sub(2);
++                            if !extra && !allow_confirm { return None; }
++                            a.home_at = at;
++                            (if extra { 0 } else { CONFIRM }, extra)
++                        }
++                        Level::List if row.kind == RowKind::Item && allow_confirm => {
++                            a.list_at = at;
++                            (CONFIRM, false)
++                        }
++                        Level::Item if row.kind == RowKind::Button => {
++                            let x = actions(a.item).into_iter().filter(|x| x.enabled).nth(at)?;
++                            let link = (x.target == Target::Link || (x.target == Target::Item && x.key != a.item && opens(x.key)))
++                                && !(a.item == shop::lotlist::LOT && at == 0);
++                            if link && !allow_confirm { return None; }
++                            a.item_at = at;
++                            (if link { CONFIRM } else { 0 }, !link)
++                        }
++                        _ => return None,
++                    }
++                }
++            }
++            Hit::Accept => {
++                self.row(page.chosen?)?;
++                if a.level == Level::Home && !a.lot.open && Self::physical_panel(page, page.chosen?) {
++                    a.remote.hint = true;
++                    return Some(0);
++                }
++                if !allow_confirm { return None; }
++                (CONFIRM, false)
++            }
++            _ => (self.key, false),
++        };
++        a.remote.hint = hint;
++        Some(act)
++    }
++}
++
+ /// Pad input while the app is open: `held` the actions held now. True if
+ /// the app asks for the old panel instead (it closed itself).
+-pub(super) fn input(held: u32) -> bool {
++pub(super) fn input(held: u32, _anything: bool) -> bool {
+     // A second A within this of the last is taken as the pad's chatter, not
+     // a press: the owner's first play, 2026-12-12, had three asks for one
+     // lounge table 50 and 44 ms apart from a real controller (a person
+@@ -1050,7 +1255,8 @@ pub(super) fn input(held: u32) -> bool {
+     const CONFIRM_GAP: Duration = Duration::from_millis(250);
+     static LAST_CONFIRM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+     let now = Instant::now();
+-    let act = with(|a| {
++    let (act, _was_held) = with(|a| {
++        let was_held = a.held != 0;
+         let mut act = a.pressed(held);
+         if act & CONFIRM != 0 {
+             let mut last = LAST_CONFIRM.lock().unwrap_or_else(|e| e.into_inner());
+@@ -1061,10 +1267,39 @@ pub(super) fn input(held: u32) -> bool {
+                 *last = Some(now);
+             }
+         }
+-        a.navigate(held, act, now)
++        (a.navigate(held, act, now), was_held)
+     });
+-    if act != 0 {
+-        act_on(act);
++    #[cfg(target_os = "linux")]
++    let busy = _anything || _was_held || held != 0 || act != 0;
++    #[cfg(target_os = "linux")]
++    let remote = Remote::read(busy);
++    #[cfg(target_os = "linux")]
++    let clear_hint = busy && with(|a| std::mem::take(&mut a.remote.hint));
++    #[cfg(target_os = "linux")]
++    let act = if let Some(event) = &remote {
++        with(|a| {
++            if !event.current(a) { return None; }
++            let last = *LAST_CONFIRM.lock().unwrap_or_else(|e| e.into_inner());
++            let ready = [last, a.remote.confirmed].into_iter().flatten().all(|t| now.duration_since(t) >= CONFIRM_GAP);
++            let key = event.prepare(a, ready)?;
++            if key == CONFIRM { a.remote.confirmed = Some(now); }
++            Some(key)
++        })
++    } else { (act != 0 || clear_hint).then_some(act) };
++    #[cfg(not(target_os = "linux"))]
++    let act = (act != 0).then_some(act);
++    if let Some(act) = act {
++        if act != 0 {
++            // Only repeat pure up/down navigation, never Select, Back or a
++            // pointer tap. Recheck the page and ownership before every step.
++            #[cfg(target_os = "linux")]
++            let steps = remote.as_ref().filter(|_| matches!(act, UP | DOWN)).map_or(1, |r| r.steps);
++            #[cfg(not(target_os = "linux"))]
++            let steps = 1;
++            for _ in 0..steps {
++                act_on(act, #[cfg(target_os = "linux")] remote.as_ref());
++            }
++        }
+         redraw();
+     } else if with(|a| a.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE_FOR)) {
+         with(|a| a.notice = None);
+@@ -1092,8 +1327,17 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
+     }
+ }
+ 
+-fn act_on(act: u32) {
+-    let action = with(|a| a.pandakea.as_mut().map(|browser| browser.act(act, &shop::furniture::store())));
++fn act_on(act: u32, #[cfg(target_os = "linux")] remote: Option<&Remote>) {
++    let action = with(|a| {
++        #[cfg(target_os = "linux")]
++        if remote.is_some_and(|r| !r.current(a)) { return None; }
++        a.pandakea.as_mut().map(|browser| {
++            let store = shop::furniture::store();
++            #[cfg(target_os = "linux")]
++            if remote.is_some_and(|r| !browser.current(&r.page, &store)) { return pandakea::Action::Stay; }
++            browser.act(act, &store)
++        })
++    });
+     if let Some(action) = action {
+         if !shop::vise_blocked() && action.execute() { close(); }
+         return;
+@@ -1104,6 +1348,12 @@ fn act_on(act: u32) {
+     let moves = UP | DOWN | LEFT | RIGHT | PREV_PAGE | NEXT_PAGE;
+     with(|a| {
+         // Ownership can change between reading the pad and building the list.
++        #[cfg(target_os = "linux")]
++        if remote.is_some_and(|r| !r.current(a)) { return; }
++        #[cfg(target_os = "linux")]
++        let tapped = remote.is_some_and(|r| matches!(r.hit, screen::Hit::Row(_)));
++        #[cfg(not(target_os = "linux"))]
++        let tapped = false;
+         if !a.open || shop::vise_blocked() || lotpage::act(a, act) { return; }
+         let at_text;
+         match a.level {
+@@ -1120,6 +1370,9 @@ fn act_on(act: u32) {
+                 let shown = on_tab(&groups, a.tab);
+                 // (The price switch and the text list: on the Vehicles tab only.)
+                 let extra = if a.tab == 0 { 2 } else { 0 };
++                // The groups can change during list construction. A tap on
++                // a vanished group must not toggle prices or open the panel.
++                if tapped && a.home_at >= shown.len() { return; }
+                 let n = (shown.len() + extra).max(1);
+                 a.home_at = a.home_at.min(n - 1);
+                 if act & (UP | DOWN) != 0 {
+@@ -1172,6 +1425,8 @@ fn act_on(act: u32) {
+                 };
+                 // The cursor moves over the buttons only.
+                 let live: Vec<Action> = actions(a.item).into_iter().filter(|x| x.enabled).collect();
++                if tapped && !live.get(a.item_at).is_some_and(|x| x.target == Target::Link
++                    || (x.target == Target::Item && x.key != a.item && opens(x.key))) { return; }
+                 if !live.is_empty() {
+                     a.item_at = a.item_at.min(live.len() - 1);
+                 }
+@@ -1545,6 +1800,14 @@ fn publish(page: Page) {
+             a.open && a.pandakea.is_some() == page.showroom.is_some()
+         };
+         if matches && !shop::vise_blocked() {
++            #[cfg(target_os = "linux")]
++            let page = if a.remote.hint && !page.home_icon {
++                let text = if a.level == Level::Home && !a.lot.open
++                    && page.chosen.is_some_and(|i| Remote::physical_panel(&page, i)) {
++                    "Use game controls for the full list."
++                } else { "Press Select to confirm." };
++                Page { footer: Some(tr(text)), ..page }
++            } else { page };
+             screen::show(page);
+         }
+     });
+diff --git a/port/crates/phonemod-gpu/src/phonescreen.rs b/port/crates/phonemod-gpu/src/phonescreen.rs
+index 6253f44..8e0a27e 100644
+--- a/port/crates/phonemod-gpu/src/phonescreen.rs
++++ b/port/crates/phonemod-gpu/src/phonescreen.rs
+@@ -13,7 +13,7 @@ pub mod text;
+ pub use page::{draw, region};
+ #[cfg(target_os = "linux")]
+ pub use png::icon_rgba;
+-pub use page::{Page, Row, RowKind, Showroom, panda_icon_png};
++pub use page::{Hit, Page, Row, RowKind, Showroom, panda_icon_png};
+ 
+ static FURNITURE_PHOTOS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/furniture_photos.rs"));
+ 
+@@ -36,17 +36,19 @@ const TEXTURE_TIMEOUT: Duration = Duration::from_millis(600);
+ #[derive(Default)]
+ struct Display {
+     frame: Option<Arc<Frame>>,
++    targets: Vec<page::Target>,
+     last_texture: Option<Instant>,
+ }
+ 
+ impl Display {
+-    fn publish(&mut self, frame: Frame, now: Instant) {
++    fn publish(&mut self, frame: Frame, targets: Vec<page::Target>, now: Instant) {
+         if frame.icon {
+             self.last_texture = None;
+         } else {
+             self.last_texture.get_or_insert(now);
+         }
+         self.frame = Some(Arc::new(frame));
++        self.targets = targets;
+     }
+ 
+     fn copied(&mut self, n: u64, now: Instant) {
+@@ -65,7 +67,7 @@ impl Display {
+     }
+ }
+ 
+-static DISPLAY: Mutex<Display> = Mutex::new(Display { frame: None, last_texture: None });
++static DISPLAY: Mutex<Display> = Mutex::new(Display { frame: None, targets: Vec::new(), last_texture: None });
+ static NUMBER: AtomicU64 = AtomicU64::new(0);
+ static WATCH: AtomicBool = AtomicBool::new(false);
+ static PAINTER: OnceLock<std::thread::Thread> = OnceLock::new();
+@@ -86,6 +88,35 @@ pub fn current() -> Option<Arc<Frame>> {
+     DISPLAY.lock().unwrap_or_else(|e| e.into_inner()).frame.clone()
+ }
+ 
++// A previous paint may still be visible while its successor is queued.
++// Read both generations together, in the same lock order as show and hide.
++fn with_page<T>(expected: u64, read: impl FnOnce(&Page, &[page::Target]) -> Option<T>) -> Option<T> {
++    let slot = PAGE.lock().ok()?;
++    let page = slot.as_ref()?;
++    if expected == 0 || expected != number() || page.home_icon || page.banner { return None; }
++    let display = DISPLAY.lock().ok()?;
++    let frame = display.frame.as_ref()?;
++    if frame.number != expected || frame.icon || frame.regions.as_slice() != [[0, 0, 512, 1024]]
++        || frame.rgba.len() != 512 * 1024
++    {
++        return None;
++    }
++    read(page, &display.targets)
++}
++
++/// Snapshot the exact full page shown, for validating the selected offer.
++pub fn phone_page(number: u64) -> Option<Page> {
++    with_page(number, |p, _| Some(p.clone()))
++}
++
++/// Normalized coordinates on the finished phone frame, origin at top left.
++pub fn phone_hit(number: u64, x: f32, y: f32) -> Option<Hit> {
++    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) { return None; }
++    with_page(number, |_, targets| {
++        targets.iter().rev().find(|t| t.contains(x * 512.0, y * 1024.0))?.hit
++    })
++}
++
+ pub fn hide() {
+     let mut slot = PAGE.lock().unwrap_or_else(|e| e.into_inner());
+     if slot.take().is_some() {
+@@ -116,13 +147,14 @@ fn paint() {
+             (number(), request.clone())
+         };
+         let Some(page) = page else { continue };
++        let (rgba, targets) = page::draw_frame(&page, 512, 1024, None);
+         let frame = Frame {
+             number: n, icon: page.home_icon,
+             regions: page::region(&page, 512, 1024),
+-            rgba: page::draw(&page, 512, 1024),
++            rgba,
+         };
+         let mut out = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+-        if number() == n { out.publish(frame, Instant::now()); }
++        if number() == n { out.publish(frame, targets, Instant::now()); }
+     }
+ }
+ 
+@@ -140,13 +172,139 @@ mod tests {
+         Frame { number, icon, rgba: vec![], regions: vec![] }
+     }
+ 
++    // Install exactly one paint synchronously, without starting the background thread.
++    static TEST_PAINT: Mutex<()> = Mutex::new(());
++    fn render(p: &Page) -> impl Fn(u32, u32) -> Option<Hit> + use<> {
++        let (rgba, targets) = page::draw_frame(p, 512, 1024, None);
++        let n = NUMBER.fetch_add(1, Ordering::Release) + 1;
++        *PAGE.lock().unwrap() = Some(p.clone());
++        let frame = Frame { number: n, icon: p.home_icon, regions: page::region(p, 512, 1024), rgba };
++        DISPLAY.lock().unwrap().publish(frame, targets, Instant::now());
++        move |x, y| phone_hit(n, x as f32 / 320., y as f32 / 640.)
++    }
++
++    #[test]
++    fn phone_hit_requires_current_complete_page() {
++        let _guard = TEST_PAINT.lock().unwrap_or_else(|e| e.into_inner());
++        let p = Page { rows: vec![Row::item(None, "Item")], ..Page::default() };
++        let hit = render(&p);
++        let n = number();
++        assert_eq!(phone_page(n), Some(p.clone()));
++        assert_eq!(hit(160, 110), Some(Hit::Row(0)));
++        for bad in [f32::NAN, f32::INFINITY, -0.25, 1.01] {
++            assert_eq!(phone_hit(n, bad, 0.17), None);
++            assert_eq!(phone_hit(n, 0.5, bad), None);
++        }
++        NUMBER.fetch_add(1, Ordering::Release);
++        assert_eq!(hit(160, 110), None);
++        assert_eq!(phone_page(number()), None);
++        let hit = render(&p);
++        Arc::get_mut(DISPLAY.lock().unwrap().frame.as_mut().unwrap()).unwrap().regions.clear();
++        assert_eq!(hit(160, 110), None);
++        let hit = render(&p);
++        Arc::get_mut(DISPLAY.lock().unwrap().frame.as_mut().unwrap()).unwrap().rgba.pop();
++        assert_eq!(hit(160, 110), None);
++        for (home_icon, banner) in [(true, false), (false, true)] {
++            let hit = render(&Page { home_icon, banner, ..p.clone() });
++            assert_eq!(phone_page(number()), None);
++            assert_eq!(hit(160, 110), None);
++        }
++        hide();
++        assert_eq!(phone_page(number()), None);
++    }
++
++    #[test]
++    fn phone_hit_uses_drawn_rows_tabs_and_occlusion() {
++        let _guard = TEST_PAINT.lock().unwrap_or_else(|e| e.into_inner());
++        let mut p = Page {
++            back: true, tabs: vec!["First".into(), "Second".into()], chosen: Some(0),
++            rows: vec![
++                Row { value: Some("< A >".into()), ..Row::item(None, "Search") },
++                Row::of(RowKind::Header, None, "Heading"),
++                Row { disabled: true, ..Row::item(None, "Disabled") },
++                Row::of(RowKind::Button, None, "Buy"),
++            ], ..Page::default()
++        };
++        let hit = render(&p);
++        assert_eq!(hit(22, 16), Some(Hit::Back));
++        assert_eq!(hit(8, 95), Some(Hit::Left));
++        assert_eq!(hit(77, 95), Some(Hit::Tab(0)));
++        assert_eq!(hit(221, 95), Some(Hit::Tab(1)));
++        assert_eq!(hit(310, 95), Some(Hit::Right));
++        assert_eq!(hit(160, 138), Some(Hit::Row(0)));
++        assert_eq!(hit(296, 138), Some(Hit::Right));
++        assert!((200..290).any(|x| hit(x, 138) == Some(Hit::Left)));
++        for y in [170, 212, 233, 280, 610] { assert_eq!(hit(160, y), None); }
++        assert_eq!(hit(160, 255), Some(Hit::Row(3)));
++        p.notice = Some("Unavailable".into());
++        let hit = render(&p);
++        assert_eq!(hit(77, 95), None);
++        assert_eq!(hit(160, 122), None);
++        assert_eq!(hit(160, 255), Some(Hit::Row(3)));
++        hide();
++    }
++
++    #[test]
++    fn phone_hit_tracks_photos_and_scroll_position() {
++        let _guard = TEST_PAINT.lock().unwrap_or_else(|e| e.into_inner());
++        let mut p = Page {
++            no_picture: Some("No picture".into()), footer: Some("Footer".into()),
++            rows: vec![Row::item(None, "Item"); 18], chosen: Some(0), ..Page::default()
++        };
++        let hit = render(&p);
++        assert_eq!(hit(160, 140), None);
++        assert_eq!(hit(160, 275), Some(Hit::Row(0)));
++        assert_eq!(hit(160, 576), None);
++        p.chosen = Some(17);
++        let hit = render(&p);
++        assert_eq!(hit(160, 100), None);
++        assert_eq!(hit(160, 120), Some(Hit::Row(7)));
++        assert_eq!(hit(160, 550), Some(Hit::Row(17)));
++        assert_eq!(hit(160, 610), None);
++        hide();
++    }
++
++    #[test]
++    fn phone_hit_showroom_pages_and_rounded_actions() {
++        let _guard = TEST_PAINT.lock().unwrap_or_else(|e| e.into_inner());
++        let mut p = Page {
++            showroom: Some(Showroom::Departments(vec![])), back: true,
++            rows: vec![Row::item(None, "Item"); 15], chosen: Some(9), ..Page::default()
++        };
++        let hit = render(&p);
++        assert_eq!(hit(20, 80), Some(Hit::Back));
++        assert_eq!(hit(160, 160), Some(Hit::Row(8)));
++        assert_eq!(hit(160, 187), None);
++        assert_eq!(hit(30, 568), Some(Hit::Left));
++        assert!(!(60..200).any(|x| hit(x, 568) == Some(Hit::Right)));
++        p.showroom = Some(Showroom::Products(vec![]));
++        p.rows[6].disabled = true;
++        let hit = render(&p);
++        assert_eq!(hit(160, 170), Some(Hit::Row(5)));
++        assert_eq!(hit(160, 218), None);
++        assert_eq!(hit(160, 245), None);
++        assert_eq!(hit(160, 510), Some(Hit::Row(9)));
++        assert!((60..200).any(|x| hit(x, 568) == Some(Hit::Right)));
++        p.showroom = Some(Showroom::Item(0));
++        p.chosen = Some(0);
++        p.rows = vec![Row::of(RowKind::Button, None, "Preview"); 2];
++        p.rows.extend(vec![Row::of(RowKind::State, None, "Price"); 2]);
++        let hit = render(&p);
++        assert_eq!(hit(20, 80), Some(Hit::Back));
++        for y in [150, 300, 401, 507, 621] { assert_eq!(hit(160, y), None); }
++        assert_eq!(hit(13, 456), None);
++        assert_eq!(hit(160, 480), Some(Hit::Row(0)));
++        assert_eq!(hit(160, 535), Some(Hit::Row(1)));
++        hide();
++    }
++
+     #[test]
+     fn tab_changes_stay_on_the_phone_between_paint_and_upload() {
+         let mut d = Display::default();
+         let t = Instant::now();
+         for n in 1..=18 {
+             let paint = t + Duration::from_millis(n * 120);
+-            d.publish(frame(n, false), paint);
++            d.publish(frame(n, false), vec![], paint);
+             assert!(d.window(false, paint + Duration::from_millis(50)).is_none());
+             d.copied(n, paint + Duration::from_millis(80));
+         }
+@@ -156,9 +314,9 @@ mod tests {
+     fn continuous_repainting_cannot_mask_texture_loss_or_prevent_recovery() {
+         let t = Instant::now();
+         let mut d = Display::default();
+-        d.publish(frame(1, false), t);
++        d.publish(frame(1, false), vec![], t);
+         d.copied(1, t);
+-        d.publish(frame(2, false), t + Duration::from_millis(300));
++        d.publish(frame(2, false), vec![], t + Duration::from_millis(300));
+         d.copied(1, t + Duration::from_millis(550));
+         assert!(d.window(false, t + Duration::from_millis(599)).is_none());
+         assert_eq!(d.window(false, t + TEXTURE_TIMEOUT).unwrap().number, 2);
+@@ -170,17 +328,17 @@ mod tests {
+     fn first_upload_gets_one_grace_period_and_force_never_shows_an_icon() {
+         let t = Instant::now();
+         let mut d = Display::default();
+-        d.publish(frame(1, true), t);
++        d.publish(frame(1, true), vec![], t);
+         d.copied(1, t);
+         assert!(d.window(true, t).is_none());
+-        d.publish(frame(2, false), t);
++        d.publish(frame(2, false), vec![], t);
+         assert!(d.window(false, t).is_none());
+         assert_eq!(d.window(true, t).unwrap().number, 2);
+-        d.publish(frame(3, false), t + Duration::from_millis(500));
++        d.publish(frame(3, false), vec![], t + Duration::from_millis(500));
+         assert_eq!(d.window(false, t + TEXTURE_TIMEOUT).unwrap().number, 3);
+         d = Display::default();
+         assert!(d.window(true, t + TEXTURE_TIMEOUT).is_none());
+-        d.publish(frame(5, false), t + TEXTURE_TIMEOUT);
++        d.publish(frame(5, false), vec![], t + TEXTURE_TIMEOUT);
+         assert!(d.window(false, t + TEXTURE_TIMEOUT).is_none());
+     }
+ }
+diff --git a/port/crates/phonemod-hle/src/ifruit.rs b/port/crates/phonemod-hle/src/ifruit.rs
+new file mode 100644
+index 0000000..338be17
+--- /dev/null
++++ b/port/crates/phonemod-hle/src/ifruit.rs
+@@ -0,0 +1,24 @@
++//! Optional iFruit phone adapter. Remote input stays inside the active menu.
++#[path = "ifruit_phone.rs"]
++mod phone;
++
++pub(crate) use phone::Action;
++use larp_gpu::phonescreen;
++static PROVIDER: phone::Provider = phone::Provider::new();
++
++pub(crate) fn display(frame: Option<&phonescreen::Frame>) {
++    if let Some(frame) = frame.filter(|f| !f.icon && crate::settings::remote_visible()) {
++        if frame.number == phonescreen::number() {
++            PROVIDER.show(frame.number, frame.rgba.as_flattened());
++        }
++    } else {
++        PROVIDER.close();
++    }
++}
++
++pub(crate) fn poll(held: bool) -> Option<(u64, Action)> {
++    let number = phonescreen::number();
++    let blocked = held || !crate::settings::remote_visible();
++    let action = PROVIDER.poll(number, blocked)?;
++    (!blocked && number == phonescreen::number()).then_some((number, action))
++}
+diff --git a/port/crates/phonemod-hle/src/lib.rs b/port/crates/phonemod-hle/src/lib.rs
+index 6b17390..0267c91 100644
+--- a/port/crates/phonemod-hle/src/lib.rs
++++ b/port/crates/phonemod-hle/src/lib.rs
+@@ -11,6 +11,8 @@ pub mod modules;
+ pub mod overlay;
+ #[cfg(target_os = "linux")]
+ mod phonelayer;
++#[cfg(target_os = "linux")]
++mod ifruit;
+ #[cfg(windows)]
+ pub mod phonescreen;
+ pub mod runtime;
+diff --git a/port/crates/phonemod-hle/src/phonelayer.rs b/port/crates/phonemod-hle/src/phonelayer.rs
+index 5d3341b..e6eb6f1 100644
+--- a/port/crates/phonemod-hle/src/phonelayer.rs
++++ b/port/crates/phonemod-hle/src/phonelayer.rs
+@@ -28,6 +28,7 @@ pub fn update() -> bool {
+     let layers = host.texture_layers();
+     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+     let Some(frame) = app::current() else {
++        crate::ifruit::display(None);
+         if shown.take().is_some() {
+             layers.clear(WIDTH, HEIGHT);
+         }
+@@ -35,11 +36,13 @@ pub fn update() -> bool {
+     };
+     if shown.as_ref().is_none_or(|s| s.number != frame.number) {
+         if !layers.set(WIDTH, HEIGHT, frame.rgba.as_flattened(), &parts(&frame)) {
++            crate::ifruit::display(None);
+             return false;
+         }
+         let laid = shown.as_ref().map_or(0, |s| s.laid);
+         *shown = Some(Shown { number: frame.number, laid });
+     }
++    crate::ifruit::display(Some(&frame));
+     let laid = layers.laid(WIDTH, HEIGHT);
+     if let Some(s) = shown.as_mut().filter(|s| s.laid != laid) {
+         if s.laid == 0 {
+diff --git a/port/crates/phonemod-hle/src/settings.rs b/port/crates/phonemod-hle/src/settings.rs
+index d6d7089..d0a7712 100644
+--- a/port/crates/phonemod-hle/src/settings.rs
++++ b/port/crates/phonemod-hle/src/settings.rs
+@@ -6,3 +6,8 @@ pub mod shop;
+ pub mod menu;
+ #[path = "../../larp-hle/src/settings/phoneapp.rs"]
+ pub mod phoneapp;
++
++#[cfg(target_os = "linux")]
++pub(crate) fn remote_visible() -> bool {
++    shop::phone_page_open() && !shop::vise_blocked()
++}
+diff --git a/port/crates/phonemod-hle/src/settings/menu.rs b/port/crates/phonemod-hle/src/settings/menu.rs
+index cb6314b..9c338ea 100644
+--- a/port/crates/phonemod-hle/src/settings/menu.rs
++++ b/port/crates/phonemod-hle/src/settings/menu.rs
+@@ -351,7 +351,7 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
+         if hosted && !m.phone_reads.captured {
+             overlay::hide();
+         }
+-        if phoneapp::input(held) {
++        if phoneapp::input(held, anything) {
+             m.begin(shop::Screen::Home);
+             show_shop(m);
+         } else if !phoneapp::is_open() {
