@@ -17,7 +17,7 @@ final class StandbyNotices implements WsClient.Listener {
     private final PromptControls prompts;
     private final Runnable expire = this::clear;
     private WsClient socket;
-    private boolean haptics, waking, preview;
+    private boolean haptics, waking, preview, previewIsCall;
     private final NoticeState state;
 
     StandbyNotices(View standby, PhoneAudio audio, Executor sender, NoticeState state) {
@@ -128,8 +128,16 @@ final class StandbyNotices implements WsClient.Listener {
     }
 
     private void showPreview() {
-        boolean visible = preview && !prompts.visible() && state.remaining(SystemClock.elapsedRealtime()) > 0;
-        card.setVisibility(visible ? View.VISIBLE : View.GONE);
+        boolean current = preview && state.remaining(SystemClock.elapsedRealtime()) > 0;
+        if (!current || (prompts.visible() && (!prompts.hasCall() || previewIsCall))) {
+            card.setVisibility(View.GONE);
+        } else if (prompts.hasCall()) {
+            // Wait for StandbyCards to measure the space below the call.
+            card.setVisibility(View.INVISIBLE);
+            card.requestLayout();
+        } else {
+            card.setVisibility(View.VISIBLE);
+        }
     }
 
     @Override public void onState(WsClient owner, boolean open) {
@@ -184,6 +192,7 @@ final class StandbyNotices implements WsClient.Listener {
             name.setText(notice.name);
             body.setText(notice.body);
             icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
+            previewIsCall = notice.call;
             preview = true;
             showPreview();
             if (change == NoticeState.Change.SHOW && feedback && card.isShown())

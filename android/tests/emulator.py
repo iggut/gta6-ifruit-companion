@@ -973,7 +973,7 @@ def test_standby_prompts(f, sounds, card, empty):
                 if not paused.is_set():
                     push_json(f, offer)
 
-    def controls(phase, name='Marina', landscape=False):
+    def controls(phase, name='Marina', landscape=False, message=None):
         ui = {}
 
         def ready():
@@ -986,7 +986,11 @@ def test_standby_prompts(f, sounds, card, empty):
         width, height = (2160, 1080) if landscape else (1080, 2160)
         expected = {'callHangup'} if phase == 'Connected' else {'callAnswer', 'callDecline'}
         assert {'callAnswer', 'callDecline', 'callHangup'} & ui.keys() == expected, ui.keys()
-        assert not {'offerCard', 'noticeCard', 'handle', 'status'} & ui.keys()
+        assert not {'offerCard', 'handle', 'status'} & ui.keys()
+        if message is None:
+            assert 'noticeCard' not in ui
+        else:
+            check_call_message(ui, message)
         for key in expected | {'callCard', 'callName', 'callPhase'}:
             x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
             assert 0 <= x < right <= width and 0 <= y < bottom <= height, (key, ui[key].attrib)
@@ -1043,18 +1047,22 @@ def test_standby_prompts(f, sounds, card, empty):
             shell('input motionevent UP ' + pos)
         buttons = controls('Incoming call', 'Harbor')
         assert not f.events, f.events
-        # A heartbeat within the same phase keeps a press alive. Its
-        # revision at click, not finger-down, must cross the socket.
+        # An arriving text must not move or cancel a held Answer. Use
+        # the revision at click, even if a heartbeat arrived mid-press.
+        sms = dict(id=59, kind='sms', name='Marina', body='Ready at the dock.', remaining_ms=9500)
         shell('input motionevent DOWN ' + pos)
         try:
-            update(202, 'ringing', 'Harbor', revision=2)
+            update(202, 'ringing', 'Harbor', notice=sms, revision=2)
             time.sleep(.35)
         finally:
             shell('input motionevent UP ' + pos)
         sent(202, 'answer', revision=2)
-        update(203, 'connected', 'Harbor', revision=3)
-        buttons = controls('Connected', 'Harbor')
+        update(203, 'connected', 'Harbor', notice=sms, revision=3)
+        buttons = controls('Connected', 'Harbor', message=sms)
         capture('standby-connected')
+        tap(buttons['noticeBody'])
+        buttons = controls('Connected', 'Harbor')
+        assert not f.events
         tap(buttons['callHangup'])
         sent(203, 'hangup', revision=3)
         update(203, 'connected', 'Harbor', revision=2)
@@ -1122,11 +1130,10 @@ def test_standby_prompts(f, sounds, card, empty):
         assert not f.events, f.events
         paused.clear()
         print('Standby offers, three replies, overlapping call, expiry and stale touches passed', flush=True)
-        # Let the last heartbeat expire without a withdrawal push. A still
-        # current, unrelated message must reappear without restarting its TTL.
+        # The text must survive the call's expiry with its original deadline.
         message = dict(id=60, kind='notice', name='Test', body='Meet by the boat.', remaining_ms=10000)
         update(205, 'ringing', 'Harbor', message)
-        controls('Incoming call', 'Harbor')
+        controls('Incoming call', 'Harbor', message=message)
     finally:
         stop.set()
         worker.join(2)
@@ -1362,6 +1369,15 @@ def test_live_notices(f, sounds, card):
     print('Live message layout, touch route, expiry, exclusions and silent handoff passed', flush=True)
 
 
+def check_call_message(ui, message):
+    assert ui.get('noticeName', {}).get('text') == message['name'], ui.keys()
+    assert ui['noticeBody'].get('text') == message['body']
+    def edges(key):
+        return list(map(int, re.findall(r'-?\d+', ui[key].get('bounds'))))
+    assert edges('callCard')[3] < edges('noticeCard')[1], 'text covers call buttons'
+    assert edges('noticeCard')[3] < edges('standbySetup')[1], 'text covers setup'
+
+
 def test_live_call_handoff(f):
     """Yield video only after a fresh read. No stow, key, or automatic answer."""
     active, streams = f.ws_connection, f.streams
@@ -1383,9 +1399,10 @@ def test_live_call_handoff(f):
     f.viewer = False
     f.live_prompt = {}
     stop = threading.Event()
+    message = dict(id=523, kind='notice', name='Harbor', body='Meet me at the dock.', remaining_ms=9500)
 
     def heartbeat():
-        for revision in range(1, 41):
+        for revision in range(1, 101):
             call = dict(id=522, name='Marina', phase='ringing', revision=revision, remaining_ms=1300)
             push_json(f, dict(Fixture.status(f), t='status', phone_call=call))
             if stop.wait(.3):
@@ -1395,9 +1412,24 @@ def test_live_call_handoff(f):
     worker.start()
     try:
         wait_for(lambda: 'callAnswer' in views())
+        before = views()
+        f.live_prompt = dict(notice=message)
+        time.sleep(.4)
+        during = views()
+        check_call_message(during, message)
+        capture('call-and-message')
+        tap(during['noticeCard'])
+        after = views()
+        assert 'noticeCard' not in after
+        for key in ('callAnswer', 'callDecline', 'callCard'):
+            assert before[key].get('bounds') == during[key].get('bounds') == after[key].get('bounds')
+        f.live_prompt = dict(notice=dict(id=524, kind='ring', remaining_ms=5000))
+        time.sleep(.4)
+        assert 'noticeCard' not in views(), 'extra ringing preview over a call'
     finally:
         stop.set()
         worker.join()
+    f.live_prompt = {}
     push_json(f, dict(Fixture.status(f), t='status'))
     wait_for(lambda: 'callCard' not in views())
     assert f.ws_connection is active and active not in f.ws_closed

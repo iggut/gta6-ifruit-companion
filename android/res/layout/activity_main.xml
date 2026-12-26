@@ -17,7 +17,8 @@
             <TextClock android:id="@+id/standbyClock" style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
                 android:textSize="82sp" android:includeFontPadding="false" android:letterSpacing="-0.055"
                 android:fontFamily="sans-serif-medium"/>
-            <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="3">
+            <com.gta6.ifruit.StandbyCards android:layout_width="match_parent"
+                android:layout_height="0dp" android:layout_weight="3">
                 <LinearLayout android:id="@+id/noticeCard" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:layout_gravity="center"
                     android:background="@drawable/notice" android:orientation="horizontal"
@@ -102,7 +103,7 @@
                             android:backgroundTint="#CDB9FF" android:textColor="#22173D"/>
                     </LinearLayout>
                 </LinearLayout>
-            </FrameLayout>
+            </com.gta6.ifruit.StandbyCards>
             <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
             <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
                 android:layout_marginTop="6dp" android:text="Connecting…" android:accessibilityLiveRegion="polite"/>
