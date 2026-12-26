@@ -5,9 +5,12 @@ local function exercise(scenario)
     local target, hand, clock = 35, "phone", 0
     local batches = 0
     local held, ack, unload, pendingSelect, pressed
+    local moves = {}
     local underlay = scenario == "underlay"
     local function emit(name, value)
-        if name == "ifruit:page_v1" then ack = value end
+        if name == "ifruit:page_v1" then
+            if value.scroll_seq then table.insert(moves, value) else ack = value end
+        end
         if name == "drug_cmd" then table.insert(actions, value) end
         if name == "drug_gfx" and string.sub(value, 1, 6) == "B 321 " then batches += 1 end
         if handlers[name] then handlers[name](value) end
@@ -73,9 +76,10 @@ local function exercise(scenario)
     end
     local function menu()
 -- INSERT SCRIPT
-        return function() return page end
+        return function() return page end, function() return sel end,
+            function() painted = {} p_gen = -1 end
     end
-    local currentPage = menu()
+    local currentPage, selected, repaint = menu()
     local function frame(n)
         for _ = 1, n or 1 do
             clock += 1
@@ -115,14 +119,33 @@ local function exercise(scenario)
         probe()
         assert(ack and ack.open and ack.challenge == challenge and ack.target == 321 and ack.app == "vicehustling_trap")
     end
-    local function queue(kind,x,y,owner)
+    local function queue(kind,x,y,owner,rows)
         local a = owner or ack
         seq += 1
         listen({app=a.app, target=a.target, challenge=a.challenge, revision=a.revision, seq=seq,
-            kind=kind, x=x and (x-9)/230, y=y and (y-27)/402})
+            kind=kind, rows=rows, x=x and (x-9)/230, y=y and (y-27)/402})
     end
     local function send(kind,x,y) queue(kind,x,y) frame() end
     local function tap(x,y) send("tap",x,y) end
+    local function swipe(delta, result)
+        local previous, owner, count = selected(), ack, #moves
+        assert(owner.swipe_rows and owner.swipe_pages)
+        queue("scroll",nil,nil,owner,delta)
+        local id = seq
+        frame()
+        assert(selected() == result and #actions == 0, "a swipe only moves the highlight")
+        if previous ~= result then
+            local receipt = moves[count+1]
+            assert(receipt and receipt.scroll_seq == id and receipt.revision == owner.revision
+                and receipt.challenge == owner.challenge and #moves == count+1)
+            frame(20)
+            queue("accept",nil,nil,owner) frame()
+            assert(#actions == 0, "late Select after scrolling")
+        else
+            assert(#moves == count, "no click at a list boundary")
+        end
+        sync()
+    end
     probe()
     assert(not ack, "paint incomplete")
     if scenario == "attached" then
@@ -144,10 +167,44 @@ local function exercise(scenario)
     end
     sync()
     assert(ack.swipe_pages and currentPage() == 1)
+    -- A new highlight within one viewport still changes what Select does.
+    local initial = ack
+    send("down")
+    frame(20)
+    queue("accept",nil,nil,initial) frame()
+    assert(#actions == 0 and selected() == 2, "old Select followed a new highlight")
+    sync()
+    send("up")
+    sync()
     local orders = ack
     queue("tab_right") queue("accept") frame()
     sync()
     assert(ack.swipe_pages and currentPage() == 2 and #actions == 0)
+    if scenario == "attached" then
+        -- Reproduce the periodic full redraw with and without a recent viewer.
+        local function full()
+            local before = batches
+            repaint()
+            frame(36)
+            return batches - before
+        end
+        local watching = full()
+        frame(64)
+        local idle = full()
+        assert(watching > idle and idle > 0, "large STASH refresh was not split for the handset")
+        probe()
+        assert(full() == watching, "rejoining must restore the smaller batches")
+        sync()
+    end
+    swipe(-5,1)
+    swipe(5,6)
+    swipe(5,11)
+    swipe(5,12)
+    swipe(1,12)
+    swipe(-5,7)
+    queue("scroll",nil,nil,ack,5) key(0x4B)
+    assert(selected() == 8 and #moves == 4, "physical down must win")
+    sync()
     queue("tab_right",nil,nil,orders) frame()
     assert(currentPage() == 2, "stale swipe")
     send("tab_left")
@@ -188,7 +245,16 @@ local function exercise(scenario)
     for i = 1,16 do turf ..= "|#Town"..i..":5:1:"..string.char(64+i) end
     state(turf)
     sync() tap(222,62)
-    sync() send("up")
+    sync()
+    swipe(5,6)
+    swipe(5,11)
+    swipe(5,16)
+    swipe(4,16)
+    swipe(-4,12)
+    swipe(5,16)
+    send("down") -- explicit directions retain the original wrap
+    sync() assert(selected() == 1)
+    send("up")
     sync() tap(33,143) expect("p|E") -- first visible item after wrap
     sync() send("right")
     sync() queue("tap",50,180) key(0x55) expect("o|deal")

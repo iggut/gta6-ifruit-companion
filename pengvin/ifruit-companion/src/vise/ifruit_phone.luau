@@ -64,6 +64,10 @@ function API.bind(name, options)
         repaint = false
         return requested
     end
+    -- Rendering hint only. Poll ages out probes, and close clears them.
+    local function recent_probe()
+        return challenge ~= 0
+    end
     local function report(open)
         if challenge ~= 0 then
             pcall(vise.events.emit, "ifruit:page_v1", {
@@ -186,7 +190,8 @@ function API.bind(name, options)
         if buttons[kind] and allowed[kind] == true then return kind, item, held end
         return nil
     end
-    return { poll = poll, close = close, step = step, needs_paint = needs_paint, scrolled = scrolled }
+    return { poll = poll, close = close, step = step, needs_paint = needs_paint,
+        recent_probe = recent_probe, scrolled = scrolled }
 end
 
 -- Bind once per app. After local input, step(liveTable, name, body, seconds,

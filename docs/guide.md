@@ -187,7 +187,7 @@ In **Palmshift**, swipe across the car photos to change pages. Drag across the c
 
 On Android, the 512×1024 picture keeps its proportions. Tall screens extend the page colours into the top and bottom margins. Unfolded displays can have space at the sides. For a sideways PengVIn app, turn the handset to landscape. The handle moves into the right margin when it fits. With portrait lock, hold the handset with its top edge pointing left. See [Android display and rotation](../android/README.md#live-display).
 
-In ViceGarage, The Contractor, Boat Hoes and Trailer Hoes, swipe up to move down the list or down to move back. Lift to move up to five rows. The highlight stops at the first or last row. Slide back to the start before lifting to cancel. Wait until you see the new highlight before pressing **Select**.
+In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, swipe up to move down the list or down to move back. Lift to move up to five rows. The highlight stops at the first or last row. Slide back to the start before lifting to cancel. Wait until you see the new highlight before pressing **Select**.
 
 In The Contractor, open **More → Controls** and tap a binding to change it with your keyboard or controller. If you tapped by mistake, press **Back** when Android shows **Back to cancel**. You’ll stay on Controls and keep the old binding. Once you start entering a key or button combination, finish it on that device.
 

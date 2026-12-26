@@ -40,6 +40,8 @@ Use the numeric render target ID. Compare the drawn page key to the current menu
 
 Android waits for a picture captured after the menu acknowledges the current page. If your menu stops drawing when idle, check `if phone and phone.needs_paint and phone.needs_paint() then dirty = true end` after `step`. Redraw the same layout on the attached target without changing its page key. This consumes a request for fresh pixels, including when a viewer joins an already open menu. The request carries no input. Apps that paint continuously can skip this check.
 
+For menus that share the game’s sprite limit, `phone.recent_probe and phone.recent_probe()` tells you whether the current target recently received a probe. TRAP uses this hint to split large redraws into smaller batches while keeping each row with its background. The hint expires after 45 polls without a probe or immediately on close. Use it only to tune drawing. Always check the visible page and current controls before accepting input.
+
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
 ## Scrolling a list

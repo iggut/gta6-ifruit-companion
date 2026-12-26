@@ -23,7 +23,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         "-- ---- Drawing ----",
         r#"inbox.ifruit = (function()
 	local ok, phone = pcall(function()
-		return require("ifruit_phone").bind("vicehustling_trap", {swipe_pages = true})
+		return require("ifruit_phone").bind("vicehustling_trap", {swipe_pages = true, swipe_rows = true})
 	end)
 	if not ok or type(phone) ~= "table" or type(phone.step) ~= "function"
 		or type(phone.close) ~= "function" then return nil end
@@ -35,7 +35,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 	end
 	function t.detach()
 		t.release()
-		t.confirmed = false
+		t.confirmed, t.smallUntil = false, nil
 	end
 	-- The scripts resend unchanged state. Track row identities, permissions,
 	-- the pending offer and the items behind indexed orders, not the clock.
@@ -105,13 +105,15 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		if dirty then rebuild() gen += 1 end
 		local list = t.list
 		local first = list and math.max(1, sel - list.fit + 1) or 0
-		local current = first .. ":" .. t.model
+		local current = first .. ":" .. sel .. ":" .. t.model
 		local ready = q_at > #queue and q_wait < 2 and p_sel == sel
 		if ready then t.shown = t.paint end
-		-- Keep directional swipes moving while a highlight repaints. A new
-		-- viewport or page must finish every graphics batch before use.
-		allowed.accept = ready
+		-- Select follows the highlight even within the same viewport.
+		-- Wait for the last batch before accepting a new selection.
+		allowed.accept, allowed.scroll = ready, ready and rows > 0
 		local key, index = phone.step(rt, t.shown, current, t.paint ~= current, allowed, ready and hit or nil)
+		-- Keep the redraw budget through the page change that closes this session.
+		if key or (phone.recent_probe and phone.recent_probe()) then t.smallUntil = tick + 12 end
 		if not key then
 			-- A fresh watcher needs one draw of the static target. Invalidate
 			-- just the header and let real_step submit its usual graphics list.
@@ -122,6 +124,14 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		end
 		if key == "back" then
 			open, dirty = false, true
+		elseif key == "scroll" then
+			local nextRow = math.clamp(sel + index, 1, rows)
+			if nextRow ~= sel then
+				sel = nextRow
+				if type(phone.scrolled) == "function" then phone.scrolled() end
+				phone.close()
+			end
+			return
 		elseif key == "up" or key == "down" then
 			sel = (sel + (key == "up" and -2 or 0)) % math.max(1, rows) + 1
 			return
@@ -159,7 +169,17 @@ end)()
     edit(
         &mut s,
         "local function real_paint()",
-        "local function real_paint()\n\tif inbox.ifruit then inbox.ifruit.paint, inbox.ifruit.list = nil, nil end",
+        r#"local function real_paint()
+	local smallUntil = inbox.ifruit and inbox.ifruit.smallUntil
+	local budget = smallUntil and tick <= smallUntil and 170 or 330
+	if inbox.ifruit then inbox.ifruit.paint, inbox.ifruit.list = nil, nil end"#,
+    )?;
+    // All scripts share 400 sprites per frame. Leave room for two lists
+    // and other HUD draws without splitting a band from its background.
+    edit(
+        &mut s,
+        "if n == 0 or n + m > 330 then",
+        "if n == 0 or n + m > budget then",
     )?;
     edit(
         &mut s,
@@ -168,7 +188,7 @@ end)()
 	end
 	if inbox.ifruit then
 		local t = inbox.ifruit
-		t.paint = (t.list and t.list.first or 0) .. ":" .. t.model
+		t.paint = (t.list and t.list.first or 0) .. ":" .. sel .. ":" .. t.model
 	end
 end"#,
     )?;
