@@ -12,6 +12,7 @@ final class PhoneSession {
     static final long VIEW_ONLY_MS = 1300;
     private static final long STATUS_TIMEOUT_MS = 3500; // WS heartbeat polls every two seconds.
     final CompanionClient client;
+    private final boolean returningFromCall;
     // UI thread. A quick refresh during a request is folded into its successor.
     boolean polling, refreshPending;
     long pushedStatus;
@@ -45,7 +46,12 @@ final class PhoneSession {
     }
 
     PhoneSession(CompanionClient client) {
+        this(client, false);
+    }
+
+    PhoneSession(CompanionClient client, boolean returningFromCall) {
         this.client = client;
+        this.returningFromCall = returningFromCall;
     }
 
     CompanionClient.Status poll() throws Exception { return client.status(); }
@@ -239,7 +245,7 @@ final class PhoneSession {
     }
 
     boolean phoneWasOpen() {
-        return lastFrame != 0 || sawViewOnlyPhone;
+        return returningFromCall || lastFrame != 0 || sawViewOnlyPhone;
     }
 
     // FruitBowl can replay the last JPEG after the phone has been stowed.
@@ -440,6 +446,7 @@ final class PhoneSession {
     }
 
     void stow() throws Exception {
+        if (returningFromCall && lastFrame == 0) return;
         CompanionClient.Status s = status;
         if (s == null && lastFrame == 0) return;
         if (s == null) s = poll();

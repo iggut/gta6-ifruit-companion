@@ -4,6 +4,45 @@ import java.util.List;
 
 public class SessionTest {
     private static void callHandoff() {
+        PhoneSession passive = new PhoneSession(new CompanionClient("", "", "", false), true);
+        CompanionClient.Status hidden = new CompanionClient.Status();
+        hidden.batchInput = hidden.gameHooked = hidden.viewer = true;
+        if (!passive.phoneWasOpen() || passive.needsWake(hidden, 200))
+            throw new AssertionError("resubscribing must never wake the game");
+        for (int condition = 0; condition <= 12; condition++) {
+            PhonePrompt.ReturnToVideo resume = new PhonePrompt.ReturnToVideo();
+            CompanionClient.Status s = new CompanionClient.Status();
+            s.gameHooked = s.phoneVisible = s.batchInput = s.viewOnly = true;
+            s.frameRoutes = s.scopedInput = s.standbyNotices = s.ws = s.headerAuth = true;
+            s.viewer = false;
+            s.routeId = 15;
+            s.receivedAt = 100;
+            s.promptPresent = true;
+            s.phonePrompt = new PhonePrompt.Stream().refresh(
+                    PhonePrompt.call(22, 1, "ringing", "Marina", 1300), 100, 0);
+            if (condition != 1) resume.start(90);
+            if (resume.update(s, 100)) throw new AssertionError("still ringing");
+            if (condition == 2) resume.clear();
+            s.phonePrompt = null;
+            s.viewOnly = s.promptPresent = false;
+            s.routeId++;
+            s.receivedAt = 250;
+            s.endedCallId = 22;
+            switch (condition) {
+                case 3: s.viewer = true; break;
+                case 4: s.camera = true; break;
+                case 5: s.endedCallId = 23; break;
+                case 6: s.endedCallId = 0; break;
+                case 7: s.phoneVisible = false; break;
+                case 8: s.stowing = true; break;
+                case 9: s.promptPresent = true; break;
+                case 10: s.routeId++; break;
+                case 11: s.receivedAt = 1500; break;
+                case 12: s.managedApp = true; break;
+            }
+            if (resume.update(s, s.receivedAt) != (condition == 0) || resume.update(s, s.receivedAt))
+                throw new AssertionError("unexpected return " + condition);
+        }
         for (int condition = 0; condition <= 12; condition++) {
             CompanionClient.Status s = new CompanionClient.Status();
             s.gameHooked = s.viewer = s.phoneVisible = s.batchInput = s.viewOnly = true;

@@ -102,6 +102,7 @@ public final class CompanionClient {
         public boolean batchInput;
         public boolean ws;
         boolean standbyNotices, promptPresent, callHandoff;
+        int endedCallId;
         Notice notice;
         PhonePrompt phonePrompt;
         public boolean config;
@@ -266,6 +267,8 @@ public final class CompanionClient {
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
         s.callHandoff = Boolean.TRUE.equals(o.opt("call_handoff"));
         if (s.standbyNotices) {
+            Object ended = o.opt("ended_call_id");
+            if (ended instanceof Integer && (int)ended > 0) s.endedCallId = (int)ended;
             s.notice = Notice.parse(o.optJSONObject("notice"));
             s.promptPresent = !o.isNull("phone_call") || !o.isNull("phone_offer");
             // Never let an overlapping text offer act through a call, even

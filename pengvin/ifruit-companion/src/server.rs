@@ -417,6 +417,8 @@ pub struct StatusSnapshot {
     #[cfg(unix)]
     call_handoff: bool,
     #[cfg(unix)]
+    ended_call_id: Option<u32>,
+    #[cfg(unix)]
     offer_version: Option<(u32, u32)>,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
@@ -542,6 +544,8 @@ impl Bridge {
             call_version: None,
             #[cfg(unix)]
             call_handoff: false,
+            #[cfg(unix)]
+            ended_call_id: None,
             #[cfg(unix)]
             offer_version: None,
             stream_fps: 60,
@@ -764,6 +768,18 @@ impl Bridge {
             notice_id,
             #[cfg(unix)]
             call_version,
+            #[cfg(unix)]
+            ended_call_id: if visible
+                && !pending.call_only
+                && !stowing
+                && !cell_cam
+                && self.ready.load(Ordering::Acquire)
+                && self.call_available()
+            {
+                self.calls.ended_call(Instant::now())
+            } else {
+                None
+            },
             // A single viewer can yield to the standby call UI. This hint
             // has no action ID. Keep the no-viewer check on every command.
             #[cfg(unix)]
@@ -862,6 +878,8 @@ impl Bridge {
                 status["call_handoff"] = Value::Bool(true);
             } else if snap.call_version.is_some() {
                 status["phone_call"] = self.calls.json(Instant::now());
+            } else if let Some(id) = snap.ended_call_id {
+                status["ended_call_id"] = json!(id);
             } else if snap.offer_version.is_some() && self.offer_available(Instant::now()) {
                 status["phone_offer"] = self.offers.json(Instant::now());
             }

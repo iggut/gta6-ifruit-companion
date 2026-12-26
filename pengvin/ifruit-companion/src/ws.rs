@@ -698,6 +698,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_call_end_can_return_to_the_open_phone() {
+        let b = Bridge::new(server::Config::test_config());
+        b.window_focused.store(true, Ordering::Release);
+        b.ready.store(true, Ordering::Release);
+        b.set_visible(true);
+        let report = |phase: &str, revision, age| {
+            b.calls.report(
+                &json!({"owner":43,"name":"Harbor","phase":phase,"revision":revision}).to_string(),
+                &b.notices,
+                std::time::Instant::now() - std::time::Duration::from_secs(age),
+            )
+        };
+        let marker = || b.status_json()["ended_call_id"].as_u64();
+        report("ringing", 1, 2);
+        report("closed", 2, 0);
+        assert_eq!(marker(), None, "expired heartbeat");
+        report("ringing", 3, 0);
+        b.protect_call(true);
+        let ringing = b.status_json()["phone_call"]["id"].as_u64().unwrap();
+        report("connected", 4, 0);
+        let connected = b.status_json()["phone_call"]["id"].as_u64().unwrap();
+        assert_ne!(ringing, connected);
+        report("closed", 3, 0);
+        assert_eq!(marker(), None);
+        report("closed", 5, 0);
+        assert_eq!(marker(), None, "still protected");
+        b.protect_call(false);
+        assert_eq!(marker(), Some(connected));
+        let other = b.latest.subscribe();
+        assert_eq!(marker(), None);
+        drop(other);
+        b.set_visible(false);
+        assert_eq!(marker(), None);
+        b.set_visible(true);
+        report("ringing", 6, 0);
+        assert_eq!(marker(), None);
+        assert_eq!(b.pop_command(), None);
+    }
+
+    #[test]
     fn only_a_protected_vise_call_can_request_the_viewer_to_yield() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         bridge.window_focused.store(true, Ordering::Release);

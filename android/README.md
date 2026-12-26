@@ -22,7 +22,7 @@ After you put iFruit away, leave the Android app open to see brief message previ
 
 **Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.
 
-If the call arrives while you are using the native iFruit screen, a compatible PengVIn host can switch Android to the call screen. Android pauses video and leaves the in-game phone alone. After the call, tap the wallpaper to resume. This requires a single viewer. The camera and other mods' own phone screens keep their controls.
+If the call arrives while you are using the native iFruit screen, a compatible PengVIn host can switch Android to the call screen. Android pauses video and leaves the in-game phone alone. If the host confirms that the call ended and iFruit is still open, the video resumes automatically. Calls taken from standby stay on standby. If the wallpaper remains, tap it to resume. This requires a single viewer. The camera and other mods' own phone screens keep their controls.
 
 During ringing or a connected call, a text preview appears below the buttons when it fits. Tap the preview to dismiss it locally. The call buttons stay in place. On a short screen, the text can appear after the call if the preview is still current.
 

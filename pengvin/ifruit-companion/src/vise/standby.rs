@@ -106,6 +106,7 @@ impl Live {
 pub(crate) struct Actions {
     active: AtomicBool,
     slot: Mutex<Option<Live>>,
+    ended: Mutex<Option<(u32, Instant)>>,
 }
 
 impl Actions {
@@ -169,11 +170,21 @@ impl Actions {
         }
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if r.phase == Phase::Closed {
-            if slot.as_ref().is_some_and(|c| {
-                c.report.owner == r.owner
-                    && c.report.app() == r.app()
-                    && c.report.revision <= r.revision
-            }) {
+            if let Some(c) = slot.as_ref()
+                && c.report.owner == r.owner
+                && c.report.app() == r.app()
+                && c.report.revision <= r.revision
+            {
+                // A withdrawn, conflicted or expired prompt is not evidence
+                // that the caller actually finished. Only echo a public ID.
+                if notices.is_some()
+                    && !c.conflict
+                    && now < c.updated + LEASE
+                    && c.report.name == r.name
+                    && r.revision > c.report.revision
+                {
+                    *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some((c.id, now));
+                }
                 *slot = None;
                 self.active.store(false, Ordering::Release);
             }
@@ -212,6 +223,7 @@ impl Actions {
             }
         }
         if let Some(notices) = notices {
+            *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = None;
             notices.claim_call(&r.name);
         }
         // Use a new public ID for every phase, including reconnect after
@@ -233,7 +245,13 @@ impl Actions {
     pub(super) fn clear(&self) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         *slot = None;
+        *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.active.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn ended_call(&self, now: Instant) -> Option<u32> {
+        let (id, at) = (*self.ended.lock().unwrap_or_else(|e| e.into_inner()))?;
+        (now < at + FRESH && !self.active.load(Ordering::Acquire)).then_some(id)
     }
 
     fn with_live<T>(&self, now: Instant, f: impl FnOnce(&mut Live) -> T) -> Option<T> {

@@ -63,6 +63,44 @@ final class PhonePrompt {
     }
 
     boolean isOffer() { return !app.isEmpty(); }
+
+    // Armed only by a foreground viewer yielding its own socket. An ordinary
+    // withdrawal (lost focus, timeout, another viewer) must never wake video.
+    static final class ReturnToVideo {
+        private long until, route;
+        private int id;
+
+        void clear() { until = route = id = 0; }
+
+        void start(long now) {
+            clear();
+            until = now + 1400;
+        }
+
+        boolean update(CompanionClient.Status s, long now) {
+            if (until == 0) return false;
+            boolean eligible = now < until && now >= s.receivedAt && now - s.receivedAt <= 500
+                    && s.standbyNotices && s.headerAuth && s.ws && s.batchInput && s.gameHooked
+                    && !s.viewer && s.phoneVisible && s.scopedInput && s.frameRoutes
+                    && s.routeId > 0 && s.routeId <= 0xffff_ffffL && !s.stowing
+                    && !s.camera && !s.menuTouch && !s.managedApp && !s.textInput && !s.callHandoff;
+            PhonePrompt p = s.phonePrompt;
+            if (eligible && s.viewOnly && s.endedCallId == 0) {
+                if (p != null && !p.isOffer() && p.remaining(now) > 0) {
+                    id = p.id;
+                    route = s.routeId;
+                    until = now + p.remaining(now);
+                    return false;
+                }
+                // The call can disappear one tick before the native page returns.
+                if (!s.promptPresent) return false;
+            }
+            boolean resume = eligible && !s.viewOnly && !s.promptPresent && p == null
+                    && id != 0 && s.endedCallId == id && s.routeId == (route == 0xffff_ffffL ? 1 : route + 1);
+            clear();
+            return resume;
+        }
+    }
     int seconds() { return seconds; }
     long remaining(long now) { return until - now; }
 

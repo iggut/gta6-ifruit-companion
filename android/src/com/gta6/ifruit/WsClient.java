@@ -74,6 +74,7 @@ final class WsClient implements Runnable {
     }
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
+        if (frameAge < 0 || frameAge > 500) status.endedCallId = 0;
         editorRoute = status.textInput ? status.routeId : 0;
         status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
         listener.onStatus(this, status);

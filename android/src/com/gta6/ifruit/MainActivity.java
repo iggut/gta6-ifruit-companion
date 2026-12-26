@@ -188,7 +188,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         standby = findViewById(R.id.standby);
         audio = new PhoneAudio(getWindow().getDecorView());
         NoticeState noticeState = new NoticeState();
-        notices = new StandbyNotices(standby, audio, promptSender, noticeState);
+        notices = new StandbyNotices(standby, audio, promptSender, noticeState, () -> {
+            if (sleeping && !editing && hasWindowFocus()) beginViewing(true);
+        });
         liveNotice = new LiveNotice(getWindow().getDecorView(), noticeState);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
@@ -640,13 +642,17 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void beginViewing() {
+        beginViewing(false);
+    }
+
+    private void beginViewing(boolean returningFromCall) {
         if (!resumed || session != null) return;
         if (!CompanionClient.validCredential(Config.token(this)) || !CompanionClient.validCredential(Config.pin(this))) {
             showSetup();
             return;
         }
         editing = sleeping = false;
-        notices.waking();
+        notices.waking(returningFromCall);
         standbyCapable = false;
         hideKeyboard();
         setup.setVisibility(View.GONE);
@@ -655,7 +661,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         showStandby("Connecting…");
         openedAt = now();
         PhoneSession next = new PhoneSession(new CompanionClient(Config.host(this), Config.token(this),
-                Config.pin(this), Config.legacyQuery(this)));
+                Config.pin(this), Config.legacyQuery(this)), returningFromCall);
         session = next;
         commands.execute(() -> main.post(() -> {
             if (next != session) return;
@@ -669,6 +675,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void sleepPhone(boolean stow) {
         CompanionClient.Status last = session == null ? null : session.status;
+        boolean interrupted = !stow && last != null && last.callHandoff
+                && session.lastFrame != 0 && hasWindowFocus();
         standbyCapable = last != null && last.standbyNotices && session.client.authHeader != null;
         WsClient carry = standbyCapable && last.ws ? wsClient : null;
         if (carry != null) {
@@ -679,7 +687,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         endSession(stow);
         showStandby("Tap to wake");
         listenOnStandby(carry);
-        if (carry != null && notices.owns(carry)) notices.status(carry, last);
+        if (carry != null && notices.owns(carry)) {
+            notices.status(carry, last);
+            if (interrupted && carry.currentStatus(last)) notices.yieldedVideo();
+        }
     }
 
     private void listenOnStandby(WsClient carry) {

@@ -19,8 +19,11 @@ final class StandbyNotices implements WsClient.Listener {
     private WsClient socket;
     private boolean haptics, waking, preview, previewIsCall;
     private final NoticeState state;
+    private final PhonePrompt.ReturnToVideo returnToVideo = new PhonePrompt.ReturnToVideo();
+    private final Runnable resumeVideo;
 
-    StandbyNotices(View standby, PhoneAudio audio, Executor sender, NoticeState state) {
+    StandbyNotices(View standby, PhoneAudio audio, Executor sender, NoticeState state, Runnable resumeVideo) {
+        this.resumeVideo = resumeVideo;
         this.state = state;
         this.audio = audio;
         prompts = new PromptControls(standby, this, sender, () -> {
@@ -79,9 +82,13 @@ final class StandbyNotices implements WsClient.Listener {
 
     // Keep receiving alerts during the stow queue and initial status
     // request. The standby card must stay hidden during the transition.
-    void waking() {
+    void waking(boolean returningFromCall) {
+        returnToVideo.clear();
         waking = true;
-        state.waking();
+        // Unlike tapping the wallpaper, an automatic video return shouldn't
+        // dismiss a text that arrived while the call was connected.
+        if (returningFromCall) state.handoff();
+        else state.waking();
         clear();
         prompts.clear();
     }
@@ -90,7 +97,12 @@ final class StandbyNotices implements WsClient.Listener {
 
     boolean hasCall() { return prompts.hasCall(); }
 
-    void interruptPromptTap() { prompts.interrupt(); }
+    void yieldedVideo() { returnToVideo.start(SystemClock.elapsedRealtime()); }
+
+    void interruptPromptTap() {
+        returnToVideo.clear();
+        prompts.interrupt();
+    }
 
     WsClient take(CompanionClient connection, WsClient.Listener target) {
         WsClient live = socket;
@@ -106,6 +118,7 @@ final class StandbyNotices implements WsClient.Listener {
     void stop() { stop(false); }
 
     void stop(boolean toStandby) {
+        returnToVideo.clear();
         prompts.clear();
         audio.stop(socket);
         if (socket != null) socket.stop();
@@ -143,6 +156,7 @@ final class StandbyNotices implements WsClient.Listener {
     @Override public void onState(WsClient owner, boolean open) {
         if (!open) card.post(() -> {
             if (owner != socket) return;
+            returnToVideo.clear();
             audio.silence();
             state.disconnected();
             clear();
@@ -162,6 +176,8 @@ final class StandbyNotices implements WsClient.Listener {
         if (change == NoticeState.Change.IGNORE) return;
         prompts.update(owner, status.phonePrompt, now);
         render(status, now, change, haptics);
+        if (returnToVideo.update(status, now) && !prompts.visible() && card.hasWindowFocus())
+            resumeVideo.run();
     }
 
     // A mod can send a text before the game first draws the phone. Borrow

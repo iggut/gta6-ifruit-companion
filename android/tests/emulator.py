@@ -1440,6 +1440,39 @@ def test_live_call_handoff(f):
     assert f.visible and f.streams == streams and not f.events, f.events
     print('Live call handoff, stale hint, separate prompt and withdrawal passed', flush=True)
 
+    # Resume manually after an unconfirmed withdrawal. A second interruption
+    # with a confirmed end should restore the picture on this same socket.
+    f.viewer, f.view_only = True, False
+    tap(views()['status'])
+    wait_for(lambda: 'handle' in views())
+    assert f.streams == streams + 1
+    f.live_prompt = dict(call_handoff=True)
+    f.view_only = True
+    before = len(f.polls)
+    push_json(f, dict(Fixture.status(f), t='status'))
+    wait_for(lambda: len(f.polls) > before)
+    time.sleep(.45)
+    f.viewer = False
+    f.live_prompt = dict(notice=dict(message, id=526))
+    for revision in range(1, 5):
+        call = dict(id=525, name='Marina', phase='connected', revision=revision, remaining_ms=1300)
+        push_json(f, dict(Fixture.status(f), t='status', phone_call=call))
+        time.sleep(.25)
+    f.view_only = False
+    f.frame_route = 78
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:0000004E' + HOME[2:]
+    push_json(f, dict(Fixture.status(f), t='status', ended_call_id=525))
+    wait_for(lambda: f.streams == streams + 2)
+    f.viewer = True
+    push_json(f, dict(Fixture.status(f), t='status'))
+    wait_for(lambda: 'handle' in views())
+    ui = views()
+    assert 'liveCompact' in ui or 'liveBody' in ui, 'return dismissed a current text'
+    f.live_prompt = {}
+    assert f.ws_connection is active and active not in f.ws_closed
+    assert not f.events, f.events
+    print('Confirmed call end restored only video, no wake or input', flush=True)
+
 
 def test_standby_notices(f, launch, sounds):
     def push(notice):
