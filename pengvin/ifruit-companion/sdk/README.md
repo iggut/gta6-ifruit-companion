@@ -47,3 +47,27 @@ Use this folder as the only `pandamart` in a separate test profile. Enable it wi
 - Physical controls keep their original behavior, including opening the desktop text panel from Vehicles. That panel, furniture placement and gameplay outside the handset use the game controls.
 
 Keep the original notices, GPL and MIT licenses with local builds. The patch includes context from Leering’s PandaMart and its VODKA base. See the [PandaMart MIT license](LICENSE-PandaMart-MIT.txt), the catalog’s `NOTICE.txt` and the [companion license](../LICENSE). The companion archive includes no PandaMart library or shop assets.
+
+## Sunshine
+
+Use this optional build for direct touch in Real Garages VI 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
+
+### Build a separate garage mod
+
+Use the [same Linux toolchain and pinned community catalog](#build-a-separate-copy) as the shops, plus a C++ compiler and the original [real-garages-vi-0.17.2.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.17.2) from korpsicle. Cache the dependencies from that catalog revision with `cargo fetch --locked --manifest-path real-garages-vi/Cargo.toml` if needed. From this SDK directory run the following.
+
+```sh
+out=$(mktemp -d)
+python3 build_sunshine.py /path/to/pengvin-community-mods \
+  /path/to/real-garages-vi-0.17.2.zip "$out/real-garages-vi"
+```
+
+The [builder](build_sunshine.py) checks the ZIP against the catalog digest and takes only the missing script modules and phone-kit notice from it. It applies the [touch patch](real-garages-vi-0.17.2.patch) to a temporary copy of the pinned PengVIn port, runs the Rust and C++ tests offline and checks that the scripts and artwork are unchanged. Keep both builder scripts together. The archive includes the [Real Garages VI MIT notice](LICENSE-Real-Garages-VI-MIT.txt). The garage mod and its assets stay separate.
+
+Use the new folder as the only copy of Real Garages VI in a separate profile with VISE and the companion enabled. Restart the title. The builder leaves your current mods, settings and saves alone.
+
+### Touch controls
+
+- Open **Apps** and tap **Sunshine**. Tap a visible button or card. If a card is cut off, the first tap scrolls it into view. Swipe or use the controls sheet to move the highlight.
+- Tap **Cancel** or use **Back** to leave a question. Tapping a positive confirmation only highlights it. Check the details and use **Select** in the controls sheet to approve. GPS and delivery also require Select. If the details change, review the action again.
+- Sunshine keeps polling the game. An identical status leaves the picture active. Each press needs a fresh picture before the next one, even after a missed tap. Physical controls retain their own input path and take priority.

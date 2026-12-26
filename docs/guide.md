@@ -224,7 +224,11 @@ In Palmshift, tap a card to inspect the car. In the [touch-enabled shop build](.
 
 ### Reading the controls
 
-The Contractor shows **Loading… · Back** as soon as you can leave the page. Sunshine uses the highlighted action even if you tap somewhere else. It can refresh while you read. If a press seems to have been skipped, check the current page before trying again. In TRAP, tap a tab once the labels appear.
+The Contractor shows **Loading… · Back** as soon as you can leave the page. In TRAP, tap a tab once the labels appear.
+
+Stock Sunshine selects the highlighted action wherever you tap. Swipe to move the highlight first. If the screen refreshes during a press, check the current selection before trying again.
+
+The [optional touch build](../pengvin/ifruit-companion/sdk/README.md#sunshine) lets you tap a row directly. Tap a partly visible card to bring it into view, then tap again to open it. On a [confirmation screen](images/phone-sunshine-confirm.png), tap **Cancel** to leave or use **Select** in the controls sheet to approve. GPS and delivery also require Select.
 
 | The Contractor | Sunshine | TRAP |
 | :---: | :---: | :---: |

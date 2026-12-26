@@ -1,0 +1,457 @@
+diff --git a/port/phone.cpp b/port/phone.cpp
+index 2d32e7f..c2bb081 100644
+--- a/port/phone.cpp
++++ b/port/phone.cpp
+@@ -70,6 +70,12 @@ void drop_pictures()
+     }
+ }
+
++void retry_frame()
++{
++    constexpr char again[] = "{\"t\":\"retry_frame\"}";
++    rg::host().phone_message(again, sizeof again - 1);
++}
++
+ void VISE_CALL on_tick(void*, double)
+ {
+     if (g_free) {
+@@ -83,6 +89,7 @@ void VISE_CALL on_tick(void*, double)
+     if (!pixels) return;
+     if (!screens()) {
+         if (g_failed++ == 0) g_api.log(VISE_LOG_WARN, "real garages: this VISE can't take pictures; Sunshine stays blank");
++        retry_frame();
+         return;
+     }
+     char name[32];
+@@ -94,13 +101,14 @@ void VISE_CALL on_tick(void*, double)
+         char line[96];
+         std::snprintf(line, sizeof line, "real garages: the title didn't take a picture of Sunshine (status %d)", int(st));
+         if (g_failed++ < 5) g_api.log(VISE_LOG_WARN, line);
++        retry_frame();
+         return;
+     }
+     g_kept[slot] = {key, false};
+-    char json[128];
+-    std::snprintf(json, sizeof json, "{\"t\":\"frame\",\"key\":\"0x%016llX\",\"name\":\"%s\",\"w\":%u,\"h\":%u,\"seq\":%llu}",
++    char json[160];
++    std::snprintf(json, sizeof json, "{\"t\":\"frame\",\"key\":\"0x%016llX\",\"name\":\"%s\",\"w\":%u,\"h\":%u,\"seq\":%llu,\"ifruit\":1}",
+                   static_cast<unsigned long long>(key), name, wide, high, static_cast<unsigned long long>(seq));
+-    g_api.emit_event("rgvi_phone.host", json);
++    if (g_api.emit_event("rgvi_phone.host", json) != VISE_OK) retry_frame();
+ }
+
+ void VISE_CALL on_to_host(void*, vise_str_view_t, vise_str_view_t payload)
+diff --git a/src/phone/app.rs b/src/phone/app.rs
+index 8c9d4b9..f7619a6 100644
+--- a/src/phone/app.rs
++++ b/src/phone/app.rs
+@@ -2,6 +2,8 @@
+ //! Upstream runs this as a web page (index.html on phone-kit's page side, by dazacode); the messages are the same.
+ //! Times are seconds on any steady clock.
+
++mod handset;
++
+ use std::collections::{HashMap, HashSet};
+
+ use serde_json::{Value, json};
+@@ -108,6 +110,8 @@ pub struct App {
+     out: Vec<Value>,
+     logs: Vec<String>,
+     stale: bool,
++    question_changed: bool,
++    retry_frame: bool,
+ }
+
+ impl App {
+@@ -138,6 +142,8 @@ impl App {
+             out: Vec::new(),
+             logs: Vec::new(),
+             stale: true,
++            question_changed: false,
++            retry_frame: false,
+         };
+         app.call(now, "ssr.version", Vec::new(), Waiting::Version);
+         app
+@@ -209,15 +215,24 @@ impl App {
+     fn answer(&mut self, now: f64, call: Call, answer: Result<Value, String>, fonts: &Fonts) {
+         match (call.what, answer) {
+             (Waiting::Status, Ok(v)) => {
+-                if let Err(e) = self.take(now, &v, fonts) {
+-                    self.logs.push(format!("a status that can't be read: {e}"));
++                match Status::read(&v) {
++                    // Keep polling for stick ownership, but an identical reply
++                    // must not invalidate the current frame or its gestures.
++                    Ok(status) if self.answered && status == self.status => {
++                        if self.screen == Some(Screen::Thread) {
++                            self.read_messages(now);
++                        }
++                    }
++                    Ok(status) => self.update(now, status, fonts),
++                    Err(e) => {
++                        self.question_changed |= self.sheet.is_some();
++                        self.logs.push(format!("a status that can't be read: {e}"));
++                    }
+                 }
+             }
+             // only a call that fails means the script is gone
+             (Waiting::Status, Err(_)) => {
+-                self.status = None;
+-                self.answered = true;
+-                self.refresh(now, fonts);
++                self.update(now, None, fonts);
+             }
+             (Waiting::Version, answer) => {
+                 let about = format!("{NAME} v{VERSION}");
+@@ -258,10 +273,15 @@ impl App {
+     }
+
+     fn take(&mut self, now: f64, v: &Value, fonts: &Fonts) -> Result<(), String> {
+-        self.status = Status::read(v)?;
++        self.update(now, Status::read(v)?, fonts);
++        Ok(())
++    }
++
++    fn update(&mut self, now: f64, status: Option<Status>, fonts: &Fonts) {
++        self.question_changed |= self.sheet.is_some() && self.status != status;
++        self.status = status;
+         self.answered = true;
+         self.refresh(now, fonts);
+-        Ok(())
+     }
+
+     // ---- messages and time ------------------------------------------------------------------------------------------
+@@ -269,7 +289,11 @@ impl App {
+     /// A message from the game's side: a button, an answer, or an event.
+     pub fn message(&mut self, now: f64, m: &Value, fonts: &Fonts) {
+         match m["t"].as_str().unwrap_or_default() {
+-            "pad" => self.pad(now, m["b"].as_str().unwrap_or_default(), fonts),
++            "retry_frame" => self.retry_frame = true,
++            "pad" => {
++                self.stale = true;
++                self.pad(now, m["b"].as_str().unwrap_or_default(), fonts);
++            }
+             "reply" => {
+                 // a Luau number may arrive as 3.0
+                 let id = m["id"].as_f64().filter(|id| *id >= 0.0).map(|id| id as u64);
+@@ -303,6 +327,8 @@ impl App {
+         self.last_tick = now;
+         if now >= self.next_poll {
+             self.next_poll = now + POLL_S;
++            // A failed upload used to recover on every status reply.
++            self.stale |= std::mem::take(&mut self.retry_frame);
+             self.call(now, "ssr.status", Vec::new(), Waiting::Status);
+         }
+         let mut late: Vec<u64> = self
+@@ -582,6 +608,7 @@ impl App {
+
+     fn ask(&mut self, sheet: Sheet, fonts: &Fonts) {
+         // the focus comes back to what asked
++        self.question_changed = false;
+         self.start.clone_from(&self.focus);
+         let first = if sheet.danger {
+             "sheet/no"
+diff --git a/src/phone/app/handset.rs b/src/phone/app/handset.rs
+new file mode 100644
+index 0000000..bb02b25
+--- /dev/null
++++ b/src/phone/app/handset.rs
+@@ -0,0 +1,254 @@
++//! Positional input is scoped to the Sunshine frame selected by the user.
++//! Interpret it here, on the same worker that owns the actual layout.
++use super::*;
++use crate::phone::canvas::PAGE_W;
++
++impl App {
++    fn hit(&self, u: f64, v: f64) -> Option<(String, bool)> {
++        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
++            return None;
++        }
++        let (x, y) = (u as f32 * PAGE_W, v as f32 * PAGE_H);
++        let (dy, top) = if let Some((_, page)) = &self.sheet {
++            (PAGE_H - page.height, 0.0)
++        } else {
++            // A toast covers some of the controls and can change height.
++            if self.toast.is_some() || y < HEADER {
++                return None;
++            }
++            (-self.scroll, HEADER)
++        };
++        let mut hits = self.items().iter().filter(|item| {
++            let r = item.rect;
++            (r.x..r.right()).contains(&x) && (r.y + dy..r.bottom() + dy).contains(&y)
++        });
++        let item = hits.next()?;
++        if hits.next().is_some() || self.items().iter().filter(|i| i.key == item.key).count() != 1 {
++            return None;
++        }
++        let r = item.rect;
++        let visible =
++            r.x >= 0.0 && r.right() <= PAGE_W && r.y + dy >= top && r.bottom() + dy <= PAGE_H;
++        Some((item.key.clone(), visible))
++    }
++
++    fn tap(&mut self, now: f64, x: f64, y: f64, fonts: &Fonts) {
++        let Some((key, visible)) = self.hit(x, y) else {
++            return;
++        };
++        self.focus_on(key.clone(), fonts);
++        if !visible {
++            return;
++        } // A clipped row can only scroll into view.
++        match key.as_str() {
++            "sheet/yes" => {
++                // Even repeated taps only focus the button. Preserve its
++                // action and tell the player how to confirm from the phone.
++                let bank = self.bank();
++                if let Some((question, page)) = &mut self.sheet {
++                    let mut hint = question.clone();
++                    hint.yes = "Use Select".to_owned();
++                    *page = view::sheet(fonts, &hint, bank, self.focus.as_deref());
++                }
++            }
++            // GPS acts immediately. Some deliveries have no confirmation.
++            "car/deliver" | "car/gps" | "lot/gps" => {
++                self.say(now, "Use Select to confirm".to_owned(), false);
++            }
++            // These navigate, dismiss the question or open a new question.
++            "sheet/no" | "form-llc" | "lot/buy" | "car/cancel" | "home/offer" | "home/driver"
++            | "home/market" | "home/tools" | "home/spend" | "home/mail" => {
++                self.press(now, &key, fonts)
++            }
++            _ if ["home/car/", "home/lot/", "market/", "lot/car/", "mail/"]
++                .iter()
++                .any(|p| key.starts_with(p)) =>
++            {
++                self.press(now, &key, fonts)
++            }
++            _ => {}
++        }
++    }
++
++    pub(in crate::phone) fn handset(&mut self, now: f64, seq: u64, msg: &Value, fonts: &Fonts) {
++        // The Luau bridge uses JSON numbers, including e.g. 12.0.
++        if self.stale || seq == 0 || msg["seq"].as_f64() != Some(seq as f64) {
++            return;
++        }
++        // The next press, even after missing a row or reaching a list
++        // boundary, must refer to a newly drawn frame. This also drops a
++        // second message from the same worker batch.
++        self.stale = true;
++        let Some(key) = msg["b"].as_str() else { return };
++        if key == "b" {
++            self.back(now, fonts);
++            return;
++        }
++        if self.stick.want != 0.0
++            || self.stick.now != 0.0
++            || self
++                .calls
++                .values()
++                .any(|c| matches!(c.what, Waiting::Deal(_)))
++        {
++            return;
++        }
++        match key {
++            "tap" => {
++                if let (Some(x), Some(y)) = (msg["x"].as_f64(), msg["y"].as_f64()) {
++                    self.tap(now, x, y, fonts);
++                }
++            }
++            "a" if self.question_changed && self.focus() == Some("sheet/yes") => {
++                self.close_sheet(now, fonts);
++                self.say(now, "Details changed. Check again.".to_owned(), true);
++            }
++            "up" | "down" | "left" | "right" | "a" => self.pad(now, key, fonts),
++            _ => {}
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn open(status: Value) -> (App, Canvas) {
++        let mut canvas = Canvas::new(None);
++        let mut app = App::new(0., 1);
++        app.take_messages();
++        app.take(0., &status, &canvas.fonts).unwrap();
++        assert!(app.draw(&mut canvas));
++        (app, canvas)
++    }
++
++    fn letter() -> (App, Canvas) {
++        open(json!({"open":true,"llc":false,"llc_fee":25000,"bank":50000}))
++    }
++
++    fn point(app: &App, key: &str, seq: u64) -> Value {
++        let (x, y) = app.item(key).unwrap().rect.center();
++        let dy = app
++            .sheet
++            .as_ref()
++            .map_or(-app.scroll, |s| PAGE_H - s.1.height);
++        json!({"seq":seq as f64,"b":"tap","x":x/PAGE_W,"y":(y+dy)/PAGE_H})
++    }
++
++    fn tap(app: &mut App, canvas: &mut Canvas, key: &str, seq: u64) {
++        app.handset(0., seq, &point(app, key, seq), &canvas.fonts);
++        assert!(app.draw(canvas));
++    }
++
++    #[test]
++    fn only_select_on_fresh_question_can_pay() {
++        let (mut app, mut c) = letter();
++        let button = point(&app, "form-llc", 1);
++        app.handset(0., 2, &button, &c.fonts);
++        assert!(!app.draw(&mut c));
++        assert!(app.sheet.is_none());
++        app.handset(0., 1, &button, &c.fonts);
++        let select = json!({"seq":1,"b":"a"});
++        app.handset(0., 1, &select, &c.fonts);
++        assert!(app.draw(&mut c));
++        assert!(app.sheet.is_some());
++        tap(&mut app, &mut c, "sheet/yes", 2);
++        tap(&mut app, &mut c, "sheet/yes", 3);
++        app.handset(0., 4, &select, &c.fonts);
++        assert!(app.take_messages().is_empty());
++        assert_eq!(app.focus(), Some("sheet/yes"));
++        app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts);
++        assert_eq!(app.take_messages()[0]["fn"], "ssr.form_llc");
++    }
++
++    #[test]
++    fn changed_terms_invalidate_question_and_cancel_never_pays() {
++        let (mut app, mut c) = letter();
++        tap(&mut app, &mut c, "form-llc", 1);
++        tap(&mut app, &mut c, "sheet/no", 2);
++        assert!(app.sheet.is_none());
++        tap(&mut app, &mut c, "form-llc", 3);
++        app.take(
++            0.,
++            &json!({"open":true,"llc":false,"llc_fee":35000,"bank":50000}),
++            &c.fonts,
++        )
++        .unwrap();
++        assert!(app.draw(&mut c));
++        app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts);
++        assert!(app.sheet.is_none());
++        assert!(app.toast.is_some());
++        assert!(app.take_messages().is_empty());
++    }
++
++    #[test]
++    fn blanks_clipping_and_physical_input_cannot_activate_the_highlight() {
++        let (mut app, mut c) = letter();
++        for msg in [
++            json!({"seq":1,"b":"tap","x":0.5,"y":0.05}),
++            json!({"seq":1,"b":"tap","x":0.5,"y":1}),
++            json!({"seq":1,"b":"tap","x":0.5}),
++            json!({"seq":1,"b":"down"}),
++        ] {
++            app.handset(0., 1, &msg, &c.fonts);
++            assert!(app.draw(&mut c));
++            assert!(app.sheet.is_none());
++        }
++        let button = point(&app, "form-llc", 1);
++        app.message(0., &json!({"t":"pad","b":"up"}), &c.fonts);
++        app.handset(0., 1, &button, &c.fonts);
++        assert!(app.draw(&mut c));
++        app.stick.want = 0.2;
++        app.handset(0., 1, &button, &c.fonts);
++        assert!(app.draw(&mut c));
++        app.stick.want = 0.;
++        app.page.items.push(app.page.items[0].clone());
++        app.handset(0., 1, &button, &c.fonts);
++        assert!(app.draw(&mut c));
++        app.page.items.pop();
++        app.scroll = app.page.items[0].rect.y - HEADER + 1.;
++        tap(&mut app, &mut c, "form-llc", 2);
++        assert!(app.sheet.is_none());
++        assert!(app.take_messages().is_empty());
++    }
++
++    #[test]
++    fn tap_another_row_restore_focus_and_require_select_for_gps() {
++        let (mut app, mut c) = open(json!({"open":true,"llc":true,
++            "lots":[{"id":"a","name":"North","owned":true,"slots":2},
++                     {"id":"b","name":"South","owned":false,"slots":3}]}));
++        app.go(0., "market", &c.fonts);
++        assert!(app.draw(&mut c));
++        assert_eq!(app.focus(), Some("market/a"));
++        // The second listing is only partly shown. Tap its visible
++        // edge to scroll it into view before opening the full card.
++        let y = app.item("market/b").unwrap().rect.y - app.scroll + 8.;
++        assert!(y < PAGE_H);
++        app.handset(
++            0.,
++            1,
++            &json!({"seq":1,"b":"tap","x":0.5,"y":y/PAGE_H}),
++            &c.fonts,
++        );
++        assert!(app.draw(&mut c));
++        assert_eq!(app.here(), ("market", ""));
++        assert_eq!(app.focus(), Some("market/b"));
++        tap(&mut app, &mut c, "market/b", 2);
++        assert_eq!(app.here(), ("lot", "b"));
++        tap(&mut app, &mut c, "lot/gps", 3);
++        assert!(app.take_messages().is_empty());
++        assert_eq!(app.focus(), Some("lot/gps"));
++        app.handset(0., 4, &json!({"seq":4,"b":"b"}), &c.fonts);
++        assert_eq!(app.focus(), Some("market/b"));
++    }
++
++    #[test]
++    fn lost_upload_retries_on_poll_only_once() {
++        let (mut app, mut c) = letter();
++        app.message(0., &json!({"t":"retry_frame"}), &c.fonts);
++        assert!(!app.draw(&mut c));
++        app.tick(POLL_S, &c.fonts);
++        assert!(app.draw(&mut c));
++        assert!(!app.draw(&mut c));
++    }
++}
+diff --git a/src/phone/mod.rs b/src/phone/mod.rs
+index 0020deb..21cb23c 100644
+--- a/src/phone/mod.rs
++++ b/src/phone/mod.rs
+@@ -223,7 +223,15 @@ fn run(inbox: &Receiver<Order>, shared: &Shared, folder: &std::path::Path, outsi
+                     }
+                     Order::Message(m) => {
+                         if let (Some(open), Some(canvas)) = (&mut open, &canvas) {
+-                            open.app.message(now, &m, &canvas.fonts);
++                            if m["t"] == "ifruit" {
++                                // seq increases across opens. Until the first
++                                // draw there is no valid seq for this session.
++                                if open.drawn.is_some() {
++                                    open.app.handset(now, seq, &m, &canvas.fonts);
++                                }
++                            } else {
++                                open.app.message(now, &m, &canvas.fonts);
++                            }
+                         }
+                     }
+                     Order::Stop => {}
+diff --git a/tests/app.rs b/tests/app.rs
+index bd2cfbc..34a7fd2 100644
+--- a/tests/app.rs
++++ b/tests/app.rs
+@@ -554,5 +554,6 @@ fn a_page_that_didnt_change_isnt_drawn_again() {
+     let first = p.shot("still");
+     assert!(!p.app.draw(&mut p.canvas));
+     p.pass(1.6); // the same status again
++    assert!(!p.app.draw(&mut p.canvas), "an unchanged poll retired the frame");
+     assert_eq!(p.shot("still"), first);
+ }
+diff --git a/tests/fake_vise.cpp b/tests/fake_vise.cpp
+index 4dd3215..58fc2f5 100644
+--- a/tests/fake_vise.cpp
++++ b/tests/fake_vise.cpp
+@@ -780,7 +780,7 @@ void pictures_go_to_the_phone()
+     CHECK(pictures.size() == 5 && released.empty());
+     CHECK(pictures[0].name == "rgvi_frame_1" && pictures[1].name == "rgvi_frame_2" && pictures[2].name == "rgvi_frame_0" &&
+           pictures[3].name == "rgvi_frame_1");
+-    CHECK(heard("rgvi_phone.host") == R"({"t":"frame","key":"0xAB00000000000004","name":"rgvi_frame_2","w":691,"h":1211,"seq":5})");
++    CHECK(heard("rgvi_phone.host") == R"({"t":"frame","key":"0xAB00000000000004","name":"rgvi_frame_2","w":691,"h":1211,"seq":5,"ifruit":1})");
+     // the app was put away: the three that are left go
+     send("rgvi_phone.to_host", R"({"t":"free"})");
+     CHECK(released.empty() && app_messages.empty());

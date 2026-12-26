@@ -43,7 +43,7 @@ Use **Android Back** or tap with two fingers to go back. Tap the bottom handle f
 On PengVIn, open **Apps** to use supported VISE menus. ViceGarage and The Contractor keep their own confirmations. When you see **Loading… · Back**, you can leave the page while it finishes drawing.
 
 - **PandaMart and Pandakea** show their shop pages with the [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch). Direct touch needs the [separate shop build](pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea).
-- **Palmshift, VI-Stance and TRAP** support direct taps on [compatible versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). In Sunshine, swipe to move the highlight and tap to select it.
+- **Palmshift, VI-Stance and TRAP** support direct taps on [compatible versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). **Sunshine** uses swipe and Select by default. A [separate build](pengvin/ifruit-companion/sdk/README.md#sunshine) adds direct taps.
 - **View only** means the companion can display a page but can't safely send it input. Use the game controls for that page. The screen underneath stays protected.
 
 These screenshots show the development build on a REDMAGIC 9. Check the [release notes](https://github.com/iggut/gta6-ifruit-companion/releases) for features in the published packages.

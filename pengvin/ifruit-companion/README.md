@@ -57,7 +57,7 @@ The same version checks apply to these additional menus.
 | Trailer Hoes 0.5.1 | Tap rows, scroll lists and use Back. |
 | VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. |
 | FruitBridge 0.2.2 | Navigate the launcher. External providers handle their own input. |
-| Real Garages VI 0.17.2-pengvin.1 | In Sunshine, a tap selects the highlighted option. Swipe to change it first. |
+| Real Garages VI 0.17.2-pengvin.1 | In stock Sunshine, swipe to change the highlight and tap to select it. The [separate touch build](sdk/README.md#sunshine) lets you tap visible rows and buttons directly. |
 
 With VICEHUSTLING present, Palmshift Search skips its `[` shortcut because VICEHUSTLING interprets a read of that key as a request to block game controls. Type normally, tap a letter, or use controller X. Palmshift alone keeps its original shortcut.
 

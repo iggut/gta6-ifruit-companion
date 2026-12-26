@@ -31,7 +31,7 @@ def git_env():
     return env
 
 
-def extract(catalog, workspace):
+def extract(catalog, workspace, commit, pinned, *, executable_files=()):
     """Read only the pinned Git objects. Never use HEAD, the index or working files."""
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=catalog, env=git_env(),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
@@ -40,7 +40,7 @@ def extract(catalog, workspace):
             git.stdin.flush()
             header = git.stdout.readline().split()
             if len(header) != 3 or header[:2] != [oid.encode(), kind]:
-                raise ValueError(f"Catalog lacks {kind.decode()} {oid} at {COMMIT}")
+                raise ValueError(f"Catalog lacks {kind.decode()} {oid} at {commit}")
             size = int(header[2])
             data = git.stdout.read(size)
             # Also detect local object corruption, including a substituted loose blob.
@@ -70,7 +70,9 @@ def extract(catalog, workspace):
                 if mode == b"40000":
                     path.mkdir()
                     tree(child, path)
-                elif mode == b"100644":
+                elif mode == b"100644" or (
+                        mode == b"100755" and path.relative_to(workspace).as_posix() in executable_files):
+                    # Copy allowlisted executable blobs as plain files. Never run them.
                     with path.open("xb") as out:
                         out.write(read(child, b"blob"))
                 else:
@@ -78,8 +80,8 @@ def extract(catalog, workspace):
             if selected is not None and found != selected:
                 raise ValueError("Incomplete catalog snapshot")
 
-        commit = read(COMMIT, b"commit")
-        tree(commit.splitlines()[0].removeprefix(b"tree ").decode("ascii"), workspace, PINNED)
+        snapshot = read(commit, b"commit")
+        tree(snapshot.splitlines()[0].removeprefix(b"tree ").decode("ascii"), workspace, pinned)
         git.stdin.close()
         if git.wait():
             raise ValueError("Could not read the local Git catalog")
@@ -112,7 +114,7 @@ def build(catalog, output):
         root = Path(tmp)
         source = root / "pandamart"
         target = root / "target"
-        extract(catalog, root)
+        extract(catalog, root, COMMIT, PINNED)
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
         subprocess.run(["git", "apply", "--directory=pandamart"], cwd=root, input=patch,

@@ -1,6 +1,5 @@
-//! Real Garages VI renders Sunshine privately in Rust. Luau sees a picture
-//! sequence and the six pad commands, but no hit rectangles or page names.
-//! A tap selects the highlight. Never infer a purchase target from pixels.
+//! The stock renderer only handles pad commands. The optional touch build
+//! advertises support on its frames and tests taps against its own layout.
 use super::edit;
 use sha2::{Digest, Sha256};
 
@@ -19,8 +18,22 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function close(reason: string)",
-        r#"local bound, remote = pcall(function() return require("ifruit_phone").bind("sunshine", {tap_select = true}) end)
-if not bound or type(remote) ~= "table" or not remote.step or not remote.close then remote = nil end
+        r#"local remote, direct, compatible = nil, nil, false
+local function handsetFrame(msg)
+    if not open_app or msg.seq <= newest_seq then return end
+    local touch = msg.ifruit == 1
+    -- Bind once per VM. A conflicting capability must never turn an
+    -- intended positional tap into Select on the current highlight.
+    if direct == nil then
+        direct = touch
+        local ok, h = pcall(function()
+            return require("ifruit_phone").bind("sunshine", {tap_select = not touch})
+        end)
+        if ok and type(h) == "table" and h.step and h.close then remote = h end
+    end
+    compatible = direct == touch
+    if not compatible and remote then remote.close() end
+end
 local allowed = { up = true, down = true, left = true, right = true, accept = true, back = true }
 local physical, stickUntil, used = false, 0, nil
 local function observe(button)
@@ -28,26 +41,40 @@ local function observe(button)
     if held then physical = true end
     return held
 end
-local function selectHighlight() return "accept" end
+local function hit(x, y)
+    if direct then return "accept", {x=x, y=y} end
+    return "accept"
+end
 local function remoteInput(drawn)
     if not remote then return end
-    if open_app ~= "sunshine" or closing or lost_at or not rt.attached or rt.restoring
+    if not compatible or open_app ~= "sunshine" or closing or lost_at or not rt.attached or rt.restoring
         or not frame or newest_seq <= 0 or physical or vise.time.clock() < stickUntil then
         remote.close()
         return
     end
     -- Only an actual redraw can expose a new focus or a confirmation.
     -- Drop queued repeats instead of letting another press answer a dialog.
-    local key, _, held = remote.step(rt.id, drawn, newest_seq, false, allowed, selectHighlight)
+    local key, point, held = remote.step(rt.id, drawn, newest_seq, false, allowed, hit)
     if not key or (held and held > 0) or used == newest_seq then return end
     used = newest_seq
     local button = if key == "accept" then "a" elseif key == "back" then "b" else key
-    to_host({ t = "pad", b = button })
+    if not direct then
+        to_host({ t = "pad", b = button })
+    elseif point then
+        to_host({ t = "ifruit", seq = newest_seq, b = "tap", x = point.x, y = point.y })
+    else
+        to_host({ t = "ifruit", seq = newest_seq, b = button })
+    end
 end
 
 local function close(reason: string)
     if remote then remote.close() end
     used, stickUntil = nil, 0"#,
+    )?;
+    edit(
+        &mut s,
+        "on_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
+        "handsetFrame(msg)\n\t\ton_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
     )?;
     // Sunshine scrolls with the physical stick through a separate event.
     edit(

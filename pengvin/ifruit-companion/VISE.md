@@ -119,7 +119,7 @@ IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_adapters -- --
 
 With ViceGarage Boats and Pics installed too, run the same command with the filter `installed_vicegarage_family` to check the shared menu and separate boat delivery app. The tests copy only the required sources into a temporary directory and simulate a changed module there. The repository contains no copies of the installed apps.
 
-For the six additional [catalog apps](README.md#third-party-phone-apps), use a directory containing those versions. The optional interpreter runs interactive replays for Palmshift, TRAP and VI-Stance. Set `IFRUIT_LUAU_COMPILE` to an executable accepting a script path to compile all six.
+For the six additional [catalog apps](README.md#third-party-phone-apps), use a directory containing those versions. The optional interpreter runs interactive replays for Palmshift, TRAP, VI-Stance and both Sunshine input modes. Set `IFRUIT_LUAU_COMPILE` to an executable accepting a script path to compile all six.
 
 ```sh
 IFRUIT_LUAU=/path/to/luau IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_catalog_apps -- --ignored

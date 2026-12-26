@@ -203,6 +203,36 @@ public class SessionTest {
         return s;
     }
 
+    private static void folderToApp() {
+        // The folder can release its texture a tick before the app attaches.
+        // A transient native status has no corresponding picture on Android.
+        PhoneSession s = new PhoneSession("", "", "");
+        s.updateStatus(stamped(4), 1);
+        if (!s.stageFrame(4, 2)) throw new AssertionError("folder image");
+        s.presented(4, 3);
+        if (!s.acceptTouch(true, 4, 4, 4)) throw new AssertionError("folder contact");
+        CompanionClient.Status leaving = stamped(5);
+        leaving.viewOnly = true;
+        leaving.normalizeControls();
+        s.updateStatus(leaving, 415);
+        CompanionClient.Status home = stamped(6);
+        home.menuTouch = false;
+        s.updateStatus(home, 443);
+        if (!s.acceptTouch(false, 444, 444, 4) || !s.cancelLift(444, 444)
+                || s.acceptTouch(true, 445, 445, 6) || s.allowsKeys(List.of("B"), 446, 6)
+                || s.controlPhase(447) != PhoneSession.ControlPhase.LOADING)
+            throw new AssertionError("brief native status exposed the home screen");
+        s.updateStatus(stamped(9), 692);
+        if (s.stageFrame(6, 693) || !s.stageFrame(9, 747)
+                || s.acceptTouch(true, 748, 748, 9))
+            throw new AssertionError("undrawn app received input");
+        s.presented(9, 749);
+        if (s.allowsKeys(List.of("B"), 446, 6) || s.acceptTouch(true, 748, 750, 9)
+                || !s.acceptTouch(true, 751, 751, 9) || !s.acceptTouch(false, 752, 752, 9)
+                || s.cancelLift(752, 752) || !s.allowsKeys(List.of("B"), 753, 9))
+            throw new AssertionError("app must receive only gestures started after its paint");
+    }
+
     private static void unavailableApp() {
         PhoneSession s = new PhoneSession("", "", "");
         CompanionClient.Status app = stamped(5);
@@ -560,6 +590,7 @@ public class SessionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        folderToApp();
         appButtons();
         landscapeStatus();
         transientNotices();

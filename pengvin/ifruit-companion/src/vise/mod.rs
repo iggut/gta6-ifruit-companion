@@ -551,12 +551,22 @@ end"#,
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
                 "vicehustling" => Some(include_str!("../../tests/trap.luau")),
+                "real-garages-vi" => Some(include_str!("../../tests/sunshine.luau")),
                 _ => None,
             };
             if let (Some(harness), Some(luau)) = (harness, std::env::var_os("IFRUIT_LUAU")) {
-                let exercise = harness
+                let mut exercise = harness
                     .replace("-- INSERT SDK", MODULE)
                     .replace("-- INSERT SCRIPT", adapted);
+                if id == "real-garages-vi" {
+                    let lib = mods.join(id).join("scripts/lib");
+                    for (marker, name) in [
+                        ("-- INSERT BUTTONS", "real_garages_buttons.luau"),
+                        ("-- INSERT INPUT", "real_garages_input.luau"),
+                    ] {
+                        exercise = exercise.replace(marker, &read(&lib.join(name)).unwrap());
+                    }
+                }
                 fs::write(&file, exercise).unwrap();
                 let status = std::process::Command::new(luau)
                     .arg(&file)

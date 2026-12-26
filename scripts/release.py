@@ -204,6 +204,9 @@ def verify():
             "sdk/build_pandamart.py",
             "sdk/pandamart-7.0.1.patch",
             "sdk/LICENSE-PandaMart-MIT.txt",
+            "sdk/build_sunshine.py",
+            "sdk/real-garages-vi-0.17.2.patch",
+            "sdk/LICENSE-Real-Garages-VI-MIT.txt",
             "relay/ifruit-relay.py",
         ]:
             require(
