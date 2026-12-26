@@ -1,14 +1,34 @@
 //! ViceGarage's elected family script paints in UI-kit coordinates. Record its
 //! actual layout, then route hits through the same buttons and confirmation flow.
 use super::edit;
+use sha2::{Digest, Sha256};
+
+// The three providers ship the same script after the first three lines.
+// Preserve those lines: the script uses MOD to elect the active provider.
+fn shared_body<'a>(path: &str, source: &'a str) -> Option<&'a str> {
+    let name = match path {
+        "vicegarage_app_vicegarage.luau" => "ViceGarage",
+        "vicegarage_app_vicegarageboats.luau" => "ViceGarageBoats",
+        "vicegarage_app_vicegaragepics.luau" => "ViceGaragePics",
+        _ => return None,
+    };
+    let slug = name.to_ascii_lowercase();
+    let header = format!(
+        "local MOD = \"{name}\"\n\
+         local ICON = \"vicegarage_app/{slug}.png\"\n\
+         local SPLASH = \"vicegarage_app/{slug}_splash.png\"\n"
+    );
+    source.strip_prefix(&header)
+}
+
+pub(super) fn supported(path: &str, source: &str) -> bool {
+    const BUILD_10: &str = "94a78c9461e9082a2c70991d7f3cb5e742ad8a0f32825dadf647cef565817f6b";
+    shared_body(path, source)
+        .is_some_and(|body| format!("{:x}", Sha256::digest(body.as_bytes())) == BUILD_10)
+}
 
 pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
-    if path != "vicegarage_app_vicegarage.luau"
-        || !source.starts_with("local MOD = \"ViceGarage\"\n")
-        || !source.contains("\nlocal BUILD = 10  --")
-        || !source.contains("\nlocal V = 1 ")
-        || source.contains("ifruit_phone")
-    {
+    if !supported(path, source) {
         return None;
     }
     let mut s = source.to_owned();
@@ -168,4 +188,34 @@ local function buttons()"#,
         if turn ~= 0 and #all > 1 then"#,
     )?;
     Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shared_body, supported};
+
+    #[test]
+    fn shared_script_requires_matching_metadata_and_known_body() {
+        let path = "vicegarage_app_vicegarageboats.luau";
+        let source = concat!(
+            "local MOD = \"ViceGarageBoats\"\n",
+            "local ICON = \"vicegarage_app/vicegarageboats.png\"\n",
+            "local SPLASH = \"vicegarage_app/vicegarageboats_splash.png\"\n",
+            "local BUILD = 10  -- changed script\nlocal V = 1 ",
+        );
+        assert_eq!(
+            shared_body(path, source),
+            Some("local BUILD = 10  -- changed script\nlocal V = 1 ")
+        );
+        assert!(shared_body("vicegarage_app_vicegaragepics.luau", source).is_none());
+        assert!(shared_body("vicegarageboats_hoes.luau", source).is_none());
+        for field in [
+            "ViceGarageBoats",
+            "vicegarageboats.png",
+            "vicegarageboats_splash.png",
+        ] {
+            assert!(shared_body(path, &source.replace(field, "other")).is_none());
+        }
+        assert!(!supported(path, source));
+    }
 }

@@ -1,5 +1,6 @@
 //! Optional VISE handshake. The phone display can be mirrored independently;
 //! only an attached menu which responds to a live probe gets controls.
+mod boat;
 mod contractor;
 mod folder;
 mod garage;
@@ -59,8 +60,8 @@ fn supported(path: &str, source: &str) -> bool {
         "lib/list_menu_helpers.luau" => {
             "630ca43af3e818f151d338968dbd1f93d5e53d34ee76d043fae9bd88d9da4e5a"
         }
-        "vicegarage_app_vicegarage.luau" => {
-            "93eff651f7c604f12093b5753ce1042f672d3e469f977ee00ecb7f97913a54e1"
+        "vicegarageboats_hoes.luau" => {
+            "28f58c70ad28b1b597be1ac852c8ba2adb477ccf8b2c192d6d7298382ebfa5f6"
         }
         "contractor.luau" => "3bd80ddecbc50d7d58b166401ef08c5db7d491ceb2b01860e647f08c1915946e",
         "lib/contractor_screen.luau" => {
@@ -69,7 +70,7 @@ fn supported(path: &str, source: &str) -> bool {
         "lib/contractor_carlist.luau" => {
             "ac9b2fc9213ed1404b5b9c436332e61407466baca12a96c843a5016d253660b4"
         }
-        _ => return false,
+        _ => return garage::supported(path, source),
     };
     format!("{:x}", Sha256::digest(source.as_bytes())) == digest
 }
@@ -134,9 +135,20 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             folder::adapt as fn(&str, &str) -> Option<String>,
         ),
         ("help-me", "helpme.luau", help_me),
+        ("vicegarage-boats", "vicegarageboats_hoes.luau", boat::adapt),
         (
             "vicegarage",
             "vicegarage_app_vicegarage.luau",
+            garage::adapt,
+        ),
+        (
+            "vicegarage-boats",
+            "vicegarage_app_vicegarageboats.luau",
+            garage::adapt,
+        ),
+        (
+            "vicegarage-pics",
+            "vicegarage_app_vicegaragepics.luau",
             garage::adapt,
         ),
     ] {
@@ -256,6 +268,9 @@ pub(crate) fn shutdown(host: Host) {
         "helpme.luau",
         "vise_phone_folder.luau",
         "vicegarage_app_vicegarage.luau",
+        "vicegarage_app_vicegarageboats.luau",
+        "vicegarage_app_vicegaragepics.luau",
+        "vicegarageboats_hoes.luau",
         "contractor.luau",
         "lib/contractor_screen.luau",
         "lib/contractor_carlist.luau",
@@ -339,6 +354,84 @@ end"#,
                 .iter()
                 .all(|(path, _)| !path.contains("contractor"))
         );
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    // Boats and Pics can each own the phone without the base mod. Keep this
+    // separate so the usual installed_adapters check needs neither add-on.
+    #[test]
+    #[ignore = "requires IFRUIT_VISE_TEST_MODS with ViceGarage, Boats and Pics"]
+    fn installed_vicegarage_family() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let mods = PathBuf::from(std::env::var_os("IFRUIT_VISE_TEST_MODS").unwrap());
+        let stage = std::env::temp_dir().join(format!("ifruit-garage-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        let stage_provider = |id: &str, path: &str| {
+            let source = read(&mods.join(id).join("scripts").join(path)).unwrap();
+            fs::write(stage.join(path), &source).unwrap();
+            source
+        };
+        let providers = [
+            ("vicegarage", "vicegarage_app_vicegarage.luau"),
+            ("vicegarage-boats", "vicegarage_app_vicegarageboats.luau"),
+            ("vicegarage-pics", "vicegarage_app_vicegaragepics.luau"),
+        ];
+        for (id, path) in providers {
+            let source = stage_provider(id, path).replace("\r\n", "\n");
+            let staged = stage.join(path);
+            for (_, other) in providers {
+                assert_eq!(supported(other, &source), other == path, "{id} as {other}");
+            }
+            assert!(!supported(path, &format!("{source}\n-- local edit")));
+            let files = overlays(&mods, &stage);
+            assert_eq!(files.len(), 1, "{id} alone");
+            let (name, adapted) = &files[0];
+            assert_eq!(*name, path);
+            // The original metadata identifies the elected app and its artwork.
+            assert!(source.lines().take(3).eq(adapted.lines().take(3)));
+            assert_eq!(adapted.matches("handset.poll(surface, layout)").count(), 1);
+            assert!(!supported(path, adapted));
+
+            // Optional syntax check with luau-compile. Never run the mod.
+            if let Some(compiler) = std::env::var_os("IFRUIT_LUAU_COMPILE") {
+                fs::write(&staged, adapted).unwrap();
+                let result = std::process::Command::new(compiler)
+                    .arg(&staged)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{path}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            fs::remove_file(staged).unwrap();
+        }
+        for (id, path) in providers {
+            stage_provider(id, path);
+        }
+        assert_eq!(overlays(&mods, &stage).len(), 3);
+        // A different script winning one staging collision leaves its siblings intact.
+        fs::write(stage.join(providers[1].1), "-- another provider").unwrap();
+        let remaining = overlays(&mods, &stage);
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|(path, _)| *path != providers[1].1));
+        // The separate delivery tile is independent of the garage election.
+        let delivery = "vicegarageboats_hoes.luau";
+        let boat = stage_provider("vicegarage-boats", delivery);
+        let active = overlays(&mods, &stage);
+        assert_eq!(active.len(), 3);
+        let (_, adapted) = active.iter().find(|(path, _)| *path == delivery).unwrap();
+        assert!(adapted.contains("handset.step(surface, layout, pageKey()"));
+        for event in ["order", "route"] {
+            let call = format!(r#"send("{event}","#);
+            assert_eq!(boat.matches(&call).count(), 1);
+            assert_eq!(adapted.matches(&call).count(), 1);
+        }
+        assert!(!supported(delivery, &format!("{boat}\n-- changed")));
+        fs::write(stage.join(delivery), "-- custom").unwrap();
+        assert_eq!(overlays(&mods, &stage), remaining);
         fs::remove_dir_all(stage).unwrap();
     }
 }

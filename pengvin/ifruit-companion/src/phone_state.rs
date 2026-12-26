@@ -121,11 +121,17 @@ impl Companion {
                 .call::<1>(id, args)
                 .map(|result| result[0] as u8 != 0)
         };
-        let task_running = flag(self.phone_task, ped)?;
+        let task_running = flag(self.phone_task, &[ped[0], ped[1], 0])?;
         let loading = flag(self.loading_screen, &[])?;
         Some(PhoneAccess {
             loading,
-            can_use: flag(self.can_use_phone, ped)? && flag(self.faded_in, &[])?,
+            can_use: !loading
+                && !task_running
+                && flag(self.faded_in, &[])?
+                && self
+                    .wake
+                    .as_ref()
+                    .is_some_and(|w| w.allowed(self.host, ped)),
             task_running,
         })
     }

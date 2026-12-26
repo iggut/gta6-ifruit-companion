@@ -75,16 +75,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private long openedAt, navigatingUntil;
     private TouchController touch;
     private VelocityTracker velocity;
-    private float density, firstX, firstY, secondX, secondY, handleY;
-    private boolean edgeBack, multiTouch;
-    private boolean rawDown, rawMulti, rawMultiMoved;
+    private float density, firstX, firstY, handleY;
+    private int firstPointerId;
+    private boolean edgeBack;
+    private boolean rawDown;
     private final Object moveLock = new Object();
     private float pendingMoveX, pendingMoveY;
     private boolean moveQueued;
     private long moveGeneration, pendingMoveAt;
     private boolean rawEdge, rawEdgeBack;
     private float rawX, rawY, rawStartX, rawStartY;
-    private long rawMultiAt;
     private static final float EDGE_BACK_DP = 24f;
     private static final float EDGE_BACK_TRAVEL_DP = 30f;
     private static final float EDGE_BACK_SLOP_DP = 26f;
@@ -606,6 +606,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         case "busy": message = "Input queue full · Try again"; break;
                         case "loading": message = "Game still loading"; break;
                         case "unfocused": message = "Bring the game into focus"; break;
+                        case "stale_route": message = "Phone app changed. Input cancelled."; break;
                         case "camera_inactive": message = "Open the phone camera first"; break;
                         case "uinput_unavailable": message = "Camera input unavailable on the PC"; break;
                         default: message = "Game declined the command";
@@ -637,11 +638,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
-        CompanionClient.Status prior = current.status;
-        current.updateStatus(s, now());
-        if (prior == null || prior.touch != s.touch || prior.viewOnly != s.viewOnly
-                || prior.menuTouch != s.menuTouch) {
+        if (current.updateStatus(s, now())) {
             cancelGesture();
+            navigatingUntil = 0;
             viewOnlyLabel.setVisibility(s.viewOnly ? View.VISIBLE : View.GONE);
             handle.setContentDescription(s.viewOnly ? "View only. Phone controls" : "Phone controls");
             for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
@@ -649,12 +648,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 View button = findViewById(id);
                 button.cancelPendingInputEvents();
                 button.setPressed(false);
-                boolean hide = s.menuTouch && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
+                boolean hide = (s.menuTouch || s.managedApp)
+                        && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
+                if (s.managedApp && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
                 button.setVisibility(hide ? View.GONE : View.VISIBLE);
                 button.setEnabled(!s.viewOnly && !hide);
                 button.setAlpha(s.viewOnly ? 0.45f : 1f);
             }
             gestureHint.setText(s.viewOnly ? "View only. Use the game controls for this app."
+                    : s.managedApp ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
                     : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
                     : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
                     : "Drag to move. Hold for X. Tap with two fingers to go back.");
@@ -900,7 +902,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (touch != null) touch.onCancel();
         if (velocity != null) velocity.recycle();
         velocity = null;
-        edgeBack = multiTouch = false;
+        edgeBack = false;
         camTouching = camPinching = false;
     }
 
@@ -1099,49 +1101,36 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             cancelGesture();
             return true;
         }
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelGesture();
+            firstPointerId = event.getPointerId(0);
+            touch.onDown(x, y, event.getEventTime());
+        } else if (event.getPointerCount() > 1) {
+            handleTwoFingers(event);
+            return true;
+        }
         if (rawTouchMode()) {
             // Deliver moves as they arrive. The command queue coalesces them if the link is busy.
             if (action == MotionEvent.ACTION_DOWN) screen.requestUnbufferedDispatch(event);
+            if (action == MotionEvent.ACTION_MOVE) touch.trackFirst(x, y);
             onRawTouch(event);
+            if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) touch.onCancel();
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
-            cancelGesture();
             firstX = x;
             firstY = y;
             edgeBack = x - screen.leftEdge() < 22*density;
-            touch.onDown(x, y, event.getEventTime());
             velocity = VelocityTracker.obtain();
-            main.postDelayed(longPress, TouchController.LONG_PRESS_MS);
+            if (!session.status.managedApp) main.postDelayed(longPress, TouchController.LONG_PRESS_MS);
         }
         if (velocity == null) return true;
         velocity.addMovement(event);
         switch (action) {
-            case MotionEvent.ACTION_POINTER_DOWN:
-                main.removeCallbacks(longPress);
-                if (event.getPointerCount() != 2 || multiTouch) {
-                    cancelGesture();
-                    break;
-                }
-                multiTouch = true;
-                secondX = event.getX(1);
-                secondY = event.getY(1);
-                touch.onPointerDown(2);
-                break;
             case MotionEvent.ACTION_MOVE:
-                if (multiTouch) {
-                    float slop = TouchController.TWO_FINGER_SLOP_DP*density;
-                    if (Math.hypot(x-firstX, y-firstY) > slop ||
-                            Math.hypot(event.getX(1)-secondX, event.getY(1)-secondY) > slop)
-                        cancelGesture();
-                } else if (!consumeBack(x, y) && touch.onMove(x, y, true)) {
+                if (!consumeBack(x, y) && touch.onMove(x, y, true)) {
                     main.removeCallbacks(longPress);
                 }
-                break;
-            case MotionEvent.ACTION_POINTER_UP:
-                // Recognize at first lift. Android may reindex the remaining finger to zero.
-                if (multiTouch) touch.onUp(x, y, event.getEventTime(), 0, 0, true);
-                cancelGesture();
                 break;
             case MotionEvent.ACTION_UP:
                 if (!consumeBack(x, y)) {
@@ -1155,6 +1144,27 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 break;
         }
         return true;
+    }
+
+    private void handleTwoFingers(MotionEvent event) {
+        int action = event.getActionMasked();
+        int first = event.findPointerIndex(firstPointerId);
+        if (event.getPointerCount() != 2 || first < 0 || action == MotionEvent.ACTION_CANCEL) {
+            cancelGesture();
+            return;
+        }
+        float x = event.getX(first), y = event.getY(first);
+        float x2 = event.getX(1-first), y2 = event.getY(1-first);
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            main.removeCallbacks(longPress);
+            // Cancel before Back. A normal lift would select the item underneath.
+            releaseRaw();
+            touch.onSecondDown(x, y, x2, y2, event.getEventTime());
+        } else {
+            boolean lifting = action == MotionEvent.ACTION_POINTER_UP;
+            touch.onTwoFingers(x, y, x2, y2, event.getEventTime(), lifting);
+            if (lifting) cancelGesture();
+        }
     }
 
     private boolean consumeBack(float x, float y) {
@@ -1232,7 +1242,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         float x = event.getX(), y = event.getY();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
-                cancelGesture();
                 rawStartX = x;
                 rawStartY = y;
                 rawX = x;
@@ -1240,8 +1249,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawDown = false;
                 rawEdge = false;
                 rawEdgeBack = false;
-                rawMulti = false;
-                rawMultiMoved = false;
                 if (x - screen.leftEdge() < EDGE_BACK_DP * density) {
                     // Starts in the back strip: hold it until it is a swipe or a tap.
                     rawEdge = true;
@@ -1249,30 +1256,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     beginRawTouch(x, y);
                 }
                 break;
-            case MotionEvent.ACTION_POINTER_DOWN:
-                if (event.getPointerCount() == 2 && (rawDown || rawEdge)) {
-                    rawMulti = true;
-                    rawMultiMoved = false;
-                    rawMultiAt = now();
-                    secondX = event.getX(1);
-                    secondY = event.getY(1);
-                    rawEdge = false;
-                    rawEdgeBack = false;
-                    // Cancel before Back. A normal lift would tap the item under the first finger.
-                    if (rawDown) {
-                        rawDown = false;
-                        sendRawTouch(rawX, rawY, false, true);
-                    }
-                } else releaseRaw();
-                break;
             case MotionEvent.ACTION_MOVE:
-                if (rawMulti) {
-                    float slop = TouchController.TWO_FINGER_SLOP_DP * density;
-                    if (event.getPointerCount() >= 2 && (Math.hypot(x - rawStartX, y - rawStartY) > slop
-                            || Math.hypot(event.getX(1) - secondX, event.getY(1) - secondY) > slop))
-                        rawMultiMoved = true;
-                    return;
-                }
                 if (rawEdge) {
                     float dx = x - rawStartX, dy = y - rawStartY;
                     if (dx >= EDGE_BACK_TRAVEL_DP * density
@@ -1307,18 +1291,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawY = y;
                 sendRawMove(x, y);
                 break;
-            case MotionEvent.ACTION_POINTER_UP:
-                if (rawMulti) {
-                    long dt = now() - rawMultiAt;
-                    rawMulti = false;
-                    if (!rawMultiMoved && dt < 420) onBack(x, y);
-                }
-                break;
             case MotionEvent.ACTION_UP:
-                if (rawMulti) {
-                    rawMulti = false;
-                    return;
-                }
                 if (rawEdge) {
                     rawEdge = false;
                     if (rawEdgeBack || (x - rawStartX >= EDGE_BACK_TRAVEL_DP * density
@@ -1352,7 +1325,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     rawDown = false;
                     sendRawTouch(rawX, rawY, false, true);
                 }
-                rawMulti = false;
                 break;
         }
     }
@@ -1441,7 +1413,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         rawEdge = false;
         rawEdgeBack = false;
-        rawMulti = false;
     }
 
     private void rawTouchFailed(PhoneSession current, Exception error) {
@@ -1453,7 +1424,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!canTouch() || !screen.contains(x, y)) return;
         float sx = screen.screenX(x), sy = screen.screenY(y);
         Bitmap bitmap = displayed.image;
-        if (bitmap.getWidth() == GridDetector.STREAM_W && bitmap.getHeight() == GridDetector.STREAM_H) {
+        // Managed apps accept the highlighted item. Their artwork can resemble a home grid.
+        if (!session.status.managedApp && bitmap.getWidth() == GridDetector.STREAM_W
+                && bitmap.getHeight() == GridDetector.STREAM_H) {
             GridDetector.RingResult ring = gridDetector.detect(bitmap);
             if (ring != null) {
                 int col = GridDetector.nearestCol(sx), row = GridDetector.nearestRow(sy);
@@ -1510,16 +1483,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         feedback(keys.size() == 1 && "X".equals(keys.get(0))
                 ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.CLOCK_TICK);
         PhoneSession current = session;
+        // Keep the owner the user saw, even across a delayed HTTP fallback.
+        long expectedRoute = current.status.managedRoute();
         long queuedAt = now();
         commands.execute(() -> {
             CompanionClient.Status s = current.status;
-            if (!current.allowsKeys(keys, queuedAt)) return;
+            if (!current.allowsKeys(keys, queuedAt, expectedRoute)) return;
             if (wsOpen && s != null && s.batchInput && current.live(now()) && now() - queuedAt <= 500) {
                 WsClient ws = wsClient;
                 if (ws != null) {
                     String json;
                     if (keys.size() == 1) {
-                        json = "{\"t\":\"input\",\"btn\":\"" + keys.get(0) + "\",\"ms\":55}";
+                        json = CompanionClient.inputJson(keys.get(0), 55, expectedRoute);
                     } else {
                         StringBuilder sb = new StringBuilder("{\"t\":\"seq\",\"keys\":[");
                         for (int i = 0; i < keys.size(); i++) {
@@ -1532,7 +1507,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (ws.dispatch(json)) return;
                 }
             }
-            try { current.input(keys, queuedAt); }
+            try { current.input(keys, queuedAt, expectedRoute); }
             catch (Exception e) { main.post(() -> commandFailed(current, e)); }
         });
     }
@@ -1551,6 +1526,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private String errorMessage(Exception error) {
         if (error instanceof CompanionClient.HttpException) {
             int code = ((CompanionClient.HttpException) error).code;
+            if (code == 409) return "The phone screen changed. Input cancelled.";
             if (code == 401 || code == 403) return "Check the token and PIN in Setup.";
             if (code == 503) return "Waiting for the game…";
             if (code == 429) return "Phone busy";

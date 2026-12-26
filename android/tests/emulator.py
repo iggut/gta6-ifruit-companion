@@ -98,6 +98,9 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if server.managed_app:
+            status['managed_app'] = True
+            status['route_id'] = 4294967295
         data = json.dumps(status).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
@@ -389,6 +392,31 @@ def test_app(f, port, code, local, apk):
     f.touch = False
     time.sleep(.8)
     assert 'Hold for X' in views()['gestureHint'].get('text')
+    # A managed app can show arbitrary artwork. Even a perfect copy of the
+    # home grid must receive only a single Select for a tap anywhere.
+    f.events.clear()
+    f.managed_app = True
+    before = len(f.polls)
+    wait_for(lambda: len(f.polls) >= before + 2)
+    sheet = views()
+    assert 'Swipe to move' in sheet['gestureHint'].get('text')
+    assert not {'btnAction', 'btnY', 'btnLb', 'btnRb', 'btnLock'} & sheet.keys()
+    assert all(sheet[key].get('enabled') == 'true' for key in ('btnBack', 'btnSelect', 'btnSetup'))
+    capture('managed-controls')
+    tap(sheet['btnBack'])
+    wait_for(lambda: len(f.events) >= 1)
+    shell('input swipe 540 1260 540 1260 550')
+    shell('input tap 108 288')
+    wait_for(lambda: len(f.events) >= 2)
+    shell('input swipe 540 1260 750 1260 300')
+    wait_for(lambda: len(f.events) >= 3)
+    shell('input tap 540 2460')
+    assert [(path, a.get('btn')) for path, a in f.events[:2]] == [
+        ('/api/input', 'B'), ('/api/input', 'A')], f.events
+    assert all(p == '/api/input' and a.get('btn') == 'RIGHT' for p, a in f.events[2:]), f.events
+    assert all(a.get('route_id') == '4294967295' for _, a in f.events), f.events
+    f.managed_app = False
+    print('Managed app controls, hold suppression and grid bypass passed', flush=True)
     f.view_only = True
     time.sleep(.8)
     sheet = views()
@@ -534,7 +562,7 @@ def main():
     with tempfile.TemporaryDirectory() as avds, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as f:
         f.events, f.polls, f.image = [], [], HOME
         f.delay, f.touch, f.visible = 0, True, True
-        f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = False
+        f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = f.managed_app = False
         f.ready, f.interrupt_wake = True, False
         f.upgrades = 0
         threading.Thread(target=f.serve_forever, daemon=True).start()

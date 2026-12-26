@@ -43,24 +43,31 @@ final class PhoneSession {
     }
 
     // Keep old commands from crossing an app boundary, even on a fast return home.
-    void updateStatus(CompanionClient.Status next, long now) {
+    boolean updateStatus(CompanionClient.Status next, long now) {
         CompanionClient.Status prev = status;
-        if ((prev != null && prev.viewOnly) != next.viewOnly
-                || (prev != null && prev.menuTouch) != next.menuTouch) inputBarrier = now;
+        boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
+                || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
+                || prev.camera != next.camera || prev.routeId != next.routeId;
+        if (changed) inputBarrier = now;
         status = next;
+        return changed;
     }
 
     boolean allowsInput(long queuedAt) {
         return !viewOnly() && queuedAt > inputBarrier;
     }
 
-    boolean allowsKeys(List<String> keys, long queuedAt) {
+    boolean allowsKeys(List<String> keys, long queuedAt, long expectedRoute) {
         CompanionClient.Status s = status;
-        if (!allowsInput(queuedAt)) return false;
-        if (s == null || !s.menuTouch) return true;
-        // Scrolling goes through direct touch. Only the four menu buttons are shared.
-        return keys.size() == 1 && ("A".equals(keys.get(0)) || "B".equals(keys.get(0))
-                || "LB".equals(keys.get(0)) || "RB".equals(keys.get(0)));
+        if (s == null || s.managedRoute() != expectedRoute || !allowsInput(queuedAt)) return false;
+        if (s.nativeControls()) return true;
+        if (keys.size() != 1) return false;
+        switch (keys.get(0)) {
+            case "A": case "B": return true;
+            case "LB": case "RB": return s.menuTouch;
+            case "LEFT": case "RIGHT": case "UP": case "DOWN": return s.managedApp;
+            default: return false;
+        }
     }
 
     boolean live(long now) {
@@ -119,23 +126,27 @@ final class PhoneSession {
         fruitBowlRetryAt = now + 2500;
     }
 
-    void input(List<String> keys, long queuedAt) throws Exception {
+    void input(List<String> keys, long queuedAt, long expectedRoute) throws Exception {
+        if (!allowsKeys(keys, queuedAt, expectedRoute)) return;
         long now = SystemClock.elapsedRealtime();
-        if (!allowsKeys(keys, queuedAt) || !live(now) || now - queuedAt > 500) return;
+        if (!live(now) || now - queuedAt > 500) return;
         if (keys.size() > 1 && status != null && status.batchInput) {
             check(client.inputSeq(keys, 55, true));
             return;
         }
         for (String key : keys) {
-            if (!allowsInput(queuedAt) || !live(SystemClock.elapsedRealtime())) return;
-            check(client.input(key, 55));
+            if (!allowsKeys(keys, queuedAt, expectedRoute) || !live(SystemClock.elapsedRealtime())) return;
+            check(client.input(key, 55, expectedRoute));
             if (keys.size() > 1 && !"A".equals(key)) Thread.sleep(100);
         }
     }
 
     // A stalled picture must block new input but must not strand an existing press.
     boolean acceptTouch(boolean down, long queuedAt, long now) {
-        if (!active || (down ? !allowsInput(queuedAt) || !live(now) || now - queuedAt > 350 : !pressed)) return false;
+        if (!active || (!down && !pressed)) return false;
+        CompanionClient.Status s = status;
+        if (down && ((s != null && s.managedApp) || !allowsInput(queuedAt)
+                || !live(now) || now - queuedAt > 350)) return false;
         if (!pressed) {
             touchOverHttp = false;
             pressedAt = queuedAt;

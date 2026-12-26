@@ -110,6 +110,17 @@ impl InputQueue {
             queue.push_back(Control::Open);
         }
         let Some(control) = queue.front().copied() else {
+            #[cfg(unix)]
+            if ready
+                && visible
+                && interactive_open
+                && bridge.has_viewer()
+                && now >= self.last_release + WAIT_AFTER_SAME_KEY
+                && let Some(key) = bridge.grid.lock().unwrap_or_else(|e| e.into_inner()).take()
+                && inject(key, true)
+            {
+                self.held = Some((key, now + Duration::from_millis(55), false));
+            }
             return;
         };
         if control == Control::Open && now < self.reopen_at && !visible {

@@ -48,6 +48,8 @@ public final class CompanionClient {
         public boolean touch;
         public boolean viewOnly;
         public boolean menuTouch;
+        public boolean managedApp;
+        public long routeId;
         public boolean camera;
         public boolean thirdPersonPhone;
         public boolean firstPerson;
@@ -60,7 +62,16 @@ public final class CompanionClient {
         public int height;
         public int frames;
 
-        boolean nativeControls() { return !viewOnly && !menuTouch; }
+        boolean nativeControls() { return !viewOnly && !menuTouch && !managedApp; }
+
+        long managedRoute() { return managedApp ? routeId : 0L; }
+
+        void normalizeControls() {
+            // Conflicting app modes must never fall back to game controls.
+            if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
+            if (viewOnly) touch = menuTouch = managedApp = false;
+            if (!nativeControls()) camera = false;
+        }
     }
 
     public static long lastRttMs() {
@@ -127,12 +138,11 @@ public final class CompanionClient {
         s.ws = o.optBoolean("ws", false);
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
-        boolean touch = o.optBoolean("touch", false);
-        boolean menu = o.optBoolean("menu_touch", false);
-        // A menu without a working touch channel must not fall back to game controls.
-        s.viewOnly = o.optBoolean("view_only", false) || (menu && !touch);
-        s.touch = !s.viewOnly && touch;
-        s.menuTouch = s.touch && menu;
+        s.viewOnly = o.optBoolean("view_only", false);
+        s.touch = o.optBoolean("touch", false);
+        s.menuTouch = o.optBoolean("menu_touch", false);
+        s.managedApp = o.optBoolean("managed_app", false);
+        s.routeId = o.optLong("route_id", 0L);
         s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
         s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
         s.firstPerson = o.optBoolean("first_person", false);
@@ -144,7 +154,7 @@ public final class CompanionClient {
         if (!s.batchInput && s.phoneVisible && s.unlocked) {
             s.camera |= "camera".equals(s.app) || "waink".equals(s.app) || "waink".equals(s.mode);
         }
-        if (!s.nativeControls()) s.camera = false;
+        s.normalizeControls();
         s.width = o.optInt("width", 0);
         s.height = o.optInt("height", 0);
         s.frames = o.optInt("frames", 0);
@@ -198,12 +208,17 @@ public final class CompanionClient {
     }
 
     String input(String btn, int ms) throws Exception {
-        return input(btn, ms, false);
+        return input(btn, ms, 0L);
     }
 
-    String input(String btn, int ms, boolean replace) throws Exception {
-        String extra = "btn=" + enc(btn) + "&ms=" + ms + (replace ? "&replace=1" : "");
+    String input(String btn, int ms, long routeId) throws Exception {
+        String extra = "btn=" + enc(btn) + "&ms=" + ms + (routeId == 0 ? "" : "&route_id=" + routeId);
         return execute(CONTROL_CONN, url("/api/input", extra), "POST", true);
+    }
+
+    static String inputJson(String btn, int ms, long routeId) {
+        return "{\"t\":\"input\",\"btn\":\"" + btn + "\",\"ms\":" + ms
+                + (routeId == 0 ? "" : ",\"route_id\":" + routeId) + "}";
     }
 
     String inputSeq(List<String> keys, int ms, boolean replace) throws Exception {

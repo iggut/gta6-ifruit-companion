@@ -78,6 +78,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     <div class="row">
       <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button>
     </div>
+    <p id="managed-hint" class="stats hidden">Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back.</p>
   </div>
 </div>
 <div id="setup" class="hidden">
@@ -115,6 +116,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       ['busy', 'Input queue full'], ['unfocused', 'Bring the game into focus'],
       ['loading', 'Game still loading'], ['camera_inactive', 'Open the phone camera first'],
       ['phone_app_view_only', 'Use in-game controls for this app'],
+      ['stale_route', 'Phone app changed. Input discarded.'],
       ['uinput_unavailable', 'Camera input unavailable on the PC']
     ]);
     const notice = $('notice');
@@ -124,8 +126,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     noticeTimer = setTimeout(() => notice.classList.add('hidden'), 3000);
   }
   let st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+  const managedRoute = s => s.managed_app ? (s.route_id ?? 0) : 0;
+  let inputGeneration = 0;
   let pointerDown = false, gyroOn = false, lastAim = null, lastSpan = 0, lastOri = null;
-  let edgeBack = false, edgeBackReady = false, edgeStart = null, multiTouch = false, multiMoved = false, multiStartAt = 0, multiAnchors = null;
+  let edgeBack = false, edgeBackReady = false, gesture = null;
   let rafId = 0, pendingTouch = null, pendingLookDx = 0, pendingLookDy = 0, hasPendingLook = false;
   const qs = () => `t=${encodeURIComponent(creds.t)}&pin=${encodeURIComponent(creds.pin)}`;
   const authHeaders = () => ({'Authorization': `Bearer ${creds.t}:${creds.pin}`});
@@ -135,14 +139,15 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   };
   const api = (path, extra='', headers=authHeaders()) => fetch(extra ? `${path}?${extra}` : path,
     {method:'POST', headers, signal:AbortSignal.timeout?.(3000)}).catch(()=>{});
-  let httpContact = false, sendingTouch = false;
+  let httpContact = false, sendingTouch = false, httpPress = null;
   const touchQueue = [];
   async function drainTouches() {
     if (sendingTouch) return;
     sendingTouch = true;
     try {
       while (touchQueue.length) {
-        const {extra, headers} = touchQueue.shift();
+        const {extra, headers, down} = touchQueue.shift();
+        httpPress = down ? headers : null;
         await api('/api/touch', extra, headers);
       }
     } finally { sendingTouch = false; }
@@ -150,13 +155,22 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   function allowed(type, btn) {
     if (type === 'config') return true;
     if (st.view_only) return false;
+    if (st.managed_app) return type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B'].includes(btn);
     if (!st.menu_touch) return true;
     return type === 'touch' || (type === 'input' && ['UP','DOWN','LEFT','RIGHT','A','B','LB','RB'].includes(btn));
   }
   const sendOrHttp = (obj, path, extra='') => {
     if (!allowed(obj.t, obj.btn)) return;
     if (obj.t !== 'touch' || obj.down === undefined) {
-      if (!send(obj)) api(path, extra);
+      if (!send(obj)) {
+        const owner = creds;
+        const reply = api(path, extra);
+        if (obj.route_id) reply.then(async r => {
+          if (r?.status !== 409) return;
+          const result = await r.json();
+          if (owner === creds) declined(result.error);
+        }).catch(()=>{});
+      }
       return;
     }
     // A release must never overtake its press, even when the socket opens mid-drag.
@@ -164,9 +178,16 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const move = httpContact && !!obj.down;
     httpContact = !!obj.down;
     if (touchQueue.at(-1)?.move) touchQueue.pop();
-    touchQueue.push({move, extra, headers:authHeaders()});
+    touchQueue.push({move, extra, down:obj.down, headers:authHeaders()});
     drainTouches();
   };
+  function press(btn) {
+    const route = managedRoute(st);
+    const msg = {t:'input', btn};
+    if (route) msg.route_id = route;
+    const scope = route ? `&route_id=${route}` : '';
+    sendOrHttp(msg, '/api/input', `btn=${encodeURIComponent(btn)}&ms=55${scope}`);
+  }
   const scheduleFlush = () => {
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
@@ -235,12 +256,23 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }
   function applyStatus(s) {
     // During a handover a camera flag from the outgoing app can linger.
-    if (s.view_only || s.menu_touch) s = {...s, camera:false};
-    if (!!s.view_only !== !!st.view_only || !!s.menu_touch !== !!st.menu_touch) {
-      // The host cancelled the previous app's contact when the owner changed.
-      // Never replay a queued press or release onto the new screen.
+    const route = managedRoute(s);
+    if (s.managed_app && (s.touch || s.menu_touch || s.view_only
+        || !Number.isInteger(route) || route < 0 || route > 0xffffffff)) {
+      s = {...s, managed_app:false, view_only:true};
+    }
+    if (s.view_only || s.menu_touch || s.managed_app) s = {...s, camera:false};
+    if (!!s.view_only !== !!st.view_only || !!s.menu_touch !== !!st.menu_touch
+        || !!s.managed_app !== !!st.managed_app || managedRoute(s) !== managedRoute(st)) {
+      // Drop queued events. Finish only a contact already handed to the transport,
+      // so the host can distinguish the next press from this interrupted drag.
       touchQueue.length = 0;
-      pointerDown = httpContact = false;
+      if (httpPress) {
+        touchQueue.push({extra:'x=0&y=0&down=0&cancel=1', headers:httpPress});
+        drainTouches();
+      }
+      if (httpContact) pointerDown = false;
+      httpContact = false;
       cancelTouches();
     } else if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
     st = s;
@@ -251,7 +283,12 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const vis = !!st.phone_visible && streamLive, cam = !!st.camera;
     $('view-only').classList.toggle('hidden', !(vis && st.view_only));
     $('btn-stow').disabled = !allowed('lock');
-    document.querySelectorAll('[data-btn]').forEach(b => b.disabled = !allowed('input', b.dataset.btn));
+    $('btn-stow').classList.toggle('hidden', !!st.managed_app);
+    $('managed-hint').classList.toggle('hidden', !st.managed_app);
+    document.querySelectorAll('[data-btn]').forEach(b => {
+      b.disabled = !allowed('input', b.dataset.btn);
+      b.classList.toggle('hidden', !!st.managed_app && b.disabled);
+    });
     standby.classList.toggle('hidden', vis);
     camBar.classList.toggle('hidden', !(vis && cam));
     handle.classList.toggle('hidden', !(vis && !cam));
@@ -324,6 +361,12 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))];
   }
   const activeTouches = new Map();
+  const eventTime = ev => ev.timeStamp ?? performance.now();
+  const tapSlop = 18;
+  function trackMotion(ev) {
+    const anchor = ev.pointerId === gesture.id ? gesture : gesture.second;
+    if (Math.hypot(ev.clientX - anchor.x, ev.clientY - anchor.y) >= tapSlop) gesture.moved = true;
+  }
   function releaseAt([x,y], cancel = false) {
     pointerDown = false;
     pendingTouch = null;
@@ -338,10 +381,11 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     }
   }
   function cancelTouches() {
+    ++inputGeneration;
     releasePrimary();
     activeTouches.clear();
-    edgeBack = edgeBackReady = multiTouch = multiMoved = pointerDown = false;
-    edgeStart = multiAnchors = pendingTouch = lastAim = lastOri = null;
+    edgeBack = edgeBackReady = pointerDown = false;
+    gesture = pendingTouch = lastAim = lastOri = null;
     lastSpan = pendingLookDx = pendingLookDy = 0;
     hasPendingLook = false;
   }
@@ -359,22 +403,19 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       }
       return;
     }
-    if (activeTouches.size === 2) {
-      multiTouch = true;
-      multiMoved = false;
-      multiStartAt = performance.now();
-      multiAnchors = [...activeTouches.values()].map(p => p.slice());
+    if (activeTouches.size > 1) {
       edgeBack = edgeBackReady = false;
       releasePrimary();
+      // A second finger joining an existing drag or hold is never Back.
+      if (activeTouches.size !== 2 || !gesture || gesture.second || gesture.moved
+          || eventTime(ev) - gesture.start > 175) gesture = null;
+      else gesture.second = {x:ev.clientX, y:ev.clientY};
       return;
     }
-    const r = screen.getBoundingClientRect();
-    if (ev.clientX - r.left < 24) {
-      edgeBack = true;
-      edgeBackReady = false;
-      edgeStart = [ev.clientX, ev.clientY];
-      return;
-    }
+    gesture = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, start:eventTime(ev), moved:false};
+    edgeBack = ev.clientX - screen.getBoundingClientRect().left < 24;
+    edgeBackReady = false;
+    if (edgeBack || st.managed_app) return;
     pointerDown = true;
     const [x, y] = norm(ev);
     sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
@@ -400,16 +441,11 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       }
       return;
     }
-    if (multiTouch && multiAnchors && activeTouches.size >= 2) {
-      const pts = [...activeTouches.values()];
-      if (Math.hypot(pts[0][0]-multiAnchors[0][0], pts[0][1]-multiAnchors[0][1]) > 18 ||
-          Math.hypot(pts[1][0]-multiAnchors[1][0], pts[1][1]-multiAnchors[1][1]) > 18) {
-        multiMoved = true;
-      }
-      return;
-    }
-    if (edgeBack && edgeStart) {
-      const dx = ev.clientX - edgeStart[0], dy = ev.clientY - edgeStart[1];
+    if (!gesture) return;
+    trackMotion(ev);
+    if (gesture.second || st.managed_app) return;
+    if (edgeBack) {
+      const dx = ev.clientX - gesture.x, dy = ev.clientY - gesture.y;
       if (dx >= 32 && Math.abs(dy) <= 26) { edgeBackReady = true; return; }
       if (Math.abs(dy) > 26) {
         edgeBack = edgeBackReady = false;
@@ -425,7 +461,6 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   });
   const endPointer = ev => {
     if (!activeTouches.has(ev.pointerId)) return;
-    const wasMulti = multiTouch;
     activeTouches.delete(ev.pointerId);
     if (activeTouches.size < 2) lastSpan = 0;
     if (st.camera) {
@@ -437,38 +472,41 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       }
       return;
     }
-    if (wasMulti) {
-      if (activeTouches.size < 2) {
-        multiTouch = false;
-        const dt = performance.now() - multiStartAt;
-        if (!multiMoved && dt < 400) sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
-        multiAnchors = null;
-      }
+    if (!gesture) return;
+    trackMotion(ev); // include motion delivered with the first lift
+    const start = gesture;
+    gesture = null;
+    const dt = eventTime(ev) - start.start;
+    if (start.second) {
+      if (!start.moved && dt < 350) press('B');
       return;
     }
-    if (edgeBack) {
-      const doBack = edgeBackReady || (edgeStart && ev.clientX - edgeStart[0] >= 32 && Math.abs(ev.clientY - edgeStart[1]) <= 26);
-      edgeBack = edgeBackReady = false;
-      const sx = edgeStart; edgeStart = null;
-      if (doBack) {
-        sendOrHttp({t:'input', btn:'B'}, '/api/input', 'btn=B&ms=55');
-      } else if (sx) {
-        const r = screen.getBoundingClientRect();
-        const x = Math.max(0, Math.min(1, (sx[0] - r.left) / r.width));
-        const y = Math.max(0, Math.min(1, (sx[1] - r.top) / r.height));
-        sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
-        sendOrHttp({t:'touch', x, y, down:0}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=0`);
-      }
-      return;
-    }
-    if (!pointerDown) return;
-    releaseAt(norm(ev));
+    const dx = ev.clientX - start.x, dy = ev.clientY - start.y;
+    if (edgeBack && (edgeBackReady || (dx >= 32 && Math.abs(dy) <= 26))) {
+      press('B');
+    } else if (st.managed_app) {
+      // Registered apps accept a direction or Select, never a screen position.
+      if (Math.hypot(dx, dy) >= tapSlop) {
+        press(Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : (dy > 0 ? 'DOWN' : 'UP'));
+      } else if (!start.moved && dt < 420) press('A');
+    } else if (edgeBack) {
+      const [x, y] = norm({clientX:start.x, clientY:start.y});
+      sendOrHttp({t:'touch', x, y, down:1}, '/api/touch', `x=${x.toFixed(4)}&y=${y.toFixed(4)}&down=1`);
+      releaseAt([x,y]);
+    } else if (pointerDown) releaseAt(norm(ev));
+    edgeBack = edgeBackReady = false;
   };
   screen.addEventListener('pointerup', endPointer);
-  screen.addEventListener('pointercancel', ev => {
+  const cancelPointer = ev => {
     if (activeTouches.has(ev.pointerId)) cancelTouches();
-  });
+  };
+  screen.addEventListener('pointercancel', cancelPointer);
+  screen.addEventListener('lostpointercapture', cancelPointer);
   screen.addEventListener('wheel', ev => {
+    if (st.managed_app) {
+      if (ev.deltaY) press(ev.deltaY < 0 ? 'UP' : 'DOWN');
+      return;
+    }
     if (st.camera) {
       const act = ev.deltaY < 0 ? 'zoom_in' : 'zoom_out';
       sendOrHttp({t:'camera', action:act}, '/api/camera', `action=${act}`);
@@ -493,11 +531,21 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     sheetBg.classList.add('hidden');
     sendOrHttp({t:'lock'}, '/api/lock');
   });
-  document.querySelectorAll('[data-btn]').forEach(b => b.addEventListener('click', () => {
-    if (b.disabled) return;
-    if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
-    sendOrHttp({t:'input', btn:b.dataset.btn}, '/api/input', `btn=${encodeURIComponent(b.dataset.btn)}&ms=55`);
-  }));
+  document.querySelectorAll('[data-btn]').forEach(b => {
+    // A click can arrive after a different app takes over the same controls.
+    let started;
+    b.addEventListener('pointerdown', () => { started = inputGeneration; });
+    b.addEventListener('keydown', ev => {
+      if (ev.key === ' ' || ev.key === 'Enter') started = inputGeneration;
+    });
+    b.addEventListener('click', () => {
+      const stale = started !== undefined && started !== inputGeneration;
+      started = undefined;
+      if (stale || b.disabled) return;
+      if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
+      press(b.dataset.btn);
+    });
+  });
   document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
     sendOrHttp({t:'camera', action:b.dataset.cam}, '/api/camera', `action=${encodeURIComponent(b.dataset.cam)}`);
   }));

@@ -274,6 +274,39 @@ public final class TransportTest {
         assert MjpegStream.readJpegDimensions(zeroW, zeroW.length) == null;
     }
 
+    private static void managedRoute() throws Exception {
+        String[] buttons = {"LEFT", "RIGHT", "UP", "DOWN", "A", "B"};
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String url = "http://127.0.0.1:" + server.getLocalPort();
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try (Socket peer = server.accept()) {
+                    for (long route : new long[]{0, 0xffff_ffffL}) {
+                        for (String button : buttons) {
+                            String line = readRequest(peer);
+                            String suffix = route == 0 ? "" : "&route_id=4294967295";
+                            assert ("POST /api/input?btn=" + button + "&ms=55" + suffix + " HTTP/1.1").equals(line) : line;
+                            peer.getOutputStream().write(OK.getBytes(US_ASCII));
+                        }
+                    }
+                }
+                return null;
+            });
+            new Thread(task).start();
+            CompanionClient client = new CompanionClient(url, "tok", "", false);
+            for (long route : new long[]{0, 0xffff_ffffL}) {
+                for (String button : buttons) {
+                    client.input(button, 55, route);
+                    String suffix = route == 0 ? "" : ",\"route_id\":4294967295";
+                    String json = CompanionClient.inputJson(button, 55, route);
+                    assert ("{\"t\":\"input\",\"btn\":\"" + button + "\",\"ms\":55" + suffix + "}").equals(json) : json;
+                }
+            }
+            task.get(2, TimeUnit.SECONDS);
+        } finally {
+            CompanionClient.closeAll();
+        }
+    }
+
     private static void configHeaderAuth() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             String url = "http://127.0.0.1:" + server.getLocalPort();
@@ -467,6 +500,7 @@ public final class TransportTest {
         cancelBlockedInput();
         tlsHostname();
         fruitBowlCamera();
+        managedRoute();
         configHeaderAuth();
         webSocketTransport();
         uncertainDelivery();

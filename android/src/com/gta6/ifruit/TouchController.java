@@ -28,12 +28,12 @@ public final class TouchController {
     public static final float SWITCH_PERP_DP = 55f;
     public static final float FLICK_MIN_DP = 18f;
     public static final float FLICK_VEL_DP_S = 260f;
-    public static final float TWO_FINGER_SLOP_DP = 44f;
 
     public static final long LONG_PRESS_MS = 420L;
     public static final long TAP_MAX_MS = LONG_PRESS_MS;
     public static final long FLICK_MAX_MS = 240L;
     public static final long TWO_FINGER_MAX_MS = 350L;
+    public static final long SECOND_FINGER_MAX_MS = 175L;
 
     private static final int AXIS_NONE = 0;
     private static final int AXIS_X = 1;
@@ -47,7 +47,8 @@ public final class TouchController {
     private float downX, downY, lastX, lastY;
     private float accX, accY;
     private long downTimeMs;
-    private int maxPointers;
+    private boolean twoFingers, moved;
+    private float secondX, secondY;
     private int lockedAxis;
     private int stepsSent;
     private boolean longPressFired;
@@ -71,22 +72,46 @@ public final class TouchController {
         downY = lastY = y;
         accX = accY = 0f;
         downTimeMs = timeMs;
-        maxPointers = 1;
+        twoFingers = moved = false;
         lockedAxis = AXIS_NONE;
         stepsSent = 0;
         longPressFired = false;
     }
 
-    public void onPointerDown(int pointerCount) {
-        if (!active) return;
-        if (pointerCount > maxPointers) {
-            maxPointers = pointerCount;
+    // Raw and controller gestures share the same Back recognizer. A finger
+    // that moved out and back before the second landed was still a drag.
+    void trackFirst(float x, float y) {
+        if (Math.hypot(x - downX, y - downY) >= TAP_SLOP_DP * density) moved = true;
+    }
+
+    void onSecondDown(float x, float y, float x2, float y2, long timeMs) {
+        trackFirst(x, y);
+        if (!active || twoFingers || moved || longPressFired || stepsSent > 0
+                || timeMs - downTimeMs > SECOND_FINGER_MAX_MS) {
+            onCancel();
+            return;
+        }
+        secondX = x2;
+        secondY = y2;
+        twoFingers = true;
+    }
+
+    // Include the first lift itself. Android may coalesce the final move into it.
+    void onTwoFingers(float x, float y, float x2, float y2, long timeMs, boolean lifting) {
+        if (!active || !twoFingers) return;
+        trackFirst(x, y);
+        if (moved || Math.hypot(x2 - secondX, y2 - secondY) >= TAP_SLOP_DP * density
+                || timeMs - downTimeMs >= TWO_FINGER_MAX_MS) {
+            onCancel();
+        } else if (lifting) {
+            onCancel();
+            callbacks.onBack(x, y);
         }
     }
 
     /** Called by the host timer at LONG_PRESS_MS after ACTION_DOWN. Returns true if X fired. */
     public boolean onLongPressTimer(boolean phoneOpen) {
-        if (!active || !phoneOpen || maxPointers != 1 || stepsSent > 0 || lockedAxis != AXIS_NONE || longPressFired) {
+        if (!active || !phoneOpen || twoFingers || stepsSent > 0 || lockedAxis != AXIS_NONE || longPressFired) {
             return false;
         }
         longPressFired = true;
@@ -97,6 +122,7 @@ public final class TouchController {
     /** Returns true if a long-press timer should be cancelled because the finger moved past slop. */
     public boolean onMove(float x, float y, boolean phoneOpen) {
         if (!active) return false;
+        trackFirst(x, y);
         float dx = x - lastX;
         float dy = y - lastY;
         lastX = x;
@@ -106,7 +132,7 @@ public final class TouchController {
         float totalDy = y - downY;
         boolean cancelLongPress = Math.hypot(totalDx, totalDy) >= AXIS_LOCK_DP * density;
 
-        if (!phoneOpen || maxPointers != 1 || longPressFired) {
+        if (!phoneOpen || twoFingers || longPressFired) {
             return cancelLongPress;
         }
 
@@ -158,7 +184,11 @@ public final class TouchController {
     public void onUp(float x, float y, long timeMs, float vxPxPerSec, float vyPxPerSec, boolean phoneOpen) {
         if (!active) return;
         // Android can coalesce the last movement into ACTION_UP.
-        if (maxPointers == 1) onMove(x, y, phoneOpen);
+        if (twoFingers) {
+            onCancel();
+            return;
+        }
+        onMove(x, y, phoneOpen);
         active = false;
         float dx = x - downX;
         float dy = y - downY;
@@ -166,7 +196,7 @@ public final class TouchController {
         long dt = Math.max(0L, timeMs - downTimeMs);
 
         if (!phoneOpen) {
-            if (maxPointers == 1 && dist < TAP_SLOP_DP * density && dt < TAP_MAX_MS) {
+            if (!moved && dt < TAP_MAX_MS) {
                 callbacks.onWake();
             }
             return;
@@ -175,12 +205,7 @@ public final class TouchController {
             return;
         }
         if (stepsSent > 0) return;
-        if (maxPointers > 1) {
-            if (maxPointers == 2 && dist < TWO_FINGER_SLOP_DP * density && dt < TWO_FINGER_MAX_MS)
-                callbacks.onBack(x, y);
-            return;
-        }
-        if (dist < TAP_SLOP_DP * density && dt < TAP_MAX_MS) {
+        if (!moved && dt < TAP_MAX_MS) {
             callbacks.onTap(x, y);
             return;
         }

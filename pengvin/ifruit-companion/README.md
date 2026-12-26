@@ -16,12 +16,18 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 | Native handset | The normal 512×1024 phone UI | Normal touch and phone controls |
 | PengVIn phone API | Final pixels after painting with the optional renderer helper | Directions, Select and Back go directly to the app after a matching full-screen paint |
 | Full-screen paint with no registered app | Composed image with the helper | View only |
-| VISE Apps, ViceGarage, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
+| VISE Apps, ViceGarage, Boat Hoes, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
 | Other separate render targets attached to the handheld phone | A matching render target scaled to the companion canvas | View only |
 
-Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch` and `menu_touch` separately.
+Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch`, `menu_touch` and `managed_app` separately.
 
-The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. Help Me keeps native touch and receives a Back notification to release its 911 screen.
+On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
+
+For PengVIn apps with `managed_app` set, swipe to move the highlight and tap anywhere to select it. Back returns one level. The companion hides unsupported buttons. Custom clients must copy the current numeric `route_id` into each managed button or sequence request and discard unfinished gestures when it changes. An outdated or missing ID returns `stale_route`. Omit it for stock and direct-touch menus.
+
+On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
+
+The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, ViceGarage Boats 0.1.4-pengvin.2, ViceGarage Pics 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.
 
 At startup the companion registers temporary copies of matching enabled scripts through VISE. Installed mod files stay intact. VISE runs the copies in its normal staging directory, so edits to the adapted originals during play require a restart. Changed scripts without their own input support fall back to view only. To skip the built-in adapters for live script development, create an empty `disable-vise-adapters` file next to `companion.json` and restart. Remove the file and restart to enable them again.
 

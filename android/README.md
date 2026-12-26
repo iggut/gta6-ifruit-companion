@@ -15,7 +15,9 @@ For manual setup, enter the PC address, token and PIN. Pairing links and ADB ext
 The app sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
 
 - In direct touch mode, tap and drag on the live image. Use the sheet’s **X** button for actions.
+- On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 - In a supported VISE menu, tap the visible item, swipe vertically to scroll, or swipe sideways for navigation or adjustments. Use Android Back or tap with two fingers to go back. The sheet hides X, Y and Stow until normal controls return.
+- In a PengVIn phone app with directional controls, swipe to move the highlight and tap anywhere on the image to select the highlighted item. Back and Select remain available in the controls sheet.
 - A **View only** label means the game is displaying a custom page without a compatible input path. Use its in-game controls to close it.
 - In controller mode, drag to move, long-press to send **X**, and optionally invert vertical swipes in Setup.
 - Tap with two fingers or use Android Back to go back. The handle opens buttons, stream presets, Setup and Stow.

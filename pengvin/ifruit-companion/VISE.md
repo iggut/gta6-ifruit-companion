@@ -4,28 +4,45 @@ Apps that use the game's own phone widgets already get normal touch. A mod that 
 
 ## Attach a custom menu
 
-The companion supplies the optional `ifruit_phone` Luau module in VISE. Bind once per app, using a stable unique name of up to 96 bytes. Keep the binding local to your app. Use `pcall` so your normal controls still work without the companion.
+The companion supplies the optional `ifruit_phone` Luau module in VISE. Bind once per app using a stable unique name of up to 96 bytes. A new app can use this module without joining a list of supported mods.
+
+Call `step` once per tick in the active menu, after sampling physical input. This example uses the app's existing `dispatch` function for both input sources. The app saves `drawnKey` and the visible rows after a successful paint. It passes `nil` for `target` unless this menu owns the screen attached to the handheld phone.
 
 ```luau
 local ok, phone = pcall(function()
     return require("ifruit_phone").bind("example.weather")
 end)
-if not ok then phone = nil end
+if not ok or not phone or not phone.step then phone = nil end
+local allowed = { up = true, down = true, accept = true, back = true }
 
--- Call once per update after the visible page has been painted.
-local function phoneAction(target, pageKey, physicalInput)
-    if not phone then return nil end
-    if target == nil or pageKey == nil then
-        phone.close()
-        return nil
+-- Optional. Use normalized bounds from the most recent completed layout.
+local function hit(x, y)
+    for _, row in ipairs(visibleRows) do
+        if row.enabled and x >= row.left and x < row.right
+            and y >= row.top and y < row.bottom then
+            return "accept", row.id
+        end
     end
-    local action = phone.poll(target, pageKey)
-    if physicalInput then return nil end
-    return action
+end
+
+local function menuTick(target, drawnKey, currentKey, pressed, held)
+    local kind, row = pressed, nil
+    if phone then
+        local blocked = pressed ~= nil or held
+        local remote, item = phone.step(target, drawnKey, currentKey, blocked, allowed, hit)
+        if remote then kind, row = remote, item end
+    end
+    if kind then dispatch(kind, row) end
 end
 ```
 
-Pass the numeric render target ID actually attached to the handheld phone. Pass a string or number for `pageKey`. Change it whenever the available actions, row identities, confirmation state or visible menu change. Keep it stable across ordinary repaints. Call `phone.close()` on every detach, handoff, unload or loss of input ownership. Stop polling until the next active page is drawn.
+Use the numeric render target ID. Compare the drawn page key to the current menu key, a string or number that changes when row identities, available actions, confirmation state or the visible menu change. Keep the key stable across ordinary repaints. Pass a physical press name or `nil` for `pressed` and a boolean for `held`, including the delay between repeats. Only an explicit `false` for `blocked` allows remote input. A physical hold, invalid target or stale layout cancels pending gestures and queued actions. Call `if phone then phone.close() end` on every detach, handoff, unload or loss of input ownership, even if the menu stops ticking.
+
+Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
+
+## Reading raw actions
+
+For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It returns an action table or `nil`. Check `action.kind` and handle physical input priority, layout validity and hit testing in your app. Call `phone.close()` when blocked to discard pending input.
 
 Each poll returns at most one action. Ignore unknown kinds. Use the same code path as a physical selection, including disabled rows, locks and confirmation dialogs.
 
@@ -55,6 +72,6 @@ To exercise the built-in adapters with locally installed sources, run the follow
 IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_adapters -- --ignored
 ```
 
-The test copies only the required sources into a temporary directory and simulates a changed module there. The repository contains no copies of the installed apps.
+With ViceGarage Boats and Pics installed too, change the filter to `vise::tests::installed_` to check the shared menu and separate boat delivery app. The test copies only the required sources into a temporary directory and simulates a changed module there. The repository contains no copies of the installed apps.
 
 With a Luau interpreter on your path, run `tests/test-vise-protocol.sh` from the source tree to test an unlisted menu without launching the game. Set `LUAU` to choose another interpreter.

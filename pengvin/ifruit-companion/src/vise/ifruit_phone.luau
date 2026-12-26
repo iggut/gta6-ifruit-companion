@@ -1,6 +1,13 @@
 -- Local to an app's VM. All coordinates refer to the streamed handset.
--- The app calls poll once per active menu tick and close on every exit.
+-- Call step or poll once per active menu tick and close on every exit.
 local API = {}
+local buttons = {
+    up = true, down = true, left = true, right = true,
+    accept = true, back = true, tab_left = true, tab_right = true,
+}
+local function normalized(n)
+    return type(n) == "number" and n >= 0 and n <= 1
+end
 function API.bind(name)
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
@@ -54,6 +61,27 @@ function API.bind(name)
         if #inbox > 0 then return table.remove(inbox, 1) end
         return nil
     end
-    return { poll = poll, close = close }
+    -- Merge one press only at the owning menu's dispatch point. Closing
+    -- revokes the host queue and any held gesture as well as our inbox.
+    local function step(rt, drawn, current, blocked, allowed, hit)
+        if blocked ~= false or drawn == nil or drawn ~= current
+            or type(allowed) ~= "table" or type(rt) ~= "number"
+            or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 then
+            close()
+            return nil
+        end
+        local action = poll(rt, drawn)
+        if not action then return nil end
+        local kind, item = action.kind, nil
+        if kind == "tap" then
+            if type(hit) ~= "function" or not normalized(action.x) or not normalized(action.y) then
+                return nil
+            end
+            kind, item = hit(action.x, action.y)
+        end
+        if buttons[kind] and allowed[kind] == true then return kind, item end
+        return nil
+    end
+    return { poll = poll, close = close, step = step }
 end
 return API

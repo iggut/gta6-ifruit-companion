@@ -36,6 +36,7 @@ struct WsCommand {
     dy: Option<f32>,
     action: Option<String>,
     btn: Option<String>,
+    route_id: Option<u32>,
     keys: Option<Vec<String>>,
     ms: Option<u64>,
     replace: Option<u8>,
@@ -325,7 +326,7 @@ fn handle_command(
             let Some(key) = cmd.btn.as_deref().and_then(server::parse_button) else {
                 return rejection("input", "invalid_button");
             };
-            bridge.try_enqueue(&[Control::Button(key, duration)], replace)
+            bridge.try_routed(&[Control::Button(key, duration)], replace, cmd.route_id)
         }
         "seq" => {
             let keys = cmd.keys.unwrap_or_default();
@@ -342,7 +343,7 @@ fn handle_command(
                 };
                 controls.push(Control::Button(key, duration));
             }
-            bridge.try_enqueue(&controls, replace)
+            bridge.try_routed(&controls, replace, cmd.route_id)
         }
         "config" => {
             if cmd.fps.is_none() && cmd.quality.is_none() {
@@ -654,6 +655,16 @@ mod tests {
             assert_eq!(reply, json!({"t":"error","command":command,"error":reason}));
         };
         expect(r#"{"t":"unlock"}"#, "unlock", "loading");
+        expect(
+            r#"{"t":"input","btn":"UP","route_id":32}"#,
+            "input",
+            "stale_route",
+        );
+        expect(
+            r#"{"t":"seq","keys":["UP","A"],"route_id":32}"#,
+            "seq",
+            "stale_route",
+        );
         expect(
             r#"{"t":"touch","x":0.1,"y":0.2,"down":1,"cancel":1}"#,
             "touch",

@@ -15,6 +15,7 @@ function page(onRequest) {
     return {
       classList: {
         add: name => classes.add(name), remove: name => classes.delete(name),
+        contains: name => classes.has(name),
         toggle: (name, yes) => yes ? classes.add(name) : classes.delete(name)
       },
       get hidden() { return classes.has('hidden'); },
@@ -54,7 +55,8 @@ function page(onRequest) {
     },
     fetch:async (url, options) => {
       requests.push({url, options});
-      if (onRequest) await onRequest(url);
+      const response = onRequest && await onRequest(url);
+      if (response) return response;
       return {ok:true, json:async () => ({phone_visible:true})};
     },
     AbortSignal, performance:{now:() => now}, setTimeout:schedule,
@@ -110,6 +112,10 @@ test('video recovers with a live socket, backs off and drops old retries on re-p
 
 const first = {pointerId:1, clientX:90, clientY:180};
 const second = {pointerId:2, clientX:300, clientY:550};
+const interrupted = [
+  {t:'touch', x:.25, y:.25, down:1},
+  {t:'touch', x:160/360, y:.25, down:0, cancel:1}
+];
 test('cancelling an edge contact sends neither Back nor a tap', () => {
   const p = page(); p.open();
   const s = p.ids.screen;
@@ -284,7 +290,7 @@ test('switching to view-only discards gestures without replaying them on return'
   p.message({t:'status', phone_visible:true});
   s.pointerup(second);
   await p.advance(20);
-  assert.deepEqual(p.sent, [{t:'touch', x:.25, y:.25, down:1}]);
+  assert.deepEqual(p.sent, interrupted);
   assert.ok(p.ids['view-only'].hidden && !p.buttons.A.disabled && !p.ids['btn-stow'].disabled);
   p.buttons.A.click();
   assert.deepEqual(p.sent.at(-1), {t:'input', btn:'A'});
@@ -292,6 +298,193 @@ test('switching to view-only discards gestures without replaying them on return'
 
 const menu = {t:'status', phone_visible:true, menu_touch:true, touch:true, view_only:false};
 const normal = {t:'status', phone_visible:true, touch:true};
+const managed = {t:'status', phone_visible:true, managed_app:true, touch:false};
+
+for (const socket of [true, false]) {
+  test('managed ' + (socket ? 'WebSocket' : 'HTTP') + ' inputs belong to the app that received the press', () => {
+    const p = page(); p.open();
+    if (!socket) p.close();
+    const s = p.ids.screen;
+    let route = 10;
+    const change = () => p.message({...managed, route_id:++route});
+    change();
+    s.pointerdown(first);
+    change();
+    s.pointerup(first);
+    s.pointerdown(first);
+    s.pointerdown(second);
+    change();
+    s.pointerup(second);
+    s.pointerup(first);
+    p.buttons.B.pointerdown(first);
+    p.buttons.A.keydown({key:' '});
+    change();
+    p.buttons.B.click();
+    p.buttons.A.click();
+    assert.deepEqual([...p.sent, ...p.requests], []);
+
+    const route_id = 0xffffffff;
+    p.message({...managed, route_id});
+    s.pointerdown(first);
+    p.message({...managed, route_id}); // Same owner on the next status tick.
+    s.pointerup(first);
+    s.pointerdown(first);
+    s.pointerup({...first,clientY:120});
+    s.wheel({deltaY:1});
+    s.pointerdown(first);
+    s.pointerdown(second);
+    s.pointerup(first);
+    s.pointerup(second);
+    for (const btn of ['LEFT', 'RIGHT', 'B', 'A']) {
+      p.buttons[btn].pointerdown(first);
+      p.buttons[btn].click();
+    }
+    const keys = ['A', 'UP', 'DOWN', 'B', 'LEFT', 'RIGHT', 'B', 'A'];
+    assert.deepEqual(p.sent, socket ? keys.map(btn => ({t:'input', btn, route_id})) : []);
+    assert.deepEqual(p.requests.map(r => r.url),
+      socket ? [] : keys.map(btn => `/api/input?btn=${btn}&ms=55&route_id=${route_id}`));
+  });
+}
+
+test('old managed and ordinary clients keep the unscoped input protocol', () => {
+  const p = page(); p.open();
+  for (const status of [managed, {...managed, route_id:0}, {...normal, route_id:42}]) {
+    p.message(status);
+    p.buttons.A.click();
+  }
+  assert.deepEqual(p.sent, Array(3).fill({t:'input', btn:'A'}));
+});
+
+test('a malformed app route never becomes an unscoped command', () => {
+  const p = page(); p.open();
+  for (const route_id of [-1, 1.1, '9', 0x100000000]) {
+    p.message({...managed, route_id});
+    p.buttons.A.click();
+    p.ids.screen.pointerdown(first);
+    p.ids.screen.pointerup(first);
+  }
+  assert.deepEqual([...p.sent, ...p.requests], []);
+});
+
+test('a stale managed HTTP key is reported without sending it again to the next app', async () => {
+  let finish;
+  const p = page(() => new Promise(resolve => { finish = resolve; }));
+  p.open(); p.close();
+  p.message({...managed, route_id:23});
+  p.buttons.UP.click();
+  p.message(normal);
+  finish({status:409, json:async () => ({error:'stale_route'})});
+  await new Promise(setImmediate);
+  assert.match(p.ids.notice.textContent, /app changed/i);
+  assert.deepEqual(p.requests.map(r => r.url), ['/api/input?btn=UP&ms=55&route_id=23']);
+});
+
+test('managed controls offer only directions, Back and Select while settings stay available', () => {
+  const p = page(); p.open();
+  p.message({...managed, camera:true});
+  assert.ok(!p.ids.handle.hidden && p.ids['cam-bar'].hidden && !p.ids['managed-hint'].hidden);
+  p.ids.handle.click();
+  const blocked = [p.buttons.X, p.buttons.Y, p.buttons.LB, p.buttons.RB, p.ids['btn-stow']];
+  for (const b of blocked) {
+    assert.ok(b.disabled);
+    assert.ok(b.classList.contains('hidden'));
+    b.click();
+    assert.equal(p.ids['sheet-bg'].hidden, false);
+  }
+  p.ids['btn-fps'].click();
+  const allowed = ['LEFT', 'RIGHT', 'UP', 'DOWN', 'A', 'B'];
+  for (const btn of allowed) {
+    assert.equal(p.buttons[btn].disabled, false);
+    p.buttons[btn].click();
+  }
+  assert.deepEqual(p.sent, [{t:'config', fps:30}, ...allowed.map(btn => ({t:'input',btn}))]);
+  p.message(normal);
+  assert.ok(p.ids['managed-hint'].hidden);
+  for (const b of blocked) assert.ok(!b.disabled && !b.classList.contains('hidden'));
+});
+
+test('registered app gestures send a single button and never a raw pointer', async () => {
+  const p = page(); p.open(); p.message(managed);
+  const s = p.ids.screen;
+  for (const [dx, dy] of [[0,0], [24,0], [-28,0], [0,25], [0,-27]]) {
+    s.pointerdown(first);
+    s.pointermove({...first, clientX:first.clientX + dx/2, clientY:first.clientY + dy/2});
+    await p.advance(20);
+    p.message(managed); // repaint while touching
+    s.pointerup({...first, clientX:first.clientX + dx, clientY:first.clientY + dy});
+  }
+  s.pointerdown({...first, clientX:8});
+  s.pointerup(first);
+  s.wheel({deltaY:1});
+  s.wheel({deltaY:-1});
+  assert.deepEqual(p.sent, ['A','RIGHT','LEFT','DOWN','UP','B','DOWN','UP'].map(btn => ({t:'input',btn})));
+  assert.deepEqual(p.requests, []);
+});
+
+test('managed HTTP mode rejects holds, cancelled taps, global controls and old gestures', async () => {
+  const p = page(); p.open(); p.message(managed); p.close();
+  const s = p.ids.screen;
+  s.pointerdown(first);
+  await p.advance(500);
+  s.pointerup(first);
+  for (const reason of ['lostpointercapture','pointercancel']) {
+    s.pointerdown(first);
+    s[reason](first);
+    s.pointerup(first);
+  }
+  for (const b of [p.buttons.X, p.buttons.Y, p.buttons.LB, p.buttons.RB, p.ids['btn-stow']]) b.click();
+  s.pointerdown(first);
+  p.message(normal);
+  s.pointerup(first);
+  p.message(managed);
+  assert.deepEqual(p.requests, []);
+  s.pointerdown(first);
+  s.pointerup(first);
+  s.pointerdown(first);
+  s.pointerup({...first, clientY:210});
+  assert.deepEqual(p.requests.map(r => r.url), ['/api/input?btn=A&ms=55','/api/input?btn=DOWN&ms=55']);
+  assert.deepEqual(p.sent, []);
+});
+
+for (const status of [normal,menu,managed]) {
+  const name = status.managed_app ? 'managed' : status.menu_touch ? 'menu' : 'native';
+  test(name + ' two-finger Back requires a quick stationary pair, in either lift order', async () => {
+    const p = page(); p.open(); p.message(status);
+    const s = p.ids.screen;
+    for (const invalid of ['drag', 'late', 'hold', 'first moved', 'second moved', 'third']) {
+      s.pointerdown(first);
+      if (invalid === 'drag') {
+        s.pointermove({...first, clientX:130});
+        s.pointermove(first);
+      }
+      await p.advance(invalid === 'late' ? 200 : 60);
+      s.pointerdown(second);
+      if (invalid === 'third') {
+        const third = {...second, pointerId:3};
+        s.pointerdown(third);
+        s.pointerup(third);
+      }
+      await p.advance(invalid === 'hold' ? 300 : 30);
+      if (invalid === 'second moved') s.pointerup({...second, clientY:510});
+      s.pointerup({...first, clientX:invalid === 'first moved' ? 128 : first.clientX});
+      s.pointerup(second);
+    }
+    assert.deepEqual(p.sent.filter(c => c.btn), []);
+    for (const lift of [first,second]) {
+      s.pointerdown(first);
+      await p.advance(20);
+      s.pointerdown(second);
+      await p.advance(60);
+      s.pointerup(lift);
+      s.pointerup(lift === first ? second : first);
+    }
+    assert.deepEqual(p.sent.filter(c => c.btn), [{t:'input',btn:'B'}, {t:'input',btn:'B'}]);
+    const contacts = p.sent.filter(c => c.t === 'touch');
+    assert.ok(contacts.every(c => c.down === 1 || c.cancel === 1));
+    assert.equal(contacts.filter(c => c.cancel).length, status.managed_app ? 0 : 8);
+  });
+}
+
 test('touch menus keep navigation, settings, taps and scrolling while blocking X, Y and Stow', () => {
   const p = page(); p.open();
   // A stale camera bit must not consume menu gestures or hide the controls.
@@ -330,7 +523,8 @@ test('touch menus keep navigation, settings, taps and scrolling while blocking X
 test('menu changes discard pending touch, edge and two-finger gestures in both directions', async () => {
   const p = page(); p.open();
   const s = p.ids.screen;
-  for (const [from,to] of [[normal,menu], [menu,normal], [menu,{...normal,view_only:true}]]) {
+  for (const [from,to] of [[normal,menu], [menu,normal], [menu,{...normal,view_only:true}],
+                           [normal,managed], [menu,managed]]) {
     p.message(from);
     p.sent.length = 0;
     s.pointerdown(first);
@@ -338,12 +532,12 @@ test('menu changes discard pending touch, edge and two-finger gestures in both d
     p.message(to);
     s.pointerup(first);
     await p.advance(20);
-    assert.deepEqual(p.sent, [{t:'touch', x:.25, y:.25, down:1}]);
+    assert.deepEqual(p.sent, interrupted);
     p.message(from);
     s.pointerdown({...first,clientX:8});
     p.message(to);
     s.pointerup(first);
-    assert.equal(p.sent.length, 1);
+    assert.equal(p.sent.length, 2);
     p.message(from);
     s.pointerdown(first);
     s.pointerdown(second);
@@ -373,13 +567,14 @@ test('menu controls also constrain HTTP fallback and drop queued releases on exi
   p.open();
   finish();
   await new Promise(setImmediate);
-  assert.equal(p.requests.length, 2);
+  assert.equal(p.requests.length, 3);
   assert.match(p.requests[0].url, /btn=LB/);
   assert.match(p.requests[1].url, /down=1/);
+  assert.match(p.requests[2].url, /down=0&cancel=1/);
   assert.deepEqual(p.sent, []);
 });
 
-for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch menu',menu]]) {
+for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch menu',menu], ['managed',managed]]) {
   test('a delayed HTTP press cannot replay queued moves across a ' + app + ' app', async () => {
     let finish;
     const pending = new Promise(resolve => { finish = resolve; });
@@ -394,8 +589,9 @@ for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch me
     s.pointerup(first);
     finish();
     await new Promise(setImmediate);
-    assert.equal(p.requests.length, 1);
+    assert.equal(p.requests.length, 2);
     assert.match(p.requests[0].url, /down=1/);
+    assert.match(p.requests[1].url, /down=0&cancel=1/);
     assert.deepEqual(p.sent, []);
     s.pointerdown(first);
     s.pointerup(first);

@@ -1,5 +1,6 @@
 mod camera;
 mod gallery;
+mod grid;
 mod input_queue;
 mod jpeg;
 mod managed;
@@ -9,6 +10,7 @@ mod phone_state;
 mod phone_touch;
 mod server;
 mod vise;
+mod wake;
 mod ws;
 
 use std::cell::Cell;
@@ -397,7 +399,7 @@ struct Companion {
     phone_state: u64,
     phone_mode: u64,
     loading_screen: u64,
-    can_use_phone: u64,
+    wake: Option<wake::Wake>,
     faded_in: u64,
     phone_task: u64,
     cell_cam_active: Option<u64>,
@@ -706,9 +708,6 @@ impl NativeMod for Companion {
         let loading_screen = natives
             .resolve("DLC::GET_IS_LOADING_SCREEN_ACTIVE")
             .ok_or("loading screen native unavailable")?;
-        let can_use_phone = natives
-            .resolve("MOBILE::_CAN_PED_USE_MOBILE_PHONE")
-            .ok_or("phone permission native unavailable")?;
         let faded_in = natives
             .resolve("CAMERA::IS_SCREEN_FADED_IN")
             .ok_or("screen fade native unavailable")?;
@@ -751,7 +750,7 @@ impl NativeMod for Companion {
             phone_state,
             phone_mode,
             loading_screen,
-            can_use_phone,
+            wake: wake::Wake::resolve(host, &natives),
             faded_in,
             phone_task,
             cell_cam_active,
@@ -1240,6 +1239,14 @@ impl NativeMod for Companion {
         }
         *previous = route;
         let managed = route.managed();
+        let home = touch_active && !app && watching && focused && !changed;
+        self.bridge
+            .grid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(if home { phone } else { Default::default() }, || {
+                self.host.phone().tiles()
+            });
         let backs = self.bridge.back_presses.load(Ordering::Relaxed);
         input.tick(
             Instant::now(),

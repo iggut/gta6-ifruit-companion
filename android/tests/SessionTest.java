@@ -3,6 +3,66 @@ package com.gta6.ifruit;
 import java.util.List;
 
 public class SessionTest {
+    private static void managedInput() throws Exception {
+        CompanionClient.Status controller = new CompanionClient.Status();
+        controller.batchInput = controller.phoneVisible = true;
+        CompanionClient.Status managed = new CompanionClient.Status();
+        managed.batchInput = managed.managedApp = managed.gameHooked = true;
+        PhoneSession session = new PhoneSession("", "", "");
+        session.updateStatus(controller, 100);
+        if (!session.allowsKeys(List.of("X"), 110, 0)) throw new AssertionError("legacy controller");
+        if (!session.updateStatus(managed, 120) || session.needsWake(managed, 125))
+            throw new AssertionError("missed managed mode");
+        session.wake(controller); // stale wake must not contact the server
+        managed.phoneVisible = true;
+        session.lastFrame = 130;
+        session.stow(); // no global lock request, even when paused
+        if (!session.acceptsFrame() || session.allowsKeys(List.of("A"), 119, 0))
+            throw new AssertionError("old controller key crossed to managed app");
+        if (session.updateStatus(managed, 145)) throw new AssertionError("spurious mode change");
+        if (session.acceptTouch(true, 146, 147)) throw new AssertionError("managed app received raw touch");
+        for (String key : List.of("A", "B", "LEFT", "RIGHT", "UP", "DOWN")) {
+            if (!session.allowsKeys(List.of(key), 140, 0)) throw new AssertionError("blocked managed key " + key);
+        }
+        for (String key : List.of("X", "Y", "LB", "RB")) {
+            if (session.allowsKeys(List.of(key), 150, 0)) throw new AssertionError("unsupported managed key " + key);
+        }
+        if (session.allowsKeys(List.of("RIGHT", "A"), 150, 0)) throw new AssertionError("managed grid walk");
+        session.updateStatus(controller, 160);
+        if (session.allowsKeys(List.of("B"), 159, 0) || !session.allowsKeys(List.of("X"), 170, 0))
+            throw new AssertionError("managed exit");
+    }
+
+    private static void managedHandoff() throws Exception {
+        CompanionClient.Status first = new CompanionClient.Status();
+        first.managedApp = first.camera = first.phoneVisible = first.batchInput = true;
+        first.routeId = 0xffff_ffffL;
+        first.normalizeControls();
+        if (first.camera || !first.managedApp) throw new AssertionError("stale camera masked managed page");
+        PhoneSession session = new PhoneSession("", "", "");
+        session.updateStatus(first, 100);
+        session.lastFrame = 110;
+        long expected = first.managedRoute();
+        if (expected != 4294967295L || session.updateStatus(first, 120))
+            throw new AssertionError("managed route truncated or reset");
+        CompanionClient.Status second = new CompanionClient.Status();
+        second.managedApp = second.phoneVisible = second.batchInput = true;
+        second.routeId = 1;
+        if (!session.updateStatus(second, 130)) throw new AssertionError("missed managed handoff");
+        for (String button : List.of("LEFT", "RIGHT", "UP", "DOWN", "A", "B")) {
+            List<String> key = List.of(button);
+            if (session.allowsKeys(key, 110, expected) || session.allowsKeys(key, 140, expected)
+                    || session.allowsKeys(key, 140, 0) || !session.allowsKeys(key, 140, 1))
+                throw new AssertionError("wrong managed recipient for " + button);
+            session.input(key, 110, expected); // delayed HTTP fallback must stop before transport
+        }
+        session.updateStatus(first, 150);
+        if (session.allowsKeys(List.of("A"), 110, expected)) throw new AssertionError("old input replayed");
+        CompanionClient.Status home = new CompanionClient.Status();
+        home.routeId = 2;
+        if (home.managedRoute() != 0) throw new AssertionError("native controls got managed route");
+    }
+
     private static void menuInput() throws Exception {
         CompanionClient.Status home = new CompanionClient.Status();
         home.batchInput = home.phoneVisible = home.touch = true;
@@ -18,15 +78,15 @@ public class SessionTest {
         menu.phoneVisible = true;
         session.updateStatus(menu, 140);
         if (!session.acceptsFrame()) throw new AssertionError("missing menu video");
-        if (session.acceptTouch(true, 139, 145) || session.allowsKeys(List.of("A"), 140))
+        if (session.acceptTouch(true, 139, 145) || session.allowsKeys(List.of("A"), 140, 0))
             throw new AssertionError("home input crossed into menu");
         if (!session.acceptTouch(false, 145, 145) || !session.cancelLift(145))
             throw new AssertionError("home release selected menu item");
         for (String key : List.of("A", "B", "LB", "RB")) {
-            if (!session.allowsKeys(List.of(key), 150)) throw new AssertionError("blocked menu key " + key);
+            if (!session.allowsKeys(List.of(key), 150, 0)) throw new AssertionError("blocked menu key " + key);
         }
-        if (session.allowsKeys(List.of("X"), 150) || session.allowsKeys(List.of("Y"), 150)
-                || session.allowsKeys(List.of("LEFT", "A"), 150)) throw new AssertionError("unsupported keys");
+        if (session.allowsKeys(List.of("X"), 150, 0) || session.allowsKeys(List.of("Y"), 150, 0)
+                || session.allowsKeys(List.of("LEFT", "A"), 150, 0)) throw new AssertionError("unsupported keys");
         if (!session.acceptTouch(true, 160, 160)) throw new AssertionError("menu tap");
         session.updateStatus(menu, 165);
         if (!session.acceptTouch(false, 170, 170) || session.cancelLift(170))
@@ -34,15 +94,17 @@ public class SessionTest {
         session.stow(); // no lock request on pause
         if (!session.acceptTouch(true, 180, 180)) throw new AssertionError("menu drag");
         session.updateStatus(home, 190);
-        if (session.allowsKeys(List.of("B"), 185) || session.acceptTouch(true, 185, 195)
+        if (session.allowsKeys(List.of("B"), 185, 0) || session.acceptTouch(true, 185, 195)
                 || !session.acceptTouch(false, 188, 195) || !session.cancelLift(188))
             throw new AssertionError("menu input crossed into home");
-        if (!home.nativeControls() || !session.allowsKeys(List.of("X"), 200)
+        if (!home.nativeControls() || !session.allowsKeys(List.of("X"), 200, 0)
                 || !session.acceptTouch(true, 200, 200) || !session.acceptTouch(false, 205, 205)
                 || session.cancelLift(205)) throw new AssertionError("native controls not restored");
     }
 
     public static void main(String[] args) throws Exception {
+        managedInput();
+        managedHandoff();
         menuInput();
         CompanionClient.Status game = new CompanionClient.Status();
         game.batchInput = true;

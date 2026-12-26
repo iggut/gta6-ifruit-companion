@@ -139,6 +139,7 @@ struct Request {
     t: Option<String>,
     pin: Option<String>,
     btn: Option<String>,
+    route_id: Option<u32>,
     keys: Option<String>,
     ms: Option<u64>,
     replace: Option<u8>,
@@ -335,6 +336,7 @@ pub fn enqueue_controls(
 }
 
 pub struct PendingControls {
+    route_id: u32,
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
@@ -353,6 +355,8 @@ pub struct StatusSnapshot {
     pub touch: bool,
     pub view_only: bool,
     pub menu_touch: bool,
+    pub managed_app: bool,
+    pub route_id: u32,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
     pub has_frames: bool,
@@ -383,6 +387,8 @@ pub struct Bridge {
     pub commands: Mutex<PendingControls>,
     // The HTTP fallback can take over a gesture before the old socket closes.
     pointer: Mutex<Pointer>,
+    #[cfg(unix)]
+    pub(crate) grid: Mutex<crate::grid::Grid>,
     pub ready: AtomicBool,
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
@@ -431,6 +437,8 @@ impl Bridge {
             touch: false,
             view_only: false,
             menu_touch: false,
+            managed_app: false,
+            route_id: 0,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -439,7 +447,10 @@ impl Bridge {
         Self {
             config,
             pointer: Mutex::default(),
+            #[cfg(unix)]
+            grid: Mutex::default(),
             commands: Mutex::new(PendingControls {
+                route_id: 0,
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
@@ -497,6 +508,9 @@ impl Bridge {
     }
 
     pub fn status_snapshot(&self) -> StatusSnapshot {
+        // Read the owner and its generation together, under the same lock
+        // as switch_route. Two consecutive apps can have identical flags.
+        let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
         let menu_touch = self.menu_ready()
             && self
@@ -506,6 +520,11 @@ impl Bridge {
                 .active();
         #[cfg(windows)]
         let menu_touch = false;
+        let app = self.app_screen.load(Ordering::Acquire);
+        #[cfg(unix)]
+        let managed_app = app && self.managed_app.load(Ordering::Acquire) != 0;
+        #[cfg(windows)]
+        let managed_app = false;
         StatusSnapshot {
             visible: self.visible.load(Ordering::Relaxed),
             camera: self.camera_active.load(Ordering::Relaxed),
@@ -517,12 +536,11 @@ impl Bridge {
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing: self.stow_active.load(Ordering::Relaxed),
             menu_touch,
-            touch: menu_touch
-                || (crate::phone_touch::available() && !self.app_screen.load(Ordering::Relaxed)),
+            managed_app,
+            route_id: pending.route_id,
+            touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
-            view_only: !menu_touch
-                && self.app_screen.load(Ordering::Acquire)
-                && self.managed_app.load(Ordering::Acquire) == 0,
+            view_only: app && !menu_touch && !managed_app,
             #[cfg(windows)]
             view_only: false,
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
@@ -562,6 +580,8 @@ impl Bridge {
             "touch": snap.touch,
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
+            "managed_app": snap.managed_app,
+            "route_id": snap.route_id,
             "camera": snap.camera,
             "viewer": snap.viewer,
             "unlocked": true,
@@ -631,6 +651,7 @@ impl Bridge {
     #[cfg(unix)]
     pub(crate) fn switch_route(&self, app: bool, managed: u32) {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        pending.route_id = pending.route_id.wrapping_add(1).max(1);
         pending.queue.clear();
         pending.opening_until = None;
         pending.ready = false;
@@ -644,12 +665,31 @@ impl Bridge {
             pointer.interrupted = Some(old);
             cancel_touch();
         }
+        self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         self.managed_app.store(managed, Ordering::Release);
         self.app_screen.store(app, Ordering::Release);
     }
 
     pub(crate) fn try_enqueue(&self, controls: &[Control], replace: bool) -> CommandResult {
+        self.try_routed(controls, replace, None)
+    }
+
+    pub(crate) fn try_routed(
+        &self,
+        controls: &[Control],
+        replace: bool,
+        route_id: Option<u32>,
+    ) -> CommandResult {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        // A delayed Up from a closed app must never become a legacy wake.
+        // Likewise an unscoped key cannot select an item in a newly opened app.
+        #[cfg(unix)]
+        let managed = self.managed_app.load(Ordering::Acquire) != 0;
+        #[cfg(windows)]
+        let managed = false;
+        if route_id != managed.then_some(pending.route_id) {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
         #[cfg(unix)]
         if self.menu_ready()
             && self
@@ -825,10 +865,13 @@ async fn input(
         .ms
         .unwrap_or(DEFAULT_BUTTON_MS)
         .clamp(MIN_BUTTON_MS, MAX_BUTTON_MS);
-    bridge.enqueue(
-        &[Control::Button(key, Duration::from_millis(ms))],
-        req.replace.unwrap_or(0) != 0,
-    )
+    bridge
+        .try_routed(
+            &[Control::Button(key, Duration::from_millis(ms))],
+            req.replace.unwrap_or(0) != 0,
+            req.route_id,
+        )
+        .into_response()
 }
 
 async fn input_seq(
@@ -851,7 +894,9 @@ async fn input_seq(
                 .into_response();
         }
     };
-    bridge.enqueue(&controls, req.replace.unwrap_or(0) != 0)
+    bridge
+        .try_routed(&controls, req.replace.unwrap_or(0) != 0, req.route_id)
+        .into_response()
 }
 
 async fn unlock(
@@ -1071,6 +1116,8 @@ impl Bridge {
         if pointer.owner == Some(id) {
             pointer.owner = None;
             #[cfg(unix)]
+            self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+            #[cfg(unix)]
             self.handset
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1210,6 +1257,12 @@ fn apply_touch(
                 return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
             }
             // A new socket has started its own gesture. Do not drag from the old one.
+            #[cfg(unix)]
+            bridge
+                .grid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancel();
             cancel_touch();
         }
         *owner = down.then_some(id);
@@ -1217,6 +1270,16 @@ fn apply_touch(
         #[cfg(unix)]
         if crate::gallery::touch(x, y, down) {
             return Ok(Json(json!({"ok": true, "gallery": true})));
+        }
+        #[cfg(unix)]
+        if bridge
+            .grid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .point(x, y, down)
+        {
+            crate::phone_touch::cancel_pointer();
+            return Ok(Json(json!({"ok":true, "touch":true})));
         }
         crate::phone_touch::set_pointer(x, y, down);
     }
@@ -1390,8 +1453,13 @@ mod tests {
         bridge.commands.lock().unwrap().ready = true;
         assert!(bridge.try_enqueue(&[back], false).is_err());
         assert!(bridge.pop_command().is_none());
+        assert!(!bridge.status_snapshot().managed_app);
         bridge.switch_route(true, 123);
-        assert_eq!(bridge.status_json()["view_only"], false);
+        let status = bridge.status_json();
+        assert_eq!(status["view_only"], false);
+        assert_eq!(status["managed_app"], true);
+        assert_eq!(status["menu_touch"], false);
+        assert_eq!(status["touch"], false);
         bridge.commands.lock().unwrap().ready = true;
         bridge.visible.store(true, Ordering::Release);
         assert!(bridge.try_enqueue(&[Control::Stow], false).is_err());
@@ -1400,8 +1468,53 @@ mod tests {
                 .try_enqueue(&[Control::Button(b'Q', Duration::ZERO)], false)
                 .is_err()
         );
-        assert!(bridge.try_enqueue(&[back], false).is_ok());
+        assert!(bridge.try_enqueue(&[back], false).is_err());
+        let id = Some(bridge.status_snapshot().route_id);
+        assert!(bridge.try_routed(&[back], false, id).is_ok());
+        assert!(
+            bridge
+                .try_routed(&[Control::Button(b'Q', Duration::ZERO)], false, id)
+                .is_err()
+        );
         bridge.switch_route(false, 0);
+        assert!(!bridge.status_snapshot().managed_app);
+        assert!(bridge.pop_command().is_none());
+    }
+
+    #[tokio::test]
+    async fn late_app_input_cannot_select_another_app_or_wake_the_title() {
+        let (bridge, mut req) = paired();
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.switch_route(true, 123);
+        let first = bridge.status_snapshot().route_id;
+        req.btn = Some("UP".into());
+        req.route_id = Some(first);
+        bridge.switch_route(true, 456);
+        bridge.commands.lock().unwrap().ready = true;
+        let second = bridge.status_snapshot().route_id;
+        assert_ne!(first, second);
+        assert_eq!(
+            input(State(bridge.clone()), HeaderMap::new(), req)
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let back = [Control::Button(0x1b, Duration::ZERO)];
+        assert!(bridge.try_routed(&back, false, Some(second)).is_ok());
+        assert!(bridge.try_routed(&back, true, Some(first)).is_err());
+        assert_eq!(bridge.pop_command(), Some(back[0]));
+        bridge.switch_route(false, 0);
+        bridge.visible.store(false, Ordering::Release);
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(matches!(
+            bridge.try_routed(
+                &[Control::Button(0x26, Duration::ZERO)],
+                false,
+                Some(second)
+            ),
+            Err(CommandError(StatusCode::CONFLICT, "stale_route"))
+        ));
         assert!(bridge.pop_command().is_none());
     }
 
