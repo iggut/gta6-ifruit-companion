@@ -196,6 +196,7 @@ def verify():
             "renderer.py",
             "pengvin-0.3.1-phone.patch",
             "pengvin-post-paint.patch",
+            "pengvin-phone-view.patch",
             "sdk/README.md",
             "sdk/ifruit_phone.rs",
             "sdk/REGISTERED.md",

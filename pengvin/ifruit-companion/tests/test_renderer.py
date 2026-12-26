@@ -29,6 +29,7 @@ class RendererUpdates(unittest.TestCase):
         (src / "apps/pengvin/Cargo.toml").write_text("interpreted = []\n")
         (src / "list.rs").write_text("stock\n")
         (src / "screens.rs").write_text("before\n")
+        (src / "camera.rs").write_text("original\n")
         git = ["git", "-C", src, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                "-c", "commit.gpgsign=false"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -45,6 +46,7 @@ class RendererUpdates(unittest.TestCase):
         self.patch = self.mod / renderer.PATCH
         self.patch.write_text("--- a/list.rs\n+++ b/list.rs\n@@ -1 +1 @@\n-stock\n+patched\n")
         self.post = self.mod / "pengvin-post-paint.patch"
+        self.view = self.mod / "pengvin-phone-view.patch"
         env = patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
         env.start()
         self.addCleanup(env.stop)
@@ -68,6 +70,72 @@ class RendererUpdates(unittest.TestCase):
 
     def post_patch(self, before="before", after="after"):
         self.post.write_text(f"--- a/screens.rs\n+++ b/screens.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n")
+
+    def view_patch(self, before="original", after="adjusted"):
+        self.view.write_text(f"--- a/camera.rs\n+++ b/camera.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n")
+
+    def test_phone_view_and_post_paint_are_independent(self):
+        self.view_patch()
+        self.post_patch(before="incompatible")
+        renderer.sync(self.root)
+        view_only = self.current.resolve()
+        self.assertEqual((view_only / "source/camera.rs").read_text(), "adjusted\n")
+        self.assertEqual((view_only / "source/screens.rs").read_text(), "before\n")
+        self.post_patch()
+        renderer.sync(self.root)
+        both = self.current.resolve()
+        self.assertEqual((both / "source/screens.rs").read_text(), "after\n")
+        self.assertEqual((both / "source/camera.rs").read_text(), "adjusted\n")
+        self.assertEqual((self.stock / "source/camera.rs").read_text(), "original\n")
+        self.view_patch(after="revised")
+        renderer.sync(self.root)
+        self.assertEqual((self.current / "source/camera.rs").read_text(), "revised\n")
+        self.compiler("exit 1")
+        self.view_patch()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), both)
+        self.post.unlink()
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), view_only)
+
+    def test_skipping_phone_view_reuses_post_paint_build(self):
+        self.post_patch()
+        renderer.sync(self.root)
+        post_only = self.current.resolve()
+        self.compiler("exit 1")
+        for before, after in [("incompatible", "adjusted"), ("older", "original")]:
+            with self.subTest(before=before):
+                renderer.sync(self.root, restore=True)
+                self.view_patch(before, after)
+                with patch("builtins.print") as log:
+                    renderer.sync(self.root)
+                self.assertIn("phone-view", str(log.call_args_list))
+                self.assertEqual(self.current.resolve(), post_only)
+
+    def test_phone_view_cannot_conflict_with_post_paint(self):
+        self.post_patch()
+        self.view.write_text(self.post.read_text().replace("+after", "+other"))
+        renderer.sync(self.root)
+        self.assertEqual((self.current / "source/screens.rs").read_text(), "after\n")
+
+    def test_phone_view_removed_with_other_patches_already_upstream(self):
+        self.patch.write_text("--- a/list.rs\n+++ b/list.rs\n@@ -1 +1 @@\n-older\n+stock\n")
+        self.post_patch(before="older", after="before")
+        self.view_patch()
+        self.compiler(expected="stock")
+        renderer.sync(self.root)
+        self.assertEqual((self.current / "source/camera.rs").read_text(), "adjusted\n")
+        self.view.unlink()
+        self.compiler("exit 1")
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_phone_view_changed_during_build_discards_result(self):
+        self.view_patch()
+        self.compiler('echo changed >> "$3/../../../mods/ifruit-companion/pengvin-phone-view.patch"')
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.assertEqual(list(self.stock.parent.iterdir()), [self.stock])
 
     def test_add_update_and_remove_post_paint_reuses_original_build(self):
         renderer.sync(self.root)

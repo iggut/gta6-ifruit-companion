@@ -1,0 +1,230 @@
+diff --git i/crates/pengvin-game/src/first_person.rs w/crates/pengvin-game/src/first_person.rs
+index 8d57224e..a96b4efd 100644
+--- i/crates/pengvin-game/src/first_person.rs
++++ w/crates/pengvin-game/src/first_person.rs
+@@ -122,7 +122,7 @@ mod phone_blend;
+ mod phone_view;
+ mod pool;
+
+-pub use phone_view::{phone_in_hand, with_phone};
++pub use phone_view::{KeepPhoneView, phone_in_hand, with_phone};
+
+ /// The view context's update (image offset), and its bytes from there to the end of the hooked
+ /// call: their length and FNV-1a 64 hash.
+diff --git i/crates/pengvin-game/src/first_person/phone_view.rs w/crates/pengvin-game/src/first_person/phone_view.rs
+index 10bb8b0f..72e1d8cb 100644
+--- i/crates/pengvin-game/src/first_person/phone_view.rs
++++ w/crates/pengvin-game/src/first_person/phone_view.rs
+@@ -15,7 +15,7 @@
+ //! camera. Neither this switch nor the cameras that come up with it fade ([`camera_fade::hush`]).
+
+ use std::sync::atomic::Ordering::Relaxed;
+-use std::sync::atomic::{AtomicBool, AtomicU8};
++use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
+
+ use super::{FIRST_PERSON, NORMAL, PHONE, REQUEST, STATE, Seen, camera_fade};
+
+@@ -31,6 +31,30 @@ static OUT: AtomicBool = AtomicBool::new(false);
+ static OURS: AtomicBool = AtomicBool::new(false);
+ static WITH: AtomicBool = AtomicBool::new(false);
+
++/// While a mod shows the handset elsewhere, taking it out need not change view.
++/// Keep counting held frames so releasing the last request never causes a late switch.
++#[must_use]
++pub struct KeepPhoneView(());
++
++static KEEP_VIEW: AtomicUsize = AtomicUsize::new(0);
++
++impl KeepPhoneView {
++    pub fn acquire() -> Self {
++        KEEP_VIEW.fetch_add(1, Relaxed);
++        Self(())
++    }
++
++    pub fn active() -> bool {
++        KEEP_VIEW.load(Relaxed) != 0
++    }
++}
++
++impl Drop for KeepPhoneView {
++    fn drop(&mut self) {
++        KEEP_VIEW.fetch_sub(1, Relaxed);
++    }
++}
++
+ /// The player, not leaning or sitting, has the phone in the hand: told each frame.
+ pub fn phone_in_hand() {
+     TOLD.store(TOLD_LASTS, Relaxed);
+@@ -43,9 +67,9 @@ pub fn with_phone() -> bool {
+
+ /// The state the view goes to, if to another: `came`, the phone came out just now; `ours`, the first
+ /// person there is came with the phone; `foot`, the player is on foot.
+-fn next(seen: Seen, came: bool, ours: bool, foot: bool) -> Option<i32> {
++fn next(seen: Seen, came: bool, ours: bool, foot: bool, keep_view: bool) -> Option<i32> {
+     match seen.state {
+-        NORMAL if seen.phone && came && foot && !seen.refused && !seen.forced => Some(FIRST_PERSON),
++        NORMAL if seen.phone && came && foot && !seen.refused && !seen.forced && !keep_view => Some(FIRST_PERSON),
+         FIRST_PERSON if ours && !seen.phone => Some(NORMAL),
+         _ => None,
+     }
+@@ -74,7 +98,7 @@ pub(super) unsafe fn update(context: usize, seen: impl FnOnce() -> Seen) {
+     }
+     let seen = Seen { phone, ..seen() };
+     let foot = !rico::keyboard_events::capture().vehicle;
+-    let to = next(seen, came, ours, foot);
++    let to = next(seen, came, ours, foot, KeepPhoneView::active());
+     if came || to.is_some() {
+         tracing::info!(
+             ?seen,
+@@ -102,3 +126,39 @@ pub(super) unsafe fn update(context: usize, seen: impl FnOnce() -> Seen) {
+     OURS.store(stays, Relaxed);
+     WITH.store(state == FIRST_PERSON && phone, Relaxed);
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const NORMAL_PHONE: Seen = Seen {
++        state: NORMAL,
++        distance: 2,
++        fourth: false,
++        forced: false,
++        phone: true,
++        latched: false,
++        held: false,
++        refused: false,
++    };
++
++    #[test]
++    fn keep_view_affects_only_automatic_pickup() {
++        assert_eq!(next(NORMAL_PHONE, true, false, true, false), Some(FIRST_PERSON));
++        assert_eq!(next(NORMAL_PHONE, true, false, true, true), None);
++        // Disconnect during this same pickup. The next pickup may switch again.
++        assert_eq!(next(NORMAL_PHONE, false, false, true, false), None);
++        assert_eq!(next(NORMAL_PHONE, true, false, true, false), Some(FIRST_PERSON));
++        for keep in [false, true] {
++            assert_eq!(next(NORMAL_PHONE, true, false, false, keep), None);
++            assert_eq!(next(Seen { forced: true, ..NORMAL_PHONE }, true, false, true, keep), None);
++            assert_eq!(next(Seen { refused: true, ..NORMAL_PHONE }, true, false, true, keep), None);
++            let first = Seen { state: FIRST_PERSON, ..NORMAL_PHONE };
++            assert_eq!(next(first, true, false, true, keep), None);
++            assert_eq!(next(first, false, true, true, keep), None);
++            let stowed = Seen { phone: false, ..first };
++            assert_eq!(next(stowed, false, false, true, keep), None);
++            assert_eq!(next(stowed, false, true, true, keep), Some(NORMAL));
++        }
++    }
++}
+diff --git i/crates/pengvin-runtime/src/mods/events.rs w/crates/pengvin-runtime/src/mods/events.rs
+index 5acb139d..ec933d77 100644
+--- i/crates/pengvin-runtime/src/mods/events.rs
++++ w/crates/pengvin-runtime/src/mods/events.rs
+@@ -1,6 +1,7 @@
+ use std::cell::Cell;
+ use std::sync::{Arc, Mutex};
+
++use pengvin_game::first_person::KeepPhoneView;
+ use pengvin_mod::Utf8;
+ use pengvin_mod::events::{EVENT_DEFERRED as DEFERRED, EVENT_EXCLUDE_SELF as EXCLUDE_SELF, EventFn, EventsApi};
+
+@@ -11,6 +12,11 @@ const MAX_PAYLOAD_LEN: usize = 32768;
+ const MAX_RECURSION_DEPTH: u8 = 16;
+ const MAX_QUEUED: usize = 256;
+
++// A private synchronous request. Stock hosts reject these flags before any
++// delivery, including to wildcard listeners.
++const KEEP_VIEW_TOPIC: &str = "ifruit:phone.keep_view.v1";
++const KEEP_VIEW_FLAGS: u32 = 0x4946_5000;
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum EmitError {
+     Invalid,
+@@ -43,6 +49,7 @@ pub(super) struct Bus(Arc<Mutex<State>>);
+ pub(super) struct Client {
+     owner: Arc<Callbacks>,
+     bus: Bus,
++    keep_view: Mutex<Option<KeepPhoneView>>,
+ }
+
+ impl Bus {
+@@ -50,6 +57,7 @@ impl Bus {
+         Client {
+             owner,
+             bus: self.clone(),
++            keep_view: Mutex::new(None),
+         }
+     }
+
+@@ -217,6 +225,18 @@ impl Client {
+     }
+
+     fn emit(&self, name: &str, payload: &str, flags: u32) -> Result<(), EmitError> {
++        if flags == KEEP_VIEW_FLAGS && name == KEEP_VIEW_TOPIC {
++            let mut request = self.keep_view.lock().unwrap_or_else(|e| e.into_inner());
++            if !self.owner.active() {
++                return Err(EmitError::Unavailable);
++            }
++            match payload {
++                "true" => { request.get_or_insert_with(KeepPhoneView::acquire); }
++                "false" => *request = None,
++                _ => return Err(EmitError::Invalid),
++            }
++            return Ok(());
++        }
+         if flags & !(DEFERRED | EXCLUDE_SELF) != 0 || !valid(name, payload) {
+             return Err(EmitError::Invalid);
+         }
+@@ -248,6 +268,7 @@ impl Client {
+         if !self.owner.stop() {
+             return false;
+         }
++        *self.keep_view.lock().unwrap_or_else(|e| e.into_inner()) = None;
+         let mut state = self.bus.state();
+         for slot in &mut state.listeners {
+             if slot.as_ref().is_some_and(|sub| Arc::ptr_eq(&sub.owner, &self.owner)) {
+@@ -299,3 +320,44 @@ unsafe extern "C" fn emit_ffi(ctx: usize, name: Utf8, payload: Utf8, flags: u32)
+     };
+     c.emit(name, payload, flags).is_ok()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn keep_view_is_private_exact_and_owned_by_each_live_client() {
++        let bus = Bus::default();
++        let first = bus.client(Arc::default());
++        let second = bus.client(Arc::default());
++        let emit = |client: &Client, payload| client.emit(KEEP_VIEW_TOPIC, payload, KEEP_VIEW_FLAGS);
++        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
++        let notify = seen.clone();
++        second.subscribe("*", move |_, _| notify.store(true, std::sync::atomic::Ordering::Relaxed)).unwrap();
++
++        assert!(!KeepPhoneView::active());
++        assert_eq!(first.emit("other", "true", KEEP_VIEW_FLAGS), Err(EmitError::Invalid));
++        assert_eq!(first.emit(KEEP_VIEW_TOPIC, "true", KEEP_VIEW_FLAGS | DEFERRED), Err(EmitError::Invalid));
++        for bad in ["1", " true", "TRUE", "true ", "null", ""] {
++            assert_eq!(emit(&first, bad), Err(EmitError::Invalid));
++        }
++        assert!(!KeepPhoneView::active());
++        emit(&first, "true").unwrap();
++        emit(&first, "true").unwrap();
++        assert_eq!(emit(&first, "false "), Err(EmitError::Invalid));
++        assert!(KeepPhoneView::active());
++        emit(&first, "false").unwrap();
++        emit(&first, "false").unwrap();
++        assert!(!KeepPhoneView::active());
++
++        emit(&first, "true").unwrap();
++        emit(&second, "true").unwrap();
++        assert!(first.close());
++        assert_eq!(emit(&first, "true"), Err(EmitError::Unavailable));
++        assert!(KeepPhoneView::active());
++        assert!(!bus.drain());
++        assert!(!seen.load(std::sync::atomic::Ordering::Relaxed));
++        drop(second);
++        assert!(!KeepPhoneView::active());
++    }
++}

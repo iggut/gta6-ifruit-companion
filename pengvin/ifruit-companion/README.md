@@ -133,6 +133,8 @@ BuckMe, News stories and Snapmatic comments draw a second pass with depth/stenci
 
 The separate [post-paint patch](pengvin-post-paint.patch) adds an opt-in read of the finished frame. Existing screen watchers still receive their original pre-paint image. Only the active app on the observed screen can receive a companion press through this extension. For upright folders and registered touch apps, the latest extension carries the layout ID with each frame. The host rejects touches after a layout change, while another input is pending, or when multiple paints compete. Older helpers still support their original controls. The helper applies compatible patches to a separate local build. No game executable is distributed.
 
+Some PengVIn builds switch to first person automatically when the character takes out the phone on foot. The separate [phone view patch](pengvin-phone-view.patch) lets the companion skip that switch when **Keep 3rd-person camera on phone** is enabled and a viewer is connected. Connect before opening the phone. The request ends if the last viewer disconnects, the game loses focus, or the camera app takes over. It leaves an existing first-person view alone. If the patch does not fit your version, the helper can still install the other compatible patches.
+
 ### Automatic updates on Linux
 
 Install this mod under `PengVIn/mods/ifruit-companion`, enable it in the launcher, and close the launcher. Use your normal user account with Python 3.11+, Git, GNU coreutils, systemd user services and the same Rust build environment used to install PengVIn.
@@ -158,11 +160,11 @@ Disabling the mod in launcher settings also selects the original version if the 
 
 ### Manual builds
 
-For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint patch was developed against 0.3.2 (`96397a9f6cb8`). Run these commands from that checkout with the path to the extracted mod package.
+For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint and phone view patches were developed against 0.3.2 (`96397a9f6cb8`). Run these commands from that checkout with the path to the extracted mod package.
 
 ```sh
 mod=/path/to/ifruit-companion
-for patch in "$mod/pengvin-0.3.1-phone.patch" "$mod/pengvin-post-paint.patch"; do
+for patch in "$mod/pengvin-0.3.1-phone.patch" "$mod/pengvin-post-paint.patch" "$mod/pengvin-phone-view.patch"; do
     git apply --check "$patch" && git apply "$patch"
 done
 cargo build --locked --profile quick -p pengvin
@@ -302,6 +304,7 @@ through the API and checks status + streamed frames.
 ```sh
 python3 tests/e2e.py                # leaves the phone stowed at the end; frames in $TMPDIR/ifruit-e2e-frames
 python3 tests/e2e.py --pages        # also check all three depth-clipped pages (Pillow required)
+python3 tests/e2e.py --phone-view   # verify a third-person pickup on foot with the helper enabled
 python3 tests/e2e.py --keep-open    # leave the phone open
 python3 tests/e2e.py --no-device    # skip the adb left-edge back swipe check
 ```

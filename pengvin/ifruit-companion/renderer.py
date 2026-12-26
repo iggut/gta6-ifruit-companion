@@ -16,6 +16,11 @@ import tomllib
 UNIT = "ifruit-pengvin-renderer"
 PATCH = "pengvin-0.3.1-phone.patch"
 POST_PAINT = "pengvin-post-paint.patch"
+PHONE_VIEW = "pengvin-phone-view.patch"
+OPTIONAL_PATCHES = {
+    POST_PAINT: "Keeping the original phone capture path.",
+    PHONE_VIEW: "Keeping PengVIn's normal first-person camera behavior.",
+}
 MARKER = ".ifruit-stock"
 MOD = "ifruit-companion"
 
@@ -48,7 +53,7 @@ def patch_files(mod):
     # Older installations only ship PATCH. Snapshot the bytes so an upgrade
     # cannot replace a patch between probing it and running the build.
     files = {}
-    for name in (PATCH, POST_PAINT):
+    for name in (PATCH, *OPTIONAL_PATCHES):
         try:
             files[name] = (mod / name).read_bytes()
         except FileNotFoundError:
@@ -67,9 +72,12 @@ def needed_patches(source, files):
     for name, data in files.items():
         if applies(data, "--reverse"):
             print(f"This renderer already includes {name}.")
-        elif name == POST_PAINT and not applies(data):
-            print("This revision does not support the post-paint patch. "
-                  "Keeping the original phone capture path.")
+        # Each optional patch must work on stock and alongside the patches
+        # already selected. A conflict must not disable unrelated features.
+        elif name in OPTIONAL_PATCHES and (
+            not applies(data) or (patches and not applies(b"\n".join([*patches, data])))
+        ):
+            print(f"This revision does not support {name}. {OPTIONAL_PATCHES[name]}")
         else:
             patches.append(data)
     return patches
@@ -142,12 +150,12 @@ def sync(root, restore=False):
             mod = root / "mods" / MOD
             files = patch_files(mod)
             patches = needed_patches(source, files)
-            if not patches:
-                return
-            # A single patch retains its old cache key, including when the
-            # optional patch was skipped on this particular revision.
-            digest = hashlib.sha256(b"\0".join(patches)).hexdigest()[:12]
-            dest = versions / f"{stock.name}-ifruit-{digest}"
+            # Only applied patches affect the cache key. Return to stock if
+            # the base is upstream and the last optional patch went away.
+            dest = stock
+            if patches:
+                digest = hashlib.sha256(b"\0".join(patches)).hexdigest()[:12]
+                dest = versions / f"{stock.name}-ifruit-{digest}"
             if active == dest:
                 return
             if subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source):
@@ -170,7 +178,7 @@ def sync(root, restore=False):
                     return
                 if not dest.exists():
                     version.rename(dest)
-            if dest.is_symlink() or (dest / MARKER).read_text() != stock.name:
+            if dest.is_symlink() or (dest != stock and (dest / MARKER).read_text() != stock.name):
                 raise RuntimeError("Unrecognized cached build")
             run(dest / "pengvin", "--version")
             if enabled(root) and patch_files(mod) == files:

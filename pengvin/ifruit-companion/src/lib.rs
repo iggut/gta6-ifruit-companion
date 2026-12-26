@@ -8,6 +8,7 @@ mod mirror;
 mod phone_display;
 mod phone_state;
 mod phone_touch;
+mod phone_view;
 mod provider;
 mod server;
 mod vise;
@@ -461,6 +462,7 @@ struct Companion {
     watch: Mutex<Option<Watches>>,
     route: Mutex<mirror::Route>,
     camera_feed: Mutex<CameraFeed>,
+    phone_view: phone_view::PhoneView,
     input: Mutex<InputQueue>,
     phone_display: Option<PhoneDisplay>,
     phone_active: u64,
@@ -814,6 +816,7 @@ impl NativeMod for Companion {
             watch: Mutex::new(None),
             route: Mutex::new(mirror::Route::Native),
             camera_feed: Mutex::new(CameraFeed::new()),
+            phone_view: phone_view::PhoneView::default(),
             input: Mutex::new(InputQueue::new(Instant::now())),
             phone_display: PhoneDisplay::resolve(&natives),
             phone_active,
@@ -1341,6 +1344,8 @@ impl NativeMod for Companion {
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
         self.bridge.window_focused.store(focused, Ordering::Relaxed);
+        // Set the preference before the input queue can wake the phone.
+        self.phone_view.update(self.host, &self.bridge);
         if camera_mode && focused {
             self.bridge.camera.prewarm(&self.bridge);
         } else {
@@ -1462,6 +1467,7 @@ impl NativeMod for Companion {
         self.bridge.camera.shutdown();
         phone_touch::disarm();
         self.bridge.stopping.store(true, Ordering::Relaxed);
+        self.phone_view.update(self.host, &self.bridge);
         self.capture.latest.stop();
         if let Some(server) = self.server.lock().unwrap().take() {
             drop(server);

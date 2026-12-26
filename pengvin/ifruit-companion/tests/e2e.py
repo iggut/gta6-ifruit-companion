@@ -579,12 +579,26 @@ def gallery_photo(panel):
     return all(abs(c - 250) <= 15 for c in beside) and high - low > 20
 
 
+def check_phone_view(api, report):
+    # PengVIn can switch after the first home frame, as the character
+    # finishes taking out the handset. Check the actual camera state.
+    for _ in range(10):
+        view = api.status()
+        if (view.get('first_person') is not False or not view.get('phone_visible')
+                or not view.get('viewer') or view.get('camera')):
+            report.check('third-person-pickup', False, 'lost the third-person phone view during pickup')
+        time.sleep(0.1)
+    report.check('third-person-pickup', True, 'third person held with the viewer connected')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--keep-open', action='store_true', help='leave the phone open at the end')
     parser.add_argument('--no-launch', action='store_true', help='do not start the title if it is not running')
     parser.add_argument('--no-device', action='store_true', help='skip the adb back-swipe check')
     parser.add_argument('--pages', action='store_true', help='verify depth-clipped pages on patched PengVIn')
+    parser.add_argument('--phone-view', action='store_true',
+                        help='check that a connected viewer keeps a third-person pickup on foot')
     parser.add_argument('--frames', default=os.path.join(os.environ.get('TMPDIR', '/tmp'), 'ifruit-e2e-frames'),
                         help='directory for evidence frames')
     args = parser.parse_args()
@@ -684,6 +698,11 @@ def main():
         time.sleep(0.4)
 
         # 3. Open the phone with UP (a viewer is connected, so 3rd-person suppression is on).
+        if args.phone_view:
+            before = api.status()
+            report.check('third-person-start', before.get('first_person') is False
+                         and before.get('viewer') and not before.get('phone_visible'),
+                         'start in third person with a connected viewer and stowed phone')
         # game_hooked comes true while the save is still loading (the player ped exists first);
         # the phone button is ignored until the world is interactive, so press UP again until the
         # phone answers.
@@ -702,6 +721,8 @@ def main():
                      f'frame dims {jpeg_dims(frame) if frame else None}, {len(frame) if frame else 0} bytes')
         save('01_phone_open.jpg', frame)
         time.sleep(0.5)
+        if args.phone_view:
+            check_phone_view(api, report)
 
         # 4. Camera app: tap the Camera icon, retrying from the home screen if needed.
         camera_mode = False

@@ -4,7 +4,7 @@
 
 # iFruit Companion
 
-**Use your Android phone as the in-game iFruit.** Read messages, scroll feeds and take photos while the desktop camera stays in third person.
+**Use your Android phone as the in-game iFruit.** Read messages, scroll feeds and open mod menus from your handset. The Camera app switches to a live viewfinder.
 
 [Install](#installation) · [Screenshots](#screenshots) · [Controls](#controls) · [Troubleshooting](#troubleshooting) · [Protocol](#protocol) · [Tests](#verification) · [Releases](https://github.com/iggut/gta6-ifruit-companion/releases)
 
@@ -23,6 +23,8 @@ PengVIn, stock Vodka, Android and the relay now share [one release version](VERS
 ## Scan once to get started
 
 For PengVIn phone apps and complete News, BuckMe and Snapmatic pages, enable the [optional renderer helper](#pengvin) once after installing the mod.
+
+To keep the desktop in third person, connect before taking out the in-game phone. On PengVIn builds that switch to first person automatically, use the updated [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch) and leave **Keep 3rd-person camera on phone** enabled. If you already opened the phone, stow it and wake it from Android.
 
 **Upgrading from v0.3.0** — If the old Python relay is running, it can block port 8768 and prevent the QR setup page from opening. Close the game and run `systemctl --user disable --now ifruit-companion.service` before starting the bundled relay. To keep a manual service instead, run `./relay/install-relay.sh --address <PC_IP>` with your PC’s private IPv4 address in place of `<PC_IP>` and set `IFRUIT_AUTO_RELAY=0` before launch.
 
