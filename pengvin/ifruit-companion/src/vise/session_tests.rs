@@ -368,6 +368,41 @@ fn adjustment_swipes_use_the_contact_origin_and_wait_for_release() {
 }
 
 #[test]
+fn paged_forms_send_the_starting_control_but_keep_explicit_tabs() {
+    let (mut s, c, now) = connected();
+    let form = |rev| Page {
+        swipe_pages: true,
+        swipe_values: true,
+        ..page(c, rev)
+    };
+    assert!(s.acknowledge(form(1), now));
+    assert!(s.requires_route() && s.swipe_pages());
+    for x in [0.75, 0.5, 0.25] {
+        s.touch(Some((x, 0.5, true)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.1, 0.48, false)), None);
+    let drag = s.next_action(SCREEN.id, now).unwrap();
+    assert_eq!(drag["kind"], "adjust_left");
+    assert_eq!(drag["x"], 0.75);
+    assert_eq!(drag["y"], 0.5);
+    assert_eq!(s.page_cue(&form(2), now), Some(Cue::Move));
+    assert!(s.acknowledge(form(2), now));
+    for end in [0.36, 0.25] {
+        s.touch(Some((0.25, 0.4, true)), None);
+        s.touch(Some((0.7, 0.4, true)), None);
+        s.touch(Some((end, 0.4, false)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.25, 0.4, true)), None);
+    s.touch(Some((0.8, 0.4, false)), None);
+    assert!(s.buttons(&[key(b'Q'), key(b'E')], false));
+    assert_eq!(pending(&s), ["adjust_right", "tab_left", "tab_right"]);
+    assert!(s.acknowledge(page(c, 3), now));
+    assert!(s.queue.is_empty());
+}
+
+#[test]
 fn row_swipes_commit_one_bounded_move_before_the_selection_changes() {
     let (mut s, c, now) = connected();
     let list = |rev| Page {

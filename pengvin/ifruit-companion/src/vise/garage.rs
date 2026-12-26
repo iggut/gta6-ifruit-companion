@@ -156,10 +156,9 @@ local function remote(s, all, r)
     -- Between startup pages wait for the next paint. Polling the new token
     -- flushes old actions without discarding the live surface challenge.
     if waiting and layout ~= current then return end
-    -- Swipe across tabs only on a multi-section list. Sliders and a lone
-    -- section keep their normal horizontal adjustments.
+    -- On a list, the painted arrows take precedence over tab navigation.
     gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1
-    gestures.swipe_values = not waiting and not asking and s ~= nil and not gestures.swipe_pages
+    gestures.swipe_values = not waiting and not asking and s ~= nil and "on_page"
     local action = handset.poll(surface, layout, waiting)
     if not action then return end
     if waiting then return if action.kind == "back" then "back" else nil end
@@ -172,6 +171,8 @@ local function remote(s, all, r)
     end
     local adjusting = action.kind == "adjust_left" or action.kind == "adjust_right"
     if not adjusting and action.kind ~= "tap" then return action.kind end
+    local turn = if adjusting and gestures.swipe_pages
+        then (if action.kind == "adjust_left" then "tab_right" else "tab_left") else nil
     local x, y = action.x * (1080 * W / H), action.y * 1080
     -- A control painted inside a card takes priority over the card.
     for i = #hits, 1, -1 do
@@ -180,13 +181,14 @@ local function remote(s, all, r)
             if adjusting then
                 -- Never turn a drag on a button into a purchase or a
                 -- change to the previously highlighted setting.
-                if not gestures.swipe_values or asking or h.kind == "tab" or h.kind == "back" then return end
+                if not gestures.swipe_values or asking or h.kind == "back" then return end
+                if h.kind == "tab" then return turn end
                 if r then
                     if things(r)[h.index] ~= "value" then return end
                     row = h.index
                 else
                     local one = s.rows[h.index]
-                    if not one or not one.change or one.slider then return end
+                    if not one or not one.change or one.slider then return turn end
                     at[tab] = h.index
                 end
                 return if action.kind == "adjust_left" then "left" else "right"
@@ -216,6 +218,7 @@ local function remote(s, all, r)
             return
         end
     end
+    return turn
 end
 
 local function buttons()"#,

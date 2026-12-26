@@ -121,7 +121,8 @@ function API.bind(name, options)
         backOnly = backOnly == true
         local pages = not backOnly and type(options) == "table" and options.swipe_pages == true
         local rows = not backOnly and type(options) == "table" and options.swipe_rows == true
-        local values = not backOnly and not pages and type(options) == "table" and options.swipe_values == true
+        local values = not backOnly and type(options) == "table"
+            and (options.swipe_values == "on_page" or (not pages and options.swipe_values == true))
         if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages
             or scrolling ~= rows or adjusting ~= values then
             target, page, revision, reply = rt, token, revision + 1, true
@@ -162,8 +163,13 @@ function API.bind(name, options)
         if kind == "adjust_left" or kind == "adjust_right" then
             if type(hit) ~= "function" then return nil end
             local role, targetItem = hit(action.x, action.y, kind)
-            if role ~= "adjust" then return nil end
-            kind, item = if kind == "adjust_left" then "left" else "right", targetItem
+            if role == "adjust" then
+                kind, item = if kind == "adjust_left" then "left" else "right", targetItem
+            elseif paging then
+                kind = if kind == "adjust_left" then "tab_right" else "tab_left"
+            else
+                return nil
+            end
         elseif kind == "tap" then
             if type(hit) ~= "function" or not normalized(action.x) or not normalized(action.y) then
                 return nil

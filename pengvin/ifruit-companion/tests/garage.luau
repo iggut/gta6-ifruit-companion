@@ -87,7 +87,7 @@ local function run(mode)
         tick(.01)
         assert(open and not inside and not asking and presses == 0)
     end
-    if mode == "tabs" or mode == "values" then
+    if mode == "tabs" or mode == "values" or mode == "mixed" then
         local function sync()
             tick(.01) -- dispatch and paint
             tick(.01) -- poll the new page
@@ -162,7 +162,28 @@ local function run(mode)
         add(other[1], 2)
         add(other[2], 3)
         sync()
-        assert(reply.swipe_pages and not reply.swipe_values and reply.revision ~= single.revision)
+        assert(reply.swipe_pages and reply.swipe_values and reply.revision ~= single.revision)
+        if mode == "mixed" then
+            send("down")
+            sync()
+            assert(at[MOD] == 2)
+            send("adjust_left", nil, nil, 0.7, 0.18)
+            sync()
+            assert(tab == MOD and at[MOD] == 1 and presses == 2 and lastPress.key == "left")
+            send("adjust_left", nil, nil, 0.5, 0.26)
+            sync()
+            assert(tab == other[1] and not inside and presses == 2)
+            send("adjust_right", nil, nil, 0.5, 0.8)
+            sync()
+            assert(tab == MOD and not inside and presses == 2)
+            send("adjust_left", nil, nil, 0.6, 0.18)
+            physical = "down"
+            tick(.01)
+            physical = nil
+            sync()
+            assert(tab == MOD and at[MOD] == 2 and presses == 2)
+            return
+        end
         send("right", single)
         local original = reply
         -- The host sends one tab action at lift. The highlighted option
@@ -289,5 +310,5 @@ local function run(mode)
     tick(.01)
     assert(not open and not reply.open and display == 35 and presses == 0, "restore phone on Back")
 end
-for _, mode in {"splash", "loading", "transition", "tabs", "values", "physical", "lost"} do run(mode) end
+for _, mode in {"splash", "loading", "transition", "tabs", "values", "mixed", "physical", "lost"} do run(mode) end
 print("ViceGarage startup, tab gestures, sliders, confirmation, physical priority and ownership passed")

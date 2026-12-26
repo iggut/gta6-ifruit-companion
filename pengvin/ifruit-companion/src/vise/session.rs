@@ -385,36 +385,28 @@ impl Session {
         if finger.axis.is_none() && dx.hypot(dy) >= 0.021 {
             finger.axis = Some(usize::from(dy.abs() >= dx.abs()));
         }
-        if finger.axis == Some(0) && self.owner.as_ref().is_some_and(|p| p.swipe_pages) {
-            // Drag the page with the finger. Commit just one tab on lift,
-            // even if the gesture spans the whole screen. A reversal or
-            // a turn towards vertical can still cancel the change.
+        if finger.axis == Some(0)
+            && let Some(page) = self
+                .owner
+                .as_ref()
+                .filter(|p| p.swipe_pages || p.swipe_values)
+        {
+            // A paged form uses the same threshold everywhere. The app
+            // alone knows if a control was painted under the initial touch.
+            let threshold = if page.swipe_pages { 0.15 } else { 0.10 };
             if down {
                 self.finger = Some(finger);
-            } else if (position[0] - finger.anchor[0]).abs() >= 0.15 && dx.abs() > dy.abs() {
+            } else if (position[0] - finger.anchor[0]).abs() >= threshold && dx.abs() > dy.abs() {
+                let (kind, [x, y]) = match (page.swipe_values, dx > 0.) {
+                    (true, true) => ("adjust_right", finger.origin),
+                    (true, false) => ("adjust_left", finger.origin),
+                    (false, true) => ("tab_left", p),
+                    (false, false) => ("tab_right", p),
+                };
                 self.push(Action {
-                    kind: if dx < 0. { "tab_right" } else { "tab_left" },
-                    x: p[0],
-                    y: p[1],
-                    held_ms: None,
-                });
-            }
-            return;
-        }
-        if finger.axis == Some(0) && self.owner.as_ref().is_some_and(|p| p.swipe_values) {
-            // One step per lift, addressed to the original painted control.
-            // Never stream repeats as the finger crosses into another row.
-            if down {
-                self.finger = Some(finger);
-            } else if (position[0] - finger.anchor[0]).abs() >= 0.10 && dx.abs() > dy.abs() {
-                self.push(Action {
-                    kind: if dx > 0. {
-                        "adjust_right"
-                    } else {
-                        "adjust_left"
-                    },
-                    x: finger.origin[0],
-                    y: finger.origin[1],
+                    kind,
+                    x,
+                    y,
                     held_ms: None,
                 });
             }

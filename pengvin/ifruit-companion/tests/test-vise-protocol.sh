@@ -305,7 +305,28 @@ assert(handle() == nil and not sent[#sent].swipe_values and sent[#sent].swipe_pa
 formPage = sent[#sent]
 drag(6, "adjust_right", 0.5, 0.13)
 assert(handle() == nil, "paging takes priority")
+adjust.swipe_values = "on_page"
+assert(handle() == nil)
+assert(sent[#sent].swipe_pages and sent[#sent].swipe_values)
+local previous = formPage
+formPage = sent[#sent]
+assert(previous.revision ~= formPage.revision)
+local function mixed()
+    return form.step(77, "settings", "settings", false,
+        {left=true, right=true, accept=true, tab_left=true, tab_right=true}, fields.hit)
+end
+drag(7, "adjust_right", 0.5, 0.13)
+local direction, id = mixed()
+assert(direction == "right" and id == "volume")
+drag(8, "adjust_left", 0.5, 0.24)
+assert(mixed() == "tab_right", "button must not activate on page swipe")
+drag(9, "adjust_right", 0.5, 0.5)
+assert(mixed() == "tab_left")
+drag(10, "tab_right", 0.5, 0.13)
+assert(mixed() == "tab_right", "explicit tab button became an adjustment")
+drag(11, "adjust_left", 0.5, 0.13)
 adjust.swipe_pages = false
+assert(mixed() == nil and not sent[#sent].swipe_pages and sent[#sent].swipe_values)
 form.poll(77, "settings", true)
 assert(sent[#sent].back_only and not sent[#sent].swipe_values)
 form.close()

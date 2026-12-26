@@ -104,7 +104,11 @@ boxes.add(x, y, width, height, "adjust", setting.id)
 
 A horizontal swipe across at least a tenth of the page width sends one step on release. The SDK tests where the finger started. A rightward drag returns `"right", setting.id, 0`. A leftward drag returns `"left", setting.id, 0`. Pass the returned ID to your normal adjustment handler and check that the setting is still editable. A direction button has no item ID and can still move the highlighted setting. An ordinary tap on an `"adjust"` region does nothing. For separate tap behavior, supply a hit function that returns `"adjust", id` only when its third argument is `"adjust_left"` or `"adjust_right"`.
 
-Use the current frame's `route_id` with these controls. Update the page key when a value or target changes. A changed page cancels unfinished gestures. `swipe_pages` takes priority, so switch that option off when entering a slider page. Back-only pages disable adjustments.
+Use the current frame's `route_id` with these controls. Update the page key when a value or target changes. A changed page cancels unfinished gestures. With both options set to `true`, `swipe_pages` takes priority. Back-only pages disable adjustments.
+
+For a page with adjustable rows and tabs, opt in with `{swipe_pages = true, swipe_values = "on_page"}`. Allow `left`, `right`, `tab_left` and `tab_right` in `step` and pass a hit function. Drag at least 15% of the page width. Starting on an `"adjust"` region changes that value. Starting anywhere else turns the page, even over an ordinary button. The Previous and Next buttons always turn pages. When paging is off, `"on_page"` behaves like `true`.
+
+With raw `poll`, both flags together produce `adjust_left` or `adjust_right` with the starting coordinates. If the gesture missed an adjustable field and paging is active, map a left drag to `tab_right` and a right drag to `tab_left`. Keep explicit tab actions separate.
 
 ## Reading raw actions
 

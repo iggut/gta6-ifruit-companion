@@ -30,9 +30,10 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function clean()",
-        r#"local okPhone, inputPhone, boxes = pcall(function()
+        r#"local gestures = {}
+local okPhone, inputPhone, boxes = pcall(function()
     local sdk = require("ifruit_phone")
-    return sdk.bind("palmshift_rt"), sdk.layout()
+    return sdk.bind("palmshift_rt", gestures), sdk.layout()
 end)
 if not okPhone or not inputPhone or not inputPhone.step or not boxes then inputPhone = nil end
 local layout
@@ -51,14 +52,14 @@ local function clean()
     edit(
         &mut s,
         "local function input()",
-        r#"local allowed = { up=true, down=true, left=true, right=true, accept=true, back=true, tab_right=true }
+        r#"local allowed = { up=true, down=true, left=true, right=true, accept=true, back=true,
+    tab_left=true, tab_right=true, scroll=true }
 local function pageKey()
     if not inputPhone or not active or not attached or not rt or closing
         or (registration and registration.sent) then return nil end
     -- Revisions must track the specific vehicle, account, available actions
     -- and displayed prices. A changed quote invalidates even a held tap.
-    local page=if mode=="grid" then math.floor((pos-1)/6) else pos
-    return table.concat({mode, origin, row, page, focus, car, slot, cash, query,
+    return table.concat({mode, origin, row, pos, focus, car, slot, cash, query,
         group, brand, order, lang, #list, garage[1], garage[2], tostring(owner),
         tostring(fav), tostring(budget), msg, tostring(fleet), tostring(stars[car]), tostring(issue),
         tostring(rawState), tostring(saleFocus), tostring(job), tostring(registration),
@@ -66,6 +67,18 @@ local function pageKey()
 end
 local function add(x,y,w,h,kind,index)
     if inputPhone then boxes.add(x,y,w,h,kind,index) end
+end
+local function hit(x,y,kind)
+    local role,index=boxes.hit(x,y)
+    if kind=="adjust_left" or kind=="adjust_right" then
+        if mode=="grid" and index==-1 and (role=="left" or role=="right") then
+            return "adjust",-1
+        elseif mode=="filters" and role=="accept" and index and index<=5 then
+            return "adjust",index
+        end
+        return nil
+    end
+    return role,index
 end
 local function remote(blocked)
     if not inputPhone then return nil end
@@ -90,7 +103,10 @@ local function remote(blocked)
             if i.is_key_down(vk) or i.just_pressed(vk) then blocked=true break end
         end
     end
-    return inputPhone.step(rt,layout,pageKey(),blocked,allowed,boxes.hit)
+    gestures.swipe_pages = mode=="grid" and #list>6
+    gestures.swipe_values = if mode=="grid" then "on_page" else mode=="filters"
+    gestures.swipe_rows = mode=="grid" or mode=="filters"
+    return inputPhone.step(rt,layout,pageKey(),blocked,allowed,hit)
 end
 local function input()"#,
     )?;
@@ -103,8 +119,32 @@ local function input()"#,
         elseif mode=="registered" or mode=="fleet" or mode=="grid" or mode=="details" then press(88,"X") else false
     local key,index=remote(not not (back or yes or dx~=0 or dy~=0 or shortcut))
     if key then
+        if key=="scroll" then
+            if mode=="grid" and #list>0 then
+                local column=(pos-1)%2
+                local final=(#list-1)//2
+                local line=if focus==-1 then -1 elseif focus==1 then final+1 else (pos-1)//2
+                pos=math.min(#list,math.clamp(line+index,0,final)*2+column+1)
+                focus=0
+            elseif mode=="filters" then
+                row=math.clamp(row+index,1,9)
+            end
+            if layout~=pageKey() then inputPhone.scrolled() end
+            return
+        end
         if mode=="grid" then
-            if index then
+            -- The Garage footer also uses the game's X shortcut. Only
+            -- unaddressed tab actions are Previous or Next here.
+            if not index and gestures.swipe_pages and (key=="tab_left" or key=="tab_right") then
+                local nextPage=(pos-1)//6 + (if key=="tab_left" then -1 else 1)
+                if nextPage>=0 and nextPage*6<#list then
+                    pos=math.min(#list,nextPage*6+(pos-1)%6+1)
+                    focus=0
+                end
+                return
+            elseif index=="garage" then
+                shortcut=true
+            elseif index then
                 focus=index>0 and 0 or index
                 if index>0 then pos=index end
             elseif key=="down" and focus==0 and pos+2<=#list then
@@ -201,7 +241,7 @@ local function input()"#,
         ),
         (
             "D.rect(28,901,562,61,if focus==1 then mint else card)",
-            r#"        add(28,901,562,61,"tab_right")"#,
+            r#"        add(28,901,562,61,"tab_right","garage")"#,
         ),
         (
             "D.rect(x,y,61,72,if j==row then mint else card)",

@@ -118,11 +118,11 @@ local function exercise(scenario)
         probe()
         assert(ack and ack.open and ack.challenge == challenge and ack.app == "palmshift_rt")
     end
-    local function queue(kind,x,y,owner)
+    local function queue(kind,x,y,owner,rows)
         local page = owner or ack
         seq += 1
         listen({app=page.app, target=page.target, revision=page.revision, challenge=page.challenge,
-            seq=seq, kind=kind, x=x and x/width, y=y and y/1080})
+            seq=seq, kind=kind, x=x and x/width, y=y and y/1080, rows=rows})
     end
     local function send(k,x,y) sync() queue(k,x,y) frame() end
     local function tap(x,y) send("tap",x,y) end
@@ -140,14 +140,54 @@ local function exercise(scenario)
         assert(transfers == 0 and not ack.open and target == 35)
         return
     end
+    if scenario == "last" then
+        -- Start in the sixth slot. The final page has only two cars.
+        tap(470,702) send("back")
+        for _=1,27 do send("tab_right") end
+        title("Catalog") expect(40,363,"Avarus") expect(327,363,"Zombie Bobber")
+        send("adjust_left",311,500) expect(40,363,"Avarus")
+        send("accept") title("Details") expect(45,443,"Zombie Bobber")
+        assert(transfers==0)
+        return
+    end
     tap(308,251) tap(115,430) title("Catalog") -- gaps
+    sync()
+    assert(ack.swipe_pages and ack.swipe_values and ack.swipe_rows, "missing catalog gestures")
+    local first = ack
+    queue("adjust_left",440,360)
+    queue("tap",440,360)
+    frame(4)
+    title("Catalog") expect(40,363,"Comet S2")
+    sync()
+    assert(first.revision ~= ack.revision)
+    queue("tab_right",nil,nil,first)
+    frame()
+    expect(40,363,"Comet S2")
+    send("tab_left") expect(40,363,"Banshee")
+    send("tab_left") expect(40,363,"Banshee")
+    send("tab_right") expect(40,363,"Comet S2")
+    send("adjust_right",202,350) expect(40,363,"Banshee")
+    send("adjust_right",100,161) expect(45,148,"<  Sports  >")
+    send("adjust_left",100,161) expect(45,148,"<  All  >")
+    tap(500,166) title("Filters")
+    sync()
+    assert(not ack.swipe_pages and ack.swipe_values)
+    send("adjust_right",350,169) expect(569,156,"Sports")
+    send("adjust_left",335,601) title("Filters") expect(569,156,"Sports")
+    send("adjust_left",335,721) expect(569,156,"Sports")
+    send("adjust_left",335,166) expect(569,156,"All")
+    send("back") title("Catalog")
     tap(470,702) title("Details") expect(45,443,"Gauntlet Hellfire")
     tap(169,770) title("Catalog")
     tap(35,215) title("Details") expect(45,443,"Banshee")
     send("back")
-    -- One long swipe, all events addressed to the same page.
+    -- A row move invalidates Select even within the same six-card page.
     sync()
-    for _ = 1, 3 do queue("down") end
+    queue("scroll",nil,nil,nil,1)
+    queue("accept")
+    frame(4) title("Catalog")
+    sync()
+    queue("scroll",nil,nil,nil,2)
     frame(6)
     title("Catalog") expect(40,363,"Comet S2")
     tap(169,251) title("Details") expect(45,443,"Comet S2")
@@ -159,6 +199,9 @@ local function exercise(scenario)
     tap(133,435) expect(569,432,"Yes")
     tap(101,802) title("Catalog") expect(40,363,"Comet S2")
     assert(not text["327:363"])
+    sync()
+    assert(not ack.swipe_pages)
+    send("adjust_left",430,310) title("Catalog") expect(40,363,"Comet S2")
     tap(500,166) tap(350,701) expect(569,432,"No")
     tap(180,650) title("Search")
     expect(38,788,"X  +     B  Delete     A  OK")
@@ -232,5 +275,5 @@ local function exercise(scenario)
     send("back") send("back")
     assert(not ack.open and target == 35 and transfers == 1)
 end
-for _, scenario in {"missing", "restore", "attached", "underlay"} do exercise(scenario) end
+for _, scenario in {"missing", "restore", "attached", "underlay", "last"} do exercise(scenario) end
 print("Palmshift grid, search, payment gates, input priority, handoff and fallback passed")
