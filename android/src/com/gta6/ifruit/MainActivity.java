@@ -151,7 +151,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         final MjpegStream owner;
         final Bitmap image;
         final int slot, fps;
-        Frame(MjpegStream owner, Bitmap image, int slot, int fps) {
+        final long route;
+        Frame(MjpegStream owner, Bitmap image, int slot, int fps, long route) {
+            this.route = route;
             this.owner = owner;
             this.image = image;
             this.slot = slot;
@@ -160,7 +162,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         void release() { owner.releaseSlot(slot); }
     }
     private Frame pending; // guarded by this
-    private Frame displayed; // UI thread only
+    private Frame displayed, openingFrame; // UI thread only
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -228,7 +230,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindKey(R.id.btnAction, "X");
         bindKey(R.id.btnY, "Y");
         findViewById(R.id.btnLock).setOnClickListener(v -> {
-            if (session == null || session.status == null || !session.status.nativeControls()) return;
+            if (!canTouch() || !session.status.nativeControls()) return;
             feedback(HapticFeedbackConstants.LONG_PRESS);
             sleepPhone(true);
         });
@@ -372,6 +374,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         else if (editing && Config.configured(this)) {
             pairingAttempt++;
             beginViewing();
+        } else if (session != null && session.status != null && session.status.frameRoutes
+                && !session.routePresented() && session.lastFrame != 0) {
+            // Neither leave the activity nor forward Back to an unseen page.
+            scheduleQuickPoll();
         } else if (session != null && session.viewOnly()) openControls();
         else if (canTouch()) onBack(0, 0);
         else super.onBackPressed();
@@ -558,7 +564,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (pending != null) pending.release();
             pending = null;
         }
-        screen.setFrame(null);
+        main.removeCallbacks(revealViewOnly);
+        main.removeCallbacks(revealOpening);
+        if (openingFrame != null) openingFrame.release();
+        openingFrame = null;
+        screen.setFrame(null, null);
         if (displayed != null) displayed.release();
         displayed = null;
         navigatingUntil = fps = 0;
@@ -638,29 +648,59 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (ws != null) ws.stop();
     }
 
+    private final Runnable revealOpening = () -> {
+        viewOnlyLabel.setText("Opening…");
+        viewOnlyLabel.setVisibility(View.VISIBLE);
+    };
+    private final Runnable revealViewOnly = () -> {
+        viewOnlyLabel.setText("View only");
+        viewOnlyLabel.setVisibility(View.VISIBLE);
+    };
+
+    private void refreshControls(PhoneSession current) {
+        CompanionClient.Status s = current.status;
+        boolean waiting = !current.routePresented();
+        main.removeCallbacks(revealViewOnly);
+        main.removeCallbacks(revealOpening);
+        viewOnlyLabel.setVisibility(View.GONE);
+        handle.setContentDescription(waiting ? "Opening phone screen" :
+                s.viewOnly ? "View only. Phone controls" : "Phone controls");
+        // Some VISE apps show a splash before the first actionable layout.
+        // Avoid flashing a permanent-looking warning on every page change.
+        if (waiting || (s.viewOnly && s.frameRoutes)) {
+            main.postDelayed(revealOpening, 220);
+            if (s.viewOnly && !waiting) main.postDelayed(revealViewOnly, 1300);
+        } else if (s.viewOnly) revealViewOnly.run();
+        for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
+                R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
+            View button = findViewById(id);
+            button.cancelPendingInputEvents();
+            button.setPressed(false);
+            boolean hide = (s.menuTouch || s.managedApp)
+                    && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
+            if (s.directional() && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
+            button.setVisibility(hide ? View.GONE : View.VISIBLE);
+            button.setEnabled(!waiting && !s.viewOnly && !hide);
+            button.setAlpha(waiting || s.viewOnly ? 0.45f : 1f);
+        }
+        gestureHint.setText(waiting ? "Waiting for the current phone screen…"
+                : s.viewOnly ? "View only. Use the game controls for this app."
+                : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
+                : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
+                : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
+                : "Drag to move. Hold for X. Tap with two fingers to go back.");
+    }
+
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
         if (current.updateStatus(s, now())) {
             cancelGesture();
             navigatingUntil = 0;
-            viewOnlyLabel.setVisibility(s.viewOnly ? View.VISIBLE : View.GONE);
-            handle.setContentDescription(s.viewOnly ? "View only. Phone controls" : "Phone controls");
-            for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
-                    R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
-                View button = findViewById(id);
-                button.cancelPendingInputEvents();
-                button.setPressed(false);
-                boolean hide = (s.menuTouch || s.managedApp)
-                        && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
-                if (s.directional() && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;
-                button.setVisibility(hide ? View.GONE : View.VISIBLE);
-                button.setEnabled(!s.viewOnly && !hide);
-                button.setAlpha(s.viewOnly ? 0.45f : 1f);
-            }
-            gestureHint.setText(s.viewOnly ? "View only. Use the game controls for this app."
-                    : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
-                    : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
-                    : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
-                    : "Drag to move. Hold for X. Tap with two fingers to go back.");
+            refreshControls(current);
+        }
+        if (openingFrame != null && s.phoneVisible && !s.stowing) {
+            Frame opening = openingFrame;
+            openingFrame = null;
+            present(opening);
         }
         if (s.ws && wsClient == null && current.client.authHeader != null) startWs(current);
         applyCameraMode(s.camera && canTouch() && standby.getVisibility() != View.VISIBLE);
@@ -745,14 +785,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.postDelayed(watchdog, 450);
     }
 
-    @Override public synchronized void onFrame(MjpegStream owner, Bitmap frame, int slot, int frameRate) {
+    @Override public synchronized void onFrame(MjpegStream owner, Bitmap frame, int slot, int frameRate, long routeId) {
         if (owner != stream) {
             owner.releaseSlot(slot);
             return;
         }
         if (pending == null) main.post(this::showFrame);
         else pending.release();
-        pending = new Frame(owner, frame, slot, frameRate);
+        pending = new Frame(owner, frame, slot, frameRate, routeId);
     }
 
     private void showFrame() {
@@ -762,26 +802,62 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             pending = null;
         }
         if (next == null) return;
-        if (next.owner != stream || session == null || !session.acceptsFrame()) {
+        // A static opening image can arrive before the visibility event.
+        // Hold only the newest stamped frame. Never display it while hidden.
+        if (next.owner == stream && session != null && session.lastFrame == 0 && next.route != 0
+                && (session.status == null || !session.status.phoneVisible)) {
+            if (openingFrame != null) openingFrame.release();
+            openingFrame = next;
+            return;
+        }
+        present(next);
+    }
+
+    private void present(Frame next) {
+        PhoneSession current = session;
+        boolean ready = current != null && current.routePresented();
+        if (next.owner != stream || current == null || !current.stageFrame(next.route, now())) {
             next.release();
             return;
         }
-        session.lastFrame = now();
         if (next.fps >= 0) fps = next.fps;
-        screen.setFrame(next.image);
+        if (ready && !current.routePresented()) {
+            cancelGesture();
+            refreshControls(current);
+            applyCameraMode(false);
+        }
+        screen.setFrame(next.image, current.routePresented() ? null : () -> {
+            if (session != current || displayed == null || displayed.route != next.route) return;
+            boolean wasReady = current.routePresented();
+            current.presented(next.route, now());
+            if (!wasReady && current.routePresented()) {
+                refreshControls(current);
+                applyCameraMode(current.status.camera && canTouch());
+            }
+        });
         if (displayed != null) displayed.release();
         displayed = next;
         if (standby.getVisibility() == View.VISIBLE) {
             standby.setVisibility(View.GONE);
-            applyCameraMode(session.status != null && session.status.camera);
+            applyCameraMode(current.status.camera && canTouch());
             if (!cameraMode) handle.setVisibility(View.VISIBLE);
         }
     }
 
     @Override public void onState(MjpegStream owner, String message, boolean live) {
         main.post(() -> {
-            if (owner == stream && session != null && !session.live(now()) && session.lastFrame != 0)
-                showStandby("Reconnecting…");
+            if (owner != stream || session == null) return;
+            if (!live && openingFrame != null) {
+                openingFrame.release();
+                openingFrame = null;
+            }
+            if (!live && session.status != null && session.status.frameRoutes) {
+                session.videoLost(now());
+                cancelGesture();
+                refreshControls(session);
+                applyCameraMode(false);
+            }
+            if (!session.live(now()) && session.lastFrame != 0) showStandby("Reconnecting…");
         });
     }
 
@@ -887,7 +963,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private static long now() { return SystemClock.elapsedRealtime(); }
-    private boolean canTouch() { return liveScreen() && !session.viewOnly(); }
+    private boolean canTouch() { return liveScreen() && session.routePresented() && !session.viewOnly(); }
 
     private boolean liveScreen() {
         return resumed && session != null && session.live(now()) && displayed != null;
@@ -1374,7 +1450,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     my = pendingMoveY;
                     moveQueued = false;
                 }
-                deliverTouch(current, mx, my, true, false, queuedAt, 0, route);
+                deliverTouch(current, mx, my, true, false, queuedAt, 0, route, true);
             });
         }
     }
@@ -1402,11 +1478,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession current = session;
         long queuedAt = now();
         long route = rawRoute;
-        commands.execute(() -> deliverTouch(current, nx, ny, down, cancel, queuedAt, heldMs, route));
+        commands.execute(() -> deliverTouch(current, nx, ny, down, cancel, queuedAt, heldMs, route, false));
     }
 
     private void deliverTouch(PhoneSession current, float x, float y, boolean down, boolean cancel,
-                              long queuedAt, long heldMs, long route) {
+                              long queuedAt, long heldMs, long route, boolean move) {
+        boolean initial = !current.touching();
+        if (initial && move) return;
         if (!current.acceptTouch(down, queuedAt, now(), route)) return;
         // Only cancel the old contact. A normal lift could select a hidden icon.
         if (!down && current.cancelLift(queuedAt)) cancel = true;
@@ -1414,11 +1492,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (heldMs > 0 && (s == null || !s.menuTouch || !current.live(now()) || now() - queuedAt > 350)) {
             cancel = true;
         }
-        WsClient ws = wsClient;
-        // A socket opening mid-drag cannot cancel a press owned by HTTP.
-        if (!current.touchOverHttp && wsOpen && ws != null && s != null && s.batchInput
-                && ws.dispatch(CompanionClient.touchJson(x, y, down, cancel, heldMs, current.touchRoute()))) return;
-        try { current.touch(x, y, down, cancel, heldMs); }
+        WsClient ws = wsOpen && s != null && s.batchInput ? wsClient : null;
+        try { current.deliverTouch(ws, initial, x, y, down, cancel, heldMs); }
         catch (Exception e) { main.post(() -> rawTouchFailed(current, e)); }
     }
 

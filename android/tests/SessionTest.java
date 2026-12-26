@@ -169,7 +169,66 @@ public class SessionTest {
             throw new AssertionError("legacy VISE unexpectedly scoped");
     }
 
+    private static CompanionClient.Status stamped(long id) {
+        CompanionClient.Status s = new CompanionClient.Status();
+        s.batchInput = s.frameRoutes = s.scopedInput = s.phoneVisible = s.menuTouch = s.touch = true;
+        s.routeId = id;
+        s.normalizeControls();
+        return s;
+    }
+
+    private static void displayedRoutes() {
+        PhoneSession s = new PhoneSession("", "", "");
+        List<String> select = List.of("A");
+        s.updateStatus(stamped(0xffff_ffffL), 1);
+        if (s.stageFrame(0, 2) || s.stageFrame(0xffff_fffeL, 3)
+                || !s.stageFrame(0xffff_ffffL, 4) || s.routePresented()
+                || s.acceptTouch(true, 5, 5, 0xffff_ffffL))
+            throw new AssertionError("missing, late or undrawn image was interactive");
+        s.presented(0xffff_ffffL, 6);
+        if (!s.routePresented() || !s.acceptTouch(true, 7, 7, 0xffff_ffffL))
+            throw new AssertionError("current paint did not unlock touch");
+        s.updateStatus(stamped(1), 8);
+        if (s.routePresented() || s.allowsKeys(select, 9, 1)
+                || s.stageFrame(0xffff_ffffL, 9)
+                || !s.acceptTouch(false, 10, 10, 0xffff_ffffL) || !s.cancelLift(10))
+            throw new AssertionError("status first accepted old video or stranded the original press");
+        if (!s.stageFrame(1, 11) || s.acceptTouch(true, 12, 12, 1))
+            throw new AssertionError("controls activated before draw");
+        s.presented(1, 13);
+        if (s.allowsKeys(select, 12, 1) || !s.allowsKeys(select, 14, 1))
+            throw new AssertionError("delayed key crossed the paint");
+        if (!s.stageFrame(2, 15) || s.routePresented() || s.allowsKeys(select, 16, 1))
+            throw new AssertionError("video first delivered old controls");
+        s.presented(2, 17);
+        if (s.routePresented() || s.stageFrame(1, 18)) throw new AssertionError("image rollback");
+        s.updateStatus(stamped(2), 19);
+        if (!s.allowsKeys(select, 20, 2) || !s.stageFrame(2, 21)
+                || !s.allowsKeys(select, 20, 2)) throw new AssertionError("duplicate frame interrupted input");
+        s.stageFrame(3, 22);
+        s.stageFrame(4, 23);
+        s.presented(3, 24);
+        s.updateStatus(stamped(3), 25);
+        if (s.routePresented() || s.stageFrame(3, 26)) throw new AssertionError("superseded render");
+        s.updateStatus(stamped(4), 27);
+        s.presented(4, 28);
+        if (!s.routePresented() || !s.acceptTouch(true, 29, 29, 4))
+            throw new AssertionError("current render");
+        s.videoLost(30);
+        if (s.routePresented() || !s.acceptTouch(false, 31, 31, 4) || !s.cancelLift(31))
+            throw new AssertionError("contact survived loss of video");
+        s.presented(4, 32);
+        if (s.routePresented() || !s.stageFrame(4, 33)) throw new AssertionError("pre-reconnect draw");
+        s.presented(4, 34);
+        if (!s.routePresented()) throw new AssertionError("reconnected video");
+        CompanionClient.Status legacy = stamped(5);
+        legacy.frameRoutes = false;
+        s.updateStatus(legacy, 35);
+        if (!s.stageFrame(0, 36) || !s.allowsKeys(select, 37, 5)) throw new AssertionError("legacy route");
+    }
+
     public static void main(String[] args) throws Exception {
+        displayedRoutes();
         scopedRoutes();
         managedInput();
         managedHandoff();

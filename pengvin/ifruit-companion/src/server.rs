@@ -337,16 +337,21 @@ pub fn enqueue_controls(
 }
 
 pub struct PendingControls {
-    route_id: u32,
+    route_id: Arc<AtomicU32>,
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
 }
 
-#[cfg(unix)]
 impl PendingControls {
+    fn route(&self) -> u32 {
+        self.route_id.load(Ordering::Acquire)
+    }
+    #[cfg(unix)]
     fn next_route(&mut self) {
-        self.route_id = self.route_id.wrapping_add(1).max(1);
+        // Writers hold commands. The capture callbacks only need the ID.
+        self.route_id
+            .store(self.route().wrapping_add(1).max(1), Ordering::Release);
     }
 }
 
@@ -432,6 +437,8 @@ pub struct Bridge {
     frames: AtomicU64,
     pub back_presses: AtomicU64,
     pub latest: watch::Sender<Option<Bytes>>,
+    #[cfg(unix)]
+    published_route: AtomicU32,
     pub status_tx: watch::Sender<StatusSnapshot>,
 }
 
@@ -464,12 +471,14 @@ impl Bridge {
             #[cfg(unix)]
             grid: Mutex::default(),
             commands: Mutex::new(PendingControls {
-                route_id: 1,
+                route_id: Arc::new(AtomicU32::new(1)),
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
             }),
             latest,
+            #[cfg(unix)]
+            published_route: AtomicU32::new(0),
             status_tx,
             ready: AtomicBool::new(false),
             window_focused: AtomicBool::new(false),
@@ -521,6 +530,17 @@ impl Bridge {
         Ok(())
     }
 
+    #[cfg(unix)]
+    pub(crate) fn capture_route(&self) -> Arc<AtomicU32> {
+        Arc::clone(
+            &self
+                .commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .route_id,
+        )
+    }
+
     pub fn has_viewer(&self) -> bool {
         self.latest.receiver_count() > 0
     }
@@ -557,7 +577,7 @@ impl Bridge {
             menu_touch,
             tap_select,
             managed_app,
-            route_id: pending.route_id,
+            route_id: pending.route(),
             touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
             view_only: app && !menu_touch && !managed_app,
@@ -602,6 +622,7 @@ impl Bridge {
             "menu_touch": snap.menu_touch,
             "tap_select": snap.tap_select,
             "scoped_input": cfg!(unix),
+            "frame_routes": cfg!(unix),
             "managed_app": snap.managed_app,
             "route_id": snap.route_id,
             "camera": snap.camera,
@@ -640,17 +661,36 @@ impl Bridge {
 
     #[cfg(any(windows, test))]
     pub fn publish(&self, jpeg: &[u8]) -> bool {
-        self.publish_if(jpeg, || true)
+        #[cfg(unix)]
+        let route = self.capture_route().load(Ordering::Acquire);
+        #[cfg(windows)]
+        let route = 0;
+        self.publish_if(jpeg, route, || true)
     }
 
-    pub(crate) fn publish_if(&self, jpeg: &[u8], current: impl FnOnce() -> bool) -> bool {
-        let header = format!(
-            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-            jpeg.len()
-        );
-        let mut part = Vec::with_capacity(header.len() + jpeg.len() + 2);
+    pub(crate) fn publish_if(
+        &self,
+        jpeg: &[u8],
+        route: u32,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
+        // The two relays preserve JPEG payloads but may rebuild or strictly
+        // parse the multipart headers. Keep jpeg-v1 framing unchanged.
+        // APP15 length includes the two length bytes. ASCII hex also avoids
+        // false SOI/EOI matches in old marker-scanning readers.
+        let tagged = route != 0 && jpeg.starts_with(&[0xff, 0xd8]);
+        let size = jpeg.len() + if tagged { 18 } else { 0 };
+        let header =
+            format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {size}\r\n\r\n");
+        let mut part = Vec::with_capacity(header.len() + size + 2);
         part.extend_from_slice(header.as_bytes());
-        part.extend_from_slice(jpeg);
+        if tagged {
+            part.extend_from_slice(b"\xff\xd8\xff\xef\x00\x10IFRT1:");
+            part.extend_from_slice(format!("{route:08X}").as_bytes());
+            part.extend_from_slice(&jpeg[2..]);
+        } else {
+            part.extend_from_slice(jpeg);
+        }
         part.extend_from_slice(b"\r\n");
         // Serialize the last visibility check with the stow-time cache clear.
         self.latest.send_if_modified(|frame| {
@@ -658,6 +698,8 @@ impl Bridge {
                 return false;
             }
             *frame = Some(Bytes::from(part));
+            #[cfg(unix)]
+            self.published_route.store(route, Ordering::Release);
             self.frames.fetch_add(1, Ordering::Relaxed);
             true
         })
@@ -665,6 +707,29 @@ impl Bridge {
 
     fn enqueue(&self, controls: &[Control], replace: bool) -> Response {
         self.try_enqueue(controls, replace).into_response()
+    }
+
+    // The camera and the grid use different video even though both are
+    // native. Preserve explicit stow retries while retiring page input.
+    #[cfg(unix)]
+    pub(crate) fn set_camera_mode(&self, active: bool, latest: &crate::LatestRgba) -> bool {
+        if self.camera_active.load(Ordering::Acquire) == active {
+            return false;
+        }
+        // The phone watcher is removed later in this tick. Block its
+        // last callback before advancing to the camera route.
+        latest.retire(active);
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        pending.next_route();
+        pending.queue.retain(|c| !c.is_button());
+        self.camera_active.store(active, Ordering::Release);
+        let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = pointer.owner.take() {
+            pointer.interrupted = Some(old);
+            cancel_touch();
+        }
+        self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+        true
     }
 
     #[cfg(unix)]
@@ -745,8 +810,7 @@ impl Bridge {
         let managed = false;
         // Legacy native and VISE clients omit the field. A scoped request
         // must always match, even when the new target is the stock grid.
-        if route_id
-            .is_some_and(|id| id != pending.route_id || !self.visible.load(Ordering::Relaxed))
+        if route_id.is_some_and(|id| id != pending.route() || !self.visible.load(Ordering::Relaxed))
             || (managed && route_id.is_none())
         {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
@@ -1145,9 +1209,17 @@ impl Bridge {
         host: pengvin_mod::Host,
         display: Option<crate::phone_display::Display>,
     ) {
+        let display = display.filter(|_| self.menu_ready());
+        let picture_current = display.and_then(|_| {
+            let route = self.capture_route().load(Ordering::Acquire);
+            self.latest
+                .borrow()
+                .as_ref()
+                .map(|_| self.published_route.load(Ordering::Acquire) == route)
+        });
         let command = {
             let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-            menu.tick(display.filter(|_| self.menu_ready()), Instant::now())
+            menu.viewer_tick(display, Instant::now(), picture_current)
         };
         // Never call another mod under the gesture or command lock.
         if let Some(payload) = command {
@@ -1273,7 +1345,7 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     // order is the same as switch_route (commands, pointer, handset).
     let _route = if let Some(sent) = route_id {
         let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-        if sent != pending.route_id {
+        if sent != pending.route() {
             // The switch already cancelled this contact. Acknowledge its
             // cleanup without touching the new owner's pointer.
             if cancel == Some(1) && down == Some(0) {
@@ -2146,6 +2218,31 @@ mod tests {
     }
 
     #[test]
+    fn camera_transitions_invalidate_the_previous_picture_and_grid_input() {
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        let route = || bridge.status_snapshot().route_id;
+        let home = route();
+        let select = [Control::Button(0x0d, Duration::ZERO)];
+        assert!(bridge.try_routed(&select, false, Some(home)).is_ok());
+        assert!(bridge.set_camera_mode(true, &latest));
+        // A native watcher finishing before unwatch must not publish
+        // phone pixels with the new viewfinder's route.
+        let mut frame = vec![0; crate::RGBA_BYTES];
+        latest.publish_phone(&frame);
+        assert!(latest.take_into(&mut frame, Duration::ZERO).is_none());
+        let camera = route();
+        assert_ne!(home, camera);
+        assert!(bridge.pop_command().is_none());
+        assert!(!bridge.set_camera_mode(true, &latest));
+        assert_eq!(route(), camera);
+        assert!(bridge.set_camera_mode(false, &latest));
+        assert_ne!(camera, route());
+        assert!(bridge.try_routed(&select, false, Some(camera)).is_err());
+        assert!(bridge.try_routed(&select, false, Some(home)).is_err());
+    }
+
+    #[test]
     fn stow_resumes_after_returning_from_camera_to_the_phone() {
         let (bridge, _) = paired();
         let start = Instant::now();
@@ -2524,6 +2621,62 @@ mod tests {
     }
 
     #[test]
+    fn identical_pictures_on_distinct_pages_publish_distinct_decodable_routes() {
+        use crate::{FrameEncoder, RGBA_BYTES};
+        let (bridge, _) = paired();
+        let viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let mut encoder = FrameEncoder::new();
+        let mut pixels = vec![0; RGBA_BYTES];
+        assert_eq!(bridge.status_json()["frame_routes"], true);
+        for route in [1, 2] {
+            assert_eq!(bridge.status_snapshot().route_id, route);
+            assert!(encoder.encode(&bridge, &mut pixels));
+            assert!(!encoder.encode(&bridge, &mut pixels));
+            let part = viewer.borrow().clone().unwrap();
+            let offset = part.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let jpg = &part[offset..part.len() - 2];
+            let header = std::str::from_utf8(&part[..offset]).unwrap();
+            assert!(header.contains(&format!("Content-Length: {}\r\n", jpg.len())));
+            assert_eq!(&jpg[..12], b"\xff\xd8\xff\xef\x00\x10IFRT1:");
+            assert_eq!(&jpg[12..20], format!("{route:08X}").as_bytes());
+            let decoded = image::load_from_memory(jpg).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (512, 1024));
+            bridge.switch_route(true, 0);
+        }
+        assert_eq!(bridge.frames.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_buffered_or_in_flight_app_image_keeps_its_capture_route() {
+        use crate::{LatestRgba, RGBA_BYTES};
+        let (bridge, _) = paired();
+        let viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Relaxed);
+        let mailbox = LatestRgba::with_route(bridge.capture_route());
+        let mut pixels = vec![1; RGBA_BYTES];
+        let now = Instant::now();
+        mailbox.update_display(Some(8), 60, now);
+        mailbox.publish_app(&pixels, 8, 512, 1024);
+        bridge.switch_route(true, 0);
+        mailbox.update_display(Some(8), 60, now);
+        let (_, stale) = mailbox.take_into(&mut pixels, Duration::ZERO).unwrap();
+        assert_eq!(stale.route, 1);
+        assert!(!mailbox.current(stale));
+        mailbox.publish_app(&pixels, 8, 512, 1024);
+        mailbox.update_display(Some(8), 60, now + Duration::from_millis(40));
+        let (_, fresh) = mailbox.take_into(&mut pixels, Duration::ZERO).unwrap();
+        assert_eq!(fresh.route, 2);
+        assert!(mailbox.current(fresh));
+        bridge.switch_route(true, 0);
+        assert!(
+            !bridge.publish_if(&[0xff, 0xd8, 0xff, 0xd9], fresh.route, || mailbox
+                .current(fresh))
+        );
+        assert!(viewer.borrow().is_none());
+    }
+
+    #[test]
     fn static_reopen_and_narrow_caret_move_publish_new_frames() {
         use crate::{FrameEncoder, RGBA_BYTES};
         let (bridge, _) = paired();
@@ -2556,9 +2709,9 @@ mod tests {
         let mailbox = LatestRgba::new();
         let mut out = vec![0; RGBA_BYTES];
         mailbox.publish_phone(&out);
-        let (_, epoch) = mailbox.take_into(&mut out, Duration::ZERO).unwrap();
+        let (_, stamp) = mailbox.take_into(&mut out, Duration::ZERO).unwrap();
         mailbox.invalidate();
-        assert!(!bridge.publish_if(&[1], || epoch == mailbox.epoch.load(Ordering::Acquire)));
+        assert!(!bridge.publish_if(&[1], stamp.route, || mailbox.current(stamp)));
         assert!(viewer.borrow().is_none());
         assert_eq!(bridge.frames.load(Ordering::Relaxed), 0);
     }

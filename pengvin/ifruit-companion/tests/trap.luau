@@ -3,11 +3,13 @@
 local function exercise(scenario)
     local handlers, ticks, actions = {}, {}, {}
     local target, hand, clock = 35, "phone", 0
+    local batches = 0
     local held, ack, unload, pendingSelect, pressed
     local underlay = scenario == "underlay"
     local function emit(name, value)
         if name == "ifruit:page_v1" then ack = value end
         if name == "drug_cmd" then table.insert(actions, value) end
+        if name == "drug_gfx" and string.sub(value, 1, 6) == "B 321 " then batches += 1 end
         if handlers[name] then handlers[name](value) end
         return 1
     end
@@ -122,6 +124,23 @@ local function exercise(scenario)
     local function tap(x,y) send("tap",x,y) end
     probe()
     assert(not ack, "paint incomplete")
+    if scenario == "attached" then
+        frame(38)
+        local before = batches
+        assert(before > 0 and not ack)
+        listen({target=320,kind="repaint"})
+        frame()
+        assert(batches == before)
+        listen({target=321,kind="repaint"})
+        listen({target=321,kind="repaint"})
+        frame(6)
+        assert(batches == before + 1 and not ack and #actions == 0, "missing or repeated initial redraw")
+        challenge += 1
+        listen({target=321,kind="probe",challenge=challenge,repaint=true})
+        frame(6)
+        assert(ack.open and ack.challenge == challenge and batches == before + 2 and #actions == 0,
+            "a route handoff needs one redraw")
+    end
     sync()
     tap(10,153) tap(237,157) tap(48,83) tap(85,198) tap(36,404)
     tap(34,157) expect("o|deal")

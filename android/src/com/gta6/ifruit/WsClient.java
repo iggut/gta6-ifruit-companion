@@ -44,6 +44,7 @@ final class WsClient implements Runnable {
     private volatile boolean open;
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
+    private OutputStream touchOut; // guarded by writeLock
 
     WsClient(String baseUrl, String token, String pin, Listener listener) {
         this(baseUrl, token, pin, DEFAULT_IDLE_TIMEOUT_MS, listener);
@@ -81,6 +82,19 @@ final class WsClient implements Runnable {
     // Only a command known to have never reached write() may fall back to HTTP.
     boolean dispatch(String json) {
         return sendText(json) != Delivery.NOT_SENT;
+    }
+
+    // A reconnect keeps this WsClient but creates a new server-side pointer.
+    // Only an unsent initial press may start an HTTP contact instead.
+    boolean dispatchTouch(String json, boolean initial) {
+        Delivery result;
+        synchronized (writeLock) {
+            if (!initial && (touchOut == null || touchOut != activeOut)) return true;
+            result = sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
+            touchOut = result == Delivery.SENT ? activeOut : null;
+        }
+        if (result == Delivery.UNKNOWN) listener.onError(this, "delivery_unknown");
+        return !initial || result != Delivery.NOT_SENT;
     }
 
     private int nextMask() {
@@ -135,7 +149,7 @@ final class WsClient implements Runnable {
 
     private void closeSocket() {
         open = false;
-        synchronized (writeLock) { activeOut = null; }
+        synchronized (writeLock) { activeOut = touchOut = null; }
         Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) {}
@@ -253,7 +267,7 @@ final class WsClient implements Runnable {
                     try { connected.close(); } catch (IOException ignored) {}
                 }
                 open = false;
-                synchronized (writeLock) { activeOut = null; }
+                synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;
                 if (announced && running) listener.onState(this, false);
             }

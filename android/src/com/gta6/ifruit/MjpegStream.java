@@ -16,13 +16,18 @@ import java.nio.charset.StandardCharsets;
 /** Multipart MJPEG reader with one displayed, one pending and one decoding bitmap. */
 public final class MjpegStream implements Runnable {
     public interface Listener {
-        void onFrame(MjpegStream owner, Bitmap frame, int slot, int fps);
+        void onFrame(MjpegStream owner, Bitmap frame, int slot, int fps, long routeId);
         void onState(MjpegStream owner, String message, boolean live);
     }
 
     private static final int MAX_FRAME_BYTES = 4 * 1024 * 1024;
     private static final int MAX_FRAME_PIXELS = 4 * 1024 * 1024;
     private static final int SLOT_COUNT = 3;
+    // The route occupies the first APP15 segment immediately after JPEG SOI.
+    private static final byte[] ROUTE_PREFIX = {
+            (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xEF, 0, 0x10,
+            'I', 'F', 'R', 'T', '1', ':'
+    };
 
     private final CompanionClient client;
     private final Listener listener;
@@ -69,6 +74,24 @@ public final class MjpegStream implements Runnable {
     static final class Jpeg {
         byte[] bytes = new byte[64 * 1024];
         int length;
+
+        // Derive the route from this part's bytes, even when a slot previously
+        // held a larger JPEG. Zero means there is no usable route marker.
+        long routeId() {
+            int end = ROUTE_PREFIX.length + 8;
+            if (length < end + 2 || length > bytes.length || bytes[end] != (byte) 0xFF) return 0;
+            for (int i = 0; i < ROUTE_PREFIX.length; i++) {
+                if (bytes[i] != ROUTE_PREFIX[i]) return 0;
+            }
+            long id = 0;
+            for (int i = ROUTE_PREFIX.length; i < end; i++) {
+                int c = bytes[i];
+                if (c >= '0' && c <= '9') id = (id << 4) | (c - '0');
+                else if (c >= 'A' && c <= 'F') id = (id << 4) | (c - 'A' + 10);
+                else return 0;
+            }
+            return id;
+        }
 
         void read(InputStream input) throws IOException {
             length = readPartContentLength(input);
@@ -178,7 +201,7 @@ public final class MjpegStream implements Runnable {
                             frameCount = 0;
                             fpsWindowStart = now;
                         }
-                        listener.onFrame(this, bmp, slot, fps);
+                        listener.onFrame(this, bmp, slot, fps, jpeg.routeId());
                         delivered = true;
                     } finally {
                         if (!delivered) releaseSlot(slot);

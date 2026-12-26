@@ -46,6 +46,34 @@ fn pending(session: &Session) -> Vec<&'static str> {
 }
 
 #[test]
+fn repaint_before_first_picture_does_not_grant_input() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    assert_eq!(
+        s.viewer_tick(Some(SCREEN), now, None),
+        Some(json!({"kind":"repaint","target":37}))
+    );
+    assert!(!s.active());
+    assert!(!s.acknowledge(page(0, 1), now));
+    assert!(s.viewer_tick(Some(SCREEN), now, None).is_none());
+    assert!(s.viewer_tick(None, now + PROBE, None).is_none());
+    let probe = s
+        .viewer_tick(Some(SCREEN), now + PROBE, Some(false))
+        .unwrap();
+    assert_eq!(probe["repaint"], true);
+    let nonce = probe["challenge"].as_u64().unwrap() as u32;
+    assert!(s.acknowledge(page(nonce, 1), now + PROBE));
+    let next = s
+        .viewer_tick(Some(SCREEN), now + PROBE * 2, Some(true))
+        .unwrap();
+    assert_eq!(next["challenge"], nonce);
+    assert!(next.get("repaint").is_none());
+    assert!(s.active());
+    s.viewer_tick(Some(SCREEN), now + PROBE * 3, None);
+    assert!(!s.active());
+}
+
+#[test]
 fn only_the_probed_target_can_enable_input() {
     let now = Instant::now();
     let mut s = Session::default();

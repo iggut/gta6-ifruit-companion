@@ -131,7 +131,15 @@ enum TakenFrame {
     Camera { rgba: Vec<u8>, side: usize },
 }
 
+#[derive(Clone, Copy)]
+struct FrameStamp {
+    epoch: u64,
+    route: u32,
+}
+
 struct RgbaSlots {
+    phone_route: u32,
+    app_route: u32,
     buffered_app: Option<u64>,
     rejected: Option<u64>,
     app_buf: Vec<u8>,
@@ -147,16 +155,30 @@ struct RgbaSlots {
 /// camera viewfinder crops. Heavy Gallery compositing and viewfinder scaling run off the title
 /// threads inside `encode_frames`.
 struct LatestRgba {
+    route: Arc<AtomicU32>,
     epoch: AtomicU64,
     state: Mutex<RgbaSlots>,
     notify: Condvar,
 }
 
 impl LatestRgba {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_route(Arc::new(AtomicU32::new(1)))
+    }
+
+    fn current(&self, stamp: FrameStamp) -> bool {
+        stamp.epoch == self.epoch.load(Ordering::Acquire)
+            && stamp.route == self.route.load(Ordering::Acquire)
+    }
+
+    fn with_route(route: Arc<AtomicU32>) -> Self {
         Self {
+            route,
             epoch: AtomicU64::new(0),
             state: Mutex::new(RgbaSlots {
+                phone_route: 0,
+                app_route: 0,
                 buffered_app: None,
                 rejected: None,
                 app_buf: vec![0u8; RGBA_BYTES],
@@ -191,6 +213,7 @@ impl LatestRgba {
     fn publish_phone(&self, data: &[u8]) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if data.len() == RGBA_BYTES && slots.attached.is_none() {
+            slots.phone_route = self.route.load(Ordering::Acquire);
             slots.ready_buf.copy_from_slice(data);
             slots.pending = FrameKind::Phone;
             drop(slots);
@@ -225,10 +248,31 @@ impl LatestRgba {
     }
 
     fn publish_app(&self, data: &[u8], generation: u64, width: usize, height: usize) {
+        self.publish_on_route(
+            data,
+            generation,
+            width,
+            height,
+            self.route.load(Ordering::Acquire),
+        );
+    }
+
+    fn publish_on_route(
+        &self,
+        data: &[u8],
+        generation: u64,
+        width: usize,
+        height: usize,
+        route: u32,
+    ) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if slots.rejected == Some(generation) || slots.attached.is_some_and(|id| id != generation) {
             return;
         }
+        if route != self.route.load(Ordering::Acquire) {
+            return;
+        }
+        slots.app_route = route;
         if data.len() == RGBA_BYTES && width == WIDTH as usize && height == HEIGHT as usize {
             slots.app_buf.copy_from_slice(data);
         } else {
@@ -293,12 +337,13 @@ impl LatestRgba {
             return;
         }
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        slots.phone_route = self.route.load(Ordering::Acquire);
         slots.pending = FrameKind::Camera { rgba, side };
         drop(slots);
         self.notify.notify_one();
     }
 
-    fn take_into(&self, dst: &mut Vec<u8>, timeout: Duration) -> Option<(TakenFrame, u64)> {
+    fn take_into(&self, dst: &mut Vec<u8>, timeout: Duration) -> Option<(TakenFrame, FrameStamp)> {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(slots.pending, FrameKind::None) && !slots.stopped {
             let (guard, _) = self
@@ -307,7 +352,16 @@ impl LatestRgba {
                 .unwrap_or_else(|e| e.into_inner());
             slots = guard;
         }
-        let epoch = self.epoch.load(Ordering::Acquire);
+        // A menu may change after the read but before this frame is encoded.
+        // Do not lend an earlier paint the controls of a new page.
+        let stamp = FrameStamp {
+            epoch: self.epoch.load(Ordering::Acquire),
+            route: if matches!(slots.pending, FrameKind::App) {
+                slots.app_route
+            } else {
+                slots.phone_route
+            },
+        };
         match std::mem::replace(&mut slots.pending, FrameKind::None) {
             FrameKind::None => None,
             FrameKind::Phone => {
@@ -324,7 +378,7 @@ impl LatestRgba {
             }
             FrameKind::Camera { rgba, side } => Some(TakenFrame::Camera { rgba, side }),
         }
-        .map(|frame| (frame, epoch))
+        .map(|frame| (frame, stamp))
     }
 
     fn reset_phone(&self) {
@@ -659,13 +713,14 @@ impl Companion {
             return;
         }
         let gpu = self.host.gpu_ext();
-        if gpu.card_grab_has_ready() {
-            if let Some((_seq, w, h, _crop, rgba)) = gpu.card_grab_take_cropped() {
-                let side = w.min(h) as usize;
-                if side >= 64 && w == h && rgba.len() >= side * side * 4 {
-                    self.capture.latest.publish_camera(rgba, side);
-                    feed.last_frame = Instant::now();
-                }
+        if gpu.card_grab_has_ready()
+            && let Some((seq, w, h, _crop, rgba)) = gpu.card_grab_take_cropped()
+            && feed.pending.is_some_and(|(requested, _)| requested == seq)
+        {
+            let side = w.min(h) as usize;
+            if side >= 64 && w == h && rgba.len() >= side * side * 4 {
+                self.capture.latest.publish_camera(rgba, side);
+                feed.last_frame = Instant::now();
             }
             feed.pending = None;
         }
@@ -737,7 +792,7 @@ impl NativeMod for Companion {
 
         let bridge = Arc::new(Bridge::new(config));
         let server = RunningServer::start(Arc::clone(&bridge))?;
-        let latest = Arc::new(LatestRgba::new());
+        let latest = Arc::new(LatestRgba::with_route(bridge.capture_route()));
         let encoder = thread::Builder::new()
             .name("ifruit-jpeg".into())
             .spawn({
@@ -1023,9 +1078,12 @@ impl NativeMod for Companion {
         let camera_mode = interactive_open
             && state_sample
                 .is_some_and(|(_, state, _, cell_cam, _)| cell_cam || state == 13 || state == 14);
-        self.bridge
-            .camera_active
-            .store(camera_mode, Ordering::Relaxed);
+        let camera_changed = self
+            .bridge
+            .set_camera_mode(camera_mode, &self.capture.latest);
+        if camera_changed {
+            self.bridge.latest.send_replace(None);
+        }
         self.bridge
             .cell_cam_active
             .store(interactive_open && cell_cam, Ordering::Relaxed);
@@ -1276,6 +1334,9 @@ impl NativeMod for Companion {
                 return;
             }
             *input = InputQueue::new(Instant::now());
+        } else if camera_changed && let Some((_, release, _)) = &mut input.held {
+            // Let tick retry a failed release without losing a stow request.
+            *release = Instant::now();
         }
         *previous = route;
         let managed = route.managed();
@@ -1316,9 +1377,10 @@ impl NativeMod for Companion {
         {
             vise::native_back(self.host);
         }
-        let can_control = watching && focused && self.bridge.latest.borrow().is_some();
+        let can_control = watching && focused;
         if let mirror::Route::Provider(id) = route {
-            let enabled = can_control && self.bridge.menu_ready();
+            let enabled =
+                can_control && self.bridge.menu_ready() && self.bridge.latest.borrow().is_some();
             self.bridge
                 .handset
                 .lock()
@@ -1369,6 +1431,7 @@ struct FrameEncoder {
     turbo: Option<jpeg::Turbo>,
     previous: Vec<u8>,
     previous_quality: u8,
+    previous_route: u32,
     rgb: Vec<u8>,
     jpeg: Vec<u8>,
 }
@@ -1379,6 +1442,7 @@ impl FrameEncoder {
             turbo: jpeg::Turbo::new(),
             previous: vec![0; RGBA_BYTES],
             previous_quality: 0,
+            previous_route: 0,
             rgb: Vec::with_capacity((WIDTH * HEIGHT * 3) as usize),
             jpeg: Vec::with_capacity(48 * 1024),
         }
@@ -1403,19 +1467,26 @@ impl FrameEncoder {
 
     #[cfg(test)]
     fn encode(&mut self, bridge: &Bridge, rgba: &mut Vec<u8>) -> bool {
-        self.encode_if(bridge, rgba, || true)
+        self.encode_if(
+            bridge,
+            rgba,
+            bridge.capture_route().load(Ordering::Acquire),
+            || true,
+        )
     }
 
     fn encode_if(
         &mut self,
         bridge: &Bridge,
         rgba: &mut Vec<u8>,
+        route: u32,
         current: impl FnOnce() -> bool,
     ) -> bool {
         let quality = bridge.jpeg_quality.load(Ordering::Relaxed).clamp(35, 90);
         // A sampled hash misses narrow changes like cursors and text strokes.
         // Swap buffers after encoding so exact comparison needs no new copies.
-        if self.previous_quality == quality
+        if self.previous_route == route
+            && self.previous_quality == quality
             && self.previous == *rgba
             && bridge.latest.borrow().is_some()
         {
@@ -1424,11 +1495,12 @@ impl FrameEncoder {
         let Some(bytes) = self.compress(rgba, quality) else {
             return false;
         };
-        if !bridge.publish_if(bytes, current) {
+        if !bridge.publish_if(bytes, route, current) {
             return false;
         }
         std::mem::swap(&mut self.previous, rgba);
         self.previous_quality = quality;
+        self.previous_route = route;
         true
     }
 }
@@ -1456,10 +1528,11 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
             continue;
         }
         gallery::prepare_if_needed();
+        let route = taken.as_ref().map_or(0, |(_, stamp)| stamp.route);
         let current = || {
             taken
                 .as_ref()
-                .is_some_and(|(_, epoch)| *epoch == latest.epoch.load(Ordering::Acquire))
+                .is_some_and(|(_, stamp)| latest.current(*stamp))
         };
         let encoded = match taken.as_ref().map(|(frame, _)| frame) {
             Some(TakenFrame::Phone) => {
@@ -1467,18 +1540,18 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
                     && gallery::overlay(&rgba, &mut gallery_buf)
                     && gallery_buf.len() == RGBA_BYTES
                 {
-                    encoder.encode_if(bridge, &mut gallery_buf, current)
+                    encoder.encode_if(bridge, &mut gallery_buf, route, current)
                 } else {
-                    encoder.encode_if(bridge, &mut rgba, current)
+                    encoder.encode_if(bridge, &mut rgba, route, current)
                 }
             }
-            Some(TakenFrame::App) => encoder.encode_if(bridge, &mut rgba, current),
+            Some(TakenFrame::App) => encoder.encode_if(bridge, &mut rgba, route, current),
             Some(TakenFrame::Camera {
                 rgba: cam_rgba,
                 side,
             }) => {
                 camera::compose_frame(cam_rgba, *side, &mut rgba);
-                encoder.encode_if(bridge, &mut rgba, current)
+                encoder.encode_if(bridge, &mut rgba, route, current)
             }
             None => false,
         };

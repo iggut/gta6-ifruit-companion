@@ -241,6 +241,51 @@ public final class TransportTest {
         }
     }
 
+    private static void jpegRoutes() throws IOException {
+        final byte ff = (byte) 0xFF;
+        byte[] tagged = {
+                ff, (byte) 0xD8, ff, (byte) 0xEF, 0, 0x10,
+                'I', 'F', 'R', 'T', '1', ':', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+                ff, (byte) 0xC0, 0, 0x0B, 8, 4, 0, 2, 0, 1, 1, 0x11, 0, ff, (byte) 0xD9
+        };
+        MjpegStream.Jpeg frame = new MjpegStream.Jpeg();
+        byte[] slot = frame.bytes;
+        java.io.ByteArrayOutputStream parts = new java.io.ByteArrayOutputStream();
+        for (byte[] image : new byte[][] {tagged, Arrays.copyOf(tagged, 15),
+                {ff, (byte) 0xD8, ff, (byte) 0xD9}}) {
+            parts.write(("--frame\r\nContent-Length: " + image.length + "\r\n\r\n").getBytes(US_ASCII));
+            parts.write(image);
+            parts.write("\r\n".getBytes(US_ASCII));
+        }
+        // Legacy multipart sources can also omit the part length.
+        parts.write("--frame\r\nContent-Type: image/jpeg\r\n\r\n".getBytes(US_ASCII));
+        parts.write(tagged);
+        InputStream wire = new ByteArrayInputStream(parts.toByteArray());
+        frame.read(wire);
+        assert frame.routeId() == 0x89ab_cdefL;
+        assert Arrays.equals(MjpegStream.readJpegDimensions(frame.bytes, frame.length), new int[]{512, 1024});
+        frame.read(wire);
+        assert frame.bytes == slot && frame.routeId() == 0 : "truncated marker reused stale bytes";
+        frame.read(wire);
+        assert frame.bytes == slot && frame.routeId() == 0 : "legacy frame inherited route";
+        frame.read(wire);
+        assert frame.routeId() == 0x89ab_cdefL;
+        for (int i = 0; i < 12; i++) {
+            frame.bytes[i] ^= 1;
+            assert frame.routeId() == 0 : "accepted malformed APP15 prefix at " + i;
+            frame.bytes[i] ^= 1;
+        }
+        for (String id : new String[]{"00000000", "0000000a", "00000G01", "-0000001", "000000010"}) {
+            System.arraycopy(id.getBytes(US_ASCII), 0, frame.bytes, 12, id.length());
+            assert frame.routeId() == 0 : "accepted invalid route " + id;
+        }
+        frame.bytes = tagged.clone();
+        System.arraycopy("00000001".getBytes(US_ASCII), 0, frame.bytes, 12, 8);
+        assert frame.routeId() == 1;
+        Arrays.fill(frame.bytes, 12, 20, (byte) 'F');
+        assert frame.routeId() == 0xffff_ffffL : "unsigned route truncated";
+    }
+
     private static void jpegDimensions() {
         // SOF0 512x1024 right after SOI.
         byte[] sof0 = {
@@ -476,8 +521,72 @@ public final class TransportTest {
         }
     }
 
+    private static void upgrade(Socket peer) throws Exception {
+        Map<String, String> h = new HashMap<>();
+        readRequest(peer, h);
+        String reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + WsClient.acceptKey(h.get("sec-websocket-key")) + "\r\n\r\n";
+        peer.getOutputStream().write(reply.getBytes(US_ASCII));
+    }
+
+    private static void expectShortText(Socket peer, String expected) throws IOException {
+        InputStream in = peer.getInputStream();
+        assert in.read() == 0x81;
+        int len = in.read();
+        assert len >= 128 && len < 254;
+        byte[] mask = new byte[4], data = new byte[len - 128];
+        HttpWire.readFully(in, mask, mask.length);
+        HttpWire.readFully(in, data, data.length);
+        for (int i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+        String actual = new String(data, StandardCharsets.UTF_8);
+        assert expected.equals(actual) : actual;
+    }
+
+    private static void reconnectDuringTouch() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(2);
+            WsClient ws = new WsClient("http://127.0.0.1:" + server.getLocalPort(), "tok", "", new WsClient.Listener() {
+                public void onStatus(WsClient o, CompanionClient.Status s) {}
+                public void onState(WsClient o, boolean open) {
+                    if (open) { first.countDown(); second.countDown(); }
+                }
+            });
+            String down = CompanionClient.touchJson(.2f, .3f, true, false, 0, 7);
+            String move = CompanionClient.touchJson(.2f, .6f, true, false, 0, 7);
+            String up = CompanionClient.touchJson(.2f, .6f, false, false, 0, 7);
+            assert !ws.dispatchTouch(down, true) : "offline press should allow HTTP";
+            assert ws.dispatchTouch(move, false) : "offline move cannot fall back to HTTP";
+            server.setSoTimeout(3000);
+            Thread worker = new Thread(ws);
+            worker.start();
+            try {
+                try (Socket peer = server.accept()) {
+                    upgrade(peer);
+                    assert first.await(2, TimeUnit.SECONDS);
+                    assert ws.dispatchTouch(down, true);
+                    expectShortText(peer, down);
+                }
+                try (Socket peer = server.accept()) {
+                    upgrade(peer);
+                    assert second.await(2, TimeUnit.SECONDS);
+                    assert ws.dispatchTouch(move, false);
+                    assert ws.dispatchTouch(up, false);
+                    String back = CompanionClient.inputJson("B", 55, 7);
+                    assert ws.dispatch(back);
+                    expectShortText(peer, back); // No move or lift from the previous socket.
+                    assert ws.dispatchTouch(down, true);
+                    assert ws.dispatchTouch(move, false);
+                    assert ws.dispatchTouch(up, false);
+                    expectShortText(peer, down);
+                    expectShortText(peer, move);
+                    expectShortText(peer, up);
+                }
+            } finally { ws.stop(); worker.join(2000); }
+        }
+    }
+
     // Inject a failure after bytes have reached the peer. The caller must not resend.
-    private static void uncertainDelivery() throws Exception {
+    private static void uncertainDelivery(boolean touch) throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             CountDownLatch opened = new CountDownLatch(1);
             CountDownLatch closed = new CountDownLatch(1);
@@ -499,11 +608,7 @@ public final class TransportTest {
             worker.start();
             server.setSoTimeout(2500);
             try (Socket peer = server.accept()) {
-                Map<String, String> h = new HashMap<>();
-                readRequest(peer, h);
-                String reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                        + "Sec-WebSocket-Accept: " + WsClient.acceptKey(h.get("sec-websocket-key")) + "\r\n\r\n";
-                peer.getOutputStream().write(reply.getBytes(US_ASCII));
+                upgrade(peer);
                 assert opened.await(2, TimeUnit.SECONDS);
                 java.lang.reflect.Field f = WsClient.class.getDeclaredField("activeOut");
                 f.setAccessible(true);
@@ -513,10 +618,9 @@ public final class TransportTest {
                         throw new IOException("after delivery");
                     }
                 });
-                assert ws.dispatch("B") : "HTTP fallback would repeat Back";
-                byte[] frame = new byte[7];
-                HttpWire.readFully(peer.getInputStream(), frame, 7);
-                assert (frame[6] ^ frame[2]) == 'B';
+                String message = touch ? CompanionClient.touchJson(.4f, .6f, true, false, 0, 7) : "B";
+                assert (touch ? ws.dispatchTouch(message, true) : ws.dispatch(message)) : "HTTP fallback would repeat input";
+                expectShortText(peer, message);
                 assert closed.await(2, TimeUnit.SECONDS);
                 assert !ws.isOpen() && closes.get() == 1 && errors.get() == 1;
             } finally { ws.stop(); worker.join(2000); }
@@ -548,11 +652,14 @@ public final class TransportTest {
         scopedControls();
         configHeaderAuth();
         webSocketTransport();
-        uncertainDelivery();
+        reconnectDuringTouch();
+        uncertainDelivery(false);
+        uncertainDelivery(true);
         credentials();
         multipart();
         latestDuringSlowDecode();
         jpegDimensions();
+        jpegRoutes();
         assert body(CHUNKED + "2;ext=1\r\n{}\r\n0\r\nTrailer: ok\r\n\r\n").equals("{}");
         reject(() -> body("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000)));
         reject(() -> body("HTTP/1.0 200 OK\r\n\r\n" + "a".repeat(100000)));

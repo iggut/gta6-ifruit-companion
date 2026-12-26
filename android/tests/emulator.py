@@ -101,6 +101,8 @@ class Fixture(BaseHTTPRequestHandler):
         if server.managed_app:
             status['managed_app'] = True
             status['route_id'] = 4294967295
+        if server.frame_route is not None:
+            status.update(frame_routes=True, scoped_input=True, route_id=server.frame_route)
         data = json.dumps(status).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
@@ -168,7 +170,11 @@ def show_page(f, name, image):
         diff = ImageChops.difference(expected, actual).crop((6, 25, 122, 210))
         return sum(diff.histogram()[30:]) < 200
 
-    wait_for(complete_page)
+    try:
+        wait_for(complete_page)
+    except AssertionError:
+        capture(name + '-timeout')
+        raise
     capture(name)
     print(f'Android page body matched {name}', flush=True)
 
@@ -259,6 +265,59 @@ def test_menu_touch(f, launch, pages):
     assert all(sheet[key].get('enabled') == 'true' for key in ('btnAction', 'btnY', 'btnLock'))
     shell('input keyevent BACK')
     print('Menu touch, scroll, Back, backgrounding and safe return to home passed', flush=True)
+
+
+def test_frame_handoff(f, pages):
+    """Force both orderings over the actual JPEG proxy and Android UI."""
+    def tagged(image, route):
+        assert image.startswith(b'\xff\xd8')
+        return image[:2] + b'\xff\xef\x00\x10IFRT1:%08X' % route + image[2:]
+
+    def status(route):
+        before = len(f.polls)
+        f.frame_route = route
+        wait_for(lambda: len(f.polls) >= before + 2)
+
+    def tap_row(route=None):
+        f.events.clear()
+        shell('input tap 540 828')
+        if route is not None:
+            wait_for(lambda: len(f.events) >= 2)
+            assert [(path, args.get('down'), args.get('route_id')) for path, args in f.events] == [
+                ('/api/touch', d, str(route)) for d in ('1', '0')], f.events
+        else:
+            time.sleep(.22)
+            assert not f.events, f.events
+
+    f.menu_touch = f.touch = True
+    f.image = tagged(pages[0][1], 40)
+    status(40)
+    show_page(f, 'frame-menu', f.image)
+    tap_row(40)
+
+    # Status races ahead of the picture. A tap and hardware Back must not
+    # activate anything until a correctly stamped image has been painted.
+    status(41)
+    tap_row()
+    shell('input keyevent BACK')
+    time.sleep(.15)
+    assert not f.events, f.events
+    show_page(f, 'frame-status-first', tagged(pages[-1][1], 41))
+    tap_row(41)
+    # Video now arrives before the status and is followed by a stale image.
+    show_page(f, 'frame-video-first', tagged(HOME, 42))
+    tap_row()
+    f.image = tagged(LIGHT, 41)
+    time.sleep(.2)
+    assert screenshot().getpixel((540, 220))[0] < 200
+    status(42)
+    show_page(f, 'frame-matched', tagged(HOME, 42))
+    tap_row(42)
+    f.menu_touch = False
+    status(None)
+    f.image = HOME
+    f.events.clear()
+    print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
 
 
 def test_relay(f, scratch):
@@ -451,6 +510,7 @@ def test_app(f, port, code, local, apk):
     assert not f.events, 'view-only gesture reached the title'
     print('View-only sheet and input suppression passed', flush=True)
     test_menu_touch(f, launch, menus)
+    test_frame_handoff(f, menus)
     print('Display fit, margin hit testing and mode-specific controls passed', flush=True)
 
     f.events.clear()
@@ -579,6 +639,7 @@ def main():
         f.delay, f.touch, f.visible = 0, True, True
         f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = f.managed_app = False
         f.ready, f.interrupt_wake = True, False
+        f.frame_route = None
         f.upgrades = 0
         threading.Thread(target=f.serve_forever, daemon=True).start()
         env = dict(os.environ, ANDROID_HOME=str(SDK), ANDROID_AVD_HOME=avds)

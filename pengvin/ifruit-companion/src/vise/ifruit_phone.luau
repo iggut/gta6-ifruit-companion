@@ -40,6 +40,14 @@ function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
+    local repaint = false
+    -- A static page can need another draw before the first input probe.
+    -- Consume the request only when the active menu is ready to repaint.
+    local function needs_paint()
+        local requested = repaint
+        repaint = false
+        return requested
+    end
     local function report(open)
         if challenge ~= 0 then
             pcall(vise.events.emit, "ifruit:page_v1", {
@@ -50,18 +58,25 @@ function API.bind(name, options)
     local function close()
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
+        repaint = false
         table.clear(inbox)
     end
     local function receive(d)
-        if type(d) ~= "table" or type(d.challenge) ~= "number" then return end
-        if d.kind == "probe" and d.target == target and target >= 0 then
+        if type(d) ~= "table" or target < 0 or d.target ~= target then return end
+        if d.kind == "repaint" then
+            repaint = true
+            return
+        end
+        if type(d.challenge) ~= "number" then return end
+        if d.kind == "probe" then
+            if d.repaint == true then repaint = true end
             if challenge ~= d.challenge then
                 challenge, seq = d.challenge, 0
                 table.clear(inbox)
             end
             age, reply = 0, true
         elseif challenge ~= 0 and d.challenge == challenge and d.app == name
-            and d.target == target and d.revision == revision and type(d.seq) == "number"
+            and d.revision == revision and type(d.seq) == "number"
             and d.seq > seq and #inbox < 4 then
             seq = d.seq
             table.insert(inbox, d)
@@ -69,7 +84,7 @@ function API.bind(name, options)
     end
     pcall(vise.events.on, "ifruit:handset_v1", receive)
     local function poll(rt, token)
-        if type(rt) ~= "number" or rt < 0 or token == nil then
+        if type(rt) ~= "number" or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 or token == nil then
             if target >= 0 then close() end
             return nil
         end
@@ -93,9 +108,7 @@ function API.bind(name, options)
     -- Merge one press only at the owning menu's dispatch point. Closing
     -- revokes the host queue and any held gesture as well as our inbox.
     local function step(rt, drawn, current, blocked, allowed, hit)
-        if blocked ~= false or drawn == nil or drawn ~= current
-            or type(allowed) ~= "table" or type(rt) ~= "number"
-            or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 then
+        if blocked ~= false or drawn == nil or drawn ~= current or type(allowed) ~= "table" then
             close()
             return nil
         end
@@ -113,6 +126,6 @@ function API.bind(name, options)
         if buttons[kind] and allowed[kind] == true then return kind, item, held end
         return nil
     end
-    return { poll = poll, close = close, step = step }
+    return { poll = poll, close = close, step = step, needs_paint = needs_paint }
 end
 return API

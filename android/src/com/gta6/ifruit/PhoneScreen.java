@@ -35,13 +35,15 @@ public final class PhoneScreen extends View {
     }
     private final RectF bounds = new RectF();
     private Bitmap frame;
+    private Runnable afterDraw;
 
     public PhoneScreen(Context context, AttributeSet attrs) {
         super(context, attrs);
     }
 
-    void setFrame(Bitmap bitmap) {
+    void setFrame(Bitmap bitmap, Runnable onDrawn) {
         frame = bitmap;
+        afterDraw = onDrawn;
         measureFrame();
         invalidate();
     }
@@ -81,5 +83,9 @@ public final class PhoneScreen extends View {
             canvas.restore();
         }
         canvas.drawBitmap(frame, null, bounds, paint);
+        if (afterDraw != null) {
+            post(afterDraw);
+            afterDraw = null;
+        }
     }
 }

@@ -159,7 +159,20 @@ function M.phone_action(menu, active, blocked)
 	local token = app.page .. ":" .. (app.cat or "") .. ":" .. serial .. (menu.in_car() and ":car" or ":foot")
 	polling = true
 	local a = handset.poll(rt.id, token)
-	if a == nil then return end
+	if a == nil then
+		-- The default renderer stops after the last group of opaque
+		-- rectangles. Repeat only the final rectangle on its own surface
+		-- so a new watcher sees the complete page without clearing it.
+		if rt.gen == gen and rt.at > #rt.boxes and handset.needs_paint and handset.needs_paint() then
+			if #rt.boxes >= 7 then
+				rt.at, rt.stay = #rt.boxes - 6, M.STAY - 1
+			else
+				-- An unchanged composition can produce an empty group.
+				rt.painted[1], rt.gen = "", -1
+			end
+		end
+		return
+	end
 	if a.kind == "tap" then
 		if painted ~= gen then return end
 		local x, y = a.x * 230, a.y * 402

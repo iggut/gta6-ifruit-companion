@@ -192,6 +192,7 @@ pub(super) fn phone(host: Host, capture: &Capture, interval: u32) -> Option<(u64
 }
 
 struct Target {
+    route: u32,
     display: Display,
     latest: Arc<LatestRgba>,
     screen: AtomicU64,
@@ -200,7 +201,11 @@ struct Target {
 impl Target {
     fn frame(&self, screen: u64, bytes: &[u8]) {
         let d = self.display;
-        if screen == 0 || !d.readable || bytes.len() != d.width as usize * d.height as usize * 4 {
+        if self.route != self.latest.route.load(Ordering::Acquire)
+            || screen == 0
+            || !d.readable
+            || bytes.len() != d.width as usize * d.height as usize * 4
+        {
             return;
         }
         // Screen IDs are stable for a GPU image. Do not mix a second image
@@ -212,8 +217,13 @@ impl Target {
             self.latest.reject(d.generation);
             return;
         }
-        self.latest
-            .publish_app(bytes, d.generation, d.width as usize, d.height as usize);
+        self.latest.publish_on_route(
+            bytes,
+            d.generation,
+            d.width as usize,
+            d.height as usize,
+            self.route,
+        );
     }
 }
 
@@ -259,15 +269,24 @@ impl TargetWatch {
         display: Option<Display>,
     ) {
         let display = display.filter(|d| d.readable);
-        if slot.as_ref().map(|w| w.target.display) == display {
+        // VISE can change pages while reusing a texture. Bind the route
+        // when scheduling reads, never when an old GPU result arrives.
+        let route = latest.route.load(Ordering::Acquire);
+        if slot.as_ref().map(|w| (w.target.display, w.target.route)) == display.map(|d| (d, route))
+        {
             return;
         }
+        let screen = slot
+            .as_ref()
+            .filter(|w| Some(w.target.display) == display)
+            .map_or(0, |w| w.target.screen.load(Ordering::Acquire));
         *slot = None;
         let Some(display) = display else { return };
         let target = Box::new(Target {
+            route,
             display,
             latest: latest.clone(),
-            screen: AtomicU64::new(0),
+            screen: AtomicU64::new(screen),
         });
         let user = std::ptr::from_ref(&*target) as usize;
         if let Some((handle, _)) = watch(
@@ -338,9 +357,48 @@ mod tests {
     }
 
     #[test]
+    fn delayed_target_callback_cannot_supply_a_new_pages_pixels() {
+        let latest = Arc::new(LatestRgba::new());
+        let display = Display {
+            id: 36,
+            generation: 7,
+            width: 2,
+            height: 4,
+            readable: true,
+        };
+        let watcher = |route| Target {
+            route,
+            display,
+            latest: latest.clone(),
+            screen: AtomicU64::new(0),
+        };
+        let old = watcher(1);
+        let now = std::time::Instant::now();
+        latest.update_display(Some(7), 60, now);
+        latest.route.store(2, Ordering::Release);
+        old.frame(10, &[1; 32]);
+        latest.update_display(Some(7), 60, now);
+        let mut pixels = vec![0; RGBA_BYTES];
+        assert!(
+            latest
+                .take_into(&mut pixels, std::time::Duration::ZERO)
+                .is_none()
+        );
+        watcher(2).frame(10, &[2; 32]);
+        old.frame(10, &[3; 32]);
+        latest.update_display(Some(7), 60, now);
+        let (_, stamp) = latest
+            .take_into(&mut pixels, std::time::Duration::ZERO)
+            .unwrap();
+        assert_eq!(stamp.route, 2);
+        assert!(pixels.iter().all(|v| *v == 2));
+    }
+
+    #[test]
     fn a_second_image_with_equal_dimensions_invalidates_the_capture() {
         let latest = Arc::new(LatestRgba::new());
         let target = Target {
+            route: 1,
             display: Display {
                 id: 36,
                 generation: 8,

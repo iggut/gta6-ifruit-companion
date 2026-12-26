@@ -15,12 +15,15 @@ final class PhoneSession {
     private boolean pressed;
     private long pressedAt;
     private long pressedRoute;
-    boolean touchOverHttp;
+    private boolean touchOverHttp;
+    private WsClient touchSocket;
     private float lastHttpX, lastHttpY;
     volatile boolean active = true;
     volatile long lastFrame;
     volatile CompanionClient.Status status;
     private volatile long inputBarrier = -1;
+    private long stagedRoute; // UI thread, most recent accepted video
+    private volatile long drawnRoute;
     boolean wakeSent;
     private volatile long fruitBowlRetryAt;
     private boolean fruitBowlAimActive; // command executor only
@@ -49,14 +52,57 @@ final class PhoneSession {
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.scopedInput != next.scopedInput
-                || prev.camera != next.camera || prev.routeId != next.routeId;
+                || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;
         if (changed) inputBarrier = now;
+        if (!next.frameRoutes || !next.phoneVisible || next.stowing) {
+            stagedRoute = drawnRoute = 0;
+        }
         status = next;
         return changed;
     }
 
     boolean allowsInput(long queuedAt) {
-        return !viewOnly() && queuedAt > inputBarrier;
+        return !viewOnly() && routePresented() && queuedAt > inputBarrier;
+    }
+
+    // Status and MJPEG are independent. A newer picture may be drawn
+    // first, but controls wait for both the status and a completed draw.
+    boolean routePresented() {
+        CompanionClient.Status s = status;
+        return s != null && (!s.frameRoutes || (drawnRoute != 0 && drawnRoute == s.routeId));
+    }
+
+    private static boolean older(long candidate, long reference) {
+        return reference != 0 && (int)(candidate - reference) < 0;
+    }
+
+    boolean stageFrame(long route, long now) {
+        if (!acceptsFrame()) return false;
+        if (status.frameRoutes) {
+            if (route < 1 || route > 0xffff_ffffL || older(route, status.routeId)
+                    || older(route, stagedRoute)) return false;
+            if (route != stagedRoute) {
+                drawnRoute = 0;
+                stagedRoute = route;
+                inputBarrier = now;
+            }
+        }
+        lastFrame = now;
+        return true;
+    }
+
+    void presented(long route, long now) {
+        if (route != 0 && route == stagedRoute && drawnRoute != route) {
+            inputBarrier = now;
+            drawnRoute = route;
+        }
+    }
+
+    void videoLost(long now) {
+        if (status != null && status.frameRoutes) {
+            stagedRoute = drawnRoute = 0;
+            inputBarrier = now;
+        }
     }
 
     boolean allowsKeys(List<String> keys, long queuedAt, long expectedRoute) {
@@ -144,6 +190,8 @@ final class PhoneSession {
     }
 
     // A stalled picture must block new input but must not strand an existing press.
+    boolean touching() { return pressed; }
+
     boolean acceptTouch(boolean down, long queuedAt, long now, long expectedRoute) {
         if (!active || (!down && !pressed)) return false;
         if (pressed && expectedRoute != pressedRoute) return false;
@@ -153,6 +201,7 @@ final class PhoneSession {
                 || !live(now) || now - queuedAt > 350)) return false;
         if (!pressed) {
             touchOverHttp = false;
+            touchSocket = null;
             pressedAt = queuedAt;
             pressedRoute = expectedRoute;
         }
@@ -167,6 +216,21 @@ final class PhoneSession {
     boolean cancelLift(long queuedAt) {
         CompanionClient.Status s = status;
         return s == null || s.inputRoute() != pressedRoute || !allowsInput(pressedAt) || !allowsInput(queuedAt);
+    }
+
+    // Pin every move and lift to the original press. After a disconnect
+    // a move sent as a new HTTP press could turn a drag into a selection.
+    void deliverTouch(WsClient available, boolean initial, float x, float y,
+                      boolean down, boolean cancel, long heldMs) throws Exception {
+        if (initial) touchSocket = available;
+        WsClient socket = touchSocket;
+        if (!down) touchSocket = null;
+        if (socket != null) {
+            String json = CompanionClient.touchJson(x, y, down, cancel, heldMs, pressedRoute);
+            if (socket.dispatchTouch(json, initial)) return;
+            touchSocket = null;
+        }
+        if (initial || touchOverHttp) touch(x, y, down, cancel, heldMs);
     }
 
     void touch(float x, float y, boolean down, boolean cancel, long heldMs) throws Exception {

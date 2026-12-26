@@ -51,6 +51,7 @@ public final class CompanionClient {
         public boolean tapSelect;
         public boolean managedApp;
         public boolean scopedInput;
+        public boolean frameRoutes;
         public long routeId;
         public boolean camera;
         public boolean thirdPersonPhone;
@@ -73,6 +74,7 @@ public final class CompanionClient {
         void normalizeControls() {
             // Conflicting app modes must never fall back to game controls.
             if ((menuTouch && !touch) || (managedApp && touch)) viewOnly = true;
+            if (frameRoutes && !scopedInput) viewOnly = true;
             if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = false;
@@ -150,6 +152,7 @@ public final class CompanionClient {
         s.tapSelect = o.optBoolean("tap_select", false);
         s.managedApp = o.optBoolean("managed_app", false);
         s.scopedInput = o.optBoolean("scoped_input", false);
+        s.frameRoutes = o.optBoolean("frame_routes", false);
         s.routeId = o.optLong("route_id", 0L);
         // optLong would silently truncate a fractional route.
         if (s.scopedInput && !(o.opt("route_id") instanceof Integer || o.opt("route_id") instanceof Long)) {

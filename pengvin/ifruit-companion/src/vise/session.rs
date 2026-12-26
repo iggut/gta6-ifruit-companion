@@ -316,6 +316,36 @@ impl Session {
         }
     }
 
+    /// No picture yet, an earlier page, or the current page. A static
+    /// target may have stopped drawing before we registered the watcher.
+    pub(crate) fn viewer_tick(
+        &mut self,
+        display: Option<Display>,
+        now: Instant,
+        picture_current: Option<bool>,
+    ) -> Option<Value> {
+        let display = display.filter(|d| d.readable && d.id >= 0);
+        let Some(current) = picture_current else {
+            // Request pixels only. Do not establish a challenge or accept
+            // any input until the first image has actually been published.
+            self.tick(None, now);
+            let d = display?;
+            if self
+                .last_probe
+                .is_some_and(|last| now.duration_since(last) < PROBE)
+            {
+                return None;
+            }
+            self.last_probe = Some(now);
+            return Some(json!({"kind":"repaint", "target":d.id}));
+        };
+        let mut command = self.tick(display, now)?;
+        if !current && command["kind"] == "probe" {
+            command["repaint"] = Value::Bool(true);
+        }
+        Some(command)
+    }
+
     pub(crate) fn tick(&mut self, display: Option<Display>, now: Instant) -> Option<Value> {
         let display = display.filter(|d| d.readable && d.id >= 0);
         if self.provider.is_some() || self.display != display || self.expired(now) {

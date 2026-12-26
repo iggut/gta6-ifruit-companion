@@ -48,11 +48,24 @@ local function tap(seq, name, revision)
     })
 end
 
-assert(app.poll(77, "radar") == nil)
+-- A redraw can precede the first challenge. It must never arm controls.
+local function repaint(target)
+    listener({target = target, kind = "repaint"})
+end
+repaint(77)
+assert(app.poll(77, "radar") == nil and not app.needs_paint())
+repaint(78)
+listener({target = 78, kind = "probe", challenge = 3, repaint = true})
+assert(not app.needs_paint())
+repaint(77)
+repaint(77)
+assert(app.poll(77, "radar") == nil and #sent == 0)
+assert(app.needs_paint() and not app.needs_paint())
 probe(78, 3)
 assert(app.poll(77, "radar") == nil and #sent == 0)
-probe(77, 3)
+listener({target = 77, challenge = 3, kind = "probe", repaint = true})
 assert(app.poll(77, "radar") == nil and #sent == 1)
+assert(app.needs_paint() and not app.needs_paint())
 assert(sent[1].app == "example.weather" and sent[1].open)
 tap(1, "another", 1)
 assert(app.poll(77, "radar") == nil)
@@ -67,8 +80,9 @@ assert(app.poll(77, "forecast") == nil)
 tap(4, nil, 2)
 assert(app.poll(77, "forecast").kind == "tap")
 tap(5, nil, 2)
+repaint(77)
 app.close()
-assert(not sent[3].open)
+assert(not sent[3].open and not app.needs_paint())
 assert(app.poll(77, "forecast") == nil)
 tap(6, nil, 2)
 assert(app.poll(77, "forecast") == nil)
@@ -94,6 +108,7 @@ local function connect(challenge)
     return owner
 end
 local first = connect(4)
+assert(not menu.needs_paint())
 send("down", 1, first)
 send("back", 2, first)
 assert(step(false) == "down" and step(false) == "back" and step(false) == nil)
@@ -106,7 +121,8 @@ for _ = 1, 3 do assert(step(false) == nil) end
 -- including events still in flight when the same menu becomes active again.
 send("down", 6, first)
 send("accept", 7, first)
-assert(step(true) == nil and not sent[#sent].open)
+repaint(77)
+assert(step(true) == nil and not sent[#sent].open and not menu.needs_paint())
 local count = #sent
 probe(77, 5)
 send("accept", 8, first)
@@ -143,6 +159,18 @@ assert(k == "accept" and index == 7 and duration == 875)
 send("accept", 2, third)
 assert(menu.step(nil, "books", "books", false, allowed) == nil and not sent[#sent].open)
 print("Menu actions, physical holds, stale input, visible hits and handoff passed")
+
+local idle = sdk().bind("example.static")
+for _, bad in {-1, 3.5, 2147483648} do
+    idle.poll(bad, "page")
+    repaint(bad)
+    assert(not idle.needs_paint())
+end
+idle.poll(77, "page")
+repaint(77)
+idle.poll(78, "page")
+assert(not idle.needs_paint())
+print("One-shot redraw, blocked input and target changes passed")
 LUA
 } >"$test_file"
 "${LUAU:-luau}" "$test_file"

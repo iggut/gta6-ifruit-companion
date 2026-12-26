@@ -382,6 +382,27 @@ end"#,
             all.iter()
                 .all(|(path, _)| *path != "lib/list_menu_helpers.luau")
         );
+        if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
+            let (_, screen) = all
+                .iter()
+                .find(|(path, _)| *path == "lib/contractor_screen.luau")
+                .unwrap();
+            let exercise = include_str!("../../tests/contractor.luau")
+                .replace("-- INSERT SDK", MODULE)
+                .replace(
+                    "-- INSERT SCREEN",
+                    screen.trim_end().strip_suffix("return M").unwrap(),
+                );
+            let file = stage.join("test-screen.luau");
+            fs::write(&file, exercise).unwrap();
+            assert!(
+                std::process::Command::new(luau)
+                    .arg(file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         fs::write(stage.join("lib/contractor_screen.luau"), "-- custom").unwrap();
         let remaining = overlays(&mods, &stage);
         assert_eq!(remaining.len(), 3);

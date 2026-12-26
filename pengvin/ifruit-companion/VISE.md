@@ -38,6 +38,8 @@ end
 
 Use the numeric render target ID. Compare the drawn page key to the current menu key, a string or number that changes when row identities, available actions, confirmation state or the visible menu change. Keep the key stable across ordinary repaints. Pass a physical press name or `nil` for `pressed` and a boolean for `held`, including the delay between repeats. Only an explicit `false` for `blocked` allows remote input. A physical hold, invalid target or stale layout cancels pending gestures and queued actions. Call `if phone then phone.close() end` on every detach, handoff, unload or loss of input ownership, even if the menu stops ticking.
 
+Android waits for a picture captured after the menu acknowledges the current page. If your menu stops drawing when idle, check `if phone and phone.needs_paint and phone.needs_paint() then dirty = true end` after `step`. Redraw the same layout on the attached target without changing its page key. This consumes a request for fresh pixels, including when a viewer joins an already open menu. The request carries no input. Apps that paint continuously can skip this check.
+
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
 ## Drawing touch targets

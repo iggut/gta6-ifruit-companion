@@ -110,7 +110,14 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		-- viewport or page must finish every graphics batch before use.
 		allowed.accept = ready
 		local key, index = phone.step(rt, t.shown, current, t.paint ~= current, allowed, ready and hit or nil)
-		if not key then return end
+		if not key then
+			-- A fresh watcher needs one draw of the static target. Invalidate
+			-- just the header and let real_step submit its usual graphics list.
+			if ready and type(phone.needs_paint) == "function" and phone.needs_paint() then
+				painted[1], p_gen = "", -1
+			end
+			return
+		end
 		if key == "back" then
 			open, dirty = false, true
 		elseif key == "up" or key == "down" then
