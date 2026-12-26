@@ -118,6 +118,27 @@ local function expect_row(y, row)
     local a = send("tap", y)
     assert(a and a.kind == "accept" and a.row == row, "wrong row " .. row)
 end
+-- A complete list must reject actions that were in flight when
+-- another app replaced the display, including Back and navigation.
+for _, kind in {"tap", "back", "down", "tab_right", "accept", "scroll"} do
+    reported = 321
+    local before = arm()
+    expect_row(111, 1)
+    reported = 322
+    assert(send(kind, 111, before, 1) == nil and not page.open, "foreign surface accepted " .. kind)
+    reported = 321
+    assert(send("tap", 111, before) == nil, "old action survived handover")
+end
+arm()
+reported = 35
+assert(send("tap", 111) == nil and not page.open, "stock surface reused after verification")
+reported = 321
+arm()
+car = not car
+assert(send("tap", 111) == nil and not page.open, "old vehicle context accepted a tap")
+car = not car
+-- Exercise the original stock-ID fallback before any verified reading.
+verified, reported = false, 35
 local old = arm()
 partial(2)
 assert(send("accept") == nil and send("tap", 90) == nil)
@@ -125,15 +146,24 @@ expect_row(111, 1)
 assert(page.settle_home_back and page.revision == old and send("back").kind == "back")
 reported = 322
 assert(send("tap", 111) == nil)
+assert(not page.open)
+finish()
 reported, rt.was = 35, -1
-assert(send("tap", 111) == nil)
+arm()
+assert(send("tap", 111) == nil and not page.open)
 reported, rt.was = 321, 35
+arm()
+partial(1)
 expect_row(111, 1)
 -- An implementation that reports direct attachments must never fall
 -- back to a stock reading after the surface has been replaced.
 reported = 35
 assert(send("tap", 111) == nil)
+assert(not page.open)
+finish()
 reported, focus = 321, 1
+arm()
+partial(2)
 assert(send("tap", 111) == nil)
 focus = nil
 changing = true

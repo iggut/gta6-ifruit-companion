@@ -50,6 +50,8 @@ if not bound then handset = { poll = function() end, close = function() end } en
 local content = 0
 local drawn: string? = nil
 local icons = {}
+local dots = {}
+local verified = nil
 -- A script unload can evict the shared picture while ui_kit_draw still
 -- caches its key. Probe only the known kit on the folder's own target.
 local hasKit, kit = pcall(require, "ui_kit_font")
@@ -119,7 +121,7 @@ local function phone_detach()
     edit(
         &mut s,
         "local function set_closed()\n    state.open = false",
-        "local function set_closed()\n    atlasTimer = 0\n    release_handset()\n    state.open = false",
+        "local function set_closed()\n    atlasTimer = 0\n    verified = nil\n    release_handset()\n    state.open = false",
     )?;
     edit(
         &mut s,
@@ -144,6 +146,23 @@ local function phone_detach()
             }
         end"#,
     )?;
+    // Derive page targets from the same draw pass as the icons. Leave
+    // a gap between tiny dots and enlarge only their outside edges.
+    edit(
+        &mut s,
+        "            local dx = dx0 + p * dot_gap",
+        r#"            local dx = dx0 + p * dot_gap
+            if state.mode == "phone" then
+                local center = dx + dot_sz / 2 - X
+                local radius = dot_gap * 0.44
+                local outer = 28 * s
+                dots[p + 1] = {
+                    left = (center - (if p == 0 then outer else radius)) / W,
+                    right = (center + (if p == page_count - 1 then outer else radius)) / W,
+                    y = (dy + dot_sz / 2 - Y) / H, half = 22 * s / H,
+                }
+            end"#,
+    )?;
     edit(
         &mut s,
         "            Draw.set_screen(RT_W, RT_H)",
@@ -153,6 +172,7 @@ local function phone_detach()
         &mut s,
         "            local ok, err = pcall(draw_folder, 0, 0, Draw.width(), 1080)",
         r#"            table.clear(icons)
+            table.clear(dots)
             local ok, err = pcall(draw_folder, 0, 0, Draw.width(), 1080)
             if ok then drawn = page_key() else release_handset() end"#,
     )?;
@@ -177,9 +197,26 @@ local function read_handset(sig, pressed)
     end
     local action = handset.poll(phone.rt, drawn, not atlasReady)
     if action == nil then return end
+    -- The HUD getter can keep reporting the saved stock ID until
+    -- this phone first reports the folder's own render target.
+    local shown = entity_rt_id(phone.on)
+    if shown == phone.rt then verified = phone.on end
+    if (shown ~= phone.rt and (verified == phone.on or phone.was_rt < 0 or shown ~= phone.was_rt))
+        or find_phone_entity() ~= phone.on then
+        release_handset()
+        return
+    end
     if action.kind ~= "back" and not check_atlas(0, true) then return end
     if action.kind == "tap" then
         if action.held_ms ~= nil or type(action.x) ~= "number" or type(action.y) ~= "number" then return end
+        for number, dot in dots do
+            if action.x >= dot.left and action.x < dot.right and math.abs(action.y - dot.y) < dot.half then
+                -- Change only the visible page. Never set ACT_ACCEPT.
+                local column = (state.sel - 1) % PAGE_SIZE
+                state.sel = math.min(#apps, (number - 1) * PAGE_SIZE + column + 1)
+                return
+            end
+        end
         local hit = nil
         for idx, icon in icons do
             local dx, dy = (action.x - icon.x) / icon.rx, (action.y - icon.y) / icon.ry

@@ -2,6 +2,7 @@
 -- Read tap points from the actual draw calls, including the short last page.
 local listeners, names, launches = {}, {}, {}
 local tick, page, held, selected
+local phoneInHand, reported = "phone", nil
 local surface, launch, busy, watched = 35, false, false, false
 local atlas, canLoad, loads, checks = true, true, 0, 0
 local key = "0xBBA10EB7CA441936"
@@ -16,10 +17,10 @@ local function call(hash, _sig, _entity, _slot, target)
     end
     if name == "PLAYER::PLAYER_PED_ID" then return "player" end
     if name == "ENTITY::DOES_ENTITY_EXIST" then return true end
-    if name == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return "phone" end
+    if name == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return phoneInHand end
     if name == "MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED" or name == "ENTITY::GET_ENTITY_MODEL" then return 53 end
     if name == "GRAPHICS::_ALLOCATE_RENDER_TARGET" then return 321 end
-    if name == "HUD::_GET_ENTITY_RENDER_TARGET_ID" then return surface end
+    if name == "HUD::_GET_ENTITY_RENDER_TARGET_ID" then return reported or surface end
     if name == "GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY" then surface = target end
     if name == "HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID" then return 1 end
 end
@@ -55,12 +56,17 @@ local vise = {
     joaat=function() return 888 end,
     on_tick=function(fn) tick = fn end,
 }
-local icons, labels, joins = {}, {}, {}
+local icons, labels, joins, dots = {}, {}, {}, {}
 local width = 1080 * 690 / 1206
 local draw = {
     width=function() return width end, backend=function() return "game" end,
-    begin_frame=function() table.clear(icons) table.clear(labels) table.clear(joins) selected = nil end,
-    end_frame=noop, set_screen=noop, rect=noop, shape=noop, round_rect=noop,
+    begin_frame=function() table.clear(icons) table.clear(labels) table.clear(joins) table.clear(dots) selected = nil end,
+    end_frame=noop, set_screen=noop, rect=noop, round_rect=noop,
+    shape=function(kind, x, y, w, h)
+        if kind == "circle" and w < 30 then
+            table.insert(dots, {(x+w/2)/width, (y+h/2)/1080})
+        end
+    end,
     image=function(pic, x, y, w, h)
         icons[pic.name] = {(x + w / 2) / width, (y + h / 2) / 1080, top=y / 1080}
         joins[pic.name] = {(x + w / 2) / width, (y + h + h / 24) / 1080}
@@ -137,6 +143,43 @@ tap({labels["App 1"][1], (labels["App 1"][2] + icons["App 4"].top) / 2}) step()
 tap({(icons["App 1"][1] + icons["App 2"][1]) / 2, icons["App 1"][2]}) step()
 assert(selected == "App 1" and #launches == 0, "held tap, locked icon, label or gap acted on a tile")
 
+local first = page
+assert(#dots == 2)
+tap(dots[1]) step(2)
+tap({0.5, dots[1][2]}) step(2)
+send("tap", dots[2], page, 900) step(2)
+assert(selected == "App 1" and first.revision == page.revision, "active, ambiguous or held dot")
+tap(dots[2])
+tap(icons["App 5"])
+step(3) probe()
+assert(selected == "App 10" and labels["App 12"] and not labels["App 1"], "dot missed page two")
+assert(page.revision ~= first.revision and #launches == 0, "dot launched a tile")
+tap(dots[1], first) step()
+assert(selected == "App 10", "stale dot crossed pages")
+tap(dots[1]) step(3) probe()
+assert(selected == "App 1" and #launches == 0, "short page dot missed")
+for _, kind in {"tap", "back", "tab_right", "down"} do
+    local prior = page
+    surface = 322
+    send(kind, icons["App 5"]) step()
+    assert(not page.open and surface == 322 and #launches == 0, "foreign display accepted " .. kind)
+    surface = 321
+    tap(icons["App 5"], prior) step(2)
+    challenge += 1
+    probe()
+    assert(selected == "App 1" and page.revision ~= prior.revision and #launches == 0)
+end
+
+reported = 35
+tap(dots[2]) step()
+assert(not page.open and selected == "App 1", "reused stock ID after verified attachment")
+reported = nil
+step(2) probe()
+phoneInHand = "other"
+tap(icons["App 5"]) step()
+assert(not page.open and #launches == 0, "action followed an old phone entity")
+phoneInHand = "phone"
+step(2) probe()
 held = "DPAD_RIGHT"
 step()
 assert(not page.open, "physical navigation did not revoke phone control")
@@ -178,11 +221,14 @@ assert(#launches == 0, "a press survived app reordering")
 -- swipe must not move the highlight when there is only a single page.
 assert(page.swipe_pages)
 send("tab_right")
-local full = apps
+local full, oldDot = apps, dots[2]
 apps = table.move(full, 1, 9, 1, {})
 refresh()
 step(3) probe()
 assert(not page.swipe_pages and selected == "App 2" and not labels["App 10"])
+assert(#dots == 0)
+tap(oldDot) step(2)
+assert(selected == "App 2" and #launches == 0, "retired page dot changed a single-page list")
 apps = full
 refresh()
 step(3) probe()
@@ -218,7 +264,9 @@ assert(not page.open and surface == 35 and #launches == 2 and launches[2] == 105
 step(5)
 assert(#launches == 2 and not watched, "duplicate launch or stuck Select")
 open()
+reported = 35
 tap(joins["App 7"]) step(6)
+reported = nil
 assert(#launches == 3 and launches[3] == 107 and not watched, "tap between icon and its label missed")
 open()
 atlas, canLoad = false, false

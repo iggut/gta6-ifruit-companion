@@ -86,6 +86,8 @@ For a folder or gallery, pass `{swipe_pages = true}` as the second argument to `
 
 For a changing page count, keep the options table and set `options.swipe_pages = pageCount > 1` before polling. The SDK starts a fresh revision whenever this flag changes. Update your page key whenever the visible items or their actions change, even if the page number stays the same.
 
+The Apps folder also handles short taps on page dots. It measures each dot while drawing the page and clears those hit areas on every redraw. A tap moves the highlight to the same position on the chosen page, or the last item on a shorter page. Only a separate tap on a tile or an explicit Select can launch an app.
+
 Android checks the `swipe_pages` status flag against the displayed frame before showing paging instructions. On a direct-touch menu, the controls sheet labels LB and RB **Previous** and **Next**. Handle `tab_left` and `tab_right` the same way for swipes and buttons. A menu that also sets `tap_select` keeps its highlight controls and gets the swipe hint only. Turn paging off on detail pages where dragging adjusts values.
 
 If your menu briefly blocks Cancel after closing, bind with `{settle_home_back = true}`. When a handset Back returns directly to Home, a second explicit Back on the same tile can wait up to 1.2 seconds for the game controls to return. Local input, loss of focus, a new touch or a change of tile cancels the wait. Closing the menu alone never requests another Back. Leave this option off for menus that release controls immediately.
@@ -113,6 +115,8 @@ For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It re
 If a loading screen supports Back, call `phone.poll(target, pageKey, true)` while that screen is painted and attached. ViceGarage uses this for its splash and empty section list. Boat Hoes uses it while the boat list loads. The third argument limits input to a single Back. Changing it clears pending actions and starts a new page revision, even on a reused target.
 
 For menus drawn over several frames, The Contractor waits for a successful draw from the current page before offering Back. Skipped frames and the tail of the previous page do not count. Give each new page its own key. Check the active page and phone surface again before acting on Back, and let physical controls take priority. Switch to full input only after the last batch of rows is visible.
+
+The Contractor and the Apps folder check the phone attachment again when an action arrives. Some builds keep reporting the saved stock render target while the mod is visible. The adapters tolerate that reading only until they observe their own target on the attachment. If another target takes over, they discard the pending action and close the old input session. The Contractor also rejects a page drawn before the player entered or left a vehicle.
 
 ```luau
 -- The same physical input and ownership checks apply before every poll.

@@ -252,14 +252,14 @@ function M.phone_action(menu, active, blocked)
 	if active == nil or active ~= app or blocked or building ~= nil or KEYS.busy() or not menu.is_open()
 		or menu ~= controls or menu.changing == nil or menu.changing() or not same_rows(layout)
 		or not phone.out or rt.id < 0 or rt.ent == nil or rt.ent ~= phone.ent
-		or layout.target ~= rt.id or layout.entity ~= rt.ent then
+		or layout.target ~= rt.id or layout.entity ~= rt.ent or layout.car ~= menu.in_car() then
 		M.phone_close()
 		return
 	end
 	local token = app.page .. ":" .. (app.cat or "") .. ":" .. serial .. ":" .. tostring(layout.sel)
 		.. (menu.in_car() and ":car" or ":foot")
 	if not shown then
-		if layout ~= composed or rt.gen ~= gen or layout.car ~= menu.in_car() or not owns_surface() then
+		if layout ~= composed or rt.gen ~= gen or not owns_surface() then
 			M.phone_close()
 			return
 		end
@@ -286,15 +286,19 @@ function M.phone_action(menu, active, blocked)
 		end
 		return
 	end
+	-- A completed draw can outlive its attachment. Check again on
+	-- delivery, even for Back, and retire the entire old inbox.
+	if not owns_surface() then
+		M.phone_close()
+		return
+	end
 	if a.kind == "tap" then
 		if composed.sel ~= active.sel or menu.highlighted() ~= active.sel then return end
 		if painted ~= gen then
 			-- Only positional taps on a stable list can outlive its old
 			-- highlight. Confirmations and focus-based Select wait for paint.
 			if app.page ~= "home" and app.page ~= "work" and app.page ~= "cat" then return end
-			if shown.car ~= menu.in_car() or shown.sel == active.sel
-				or shown.note ~= active.note or shown.flash ~= active.flash then return end
-			if not owns_surface() then return end
+			if shown.sel == active.sel or shown.note ~= active.note or shown.flash ~= active.flash then return end
 		end
 		local x, y = a.x * 230, a.y * 402
 		for row, box in shown.hits do
@@ -311,7 +315,7 @@ function M.phone_action(menu, active, blocked)
 	elseif a.kind == "back" then
 		return {kind = a.kind}
 	elseif (a.kind == "accept" or a.kind == "scroll") and painted == gen
-		and shown.sel == active.sel and menu.highlighted() == active.sel and owns_surface() then
+		and shown.sel == active.sel and menu.highlighted() == active.sel then
 		return {kind = a.kind, rows = a.rows, scrolled = handset.scrolled}
 	end
 end"#,
