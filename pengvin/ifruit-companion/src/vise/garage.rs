@@ -35,7 +35,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function giveBack()",
-        r#"local gestures = {swipe_pages = false}
+        r#"local gestures = {swipe_pages = false, swipe_rows = true}
 local bound, handset = pcall(function() return require("ifruit_phone").bind(SELF, gestures) end)
 if not bound then handset = { poll = function() end, close = function() end } end
 local revision = 0
@@ -56,7 +56,10 @@ local function giveBack()
         "local function listPage(s: any, all: { any })",
         r#"local function page()
     local level = if asking then "ask" elseif inside then "detail" else "list"
-    return table.concat({revision, tab, level, if inside then inside.i else 0}, ":")
+    -- Select depends on the current highlight. Row taps also depend on
+    -- which part of the list was visible when the press began.
+    local focus = if asking then tostring(yes) elseif inside then row else at[tab]
+    return table.concat({revision, tab, level, if inside then inside.i else 0, focus, first[tab] or 1}, ":")
 end
 
 local function hit(x, y, w, h, kind, index)
@@ -159,6 +162,13 @@ local function remote(s, all, r)
     local action = handset.poll(surface, layout, waiting)
     if not action then return end
     if waiting then return if action.kind == "back" then "back" else nil end
+    if action.kind == "scroll" then
+        if asking then yes = action.rows < 0
+        elseif r then row = math.clamp(row + action.rows, 1, math.max(1, #things(r)))
+        else at[tab] = math.clamp(at[tab] + action.rows, 1, math.max(1, #s.rows)) end
+        if page() ~= layout then handset.scrolled() end
+        return "switched"
+    end
     if action.kind ~= "tap" then return action.kind end
     local x, y = action.x * (1080 * W / H), action.y * 1080
     -- A control painted inside a card takes priority over the card.

@@ -11,6 +11,7 @@ use std::{
 const PROBE: Duration = Duration::from_millis(95);
 const TIMEOUT: Duration = Duration::from_millis(450);
 const LIMIT: usize = 12;
+const ROW_STEP: f32 = 0.067;
 
 #[derive(Deserialize, Debug, PartialEq, Eq)]
 pub(crate) struct Page {
@@ -26,7 +27,19 @@ pub(crate) struct Page {
     #[serde(default)]
     swipe_pages: bool,
     #[serde(default)]
+    swipe_rows: bool,
+    #[serde(default)]
     settle_home_back: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScrollReceipt {
+    app: String,
+    target: i32,
+    challenge: u32,
+    revision: u32,
+    scroll_seq: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +100,7 @@ pub(crate) struct Session {
     queue: VecDeque<(Action, Instant)>,
     sent: Option<Instant>,
     feedback: Option<Cue>,
+    scroll_pending: bool,
 }
 impl Session {
     #[cfg(test)]
@@ -103,6 +117,7 @@ impl Session {
                 tap_select: false,
                 back_only: false,
                 swipe_pages: false,
+                swipe_rows: false,
                 settle_home_back: false,
             },
             now,
@@ -111,6 +126,7 @@ impl Session {
 
     pub(crate) fn cancel(&mut self) {
         self.feedback = None;
+        self.scroll_pending = false;
         self.clear_pending();
     }
     fn clear_pending(&mut self) {
@@ -138,7 +154,9 @@ impl Session {
             && !self.expired(Instant::now())
     }
     pub(crate) fn requires_route(&self) -> bool {
-        self.provider.is_some() || self.back_only()
+        self.provider.is_some()
+            || self.back_only()
+            || self.owner.as_ref().is_some_and(|p| p.swipe_rows)
     }
     pub(crate) fn attached_page(&self) -> bool {
         self.owner.is_some()
@@ -178,9 +196,30 @@ impl Session {
         }
         self.feedback
     }
+    // A highlight can change long before the final sprite batch arrives.
+    // Accept a receipt only for the exact scroll still awaiting a result.
+    pub(super) fn confirm_scroll(&mut self, receipt: &ScrollReceipt, now: Instant) -> bool {
+        if self.scroll_pending
+            && self.seq == receipt.scroll_seq
+            && self.recent_cue(now) == Some(Cue::Move)
+            && self.owner.as_ref().is_some_and(|p| {
+                p.swipe_rows
+                    && p.target == receipt.target
+                    && p.app == receipt.app
+                    && p.challenge == receipt.challenge
+                    && p.revision == receipt.revision
+            })
+        {
+            self.feedback = None;
+            self.scroll_pending = false;
+            return true;
+        }
+        false
+    }
     pub(crate) fn page_cue(&self, page: &Page, now: Instant) -> Option<Cue> {
         let old = self.owner.as_ref()?;
-        if page.app != old.app
+        if self.scroll_pending
+            || page.app != old.app
             || page.target != old.target
             || page.challenge != old.challenge
             || page.revision < old.revision
@@ -212,6 +251,7 @@ impl Session {
                     p.tap_select,
                     p.back_only,
                     p.swipe_pages,
+                    p.swipe_rows,
                     p.settle_home_back,
                     s.conflict,
                 )
@@ -354,6 +394,22 @@ impl Session {
             }
             return;
         }
+        // A selection-sensitive list retires its route after moving. Send
+        // the whole drag once, so no step has to cross that boundary.
+        if finger.axis == Some(1) && self.owner.as_ref().is_some_and(|p| p.swipe_rows) {
+            let delta = finger.anchor[1] - position[1];
+            if down {
+                self.finger = Some(finger);
+            } else if delta.abs() >= ROW_STEP && dy.abs() > dx.abs() {
+                self.push(Action {
+                    kind: "scroll",
+                    x: 0.,
+                    y: delta,
+                    held_ms: None,
+                });
+            }
+            return;
+        }
         if self.provider.is_some()
             && let Some(axis) = finger.axis
         {
@@ -381,7 +437,7 @@ impl Session {
         if let Some(axis) = finger.axis {
             // Drag the list with the finger. Horizontal movement follows
             // the direction of the gesture (folder navigation and steppers).
-            let step = if axis == 1 { 0.067 } else { 0.15 };
+            let step = if axis == 1 { ROW_STEP } else { 0.15 };
             for _ in 0..5 {
                 let amount = position[axis] - finger.anchor[axis];
                 if amount.abs() < step {
@@ -506,6 +562,9 @@ impl Session {
         if let Some(ms) = a.held_ms {
             event["held_ms"] = ms.into();
         }
+        if a.kind == "scroll" {
+            event["rows"] = ((a.y / ROW_STEP) as i32).clamp(-5, 5).into();
+        }
         Some(event)
     }
 
@@ -571,6 +630,7 @@ impl Session {
             }
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
+            self.scroll_pending = a.kind == "scroll" && self.owner.is_some();
             self.feedback = match a.kind {
                 "tap" | "accept" => Some(Cue::Select),
                 "back" => Some(Cue::Back),

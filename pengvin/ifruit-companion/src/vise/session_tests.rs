@@ -22,6 +22,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         tap_select: false,
         back_only: false,
         swipe_pages: false,
+        swipe_rows: false,
         settle_home_back: false,
     }
 }
@@ -323,6 +324,104 @@ fn paged_swipes_commit_once_on_lift_and_respect_the_active_layout() {
     s.touch(Some((0.7, 0.4, true)), None);
     s.touch(Some((0.25, 0.4, false)), None);
     assert!(pending(&s).iter().all(|&k| k == "left") && s.queue.len() >= 2);
+}
+
+#[test]
+fn row_swipes_commit_one_bounded_move_before_the_selection_changes() {
+    let (mut s, c, now) = connected();
+    let list = |rev| Page {
+        swipe_rows: true,
+        swipe_pages: true,
+        ..page(c, rev)
+    };
+    assert!(s.acknowledge(list(1), now));
+    assert!(s.requires_route());
+    for y in [0.8, 0.5, 0.2] {
+        s.touch(Some((0.5, y, true)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.5, 0.1, false)), None);
+    assert_eq!(pending(&s), ["scroll"]);
+    let a = s.next_action(SCREEN.id, now).unwrap();
+    assert_eq!(a["rows"], 5);
+    assert_eq!(a["revision"], 1);
+    s.touch(Some((0.5, 0.1, true)), None);
+    s.touch(Some((0.5, 0.31, false)), None);
+    assert_eq!(s.queue.front().unwrap().0.kind, "scroll");
+    assert!(s.acknowledge(list(2), now));
+    assert!(s.queue.is_empty());
+    for (x, y) in [(0.5, 0.45), (0.5, 0.51), (0.9, 0.61)] {
+        s.touch(Some((0.5, 0.45, true)), None);
+        s.touch(Some((0.5, 0.2, true)), None);
+        s.touch(Some((x, y, false)), None);
+        assert!(s.queue.is_empty());
+    }
+    s.touch(Some((0.5, 0.2, true)), None);
+    assert!(s.acknowledge(list(3), now));
+    s.touch(Some((0.5, 0.8, false)), None);
+    assert!(s.queue.is_empty());
+    s.touch(Some((0.5, 0.2, true)), None);
+    s.touch(Some((0.5, 0.41, false)), None);
+    assert_eq!(
+        s.next_action(SCREEN.id, now + Duration::from_millis(80))
+            .unwrap()["rows"],
+        -3
+    );
+    s.touch(Some((0.8, 0.4, true)), None);
+    s.touch(Some((0.1, 0.4, false)), None);
+    assert_eq!(pending(&s), ["tab_right"]);
+    assert!(s.acknowledge(page(c, 4), now));
+    assert!(!s.requires_route());
+}
+
+#[test]
+fn only_the_list_that_moved_can_confirm_its_scroll_once() {
+    let (mut s, c, now) = connected();
+    s.acknowledge(
+        Page {
+            swipe_rows: true,
+            ..page(c, 2)
+        },
+        now,
+    );
+    let mut receipt = ScrollReceipt {
+        app: "contractor".into(),
+        target: SCREEN.id,
+        revision: 2,
+        challenge: c,
+        scroll_seq: 1,
+    };
+    let swipe = |s: &mut Session, at| {
+        s.touch(Some((0.5, 0.8, true)), None);
+        s.touch(Some((0.5, 0.5, false)), None);
+        assert_eq!(s.next_action(SCREEN.id, at).unwrap()["kind"], "scroll");
+    };
+    assert!(!s.confirm_scroll(&receipt, now));
+    swipe(&mut s, now);
+    receipt.app = "foreign".into();
+    assert!(!s.confirm_scroll(&receipt, now));
+    receipt.app = "contractor".into();
+    receipt.revision = 1;
+    assert!(!s.confirm_scroll(&receipt, now));
+    receipt.revision = 2;
+    assert!(s.confirm_scroll(&receipt, now));
+    assert!(!s.confirm_scroll(&receipt, now));
+    assert_eq!(s.page_cue(&page(c, 3), now), None);
+    let later = now + Duration::from_millis(60);
+    swipe(&mut s, later);
+    assert!(!s.confirm_scroll(&receipt, later));
+    receipt.scroll_seq = 2;
+    assert!(!s.confirm_scroll(&receipt, later + Duration::from_millis(350)));
+    // A redraw alone cannot confirm a swipe past the last row.
+    assert_eq!(s.page_cue(&page(c, 3), later), None);
+    s.cancel();
+    assert!(!s.confirm_scroll(&receipt, later));
+    assert!(s.buttons(&[key(0x28)], false));
+    let at = later + Duration::from_millis(60);
+    s.next_action(SCREEN.id, at).unwrap();
+    receipt.scroll_seq = 3;
+    assert!(!s.confirm_scroll(&receipt, at));
+    assert_eq!(s.page_cue(&page(c, 3), at), Some(Cue::Move));
 }
 
 #[test]

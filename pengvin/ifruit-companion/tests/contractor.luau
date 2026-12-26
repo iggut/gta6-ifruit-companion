@@ -102,10 +102,10 @@ local function arm()
     assert(M.phone_action(menu, app, false) == nil and page.open and page.challenge == challenge)
     return page.revision
 end
-local function send(kind, y, revision)
+local function send(kind, y, revision, delta)
     seq += 1
     listener({target=321, kind=kind, app="contractor", revision=revision or page.revision,
-        challenge=challenge, seq=seq, x=0.5, y=(y or 0)/402})
+        challenge=challenge, seq=seq, x=0.5, y=(y or 0)/402, rows=delta})
     return M.phone_action(menu, app, false)
 end
 local function partial(row)
@@ -200,7 +200,14 @@ app.page, app.acts, app.offer = "confirm", {"take","back"}, {index=2}
 changed(1)
 partial(2)
 assert(send("tap", 115) == nil and send("accept") == nil and send("back").kind == "back")
+local before = page.revision
 finish()
+assert(send("accept", nil, before) == nil and page.revision ~= before, "stale Select followed the highlight")
+assert(page.swipe_rows and send("scroll", nil, nil, -3).rows == -3)
+focus = 1
+assert(send("accept") == nil, "Select used a different physical highlight")
+focus = nil
+assert(send("accept").kind == "accept")
 expect_row(115, 1)
 print("Contractor highlight hit reuse, scrolled layouts, action identity, vehicle and confirmation guards passed")
 

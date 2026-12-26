@@ -110,7 +110,7 @@ fn screen(s: &mut String) -> Option<()> {
 local handset, controls = nil, nil
 function M.phone_bind(menu)
 	if not menu or type(menu.is_enabled) ~= "function" then return false end
-	local h = require("ifruit_phone").bind("contractor", {settle_home_back = true})
+	local h = require("ifruit_phone").bind("contractor", {settle_home_back = true, swipe_rows = true})
 	if type(h) ~= "table" or type(h.poll) ~= "function" or type(h.close) ~= "function" then return false end
 	handset, controls = h, menu
 	return true
@@ -256,7 +256,8 @@ function M.phone_action(menu, active, blocked)
 		M.phone_close()
 		return
 	end
-	local token = app.page .. ":" .. (app.cat or "") .. ":" .. serial .. (menu.in_car() and ":car" or ":foot")
+	local token = app.page .. ":" .. (app.cat or "") .. ":" .. serial .. ":" .. tostring(layout.sel)
+		.. (menu.in_car() and ":car" or ":foot")
 	if not shown then
 		if layout ~= composed or rt.gen ~= gen or layout.car ~= menu.in_car() or not owns_surface() then
 			M.phone_close()
@@ -307,8 +308,11 @@ function M.phone_action(menu, active, blocked)
 		return {kind = "up"}
 	elseif a.kind == "down" or a.kind == "right" or a.kind == "tab_right" then
 		return {kind = "down"}
-	elseif a.kind == "back" or (a.kind == "accept" and painted == gen) then
+	elseif a.kind == "back" then
 		return {kind = a.kind}
+	elseif (a.kind == "accept" or a.kind == "scroll") and painted == gen
+		and shown.sel == active.sel and menu.highlighted() == active.sel and owns_surface() then
+		return {kind = a.kind, rows = a.rows, scrolled = handset.scrolled}
 	end
 end"#,
     )?;
@@ -327,7 +331,11 @@ fn driving(s: &mut String) -> Option<()> {
         r#"local remote = nil
 		if action and not (down("up") or down("down") or down("yes") or down("no")) then
 			remote = action.kind
-			if remote == "accept" and action.row then
+			if remote == "scroll" then
+				local previous = highlight
+				highlight = math.clamp(highlight + action.rows, 0, count - 1)
+				if highlight ~= previous then action.scrolled() end
+			elseif remote == "accept" and action.row then
 				if enabled[action.row] == nil then return nil, nil end
 				highlight = action.row - 1
 			end
@@ -374,7 +382,7 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "function ListMenu.update(): (string?, number?)",
-        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?}?): (string?, number?)",
+        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?}?): (string?, number?)",
     )?;
     edit(
         s,
@@ -385,7 +393,11 @@ fn game_list(s: &mut String) -> Option<()> {
         pressed[UP], pressed[DOWN] = action.kind == "up", action.kind == "down"
         pressed[ACCEPT], pressed[CANCEL] = action.kind == "accept", action.kind == "back"
         local target = action.row
-        if pressed[ACCEPT] and target then
+        if action.kind == "scroll" and action.rows then
+            local previous = highlight
+            highlight = math.clamp(highlight + action.rows, 0, row_count - 1)
+            if highlight ~= previous and action.scrolled then action.scrolled() end
+        elseif pressed[ACCEPT] and target then
             if enabled[target] == nil then return nil, nil end
             highlight = target - 1
         end

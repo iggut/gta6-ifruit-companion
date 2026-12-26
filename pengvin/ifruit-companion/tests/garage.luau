@@ -2,13 +2,16 @@
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
     local launch, presses, lastPress = true, 0, nil
+    local moves = 0
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
         events = {
             on = function(event, f) callbacks[event] = f end,
             emit = function(event, value)
-                if event == "ifruit:page_v1" then reply = value end
+                if event == "ifruit:page_v1" then
+                    if value.scroll_seq then moves += 1 else reply = value end
+                end
                 if event == "vicegarage.app.press" then presses += 1 lastPress = value end
             end,
         },
@@ -57,10 +60,10 @@ local function run(mode)
         dispatch({target=321, kind="probe", challenge=91})
     end
     local seq = 0
-    local function send(kind, prior)
+    local function send(kind, prior, delta)
         seq += 1
         dispatch({target=321, kind=kind, challenge=91, app=SELF,
-                  revision=(prior or reply).revision, seq=seq, x=0.4, y=0.18})
+                  revision=(prior or reply).revision, seq=seq, x=0.4, y=0.18, rows=delta})
     end
     local function section()
         callbacks["vicegarage.app.section"]({v=1, mod=MOD, rows={{label="Item", select="pick"}}})
@@ -78,7 +81,7 @@ local function run(mode)
     tick(.01)
     assert(reply and reply.open and reply.app == SELF and display == 321, "startup must handle Back")
     assert(reply.back_only and not reply.swipe_pages, "only Back is available during startup")
-    local first = reply
+    local splash = reply
     for _, key in {"tap", "accept", "left", "up", "down", "right", "tab_left", "tab_right"} do
         send(key)
         tick(.01)
@@ -146,10 +149,25 @@ local function run(mode)
         send("left")
         sync()
         assert(tab == MOD and presses == 2 and lastPress.row == 1 and lastPress.key == "left")
+        local slider = reply
         send("down")
         send("accept")
         sync()
+        assert(inside and row == 2 and not asking and reply.revision ~= slider.revision,
+            "queued slider input reached Claim")
+        send("accept")
+        sync()
         assert(asking and not yes and not reply.swipe_pages)
+        local no = reply
+        send("up")
+        send("accept")
+        sync()
+        assert(asking and yes and presses == 2, "Select queued on No confirmed Yes")
+        send("accept", no)
+        sync()
+        assert(asking and yes and reply.revision ~= no.revision and presses == 2)
+        send("down")
+        sync()
         send("tab_right")
         send("right")
         sync()
@@ -164,13 +182,35 @@ local function run(mode)
         for _, name in other do callbacks["vicegarage.app.gone"]({mod=name}) end
         sync()
         assert(tab == MOD and not reply.swipe_pages and presses == 2)
+        local rows = {}
+        for i=1,12 do rows[i] = {label="Option "..i, select="Pick"} end
+        callbacks["vicegarage.app.section"]({v=1, mod=MOD, rows=rows})
+        sync()
+        local list = reply
+        send("scroll", list, 5)
+        send("tap", list)
+        sync()
+        assert(at[MOD] == 7 and reply.revision ~= list.revision and presses == 2)
+        send("scroll", reply, 5)
+        sync()
+        assert(at[MOD] == 12 and first[MOD] > 1 and moves == 2, "did not scroll the list")
+        send("accept", list)
+        send("scroll", reply, 3)
+        sync()
+        assert(at[MOD] == 12 and presses == 2 and moves == 2, "scroll wrapped or clicked at the end")
+        send("scroll", reply, -3)
+        sync()
+        assert(at[MOD] == 9 and reply.swipe_rows)
+        send("accept")
+        sync()
+        assert(lastPress.row == 8 and presses == 3, "fresh Select lost its new target")
         return
     elseif mode == "transition" then
         tick(1) -- splash expires, no provider section yet
         tick(.01)
-        assert(reply.open and reply.back_only and reply.revision ~= first.revision, "loading needs a separate token")
+        assert(reply.open and reply.back_only and reply.revision ~= splash.revision, "loading needs a separate token")
         local loading = reply
-        send("back", first)
+        send("back", splash)
         tick(.01)
         assert(open)
         section()

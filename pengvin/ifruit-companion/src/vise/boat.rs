@@ -10,7 +10,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function giveBack()",
-        r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes") end)
+        r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes", {swipe_rows=true}) end)
 if not okHandset or type(handset) ~= "table" or type(handset.step) ~= "function"
     or type(handset.poll) ~= "function" or type(handset.close) ~= "function" then handset = nil end
 local layout, snapshot, version, hits, verified = nil, nil, 0, {}, false
@@ -65,7 +65,7 @@ local function listPage()"#,
     if not handset or not open then return nil end
     if since < SPLASH then return "splash" end
     if not state then return "loading" end
-    if not page then return version .. ":list:" .. first end
+    if not page then return version .. ":list:" .. first .. ":" .. at end
     local b = state.boats[at]
     if not b or not b.id or not state.price then return nil end
     return table.concat({version, "detail", at, row, tostring(have[tostring(b.id)])}, ":")
@@ -92,7 +92,7 @@ local function paint()
     edit(
         &mut s,
         "local function buttons()",
-        r#"local allowed = { up = true, down = true, accept = true, back = true }
+        r#"local allowed = { up = true, down = true, accept = true, back = true, scroll = true }
 local function pick(x, y)
     x, y = x * (1080 * W / H), y * 1080
     if page and x >= LEFT - 12 and x < LEFT + 36 and y >= 42 and y < 94 then return "back" end
@@ -116,7 +116,7 @@ local function remote()
     if shown == surface then verified = true end
     local blocked = false
     for key in pairs(allowed) do
-        if Input.held(key) or Input.pressed(key) then blocked = true break end
+        if key ~= "scroll" and (Input.held(key) or Input.pressed(key)) then blocked = true break end
     end
     if layout == "splash" or layout == "loading" then
         if blocked then release() return nil end
@@ -127,6 +127,12 @@ local function remote()
         return if action and action.kind == "back" then "back" else nil
     end
     local key, i = handset.step(surface, layout, pageKey(), blocked, allowed, pick)
+    if key == "scroll" then
+        if page then row = math.clamp(row + i, 1, 2)
+        else at = math.clamp(at + i, 1, math.max(1, #state.boats)) end
+        if pageKey() ~= layout then handset.scrolled() end
+        return nil
+    end
     if i then
         if page then row = i else at = i end
     end
@@ -156,7 +162,7 @@ local function run(mode)
         events = {
             on = function(name, f) handlers[name] = f end,
             emit = function(name, msg)
-                if name == "ifruit:page_v1" then ack = msg end
+                if name == "ifruit:page_v1" and msg.open ~= nil then ack = msg end
                 if name == "vicegarage.boathoes.do" and (msg.what == "order" or msg.what == "route") then
                     requests += 1
                 end
@@ -202,16 +208,17 @@ local function run(mode)
     local tick, dispatch = handlers.tick, handlers["ifruit:handset_v1"]
     local function boats()
         handlers["vicegarage.boathoes.state"]({v=1, price="$50",
-            boats={{id="01", name="Test", place="Dock", marina=true}}})
+            boats={{id="01", name="Test", place="Dock", marina=true},
+                   {id="02", name="Other", place="Pier", marina=true}}})
     end
     local function probe()
         dispatch({target=321, kind="probe", challenge=41})
     end
     local seq = 0
-    local function press(kind, owner)
+    local function press(kind, owner, delta)
         seq += 1
         dispatch({target=321, kind=kind, challenge=41, app="vicegarage_boathoes",
-            revision=(owner or ack).revision, seq=seq, x=0.5, y=0.25})
+            revision=(owner or ack).revision, seq=seq, x=0.5, y=0.25, rows=delta})
     end
     boats() -- required to register the tile, cleared on launch
     tick(.01)
@@ -257,10 +264,21 @@ local function run(mode)
             tick(.01)
             tick(.01)
             assert(open and not page and requests == 0, "loading input reached the boat list")
+            local list = ack
+            press("scroll", list, 4)
+            press("accept", list)
+            tick(.01)
+            tick(.01)
+            assert(at == 2 and ack.revision ~= list.revision and not page and requests == 0)
             press("tap")
             tick(.01)
             tick(.01)
-            assert(page and requests == 0, "fresh card tap should only open details")
+            assert(page and at == 1 and requests == 0, "fresh card tap should only open details")
+            press("scroll", ack, 2)
+            press("accept")
+            tick(.01)
+            tick(.01)
+            assert(row == 2 and page and requests == 0, "queued press reached route or order")
             press("back")
             tick(.01)
             tick(.01)

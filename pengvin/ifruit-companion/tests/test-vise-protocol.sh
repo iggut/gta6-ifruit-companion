@@ -229,6 +229,49 @@ assert(sent[#sent].back_only and not sent[#sent].swipe_pages)
 pager.close()
 print("Optional page swipes, changes in page count and held actions passed")
 
+local rows = {swipe_rows = true}
+local list = sdk().bind("example.rows", rows)
+local function scroll(seq, delta)
+    local owner = sent[#sent]
+    listener({target=77, challenge=owner.challenge, app=owner.app, revision=owner.revision,
+        kind="scroll", seq=seq, rows=delta})
+end
+list.poll(77, "list")
+probe(77, 23)
+list.poll(77, "list")
+assert(sent[#sent].swipe_rows)
+for i, bad in {0, 0.5, 6, -6, "1", 0/0} do
+    scroll(i, bad)
+    assert(list.poll(77, "list") == nil)
+end
+scroll(7, -3)
+assert(list.step(77, "list", "list", false, {up=true}) == nil)
+scroll(8, 4)
+local kind, delta = list.step(77, "list", "list", false, {scroll=true})
+assert(kind == "scroll" and delta == 4)
+local original = sent[#sent]
+list.scrolled()
+assert(sent[#sent].scroll_seq == 8 and sent[#sent].revision == original.revision)
+local count = #sent
+list.scrolled()
+assert(#sent == count, "replayed a row sound")
+sent[#sent] = original
+scroll(9, -1)
+assert(list.poll(77, "list").rows == -1)
+list.poll(77, "list")
+list.scrolled()
+assert(#sent == count, "late confirmation")
+scroll(10, -5)
+rows.swipe_rows = false
+assert(list.poll(77, "list") == nil and not sent[#sent].swipe_rows)
+scroll(11, 3)
+assert(list.poll(77, "list") == nil)
+rows.swipe_rows = true
+list.poll(77, "list", true)
+assert(sent[#sent].back_only and not sent[#sent].swipe_rows)
+list.close()
+print("Single list moves, row bounds, opt-in and Back-only isolation passed")
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

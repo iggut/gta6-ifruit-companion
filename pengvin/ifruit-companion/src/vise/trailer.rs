@@ -20,9 +20,9 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "local function app_input()",
         r#"do
-    local ok, handset = pcall(function() return require("ifruit_phone").bind(APP_NAME) end)
+    local ok, handset = pcall(function() return require("ifruit_phone").bind(APP_NAME, {swipe_rows=true}) end)
     if not ok or not handset or not handset.step then handset = nil end
-    local allowed = { up = true, down = true, accept = true, back = true }
+    local allowed = { up = true, down = true, accept = true, back = true, scroll = true }
     local layout, serial = nil, 0
     function phone.cancel()
         if handset then handset.close() end
@@ -43,7 +43,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             if layout then phone.cancel() end
             return
         end
-        if not layout or layout.page ~= app.page or layout.scroll ~= app.scroll
+        if not layout or layout.page ~= app.page or layout.scroll ~= app.scroll or layout.selected ~= app.sel
             or layout.entity ~= phone.on or layout.target ~= phone.rt
             or layout.visible ~= nextLayout.visible or layout.width ~= nextLayout.width then
             serial += 1
@@ -78,6 +78,11 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             if held or game_menu.held[i] then blocked = true break end
         end
         local kind, index = handset.step(phone.rt, serial, serial, blocked, allowed, hit)
+        if kind == "scroll" then
+            app.sel = math.clamp(app.sel + index, 1, math.max(1, #app.page.rows))
+            if app.sel ~= layout.selected then handset.scrolled() end
+            return nil
+        end
         -- A selection may start a booking without immediately changing the page.
         if kind == "accept" or kind == "back" then phone.cancel() end
         if index then app.sel = index end

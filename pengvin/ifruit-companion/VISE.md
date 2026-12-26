@@ -42,6 +42,25 @@ Android waits for a picture captured after the menu acknowledges the current pag
 
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
+## Scrolling a list
+
+When Select follows the highlight, include the selected row and scroll position in the page key. This keeps a delayed Select from acting on a different choice. Include the current answer on confirmation screens too.
+
+For a vertical swipe that can cross several rows, pass `{swipe_rows = true}` to `bind` and add `scroll = true` to the actions allowed by `step`. On release, the host sends one signed row count for the original page. Swiping up moves down the list. Reversing back to the starting point cancels the move. Short taps still use your hit test. The app can combine this option with `swipe_pages` for horizontal paging.
+
+```luau
+local kind, item = phone.step(target, drawnKey, currentKey, blocked, allowed, hit)
+if kind == "scroll" then
+    local previous = selected
+    if #rows > 0 then selected = math.clamp(selected + item, 1, #rows) end
+    if selected ~= previous then phone.scrolled() end
+elseif kind then
+    dispatch(kind, item)
+end
+```
+
+Call `phone.scrolled()` once in the same tick if the move succeeded. This plays a single navigation click even when drawing takes several frames. Skip it if the list did not move. Repaint the new selection before accepting another action. Older hosts send individual directions, so keep your normal Up and Down handlers. On a host supporting row swipes, clients must send the current `route_id` for all input to that menu.
+
 ## Drawing touch targets
 
 You can build a hit test while drawing instead of maintaining another set of coordinates. Create one layout per menu. Begin each paint with its actual canvas size. Add only visible, enabled controls in that coordinate system. Pass `boxes.hit` to `step` once the paint succeeds. Gaps and overlaps produce no selection.
@@ -106,6 +125,7 @@ Each poll returns at most one action. Ignore unknown kinds. Use the same code pa
 | `tap` | Raw `x` and `y` are normalized stream coordinates. For wide targets, convert to `(y, 1 - x)` before multiplying by the painted width and height. The layout helper already does this. Hit-test visible items from the last completed layout. Ignore gaps. `held_ms` is optional. |
 | `up`, `down`, `left`, `right` | Move the selection or adjust the current value. A vertical swipe scrolls the list and a horizontal swipe follows the finger. |
 | `accept`, `back` | Confirm the current selection or return one level. |
+| `scroll` | With `swipe_rows`, move the highlight by `event.rows` (−5 to −1 or 1 to 5). Leave confirmation and purchases to separate presses. |
 | `tab_left`, `tab_right` | Change tabs if available. |
 
 The companion checks the visible display, viewer, focus, active app and page before routing input. Closing a menu, changing its page or losing contact cancels pending work. An unacknowledged or ambiguous target remains view only. The event channel coordinates cooperating mods in the same process. It is not a security boundary between mods.

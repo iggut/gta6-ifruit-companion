@@ -20,6 +20,7 @@ const SOUND: &str = "ifruit:sound_v1";
 #[serde(untagged)]
 enum Report {
     Page(super::Page),
+    Scroll(super::session::ScrollReceipt),
     Overlay { overlay_busy: bool },
 }
 
@@ -64,6 +65,16 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
             match report {
                 Report::Page(page) => bridge.acknowledge_page(page),
+                Report::Scroll(receipt) => {
+                    let moved = bridge
+                        .handset
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .confirm_scroll(&receipt, std::time::Instant::now());
+                    if moved {
+                        bridge.phone_sound(Cue::Move);
+                    }
+                }
                 Report::Overlay { overlay_busy } => {
                     bridge.vise_overlay.store(overlay_busy, Ordering::Release)
                 }
