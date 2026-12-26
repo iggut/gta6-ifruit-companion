@@ -20,7 +20,9 @@ The authenticated status response advertises `standby_notices` and includes the 
 | How the app draws | What reaches the companion | Controls |
 | --- | --- | --- |
 | Native handset | The normal 512×1024 phone UI | Normal touch and phone controls |
-| PengVIn phone API | Final pixels after painting with the optional renderer helper | Directions, Select and Back go directly to the app after a matching full-screen paint |
+| Upright PengVIn folder grid | The visible icons and settings gear with the updated helper | Tap enabled icons or the gear. Use directional controls in editors and settings |
+| [Registered app with a tap handler](sdk/REGISTERED.md) | The app’s own page with the updated helper | Direct taps in the app’s orientation, swipes, Select and Back |
+| Other PengVIn phone API apps | Final pixels after painting with the optional renderer helper | Directions, Select and Back go directly to the app after a matching full-screen paint |
 | Full-screen paint with no registered app | Composed image with the helper | View only |
 | VISE Apps, ViceGarage, Boat Hoes, The Contractor or a [participating VISE app](VISE.md) | The attached render target scaled to the companion canvas | Tap visible items, swipe, Select and Back while the active page confirms ownership |
 | Other separate render targets attached to the handheld phone | A matching render target scaled to the companion canvas | View only |
@@ -115,7 +117,7 @@ A fresh QR replaces the previous one. Never share screenshots containing a live 
 
 BuckMe, News stories and Snapmatic comments draw a second pass with depth/stencil bound. Stock PengVIn skips that pass. The included [patch](pengvin-0.3.1-phone.patch) defers capture until the completed page when the same watched 512×1024 colour target continues with depth/stencil. It preserves the original capture interval and uses the existing Screens ABI.
 
-The separate [post-paint patch](pengvin-post-paint.patch) adds an opt-in read of the finished frame. Existing screen watchers still receive their original pre-paint image. Only the active app on the observed screen can receive a companion press through this extension. The helper applies compatible patches to a separate local build. No game executable is distributed.
+The separate [post-paint patch](pengvin-post-paint.patch) adds an opt-in read of the finished frame. Existing screen watchers still receive their original pre-paint image. Only the active app on the observed screen can receive a companion press through this extension. For upright folders and registered touch apps, the latest extension carries the layout ID with each frame. The host rejects touches after a layout change, while another input is pending, or when multiple paints compete. Older helpers still support their original controls. The helper applies compatible patches to a separate local build. No game executable is distributed.
 
 ### Automatic updates on Linux
 

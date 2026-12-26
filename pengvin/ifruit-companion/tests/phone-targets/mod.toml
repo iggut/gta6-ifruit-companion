@@ -1,0 +1,7 @@
+name = "Phone Targets"
+version = "0.1.0"
+author = "iFruit contributors"
+description = "An isolated postcard viewer to test direct taps, rotation and physical phone controls."
+library = "libphone_targets.so"
+abi = "1.7"
+enabled = false

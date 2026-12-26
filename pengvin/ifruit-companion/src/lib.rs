@@ -1245,6 +1245,7 @@ impl NativeMod for Companion {
         let painted = self.capture.paint.screen();
         let composed = watch.as_ref().is_some_and(|w| w.composed);
         let base = mirror::Route::select(display, phone, painted, composed);
+        let base = self.capture.paint.direct(base);
         let (route, pixels) = {
             let mut surface = self
                 .bridge
@@ -1272,6 +1273,7 @@ impl NativeMod for Companion {
                 mirror::Route::Attached(_)
                     | mirror::Route::Protected
                     | mirror::Route::Provider(_)
+                    | mirror::Route::Direct { .. }
                     | mirror::Route::Layer
             ));
             self.bridge.switch_route(app, route.managed());
@@ -1285,6 +1287,12 @@ impl NativeMod for Companion {
             let active = match route {
                 mirror::Route::Protected => Some(0),
                 mirror::Route::Provider(id) => Some(id),
+                mirror::Route::Direct { stamp, .. } => {
+                    if changed {
+                        self.capture.latest.forget_app();
+                    }
+                    Some(mirror::DIRECT | stamp)
+                }
                 mirror::Route::Layer => {
                     if changed {
                         self.capture.latest.forget_app();
@@ -1392,14 +1400,28 @@ impl NativeMod for Companion {
             vise::native_back(self.host);
         }
         let can_control = watching && focused;
-        if let mirror::Route::Provider(id) = route {
+        let target = match route {
+            mirror::Route::Provider(id) => Some(id),
+            mirror::Route::Direct { stamp, .. } => Some(mirror::DIRECT | stamp),
+            _ => None,
+        };
+        if let Some(id) = target {
             let enabled =
                 can_control && self.bridge.menu_ready() && self.bridge.latest.borrow().is_some();
-            self.bridge
+            let now = Instant::now();
+            let mut handset = self
+                .bridge
                 .handset
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .refresh_provider(enabled.then_some(id), Instant::now());
+                .unwrap_or_else(|e| e.into_inner());
+            handset.refresh_provider(enabled.then_some(id), now);
+            if let mirror::Route::Direct { app, screen, stamp } = route {
+                let action = handset.poll_provider(id, !enabled, now);
+                drop(handset);
+                if action != 0 {
+                    self.capture.paint.send(screen, app, stamp, action);
+                }
+            }
         } else {
             self.bridge.pump_handset(
                 self.host,

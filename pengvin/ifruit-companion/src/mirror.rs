@@ -16,6 +16,7 @@ pub(super) enum Route {
     Native,
     Attached(Display),
     Provider(u64),
+    Direct { app: u32, screen: u64, stamp: u64 },
     // A complete private texture. It supplies pixels only, never actions.
     Layer,
     Managed { app: u32, screen: u64 },
@@ -84,6 +85,16 @@ struct LayerWatch {
 }
 const _: () = assert!(size_of::<LayerWatch>() == 64);
 
+pub(super) const DIRECT: u64 = 1 << 61;
+type Touch = extern "C" fn(u64, u32, u64, u64) -> bool;
+type TouchFrame = unsafe extern "C" fn(usize, u64, *const u8, usize, u64, Touch);
+#[repr(C)]
+struct TouchWatch {
+    layer: LayerWatch,
+    on_touch_frame: Option<TouchFrame>,
+}
+const _: () = assert!(size_of::<TouchWatch>() == 72);
+
 extern "C" fn bind_layer(user: usize, reader: LayerFn) {
     if user != 0 {
         // SAFETY: only the native phone watcher supplies this callback.
@@ -138,6 +149,21 @@ fn watch(
             },
             bind: Some(bind_layer),
         };
+        let mut touch = TouchWatch {
+            layer: extended,
+            on_touch_frame: Some(touch_frame),
+        };
+        touch.layer.post.base.size = size_of::<TouchWatch>() as u32;
+        touch.layer.post.magic = 0x4946_5255_4954_0004;
+        // SAFETY: the host copies the request synchronously. A host without
+        // v4 support rejects the size or the sentinel, so retry v3 below.
+        let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&touch).cast(), user) };
+        if handle != 0 {
+            return Some((handle, true));
+        }
+        let mut extended = touch.layer;
+        extended.post.base.size = size_of::<LayerWatch>() as u32;
+        extended.post.magic = 0x4946_5255_4954_0003;
         // SAFETY: a complete LayerWatch, including its ScreenWatcher prefix,
         // is live until the synchronous call returns. Older hosts reject it.
         let handle = unsafe { (api.watch)(api.ctx, std::ptr::from_ref(&extended).cast(), user) };
@@ -161,10 +187,13 @@ pub(super) struct Paint {
     observed: AtomicU64,
     reader: OnceLock<LayerFn>,
     press: OnceLock<Press>,
+    touch: OnceLock<Touch>,
+    stamp: AtomicU64,
 }
 
 impl Paint {
     pub fn clear(&self) {
+        self.stamp.store(0, Ordering::Release);
         self.screen.store(0, Ordering::Release);
         self.observed.store(0, Ordering::Release);
     }
@@ -182,6 +211,29 @@ impl Paint {
     pub fn screen(&self) -> u64 {
         self.screen.load(Ordering::Acquire)
     }
+    pub fn direct(&self, base: Route) -> Route {
+        let stamp = self.stamp.load(Ordering::Acquire);
+        if stamp == 0 || matches!(base, Route::Attached(_)) {
+            return base;
+        }
+        if let Route::Managed { app, screen } = base
+            && self.send(screen, app, stamp, 0)
+        {
+            return Route::Direct { app, screen, stamp };
+        }
+        Route::Protected
+    }
+    pub fn send(&self, screen: u64, app: u32, stamp: u64, action: u64) -> bool {
+        (1..DIRECT).contains(&stamp)
+            && screen != 0
+            && app != 0
+            && self.screen() == screen
+            && self.stamp.load(Ordering::Acquire) == stamp
+            && self
+                .touch
+                .get()
+                .is_some_and(|f| f(screen, app, stamp, action))
+    }
     pub fn press(&self, expected: u64, app: u32, key: u8) -> bool {
         let Some(action) = action(key) else {
             return false;
@@ -189,7 +241,8 @@ impl Paint {
         let screen = self.screen();
         // The renderer checks both identifiers again under the phone's own
         // lock and queues one press directly for that app. Never fall through.
-        screen == expected
+        self.stamp.load(Ordering::Acquire) == 0
+            && screen == expected
             && screen != 0
             && app != 0
             && self.press.get().is_some_and(|f| f(screen, app, action))
@@ -222,6 +275,7 @@ unsafe extern "C" fn post(
         }
         // SAFETY: registered from a stable Companion, stopped in shutdown.
         let capture = unsafe { &*(user as *const Capture) };
+        capture.paint.stamp.store(0, Ordering::Release);
         capture.paint.press.get_or_init(|| press);
         capture.paint.observed.store(screen, Ordering::Release);
         capture
@@ -230,6 +284,34 @@ unsafe extern "C" fn post(
             .store(if covered { screen } else { 0 }, Ordering::Release);
         // SAFETY: the host lends the specified region for this call.
         unsafe { super::read_screen(user, screen, data, size) };
+    }));
+}
+
+unsafe extern "C" fn touch_frame(
+    user: usize,
+    screen: u64,
+    data: *const u8,
+    size: usize,
+    stamp: u64,
+    touch: Touch,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if user == 0 || data.is_null() || size != RGBA_BYTES {
+            return;
+        }
+        // SAFETY: same lifetime and full read contract as the post callback.
+        let capture = unsafe { &*(user as *const Capture) };
+        capture.paint.touch.get_or_init(|| touch);
+        capture.paint.observed.store(screen, Ordering::Release);
+        capture.paint.screen.store(screen, Ordering::Release);
+        capture.paint.stamp.store(stamp, Ordering::Release);
+        if (1..DIRECT).contains(&stamp) && capture.visible.load(Ordering::Acquire) {
+            // SAFETY: the host lends exactly size bytes for this call.
+            let bytes = unsafe { std::slice::from_raw_parts(data, size) };
+            capture
+                .latest
+                .publish_app(bytes, DIRECT | stamp, WIDTH as usize, HEIGHT as usize);
+        }
     }));
 }
 
@@ -438,6 +520,75 @@ mod tests {
         assert_eq!((0..=u8::MAX).filter(|k| action(*k).is_some()).count(), 6);
         paint.clear();
         assert!(!paint.press(77, 12, 0x1b));
+    }
+
+    #[test]
+    fn direct_input_is_scoped_to_one_visible_layout() {
+        extern "C" fn touch(screen: u64, app: u32, stamp: u64, action: u64) -> bool {
+            (screen, app, stamp) == (22, 3, 5) && matches!(action, 0 | 6)
+        }
+        let capture = Capture {
+            latest: Arc::new(LatestRgba::new()),
+            visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            paint: Paint::default(),
+        };
+        let picture = vec![17; RGBA_BYTES];
+        let frame = |stamp| {
+            // SAFETY: both the capture and the picture live for the call.
+            unsafe {
+                touch_frame(
+                    std::ptr::from_ref(&capture) as usize,
+                    22,
+                    picture.as_ptr(),
+                    picture.len(),
+                    stamp,
+                    touch,
+                )
+            }
+        };
+        let base = Route::Managed { app: 3, screen: 22 };
+        let now = std::time::Instant::now();
+        let active = Some(DIRECT | 5);
+        let paint = &capture.paint;
+        assert_eq!(paint.direct(base), base);
+        capture.latest.update_display(active, 60, now);
+        frame(5);
+        let route = paint.direct(base);
+        assert_eq!(
+            route,
+            Route::Direct {
+                app: 3,
+                screen: 22,
+                stamp: 5
+            }
+        );
+        assert_eq!(route.managed(), 0);
+        assert_eq!(route.guard_overlay(true), Route::Protected);
+        assert_eq!(paint.direct(Route::Native), Route::Protected);
+        assert_eq!(
+            paint.direct(Route::Managed { app: 4, screen: 22 }),
+            Route::Protected
+        );
+        assert!(paint.send(22, 3, 5, 6));
+        assert!(!paint.send(22, 3, 5, 7));
+        assert!(!paint.press(22, 3, 0x0d));
+        frame(7);
+        assert!(!paint.send(22, 3, 5, 6));
+        assert_eq!(paint.direct(base), Route::Protected);
+        frame(u64::MAX);
+        assert_eq!(paint.direct(base), Route::Protected);
+        capture.latest.update_display(active, 60, now);
+        let mut pixels = vec![0; RGBA_BYTES];
+        assert!(
+            capture
+                .latest
+                .take_into(&mut pixels, std::time::Duration::ZERO)
+                .is_some()
+        );
+        assert_eq!(pixels, picture);
+        paint.clear();
+        assert_eq!(paint.direct(base), base);
+        assert!(!paint.send(22, 3, 5, 6));
     }
 
     #[test]

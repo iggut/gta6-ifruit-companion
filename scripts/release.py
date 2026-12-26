@@ -198,6 +198,8 @@ def verify():
             "pengvin-post-paint.patch",
             "sdk/README.md",
             "sdk/ifruit_phone.rs",
+            "sdk/REGISTERED.md",
+            "sdk/ifruit_app.rs",
             "sdk/pandamart-7.0.1.patch",
             "sdk/LICENSE-PandaMart-MIT.txt",
             "relay/ifruit-relay.py",

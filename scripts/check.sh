@@ -62,6 +62,12 @@ cargo clippy --locked --manifest-path pengvin/ifruit-companion/Cargo.toml -p pen
 echo "==> Running PengVIn unit tests (-D warnings)"
 RUSTFLAGS="-D warnings" cargo test --manifest-path pengvin/ifruit-companion/Cargo.toml
 
+echo "==> Checking direct taps in registered PengVIn apps"
+targets=pengvin/ifruit-companion/tests/phone-targets/Cargo.toml
+cargo fmt --manifest-path "$targets" --check
+cargo clippy --locked --manifest-path "$targets" --all-targets -- -D warnings
+cargo test --locked --manifest-path "$targets"
+
 echo "==> Testing Vodka wake readiness"
 (
     temp=$(mktemp -d)

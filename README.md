@@ -87,6 +87,8 @@ PengVIn starts the native helper through its network-enabled programs API. The t
 
 Version 0.6.0 can show apps that paint through PengVIn’s phone API with the optional [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch). The companion observes the finished picture after mods paint. When PengVIn identifies the active app, directional controls, Select and Back go to that app. No app name or icon list is needed.
 
+With the updated helper, tap an icon or the settings gear inside an upright PengVIn folder. Registered apps can also [accept taps on their own buttons](pengvin/ifruit-companion/sdk/REGISTERED.md). Each tap belongs to the displayed page. When a page changes, lift your finger and tap again.
+
 On supported VISE versions you can open **Apps**, tap **ViceGarage** or **The Contractor**, and use the menu right on the stream. Tap a row, swipe to scroll and use Android Back or a two-finger tap to go back. The mod still presents its own confirmations. No renderer patch is required for these menus.
 
 Palmshift, VI-Stance, Trailer Hoes, TRAP and the FruitBridge launcher also support direct touch on the [tested versions](pengvin/ifruit-companion/README.md#third-party-phone-apps). In Sunshine, swipe to move the highlight and tap to select it. Check the highlighted option before tapping.
