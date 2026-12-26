@@ -52,6 +52,10 @@ Send only the cue in a JSON object of up to 64 UTF-8 bytes. Keep names, message 
 
 The [isolated test fixture](../tests/phone-calls/README.md) exercises the message event and an independent native phone call. A sound event alone never creates a call preview or grants input.
 
+If your mod can also report cancellation, use [`ifruit:ring_v1`](../VISE.md#stopping-an-incoming-ring) for the incoming ring. Emit `{"app":"Dispatch","id":42,"playing":true}` through `host.events()` after successful playback and send the same app label and ID with `playing` set to `false` on answer or release. This also works without VISE. Avoid sending a second `ring` cue for the same sound.
+
+WebSocket clients receive the usual `phone_sound` with a generated ID. On `{"t":"phone_ring_stop","id":123}`, stop only an incoming ring still playing with that sound ID on that connection. A new ring or an end tone replaces the old one. The event carries no mod handle and needs no reply.
+
 ## PandaMart and Pandakea
 
 Leering’s PandaMart 7.0.1 supplies both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.

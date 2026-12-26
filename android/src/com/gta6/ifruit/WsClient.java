@@ -342,6 +342,9 @@ final class WsClient implements Runnable {
             } else if ("phone_sound".equals(obj.opt("t"))) {
                 PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs);
                 if (sound != null) listener.onSound(this, sound);
+            } else if ("phone_ring_stop".equals(obj.opt("t"))) {
+                PhoneSound stop = PhoneSound.stopRing(obj.opt("id"), startedMs);
+                if (stop != null) listener.onSound(this, stop);
             } else if ("error".equals(obj.optString("t", ""))) {
                 String reason = obj.optString("error", "declined");
                 // A scroll can replace the page before the same finger lifts.

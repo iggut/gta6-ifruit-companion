@@ -15,13 +15,28 @@ pub(super) fn adapt(path: &str, input: &str) -> Option<String> {
     };
     let mut s = input.to_owned();
     // PhoneComms' emit() already checks for the event API and uses pcall.
-    // Sound events carry only one of three constant names.
+    // Keep a ring tied to the exact incoming call that played it. A
+    // callback can end the call synchronously or start a different one.
     edit(
         &mut s,
         r#"local function phone_sound(cue: number)
     if native_ready() then
         pcall((vise :: any).native.call, PHONE_PLAY_SOUND, "u32->b", cue)"#,
-        r#"local function ifruit_sound(cue: number)
+        r#"local ringing: number? = nil
+local function release_ring(call: CallState)
+    if ringing and ringing == call.native_call then
+        local id = ringing
+        ringing = nil
+        emit("ifruit:ring_v1", {app="PhoneComms", id=id, playing=false})
+    end
+end
+
+local function ifruit_sound(cue: number)
+    if cue == 0xE078DA14 and live_call and live_call.direction == "in" and live_call.native_call then
+        ringing = live_call.native_call
+        emit("ifruit:ring_v1", {app="PhoneComms", id=ringing, playing=true})
+        return
+    end
     local kind = if cue == 0x175D347A then "message"
         elseif cue == 0xE078DA14 then "ring"
         elseif cue == 0xC45824E7 then "end" else nil
@@ -33,6 +48,10 @@ local function phone_sound(cue: number)
         local ok, played = pcall((vise :: any).native.call, PHONE_PLAY_SOUND, "u32->b", cue)
         if ok and played == true then ifruit_sound(cue) end"#,
     )?;
+    for name in ["native_call_end", "connect_call"] {
+        let head = format!("local function {name}(call: CallState)");
+        edit(&mut s, &head, &format!("{head}\n    release_ring(call)"))?;
+    }
     if native_sms_sound {
         edit(
             &mut s,
@@ -178,7 +197,7 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
 
 #[cfg(test)]
 pub(super) const HARNESS: &str = r#"
-local cues, sounds, files = {}, {}, {}
+local cues, sounds, files, rings = {}, {}, {}, {}
 local shown, played, ended = 1, true, true
 local reports, listener, unload, key, pad = {}, nil, nil, nil, nil
 local clock, nextID, refused = 0, 41, false
@@ -191,6 +210,7 @@ local vise = {
     joaat = function() return 123 end,
     events = { emit = function(topic, payload)
         if topic == "ifruit:sound_v1" then table.insert(cues, payload) end
+        if topic == "ifruit:ring_v1" then table.insert(rings, payload) end
         if topic == "ifruit:call_v1" then table.insert(reports, payload) end
     end, on = function(topic, cb)
         if topic == "ifruit:call_input_v1" then listener = cb return 123 end
@@ -270,14 +290,29 @@ assert(#cues == 0)
 
 assert(contact:call_incoming())
 comms.tick(0.01)
-expect("ring")
+assert(#rings == 1 and rings[1].id == nextID and rings[1].playing and #cues == 0)
+assert(rings[1].app == "PhoneComms")
+for key in rings[1] do assert(key == "app" or key == "id" or key == "playing") end
 assert(sounds[#sounds] == 0xE078DA14)
-assert(contact:answer() and contact:hangup())
+assert(contact:answer())
+assert(#rings == 2 and rings[2].id == nextID and rings[2].playing == false)
+assert(contact:hangup())
 expect("end")
 assert(contact:call_incoming() and contact:decline())
+assert(#rings == 2, "no stop without a successful ring")
+assert(contact:call_incoming())
+comms.tick(0.01)
+assert(contact:decline())
+assert(#rings == 4 and rings[3].playing and rings[4].playing == false and rings[4].id == nextID)
+played = false
+assert(contact:call_incoming())
+comms.tick(0.01)
+assert(contact:decline() and #rings == 4)
+played = true
 assert(contact:call_incoming({ringtone="custom-ring.wav"}))
 comms.tick(0.01)
 assert(files[3] == "custom-ring.wav" and contact:answer() and contact:hangup())
+assert(#rings == 4)
 ended = false
 assert(contact:call_incoming() and contact:answer() and contact:hangup())
 assert(#cues == 0)

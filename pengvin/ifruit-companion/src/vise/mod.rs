@@ -639,7 +639,7 @@ mod tests {
             let (name, adapted) = &files[0];
             assert_eq!(*name, path);
             let marker = match path {
-                "lib/phone_comms.luau" | trap_ring::PATH => "ifruit:sound_v1",
+                "lib/phone_comms.luau" | trap_ring::PATH => "ifruit:ring_v1",
                 marv::PATH => "ifruit:notice_v1",
                 _ => "ifruit_phone",
             };

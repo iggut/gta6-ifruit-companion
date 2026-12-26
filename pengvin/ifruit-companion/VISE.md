@@ -231,6 +231,25 @@ Help Me uses a row on the game’s Settings page for Ambulance. The game can ass
 
 Android uses its own short effects. The companion accepts only the cue name in a JSON object of up to 64 UTF-8 bytes. It rejects filenames, extra fields and unknown cues. Native mods can use the [PengVIn event bus](sdk/README.md#phone-sounds) without VISE. Send each sound through one bus only. There is no action to poll, replay or acknowledge.
 
+### Stopping an incoming ring
+
+PhoneComms and ViceHustling already stop their standard ringtone on Android when the call connects or the mod releases the sound. Custom phone systems that know when ringing stops can use `ifruit:ring_v1` in place of the one-shot `ring` cue. Older companions ignore this optional event.
+
+```luau
+local function reportRing(id, playing)
+    if vise.events and vise.events.emit then
+        pcall(vise.events.emit, "ifruit:ring_v1", {app="Dispatch", id=id, playing=playing})
+    end
+end
+
+-- After the game accepts the standard incoming ring
+reportRing(42, true)
+-- In the answer, decline or cleanup handler for that ring
+reportRing(42, false)
+```
+
+Use a distinct app label of 1–24 ASCII letters, digits, underscores or hyphens. Assign a positive 32-bit unsigned ID to the sound or call. Use the same label and ID to release it. Emit one start per audible pulse. Send only those three fields in an object of up to 96 UTF-8 bytes. Leave out caller information. A release can stop only the latest matching ring. It plays no tone, leaves message sounds alone and grants no control over calls.
+
 ## Compatibility checks
 
 1. Run the app with and without the companion. Physical controls should work in both cases.

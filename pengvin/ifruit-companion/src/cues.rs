@@ -52,13 +52,21 @@ pub(crate) struct Sound {
     id: u32,
     cue: Cue,
     at: Instant,
+    stop_ring: bool,
 }
 
 impl Sound {
     pub(crate) fn message(self, now: Instant) -> Option<String> {
         let ttl = if self.cue.live_only() { 180 } else { 650 };
-        (now.saturating_duration_since(self.at) <= Duration::from_millis(ttl))
-            .then(|| serde_json::json!({"t":"phone_sound","cue":self.cue,"id":self.id}).to_string())
+        if now.saturating_duration_since(self.at) > Duration::from_millis(ttl) {
+            return None;
+        }
+        let msg = if self.stop_ring {
+            serde_json::json!({"t":"phone_ring_stop","id":self.id})
+        } else {
+            serde_json::json!({"t":"phone_sound","cue":self.cue,"id":self.id})
+        };
+        Some(msg.to_string())
     }
 }
 
@@ -68,6 +76,9 @@ struct Recent {
     navigation: Option<(Cue, Instant)>,
     message: Option<(Cue, Instant)>,
     ring: Option<(Cue, Instant)>,
+    // App and local sound number stay in the host. The handset only
+    // receives the ID of the exact ring it can stop.
+    ringing: Option<((String, u32), u32)>,
     end: Option<(Cue, Instant)>,
     ringback: Option<(Cue, Instant)>,
     pickup: Option<(Cue, Instant)>,
@@ -109,6 +120,10 @@ impl Sounds {
     // A native cue and a successful control can describe the same sound.
     // A slow client may miss a click. Never stall the game for audio.
     fn emit(&self, cue: Cue, now: Instant) {
+        self.play(cue, now, None);
+    }
+
+    fn play(&self, cue: Cue, now: Instant, owner: Option<(String, u32)>) {
         if self.events.receiver_count() == 0 {
             return;
         }
@@ -133,15 +148,78 @@ impl Sounds {
         }
         *last = Some((cue, now));
         state.seq = state.seq % i32::MAX as u32 + 1;
+        if matches!(cue, Cue::Ring | Cue::End) {
+            state.ringing = owner.map(|key| (key, state.seq));
+        }
         let _ = self.events.send(Sound {
             cue,
             id: state.seq,
             at: now,
+            stop_ring: false,
         });
+    }
+
+    #[cfg(unix)]
+    fn stop_ring(&self, owner: (String, u32), now: Instant) {
+        let Ok(mut state) = self.recent.try_lock() else {
+            return;
+        };
+        let Some((key, id)) = &state.ringing else {
+            return;
+        };
+        if key != &owner {
+            return;
+        }
+        let id = *id;
+        state.ringing = None;
+        // Don't turn an old scripted hangup into a new network event.
+        if state
+            .ring
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) <= Duration::from_millis(650))
+        {
+            let _ = self.events.send(Sound {
+                id,
+                cue: Cue::Ring,
+                at: now,
+                stop_ring: true,
+            });
+        }
     }
 }
 
 impl Bridge {
+    #[cfg(unix)]
+    pub(crate) fn mod_ring(&self, body: &str) {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Ring<'a> {
+            app: &'a str,
+            id: std::num::NonZeroU32,
+            playing: bool,
+        }
+        if !body.trim_start().starts_with('{') || self.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(ring) = serde_json::from_str::<Ring>(body) else {
+            return;
+        };
+        if ring.app.is_empty()
+            || ring.app.len() > 24
+            || !ring
+                .app
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return;
+        }
+        let owner = (ring.app.to_owned(), ring.id.get());
+        if !ring.playing {
+            self.sounds.stop_ring(owner, Instant::now());
+        } else if self.window_focused.load(Ordering::Relaxed) {
+            self.sounds.play(Cue::Ring, Instant::now(), Some(owner));
+        }
+    }
+
     // A mod can deliver a new text during a loading screen or scripted
     // idle pose. Only that alert needs window focus without input access.
     #[cfg(unix)]
@@ -331,6 +409,67 @@ mod tests {
                 Cue::End
             ]
         );
+    }
+
+    #[test]
+    fn ring_release_targets_only_the_current_playback() {
+        let bridge = Bridge::new(Config::test_config());
+        let mut out = bridge.sounds.subscribe();
+        let send = |body| bridge.mod_ring(body);
+        let start = r#"{"app":"dispatch","id":17,"playing":true}"#;
+        let stop = r#"{"app":"dispatch","id":17,"playing":false}"#;
+        send(start); // No focused game.
+        bridge.update_phone_focus(true, true);
+        for invalid in [
+            r#"{"app":"dispatch","id":0,"playing":true}"#,
+            r#"{"app":"a/b","id":17,"playing":true}"#,
+            r#"{"app":"","id":17,"playing":true}"#,
+            r#"{"app":"dispatch","id":17,"playing":true,"file":"ring"}"#,
+            r#"["dispatch",17,true]"#,
+            stop,
+        ] {
+            send(invalid);
+        }
+        assert!(out.try_recv().is_err());
+        send(start);
+        let ring = out.try_recv().unwrap();
+        assert_eq!(ring.cue, Cue::Ring);
+        send(r#"{"app":"other","id":17,"playing":true}"#); // debounce cannot steal release
+        send(r#"{"app":"other","id":17,"playing":false}"#);
+        send(r#"{"app":"dispatch","id":16,"playing":false}"#);
+        assert!(out.try_recv().is_err());
+        bridge.phone_sound(Cue::Message);
+        assert_eq!(out.try_recv().unwrap().cue, Cue::Message);
+        bridge.update_phone_focus(false, false);
+        send(stop); // A release never starts playback, even across focus loss.
+        let release = out.try_recv().unwrap();
+        let msg: serde_json::Value =
+            serde_json::from_str(&release.message(release.at).unwrap()).unwrap();
+        assert_eq!(msg, serde_json::json!({"t":"phone_ring_stop","id":ring.id}));
+        send(stop);
+        assert!(out.try_recv().is_err());
+        assert!(
+            release
+                .message(release.at + Duration::from_secs(1))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn end_and_unowned_rings_detach_the_previous_owner() {
+        for replacement in [Cue::Ring, Cue::End] {
+            let bridge = Bridge::new(Config::test_config());
+            let mut out = bridge.sounds.subscribe();
+            bridge.update_phone_focus(true, true);
+            bridge.mod_ring(r#"{"app":"TRAP","id":1,"playing":true}"#);
+            let first = out.try_recv().unwrap();
+            bridge
+                .sounds
+                .emit(replacement, first.at + Duration::from_millis(300));
+            assert_eq!(out.try_recv().unwrap().cue, replacement);
+            bridge.mod_ring(r#"{"app":"TRAP","id":1,"playing":false}"#);
+            assert!(out.try_recv().is_err());
+        }
     }
 
     #[test]

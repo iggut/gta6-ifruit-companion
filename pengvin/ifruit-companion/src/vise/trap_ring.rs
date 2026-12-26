@@ -15,6 +15,21 @@ pub(super) fn adapt(path: &str, input: &str) -> Option<String> {
         return None;
     }
     let mut s = input.to_owned();
+    edit(
+        &mut s,
+        "local function drop_sound()",
+        r#"local ringSerial = 0
+local function reportRing(playing)
+    if type(vise.events) == "table" then
+        pcall(vise.events.emit, "ifruit:ring_v1", {app="ViceHustling", id=ringSerial, playing=playing})
+    end
+end
+local function drop_sound()
+    if st.ifruit_playing then
+        st.ifruit_playing = false
+        reportRing(false)
+    end"#,
+    )?;
     // The soundset can be loaded earlier and reused across several calls.
     // Remember only whether the actual set and sound were the defaults.
     edit(
@@ -35,7 +50,9 @@ pub(super) fn adapt(path: &str, input: &str) -> Option<String> {
         "st.heard, st.mute = true, 0",
         r#"st.heard, st.mute = true, 0
 				if st.ifruit_ring and type(cfg) == "table" and cfg.on == true and type(vise.events) == "table" then
-					pcall(vise.events.emit, "ifruit:sound_v1", { cue = "ring" })
+					ringSerial = ringSerial % 4294967295 + 1
+					st.ifruit_playing = true
+					reportRing(true)
 				end"#,
     )?;
     Some(s)
@@ -79,14 +96,16 @@ ring.step(cfg, audio, native, 2, true, true)
 assert(ring.ring(cfg, audio, native, 3, 43))
 ring.step(cfg, audio, native, 4, true, true)
 assert(#cues == 1 and plays == 1, "one event per confirmed sound")
-assert(cues[1][1] == "ifruit:sound_v1" and cues[1][2].cue == "ring")
-for key in cues[1][2] do assert(key == "cue") end
+assert(cues[1][1] == "ifruit:ring_v1" and cues[1][2].playing == true)
+assert(cues[1][2].app == "ViceHustling" and cues[1][2].id > 0)
+for key in cues[1][2] do assert(key == "app" or key == "id" or key == "playing") end
 ring.step(cfg, audio, native, 5, true, false)
-assert(released == 1)
+assert(released == 1 and #cues == 2 and cues[2][2].playing == false and cues[2][2].id == cues[1][2].id)
 assert(ring.ring(cfg, audio, native, 6, 43))
 ring.step(cfg, audio, native, 7, true, true)
 ring.stop()
-assert(#cues == 2 and plays == 2 and released == 2)
+assert(#cues == 4 and plays == 2 and released == 2)
+assert(cues[3][2].id ~= cues[1][2].id and cues[4][2].id == cues[3][2].id and not cues[4][2].playing)
 
 for key, value in {set="other", sound="custom", bank="custom"} do
     local custom = table.clone(cfg)
@@ -100,7 +119,7 @@ playing = false
 local r = loadRing()
 assert(r.ring(cfg, audio, native, 0, 43))
 for tick = 1, 30 do r.step(cfg, audio, native, tick, true, true, "local.wav") end
-assert(fallback == 1 and #cues == 2, "custom or fallback sound leaked")
+assert(fallback == 1 and #cues == 4, "custom or fallback sound leaked")
 vise.events.emit = function() error("no listener") end
 playing = true
 assert(r.ring(cfg, audio, native, 31, 43))

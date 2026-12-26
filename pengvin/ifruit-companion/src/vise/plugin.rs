@@ -15,6 +15,7 @@ use std::sync::{
 static RECEIVER: Mutex<Weak<Bridge>> = Mutex::new(Weak::new());
 pub(super) static READY: AtomicBool = AtomicBool::new(false);
 const SOUND: &str = "ifruit:sound_v1";
+const RING: &str = "ifruit:ring_v1";
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -87,16 +88,19 @@ unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
     let _ = catch_unwind(|| {
         // SAFETY: both event buses lend the UTF-8 views for this callback
         // only. Never retain the payload or accept arbitrary audio data.
-        let (name, body) = unsafe { (topic.text(SOUND.len()), payload.text(64)) };
-        if name != Some(SOUND) {
-            return;
-        }
-        let Some(cue) = body.and_then(Cue::from_mod) else {
+        let Some((name, body)) = (unsafe { topic.text(SOUND.len()).zip(payload.text(96)) }) else {
             return;
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
-            bridge.mod_phone_sound(cue);
+            if name == RING {
+                bridge.mod_ring(body);
+            } else if name == SOUND
+                && body.len() <= 64
+                && let Some(cue) = Cue::from_mod(body)
+            {
+                bridge.mod_phone_sound(cue);
+            }
         }
     });
 }
@@ -173,6 +177,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
                 listen(notice::CALL_STARTED, phone_event);
             }
             listen(SOUND, sound);
+            listen(RING, sound);
             listen(standby::OFFER, phone_event);
             listen(notice::PREVIEW, phone_event);
         }
@@ -205,6 +210,7 @@ fn listen_native(events: Events, bridge: &Arc<Bridge>) {
     // PengVIn owns these subscriptions until mod unload. VISE can start,
     // stop or restart independently. No borrowed mod pointer crosses the ABI.
     events.subscribe(SOUND, sound, 0);
+    events.subscribe(RING, sound, 0);
     // An earlier load order may put the companion ahead of the VISE host.
     events.subscribe("vise:ready", ready, 0);
     events.subscribe(notice::PREVIEW, phone_event, 0);
@@ -252,6 +258,7 @@ mod tests {
             // SAFETY: subscribe lends its name for this call.
             let body = match unsafe { name.text(64) } {
                 Some(SOUND) => r#"{"cue":"message"}"#,
+                Some(RING) => r#"{"app":"dispatch","id":1,"playing":true}"#,
                 Some(notice::PREVIEW) => r#"{"id":"harbor","name":"Harbor","body":"Dock open"}"#,
                 _ => return 0,
             };
@@ -280,7 +287,7 @@ mod tests {
         let start = std::time::Instant::now();
         listen_native(events, &bridge);
         listen_native(events, &bridge);
-        assert_eq!(LISTENERS.load(Ordering::Relaxed), 2);
+        assert_eq!(LISTENERS.load(Ordering::Relaxed), 3);
         assert_eq!(bridge.notices.json(start)["body"], "Dock open");
         assert!(bridge.offers.version(start).is_none());
         assert!(bridge.calls.version(start).is_none());
@@ -302,6 +309,20 @@ mod tests {
         }
         assert!(received.try_recv().is_err());
         assert!(bridge.update_phone_focus(true, true));
+        let notify = |body| {
+            // SAFETY: the callback borrows both strings only for this call.
+            unsafe { sound(0, Utf8::new(RING), Utf8::new(body)) };
+        };
+        notify(r#"{"app":"dispatch","id":1,"playing":true}"#);
+        let ring = received.try_recv().unwrap().message(start).unwrap();
+        let ring: serde_json::Value = serde_json::from_str(&ring).unwrap();
+        assert_eq!(ring["cue"], "ring");
+        notify(r#"{"app":"dispatch","id":1,"playing":false}"#);
+        let release = received.try_recv().unwrap().message(start).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&release).unwrap(),
+            serde_json::json!({"t":"phone_ring_stop","id":ring["id"]})
+        );
         bridge.visible.store(true, Ordering::Release);
         let _viewer = bridge.latest.subscribe();
         for name in ["ringback", "pickup", "hangup"] {

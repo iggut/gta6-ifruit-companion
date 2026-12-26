@@ -29,6 +29,31 @@ public final class PhoneSoundTest {
         }
     }
 
+    private static void stopRinging() {
+        Object socket = new Object(), stale = new Object();
+        PhoneSound.Gate gate = new PhoneSound.Gate();
+        gate.listen(socket, false);
+        require(PhoneSound.stopRing(0, 0) == null && PhoneSound.stopRing("2", 0) == null,
+                "only valid sound IDs");
+        require(gate.accept(socket, event(1, "ring"), 10, true), "first ring");
+        require(gate.accept(socket, event(2, "message"), 18, true), "overlapping text");
+        gate.listen(socket, true);
+        PhoneSound stop = PhoneSound.stopRing(1, 30);
+        require(!gate.accept(stale, stop, 40, true), "wrong socket");
+        require(!gate.accept(socket, PhoneSound.stopRing(2, 30), 40, true), "wrong id");
+        require(gate.accept(socket, stop, 40, true), "same socket handoff");
+        require(!gate.accept(socket, stop, 41, true), "repeat stop");
+        require(!gate.accept(socket, event(1, "ring"), 42, true), "no ring replay");
+        require(gate.accept(socket, event(3, "ring"), 50, true), "later ring");
+        require(gate.accept(socket, event(4, "ring"), 60, true), "next ring");
+        require(!gate.accept(socket, PhoneSound.stopRing(3, 61), 62, true), "replaced ring");
+        require(gate.accept(socket, event(5, "end"), 70, true), "call ended");
+        require(!gate.accept(socket, PhoneSound.stopRing(4, 71), 72, true), "preserve end");
+        require(gate.accept(socket, event(6, "ring"), 81, true), "last ring");
+        gate.listen(stale, true);
+        require(!gate.accept(stale, PhoneSound.stopRing(6, 82), 83, true), "new connection");
+    }
+
     private static void outgoingCalls() {
         Object socket = new Object(), old = new Object();
         PhoneSound.Gate gate = new PhoneSound.Gate();
@@ -60,6 +85,7 @@ public final class PhoneSoundTest {
 
     public static void main(String[] args) {
         overlappingAlerts();
+        stopRinging();
         outgoingCalls();
         for (String cue : new String[] {"move", "select", "back", "message", "ring", "end"}) {
             PhoneSound event = event(Integer.MAX_VALUE, cue);

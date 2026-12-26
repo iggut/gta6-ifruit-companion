@@ -86,6 +86,10 @@ final class PhoneAudio {
             boolean active = pool != null && owner.isOpen() && window.hasWindowFocus();
             if (!gate.accept(owner, event, PhoneSound.nowMs(), active)) return;
             try {
+                if (event.stopsRing()) {
+                    stopStream(PhoneSound.Channel.INCOMING.ordinal());
+                    return;
+                }
                 if (audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL
                         || audio.isStreamMute(AudioManager.STREAM_MUSIC)
                         || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
