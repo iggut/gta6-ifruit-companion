@@ -71,6 +71,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView gestureHint, viewOnlyLabel;
     private EditText phoneText;
     private long fieldRoute;
+    private long fieldBusyUntil;
     private long openingSince = -1;
     private Button connect;
     private boolean resumed, editing, sleeping, hapticsEnabled;
@@ -914,6 +915,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         long nextField = !waiting && s.textInput ? s.routeId : 0;
         if (fieldRoute != nextField) {
             fieldRoute = nextField;
+            fieldBusyUntil = 0;
             clearDraft();
             controls.requestApplyInsets();
         }
@@ -1297,17 +1299,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void updateFieldButtons() {
         String draft = phoneText.getText().toString();
-        boolean valid = PhoneSession.validInsert(draft);
+        boolean ready = now() >= fieldBusyUntil;
+        boolean valid = ready && PhoneSession.validInsert(draft);
         boolean empty = draft.isEmpty();
+        boolean canFinish = ready && empty;
         View insert = findViewById(R.id.btnInsert), accept = findViewById(R.id.btnAccept);
         insert.setEnabled(valid);
         insert.setAlpha(valid ? 1f : .45f);
-        accept.setEnabled(empty);
-        accept.setAlpha(empty ? 1f : .45f);
+        accept.setEnabled(canFinish);
+        accept.setAlpha(canFinish ? 1f : .45f);
         View clear = findViewById(R.id.btnClearSearch);
-        clear.setEnabled(empty);
-        clear.setAlpha(empty ? 1f : .45f);
-        if (fieldRoute != 0) gestureHint.setText(empty ? PhoneSession.ControlPhase.TEXT.hint
+        clear.setEnabled(canFinish);
+        clear.setAlpha(canFinish ? 1f : .45f);
+        findViewById(R.id.btnEditBack).setEnabled(ready);
+        if (fieldRoute != 0) gestureHint.setText(!ready ? "Check the search box above." : empty ? PhoneSession.ControlPhase.TEXT.hint
                 : valid ? "Insert adds text without submitting."
                 : "Use up to 64 characters on one line.");
     }
@@ -1316,7 +1321,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession current = session;
         WsClient ws = wsClient;
         long route = fieldRoute, at = now();
-        if (current == null || !current.canEdit(route, at) || ws == null || !wsOpen) return;
+        if (at < fieldBusyUntil || current == null || !current.canEdit(route, at) || ws == null || !wsOpen) return;
         CompanionClient.Status page = current.status;
         String draft = phoneText.getText().toString();
         if ("insert".equals(action) && !PhoneSession.validInsert(draft)) return;
@@ -1325,7 +1330,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         String text = "insert".equals(action) ? ",\"text\":" + org.json.JSONObject.quote(draft) : "";
         String message = "{\"t\":\"phone_text\",\"action\":\"" + action
                 + "\",\"route_id\":" + route + text + "}";
-        closeControls();
+        // Search stays visible above the keyboard. Keep the same editor
+        // open for review, without reopening the IME on a replacement page.
+        if (page.textClear && ("clear".equals(action) || "insert".equals(action))) {
+            // Suppress overlapping taps for the lifetime of the request.
+            // This is not an acknowledgement. Confirm is always explicit.
+            fieldBusyUntil = at + 250;
+            if (!draft.isEmpty()) phoneText.setText("");
+            updateFieldButtons();
+            main.postDelayed(() -> {
+                if (session == current && fieldRoute == route) updateFieldButtons();
+            }, 250);
+        } else {
+            closeControls();
+        }
         commands.execute(() -> {
             if (!ws.sendEdit(route, page, message, () -> current.canEdit(route, now())
                     && (!"clear".equals(action) || current.status.textClear)

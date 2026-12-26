@@ -925,6 +925,76 @@ mod tests {
     }
 
     #[test]
+    fn editor_click_requires_a_timely_return_to_the_same_app() {
+        use crate::cues::Cue;
+        use crate::mirror::Route;
+        use std::time::Instant;
+        let bridge = Bridge::new(server::Config::test_config());
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let page = Route::Editor {
+            app: 43,
+            screen: 6,
+            landscape: false,
+            clear: true,
+            ticket: 91,
+        };
+        let app = |id, screen, landscape| Route::Managed {
+            app: id,
+            screen,
+            landscape,
+            ticket: 15,
+        };
+        let same = app(43, 6, false);
+        let send = |action: &str, accepted: bool| {
+            bridge.switch_route(page);
+            let socket = server::TouchSession::new(&bridge);
+            assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+            let route = Some(bridge.status_snapshot().route_id);
+            let text = (action == "insert").then(|| "test".to_owned());
+            assert!(socket.phone_text(route, action, text).is_ok());
+            bridge.dispatch_editor(page, |_, _| accepted);
+            socket
+        };
+        for (action, expected) in [
+            ("accept", Some(Cue::Select)),
+            ("back", Some(Cue::Back)),
+            ("insert", None),
+            ("clear", None),
+        ] {
+            let _socket = send(action, true);
+            let now = Instant::now();
+            assert_eq!(bridge.editor_cue(same, now), expected);
+            assert_eq!(bridge.editor_cue(same, now), None);
+        }
+        for next in [
+            app(21, 6, false),
+            app(43, 5, false),
+            app(43, 6, true),
+            Route::Native,
+            Route::Protected,
+            page,
+        ] {
+            let _socket = send("back", true);
+            assert_eq!(bridge.editor_cue(next, Instant::now()), None);
+            assert_eq!(bridge.editor_cue(same, Instant::now()), None);
+        }
+        let _socket = send("accept", false);
+        assert_eq!(bridge.editor_cue(same, Instant::now()), None);
+        drop(send("accept", true));
+        assert_eq!(bridge.editor_cue(same, Instant::now()), None);
+        let _socket = send("back", true);
+        assert_eq!(
+            bridge.editor_cue(same, Instant::now() + Duration::from_millis(251)),
+            None
+        );
+        let _socket = send("accept", true);
+        bridge.switch_route(Route::Protected);
+        assert_eq!(bridge.editor_cue(same, Instant::now()), None);
+    }
+
+    #[test]
     fn editor_requires_visible_field_and_owns_only_one_insertion() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         let viewer = bridge.latest.subscribe();
@@ -933,6 +1003,14 @@ mod tests {
         // A registered app holds exclusive focus. Normal title input stays off.
         let socket = server::TouchSession::new(&bridge);
         let send = |command: Value| handle_command(&bridge, &socket, &command.to_string());
+        let take = |page| {
+            let mut result = None;
+            bridge.dispatch_editor(page, |action, text| {
+                result = Some((action, text.to_owned()));
+                true
+            });
+            result
+        };
         let insert = |route, text: &str| json!({"t":"phone_text","action":"insert","route_id":route,"text":text});
         let status = || serde_json::from_str::<Value>(&status_message(&bridge)).unwrap();
         assert!(send(insert(1, "wrong app")).is_some());
@@ -966,21 +1044,21 @@ mod tests {
         }
         assert!(send(insert(route, "café 水")).is_none());
         assert!(send(insert(route, "overwrite")).is_some());
-        assert_eq!(bridge.take_editor(page), Some((1, "café 水".to_owned())));
-        assert_eq!(bridge.take_editor(page), None);
+        assert_eq!(take(page), Some((1, "café 水".to_owned())));
+        assert_eq!(take(page), None);
         let accept = json!({"t":"phone_text","action":"accept","route_id":route});
         assert!(send(accept.clone()).is_none());
-        assert_eq!(bridge.take_editor(page), Some((2, String::new())));
+        assert_eq!(take(page), Some((2, String::new())));
         assert!(send(accept).is_none());
         drop(socket);
-        assert_eq!(bridge.take_editor(page), None);
+        assert_eq!(take(page), None);
         let socket = server::TouchSession::new(&bridge);
         let cancel = json!({"t":"phone_text","action":"back","route_id":route}).to_string();
         assert!(handle_command(&bridge, &socket, &cancel).is_none());
-        assert_eq!(bridge.take_editor(page), Some((3, String::new())));
+        assert_eq!(take(page), Some((3, String::new())));
         assert!(handle_command(&bridge, &socket, &cancel).is_none());
         bridge.switch_route(crate::mirror::Route::Native);
-        assert_eq!(bridge.take_editor(page), None);
+        assert_eq!(take(page), None);
         assert_eq!(status()["text_input"], false);
         assert!(handle_command(&bridge, &socket, &cancel).is_some());
         let clearable = crate::mirror::Route::Editor {
@@ -997,8 +1075,8 @@ mod tests {
         assert_eq!(status()["text_clear"], true);
         assert!(handle_command(&bridge, &socket, &clear(route)).is_some());
         assert!(handle_command(&bridge, &socket, &clear(current)).is_none());
-        assert_eq!(bridge.take_editor(clearable), Some((4, String::new())));
-        assert_eq!(bridge.take_editor(clearable), None);
+        assert_eq!(take(clearable), Some((4, String::new())));
+        assert_eq!(take(clearable), None);
         drop(viewer);
         assert_eq!(bridge.pop_command(), None);
     }

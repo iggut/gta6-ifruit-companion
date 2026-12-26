@@ -882,12 +882,24 @@ def phone_editor(f):
     replacement = views()['phoneText']
     assert replacement.get('text') != 'stale'
     assert replacement.get('focused') != 'true', 'A new page must not open the keyboard'
+    press('phoneText')
+    assert views()['phoneText'].get('focused') == 'true'
     press('btnClearSearch')
     wait_for(lambda: len(f.events) == 3)
     assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='clear', route_id=48))
-    press('handle')
-    press('btnEditBack')
+    assert views()['phoneText'].get('focused') == 'true', 'Clear interrupted typing'
+    shell('input text replacement')
+    press('btnClearSearch')
+    assert len(f.events) == 3, 'Clear must stay disabled with a local draft'
+    press('btnInsert')
     wait_for(lambda: len(f.events) == 4)
+    assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='insert', route_id=48, text='replacement'))
+    updated = views()
+    assert updated['phoneText'].get('focused') == 'true'
+    assert updated['phoneText'].get('text') != 'replacement'
+    assert updated['btnAccept'].get('enabled') == 'true'
+    press('btnEditBack')
+    wait_for(lambda: len(f.events) == 5)
     assert f.events[-1] == ('/api/ws', dict(t='phone_text', action='back', route_id=48))
     f.view_only = f.text_input = f.text_clear = False
     f.touch = True

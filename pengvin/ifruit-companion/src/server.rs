@@ -354,6 +354,8 @@ pub struct PendingControls {
     editor: Option<Route>,
     #[cfg(unix)]
     insertion: Option<EditorRequest>,
+    #[cfg(unix)]
+    editor_feedback: Option<(u64, cues::Cue, Instant)>,
     route_id: Arc<AtomicU32>,
     #[cfg(unix)]
     pub(crate) call_only: bool,
@@ -378,6 +380,7 @@ impl PendingControls {
     fn next_route(&mut self) {
         self.app_action = None;
         self.insertion = None;
+        self.editor_feedback = None;
         // Writers hold commands. The capture callbacks only need the ID.
         self.route_id
             .store(self.route().wrapping_add(1).max(1), Ordering::Release);
@@ -556,6 +559,8 @@ impl Bridge {
                 editor: None,
                 #[cfg(unix)]
                 insertion: None,
+                #[cfg(unix)]
+                editor_feedback: None,
                 #[cfg(unix)]
                 app_action: None,
                 #[cfg(unix)]
@@ -1046,13 +1051,62 @@ impl Bridge {
     }
 
     #[cfg(unix)]
-    pub(crate) fn take_editor(&self, route: Route) -> Option<(u8, String)> {
+    pub(crate) fn dispatch_editor(&self, route: Route, dispatch: impl FnOnce(u8, &str) -> bool) {
+        let req = {
+            let mut p = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(req) = p.insertion.take() else {
+                return;
+            };
+            if p.editor != Some(route)
+                || req.at.elapsed() >= Duration::from_millis(250)
+                || !self.editor_available(&p)
+            {
+                return;
+            }
+            // Arm before dropping the lock so disconnect can cancel even
+            // during dispatch. A queued press alone never plays a sound.
+            p.editor_feedback = match req.action {
+                2 => Some((req.owner, cues::Cue::Select, req.at)),
+                3 => Some((req.owner, cues::Cue::Back, req.at)),
+                _ => None,
+            };
+            req
+        };
+        if !dispatch(req.action, &req.text) {
+            self.commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .editor_feedback = None;
+        }
+    }
+
+    // Called on the game thread before switching routes. Only a prompt
+    // return from the field to its own app confirms the queued press.
+    #[cfg(unix)]
+    pub(crate) fn editor_cue(&self, next: Route, now: Instant) -> Option<cues::Cue> {
         let mut p = self.commands.lock().unwrap_or_else(|e| e.into_inner());
-        let req = p.insertion.take()?;
-        (p.editor == Some(route)
-            && req.at.elapsed() < Duration::from_millis(250)
-            && self.editor_available(&p))
-        .then_some((req.action, req.text))
+        let (_, cue, at) = p.editor_feedback.take()?;
+        let Route::Editor {
+            app,
+            screen,
+            landscape,
+            ..
+        } = p.editor?
+        else {
+            return None;
+        };
+        if let Route::Managed {
+            app: id,
+            screen: target,
+            landscape: sideways,
+            ..
+        } = next
+            && (app, screen, landscape) == (id, target, sideways)
+            && now.saturating_duration_since(at) < Duration::from_millis(250)
+        {
+            return Some(cue);
+        }
+        None
     }
 
     #[cfg(unix)]
@@ -1825,6 +1879,7 @@ impl<'a> TouchSession<'a> {
         if p.insertion.is_some() {
             return Err(CommandError(StatusCode::CONFLICT, "busy"));
         }
+        p.editor_feedback = None;
         p.insertion = Some(EditorRequest {
             owner: self.id,
             action,
@@ -1903,6 +1958,11 @@ impl Drop for TouchSession<'_> {
                 .unwrap_or_else(|e| e.into_inner());
             if p.insertion.as_ref().is_some_and(|req| req.owner == self.id) {
                 p.insertion = None;
+            }
+            if p.editor_feedback
+                .is_some_and(|(owner, ..)| owner == self.id)
+            {
+                p.editor_feedback = None;
             }
         }
         self.bridge.cancel_owned_touch(self.id);
