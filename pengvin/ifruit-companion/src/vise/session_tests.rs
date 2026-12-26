@@ -131,16 +131,20 @@ fn highlight_selection_belongs_only_to_the_current_page() {
 }
 
 #[test]
-fn tap_only_fires_on_release_and_carries_the_acknowledged_page() {
+fn tap_only_fires_on_release_at_the_original_row_of_the_acknowledged_page() {
     let (mut s, c, now) = connected();
-    s.touch(Some((0.25, 0.5, true)), None);
+    // Six vertical pixels of jitter cross Contractor's first row boundary (118 / 402).
+    let start = (777.0_f32 - 124.) / 2232.;
+    let end = (783.0_f32 - 124.) / 2232.;
+    assert!(start * 402. < 118. && end * 402. >= 118.);
+    s.touch(Some((0.50, start, true)), None);
     assert!(s.tick(Some(SCREEN), now).is_none());
-    s.touch(Some((0.26, 0.51, false)), None);
-    s.touch(Some((0.26, 0.51, false)), None);
+    s.touch(Some((0.501, end, false)), None);
+    s.touch(Some((0.501, end, false)), None);
     assert_eq!(
         s.tick(Some(SCREEN), now).unwrap(),
         json!({"app":"contractor","target":SCREEN.id,"challenge":c,"revision":1,
-               "seq":1,"kind":"tap","x":0.26_f32,"y":0.51_f32})
+               "seq":1,"kind":"tap","x":0.50_f32,"y":start})
     );
     assert!(s.queue.is_empty());
 }
@@ -427,10 +431,12 @@ fn a_hold_needs_both_a_stationary_client_release_and_enough_host_time() {
 
     s.contact(down, None, None);
     s.finger.as_mut().unwrap().start -= Duration::from_millis(980);
-    s.contact(up, None, Some(930));
+    s.contact(Some((0.225, 0.242, false)), None, Some(930));
     let msg = s.tick(Some(SCREEN), Instant::now()).unwrap();
     assert_eq!(msg["held_ms"], 930);
     assert_eq!(msg["kind"], "tap");
+    assert_eq!(msg["x"], json!(0.22_f32));
+    assert_eq!(msg["y"], json!(0.24_f32));
     s.contact(down, None, None);
     s.finger.as_mut().unwrap().start -= Duration::from_millis(980);
     s.contact(Some((0.22, 0.20, true)), None, None);

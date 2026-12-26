@@ -6,6 +6,12 @@ Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build
 
 The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, the top and bottom margins follow the colours of the current page. Each side samples a row just inside the bezel and diffuses its colours outward. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags. On wider screens the side margins stay dark.
 
+## Standby
+
+After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap the card to dismiss it locally. This does not answer, decline or mark a message as read. Tap the wallpaper to wake iFruit as usual.
+
+On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. No system notifications or notification history are created. Older hosts and legacy query pairing keep the original offline standby screen.
+
 ## Pairing and controls
 
 Scan the QR shown on your PC at game startup. Install the APK from the setup page, confirm the Android installation, then return to the tab and select **Open & pair**. Verify the private address before tapping **Pair this phone**. Scanning, previewing and downloading never redeem a code. A five-minute code can pair one client. Request a new one on the PC at [desktop setup](http://127.0.0.1:18767/) to retry.

@@ -1,5 +1,6 @@
-//! The VISE ABI 1.3 event prefix. Only page acknowledgements and native
-//! overlay state travel back. PengVIn's event bus handles the other direction.
+//! The VISE ABI 1.3 event prefix for page acknowledgements, native
+//! overlay state and optional PhoneComms notifications.
+use super::notice;
 use crate::server::Bridge;
 use pengvin_mod::{Host, Utf8, events::EVENT_EXCLUDE_SELF};
 use std::panic::catch_unwind;
@@ -67,6 +68,22 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
     });
 }
 
+unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
+    let _ = catch_unwind(|| {
+        // SAFETY: VISE lends both views for this callback only.
+        let Some((topic, body)) = (unsafe { topic.text(64).zip(payload.text(notice::MAX_EVENT)) })
+        else {
+            return;
+        };
+        let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(bridge) = receiver {
+            bridge
+                .notices
+                .receive(topic, body, std::time::Instant::now());
+        }
+    });
+}
+
 unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
     if host.is_null() || info.is_null() {
         return 1;
@@ -93,6 +110,17 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
             author: Utf8::new("iggut"),
         });
         let status = (api.subscribe)(api.ctx, Utf8::new("ifruit:page_v1"), page, 0, &mut handle);
+        if status == 0 {
+            // PhoneComms also emits sms_received for silent messages. Only
+            // subscribe to its visible notifications and paired call events.
+            let mut listen = |topic| {
+                (api.subscribe)(api.ctx, Utf8::new(topic), phone_event, 0, &mut handle) == 0
+            };
+            listen(notice::NOTIFY);
+            if listen(notice::CALL_ENDED) {
+                listen(notice::CALL_STARTED);
+            }
+        }
         READY.store(status == 0, Ordering::Release);
         status
     }
@@ -103,6 +131,7 @@ unsafe extern "C" fn stop(_: *const Api) {
     READY.store(false, Ordering::Release);
     if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
         bridge.vise_overlay.store(false, Ordering::Release);
+        bridge.notices.clear();
     }
 }
 pub(super) fn register(host: Host, bridge: &Arc<Bridge>) {

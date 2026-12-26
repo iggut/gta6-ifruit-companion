@@ -35,6 +35,53 @@ public final class CompanionClient {
         authHeader = legacyQuery ? null : bearerHeader(token, pin);
     }
 
+    /** A transient game notification. Never interpret mod text as markup or a command. */
+    static final class Notice {
+        final int id, remainingMs;
+        final String name, body;
+        final boolean call;
+
+        private Notice(int id, int remainingMs, String name, String body, boolean call) {
+            this.id = id;
+            this.remainingMs = remainingMs;
+            this.name = name;
+            this.body = body;
+            this.call = call;
+        }
+
+        static Notice parse(JSONObject value) {
+            if (value == null) return null;
+            return from(value.opt("id"), value.opt("remaining_ms"), value.opt("kind"),
+                    value.opt("name"), value.opt("body"));
+        }
+
+        private static String plain(Object value, int limit) {
+            if (!(value instanceof String)) return "";
+            String s = (String)value;
+            if (s.length() > limit) return "";
+            StringBuilder text = new StringBuilder(s.length());
+            for (int i = 0; i < s.length();) {
+                int cp = s.codePointAt(i);
+                i += Character.charCount(cp);
+                int type = Character.getType(cp);
+                if (type == Character.FORMAT || type == Character.SURROGATE) continue;
+                text.appendCodePoint(Character.isISOControl(cp) || Character.isWhitespace(cp) ? ' ' : cp);
+            }
+            return text.toString().trim();
+        }
+
+        static Notice from(Object id, Object ms, Object kind, Object sender, Object message) {
+            if (!(id instanceof Integer) || (int)id < 1 || !(ms instanceof Integer)
+                    || (int)ms < 1 || (int)ms > 10_000) return null;
+            boolean call = "call".equals(kind);
+            if (!call && !"notice".equals(kind) && !"sms".equals(kind)) return null;
+            String name = plain(sender, 128);
+            String body = call ? "Incoming call" : plain(message, 512);
+            if (name.isEmpty() || body.isEmpty()) return null;
+            return new Notice((int)id, (int)ms, name, body, call);
+        }
+    }
+
     public static final class Status {
         public boolean unlocked;
         public boolean stowing;
@@ -43,6 +90,8 @@ public final class CompanionClient {
         public boolean viewer = true; // Older servers omit the subscription flag.
         public boolean batchInput;
         public boolean ws;
+        boolean standbyNotices;
+        Notice notice;
         public boolean config;
         public boolean headerAuth;
         public boolean touch;
@@ -144,6 +193,8 @@ public final class CompanionClient {
         s.viewer = o.optBoolean("viewer", true);
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
+        s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
+        if (s.standbyNotices) s.notice = Notice.parse(o.optJSONObject("notice"));
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
         s.viewOnly = o.optBoolean("view_only", false);

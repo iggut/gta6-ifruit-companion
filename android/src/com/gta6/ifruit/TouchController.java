@@ -30,6 +30,7 @@ public final class TouchController {
     public static final float FLICK_VEL_DP_S = 260f;
 
     public static final long LONG_PRESS_MS = 420L;
+    private static final long MENU_HOLD_MS = 800L;
     public static final long TAP_MAX_MS = LONG_PRESS_MS;
     public static final long FLICK_MAX_MS = 240L;
     public static final long TWO_FINGER_MAX_MS = 350L;
@@ -94,22 +95,33 @@ public final class TouchController {
 
     // Coalescing can discard every intermediate move. If the finger left
     // the tap area and came back, a normal lift would then select the item.
-    RawLift rawLift(float x, float y, float phoneHeight, boolean menuTouch) {
+    RawLift rawLift(float x, float y, float phoneHeight, boolean menuTouch,
+                    long eventTimeMs, boolean edge) {
         if (!active || twoFingers || phoneHeight <= 0) return RawLift.CANCEL;
         double distance = trackFirst(x, y);
         // VISE measures travel against the fitted 2:1 screen (session.rs).
         // A short swipe still needs its final position, even in landscape.
         double radius = menuTouch ? 0.021 * phoneHeight : TAP_SLOP_DP * density;
         if (distance >= radius) return RawLift.DRAG;
-        return moved || furthest >= radius ? RawLift.CANCEL : RawLift.TAP;
+        if (moved || furthest >= radius) return RawLift.CANCEL;
+        // A rejected hold must not activate the short-tap action. The edge
+        // strip defers DOWN until release, so it cannot establish a hold.
+        long duration = eventTimeMs - downTimeMs;
+        if (menuTouch && duration >= MENU_HOLD_MS && (edge || !validMenuHold(duration)))
+            return RawLift.CANCEL;
+        return RawLift.TAP;
+    }
+
+    private boolean validMenuHold(long duration) {
+        return !longPressFired && !movedForHold && duration >= MENU_HOLD_MS && duration <= 30_000;
     }
 
     // Measure the actual stationary contact before the release enters the command queue.
     long menuHoldMs(float x, float y, long eventTimeMs, boolean menuTouch) {
-        if (!menuTouch || !active || twoFingers || longPressFired) return 0;
+        if (!menuTouch || !active || twoFingers) return 0;
         trackFirst(x, y);
         long duration = eventTimeMs - downTimeMs;
-        return !movedForHold && duration >= 800 && duration <= 30_000 ? duration : 0;
+        return validMenuHold(duration) ? duration : 0;
     }
 
     void onSecondDown(float x, float y, float x2, float y2, long timeMs) {

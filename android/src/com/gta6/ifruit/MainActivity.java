@@ -56,6 +56,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhoneScreen screen;
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet;
+    private StandbyNotices notices;
+    private boolean standbyCapable;
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
@@ -172,6 +174,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         screen = findViewById(R.id.stream);
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
+        notices = new StandbyNotices(standby);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
         sheet = findViewById(R.id.sheet);
@@ -275,12 +278,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (retained instanceof Config.Parsed) showProposal((Config.Parsed) retained);
         else if (saved == null) applyExtras(getIntent());
         else if (saved.getBoolean("editing")) showSetup();
+        else if (saved.getBoolean("sleeping")) {
+            sleeping = true;
+            standbyCapable = saved.getBoolean("standbyCapable");
+            showStandby("Tap to wake");
+        }
         if (!editing && !Config.configured(this)) showSetup();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean("editing", editing);
+        out.putBoolean("sleeping", sleeping);
+        out.putBoolean("standbyCapable", standbyCapable);
     }
 
     // Keep drafts in memory across Android display/overlay relaunches. The password
@@ -298,6 +308,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void sizePanels() {
         density = getResources().getDisplayMetrics().density;
         touch.setDensity(density);
+        notices.resize();
         int width = getResources().getDisplayMetrics().widthPixels;
         for (View panel : new View[]{sheet, findViewById(R.id.form)}) {
             ViewGroup.LayoutParams params = panel.getLayoutParams();
@@ -349,6 +360,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         resumed = true;
         applyPreferences();
         if (!editing && !sleeping) beginViewing();
+        else if (!editing) listenOnStandby();
         immersive();
     }
 
@@ -510,6 +522,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         editing = sleeping = false;
+        notices.stop();
+        standbyCapable = false;
         hideKeyboard();
         setup.setVisibility(View.GONE);
         immersive();
@@ -530,9 +544,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void sleepPhone(boolean stow) {
+        CompanionClient.Status last = session == null ? null : session.status;
+        standbyCapable = last != null && last.standbyNotices && session.client.authHeader != null;
         sleeping = true;
         endSession(stow);
         showStandby("Tap to wake");
+        listenOnStandby();
+    }
+
+    private void listenOnStandby() {
+        if (!standbyCapable || !resumed || !sleeping || editing || session != null
+                || Config.legacyQuery(this) || !Config.configured(this)) return;
+        notices.start(new CompanionClient(Config.host(this), Config.token(this),
+                Config.pin(this), false), hapticsEnabled);
     }
 
     private void showStandby(String text) {
@@ -548,6 +572,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void endSession(boolean stow) {
+        notices.stop();
         closeControls();
         cancelGesture();
         cameraMode = false;
@@ -1379,7 +1404,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 sendRawMove(x, y);
                 break;
             case MotionEvent.ACTION_UP:
-                TouchController.RawLift lift = touch.rawLift(x, y, screen.frameHeight(), session.status.menuTouch);
+                TouchController.RawLift lift = touch.rawLift(x, y, screen.frameHeight(), session.status.menuTouch,
+                        event.getEventTime(), rawEdge);
                 if (rawEdge) {
                     rawEdge = false;
                     if (lift == TouchController.RawLift.CANCEL) {

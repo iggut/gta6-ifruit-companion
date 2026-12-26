@@ -24,26 +24,46 @@ public class TouchTest implements TouchController.Callbacks {
         TouchController touch = new TouchController(this, 2f);
         touch.onDown(100, 100, 0);
         touch.trackFirst(100, 320);
-        if (touch.rawLift(102, 101, 2160, true) != TouchController.RawLift.CANCEL)
+        if (touch.rawLift(102, 101, 2160, true, 150, false) != TouchController.RawLift.CANCEL)
             throw new AssertionError("coalesced menu drag became a tap");
         touch.onDown(100, 100, 0);
         touch.trackFirst(140, 100);
-        if (touch.rawLift(100, 103, 2160, false) != TouchController.RawLift.CANCEL)
+        if (touch.rawLift(100, 103, 2160, false, 150, false) != TouchController.RawLift.CANCEL)
             throw new AssertionError("returned native drag became a tap");
         touch.onDown(100, 100, 0);
         touch.trackFirst(100, 125);
-        if (touch.rawLift(100, 103, 800, true) != TouchController.RawLift.CANCEL)
+        if (touch.rawLift(100, 103, 800, true, 150, false) != TouchController.RawLift.CANCEL)
             throw new AssertionError("missed travel on a short landscape display");
         touch.onDown(100, 100, 0);
-        if (touch.rawLift(100, 67, 800, true) != TouchController.RawLift.DRAG)
+        if (touch.rawLift(100, 67, 800, true, 150, false) != TouchController.RawLift.DRAG)
             throw new AssertionError("short provider swipe lost on lift");
         touch.onDown(100, 100, 0);
         touch.trackFirst(95, 96);
-        if (touch.rawLift(102, 104, 2160, true) != TouchController.RawLift.TAP)
+        if (touch.rawLift(102, 104, 2160, true, 150, false) != TouchController.RawLift.TAP)
             throw new AssertionError("small finger jitter cancelled a tap");
         touch.onCancel();
-        if (touch.rawLift(100, 100, 2160, true) != TouchController.RawLift.CANCEL)
+        if (touch.rawLift(100, 100, 2160, true, 150, false) != TouchController.RawLift.CANCEL)
             throw new AssertionError("orphan lift");
+        touch.onDown(10, 100, 1000);
+        if (touch.rawLift(10, 100, 2232, true, 1150, true) != TouchController.RawLift.TAP
+                || touch.rawLift(10, 100, 2232, true, 1800, true) != TouchController.RawLift.CANCEL
+                || touch.rawLift(10, 100, 2232, false, 1950, true) != TouchController.RawLift.TAP)
+            throw new AssertionError("edge strip must not synthesize a short tap for a menu hold");
+        touch.onDown(10, 350, 1000);
+        if (touch.rawLift(10, 100, 2232, true, 1950, true) != TouchController.RawLift.DRAG)
+            throw new AssertionError("slow swipe at the edge was lost");
+        touch.onDown(550, 777, 1000);
+        touch.trackFirst(550, 795); // 9 dp of jitter, within tap slop but too far for a hold
+        if (touch.rawLift(550, 777, 2232, true, 1950, false) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("rejected menu hold became a short tap on return");
+        touch.onDown(550, 777, 1000);
+        if (touch.rawLift(550, 795, 2232, true, 1950, false) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("jitter on lift downgraded a hold");
+        touch.onDown(550, 777, 1000);
+        if (touch.rawLift(550, 783, 2232, true, 1950, false) != TouchController.RawLift.TAP
+                || touch.menuHoldMs(550, 783, 1950, true) != 950
+                || touch.rawLift(550, 777, 2232, true, 31_001, false) != TouchController.RawLift.CANCEL)
+            throw new AssertionError("stationary menu holds must carry their duration or cancel");
         touch.onDown(100, 100, 1000);
         if (touch.menuHoldMs(100, 100, 1799, true) != 0
                 || touch.menuHoldMs(101, 101, 1800, true) != 800

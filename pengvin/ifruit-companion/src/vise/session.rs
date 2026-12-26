@@ -304,10 +304,12 @@ impl Session {
                     return;
                 }
             }
+            // Commit on release, but keep the target under the original
+            // press even if a little jitter crossed into the next row.
             self.push(Action {
                 kind: "tap",
-                x: p[0],
-                y: p[1],
+                x: finger.origin[0],
+                y: finger.origin[1],
                 held_ms,
             });
         }

@@ -5,6 +5,7 @@ mod contractor;
 mod folder;
 mod fruitbridge;
 mod garage;
+mod notice;
 mod palmshift;
 mod plugin;
 mod session;
@@ -12,6 +13,7 @@ mod stance;
 mod sunshine;
 mod trailer;
 mod trap;
+pub(crate) use notice::Notices;
 pub(crate) use session::{Page, Session};
 
 use crate::server::Bridge;

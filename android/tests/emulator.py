@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -44,7 +45,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         if url.path == '/api/ws':
-            # Keep the upgrade open without pushes to measure the HTTP heartbeat.
+            # The test controls exactly when each status snapshot arrives.
             key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
             accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
             self.send_response(101)
@@ -56,11 +57,16 @@ class Fixture(BaseHTTPRequestHandler):
             server.ws_connection = self.connection
             server.upgrades += 1
             try:
-                self.rfile.read(1)
+                first = self.rfile.read(1)
+                if first and (first[0] & 0x0f) in (1, 2):
+                    server.events.append(('/api/ws', {'opcode': first[0] & 0x0f}))
             except OSError:
                 pass
+            finally:
+                server.ws_closed.append(self.connection)
             return
         if url.path == '/stream':
+            server.streams += 1
             self.send_response(200)
             self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
             self.send_header('X-iFruit-Framing', 'jpeg-v1')
@@ -107,6 +113,8 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if server.standby_notices:
+            status['standby_notices'] = True
         if server.managed_app:
             status['managed_app'] = True
             status['route_id'] = 4294967295
@@ -373,6 +381,91 @@ def test_frame_handoff(f, pages):
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_standby_notices(f, launch):
+    def push(notice):
+        status = dict(t='status', ok=True, game_hooked=True, batch_input=True,
+                      phone_visible=f.visible, viewer=f.visible, ws=True,
+                      standby_notices=True, notice=notice)
+        data = json.dumps(status).encode()
+        length = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
+        f.ws_connection.sendall(b'\x81' + length + data)
+
+    def card(name, body):
+        ui = views()
+        if ui.get('noticeName', {}).get('text') != name or ui.get('noticeBody', {}).get('text') != body:
+            return False
+        assert ui['status'].get('text') == 'Tap to wake' and 'handle' not in ui
+        for key in ('noticeCard', 'noticeName', 'noticeBody'):
+            x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
+            assert 0 <= x < right <= 1080 and 0 <= y < bottom <= 2160, (key, ui[key].attrib)
+        return True
+
+    def empty():
+        ui = views()
+        return (ui.get('status', {}).get('text') == 'Tap to wake'
+                and not {'noticeName', 'noticeBody', 'noticeCard', 'handle'} & ui.keys())
+
+    # Reopen the legacy session against a capable host. A push while live
+    # must not cover the phone or replace its current touch targets.
+    before = f.upgrades
+    f.visible = f.standby_notices = True
+    tap(views()['status'])
+    wait_for(lambda: f.upgrades > before)
+    wait_for(lambda: 'handle' in views())
+    notice = dict(id=1, kind='notice', name='Test', body='Meet me at the marina', remaining_ms=10000)
+    push(notice)
+    live = views()
+    assert 'handle' in live and 'noticeCard' not in live
+
+    active, streams, polls = f.ws_connection, f.streams, len(f.polls)
+    f.events.clear()
+    f.visible = False
+    push(None)
+    wait_for(lambda: len(f.polls) > polls)
+    wait_for(lambda: active in f.ws_closed and f.ws_connection is not active)
+    standby, polls, upgrades = f.ws_connection, len(f.polls), f.upgrades
+    assert empty()
+    push(notice)
+    wait_for(lambda: card('Test', notice['body']))
+    capture('standby-notice')
+    push(notice)
+    tap(views()['noticeCard'])
+    wait_for(empty)
+    push(notice)
+    assert empty(), 'dismissed notice reopened on duplicate status'
+    assert f.upgrades == upgrades and standby not in f.ws_closed
+
+    call = dict(id=2, kind='call', name='Marina', body='', remaining_ms=10000)
+    push(call)
+    wait_for(lambda: card('Marina', 'Incoming call'))
+    capture('standby-call')
+    push(None)
+    wait_for(empty)
+    push(dict(notice, id=3, remaining_ms=4500))
+    wait_for(lambda: card('Test', notice['body']))
+    # A delayed snapshot with the same id must not extend the local deadline.
+    push(dict(notice, id=3))
+    wait_for(empty, timeout=5)
+
+    # Closing the push transport alone clears a card. Reconnecting must
+    # not start a viewing session, even when another notice follows.
+    push(dict(call, id=4))
+    wait_for(lambda: card('Marina', 'Incoming call'))
+    standby.shutdown(socket.SHUT_RDWR)
+    wait_for(lambda: f.ws_connection is not standby)
+    wait_for(empty)
+    reconnected = f.ws_connection
+    push(dict(notice, id=5))
+    wait_for(lambda: card('Test', notice['body']))
+    shell('input keyevent HOME')
+    wait_for(lambda: reconnected in f.ws_closed)
+    shell(*launch)
+    wait_for(empty)
+    assert len(f.polls) == polls and f.streams == streams, 'standby restarted polling or video'
+    assert not f.events and not f.visible and not f.bad_auth, f.events
+    print('Standby notices, local dismissal, expiry, disconnect and pause passed', flush=True)
 
 
 def test_relay(f, scratch):
@@ -682,7 +775,10 @@ def test_app(f, port, code, local, apk):
     f.ws_connection.sendall(frame)
     wait_for(lambda: views().get('status', {}).get('text') == 'Tap to wake')
     assert not f.events, 'a status change must not inject wake or stow'
+    wait_for(lambda: f.ws_connection in f.ws_closed)
+    assert f.upgrades == 1 and 'noticeCard' not in views(), 'legacy standby opened a socket'
     print('Stale WebSocket close ignored and real game close confirmed', flush=True)
+    test_standby_notices(f, launch)
 
 
 def main():
@@ -697,7 +793,9 @@ def main():
         f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = f.managed_app = False
         f.ready, f.interrupt_wake = True, False
         f.frame_route = None
-        f.upgrades = 0
+        f.standby_notices = False
+        f.upgrades = f.streams = 0
+        f.ws_closed = []
         threading.Thread(target=f.serve_forever, daemon=True).start()
         env = dict(os.environ, ANDROID_HOME=str(SDK), ANDROID_AVD_HOME=avds)
         subprocess.run([SDK / 'cmdline-tools/latest/bin/avdmanager', 'create', 'avd', '-n', NAME,

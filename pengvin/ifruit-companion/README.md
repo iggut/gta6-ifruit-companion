@@ -9,6 +9,12 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 - The Android companion APK (`iFruitCompanion.apk` v0.6.0).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
 
+## Standby notices
+
+When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a card dismisses it only on Android.
+
+The authenticated status response advertises `standby_notices` and includes the current `notice` or null. A preview contains a local numeric ID, kind, name, body and remaining lifetime in milliseconds. Clients should display the text as plain text and clear it on disconnect. This subscription does not count as a video viewer and sends no game commands.
+
 ## Third-party phone apps
 
 | How the app draws | What reaches the companion | Controls |

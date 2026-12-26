@@ -305,7 +305,31 @@ public class SessionTest {
         if (!s.stageFrame(0, 36) || !s.allowsKeys(select, 37, 5)) throw new AssertionError("legacy route");
     }
 
+    private static void transientNotices() {
+        CompanionClient.Notice note = CompanionClient.Notice.from(
+                17, 4000, "notice", "  Harbor\nClub\u202e", "  🛥 Dock 9  ");
+        if (note == null || note.call || note.id != 17 || note.remainingMs != 4000
+                || !note.name.equals("Harbor Club") || !note.body.equals("🛥 Dock 9"))
+            throw new AssertionError("plain text notification");
+        CompanionClient.Notice call = CompanionClient.Notice.from(
+                18, 10000, "call", "Marina", "custom action");
+        if (call == null || !call.call || !call.body.equals("Incoming call"))
+            throw new AssertionError("incoming call label");
+        for (Object invalid : new Object[]{0, -1, 1.5, "2", null, 0x1_0000_0001L}) {
+            if (CompanionClient.Notice.from(invalid, 1000, "notice", "Hi", "Test") != null
+                    || CompanionClient.Notice.from(2, invalid, "call", "Hi", "") != null)
+                throw new AssertionError("invalid notice metadata");
+        }
+        if (CompanionClient.Notice.from(1, 10001, "call", "Hi", "") != null
+                || CompanionClient.Notice.from(1, 1000, "dial", "Hi", "Call") != null
+                || CompanionClient.Notice.from(1, 1000, "call", "\u200b", "") != null
+                || CompanionClient.Notice.from(1, 1000, "notice", "Hi", "a".repeat(513)) != null
+                || CompanionClient.Notice.from(1, 1000, "notice", "Hi", 42) != null)
+            throw new AssertionError("unsafe or unsupported notice");
+    }
+
     public static void main(String[] args) throws Exception {
+        transientNotices();
         unavailableApp();
         interruptedHttpTouch();
         delayedLifts();

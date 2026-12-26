@@ -371,6 +371,8 @@ pub struct StatusSnapshot {
     pub tap_select: bool,
     pub managed_app: bool,
     pub route_id: u32,
+    #[cfg(unix)]
+    notice_id: u32,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
     pub has_frames: bool,
@@ -412,6 +414,8 @@ pub struct Bridge {
     pub app_screen: AtomicBool,
     #[cfg(unix)]
     pub(crate) vise_overlay: AtomicBool,
+    #[cfg(unix)]
+    pub(crate) notices: crate::vise::Notices,
     #[cfg(unix)]
     managed_app: AtomicU32,
     #[cfg(unix)]
@@ -460,6 +464,8 @@ impl Bridge {
             tap_select: false,
             managed_app: false,
             route_id: 1,
+            #[cfg(unix)]
+            notice_id: 0,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -487,6 +493,8 @@ impl Bridge {
             app_screen: AtomicBool::new(false),
             #[cfg(unix)]
             vise_overlay: AtomicBool::new(false),
+            #[cfg(unix)]
+            notices: crate::vise::Notices::default(),
             #[cfg(unix)]
             managed_app: AtomicU32::new(0),
             #[cfg(unix)]
@@ -546,6 +554,9 @@ impl Bridge {
     }
 
     pub fn status_snapshot(&self) -> StatusSnapshot {
+        // A change or expiry warrants a push. The countdown alone does not.
+        #[cfg(unix)]
+        let notice_id = self.notices.id(Instant::now());
         // Read the owner and its generation together, under the same lock
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
@@ -578,6 +589,8 @@ impl Bridge {
             tap_select,
             managed_app,
             route_id: pending.route(),
+            #[cfg(unix)]
+            notice_id,
             touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
             view_only: app && !menu_touch && !managed_app,
@@ -611,7 +624,7 @@ impl Bridge {
         } else {
             "phone"
         };
-        json!({
+        let status = json!({
             "version": VERSION,
             "batch_input": true,
             "ws": true,
@@ -640,7 +653,15 @@ impl Bridge {
             "height": if frames > 0 { HEIGHT } else { 0 },
             "back_presses": self.back_presses.load(Ordering::Relaxed),
             "frames": frames
-        })
+        });
+        #[cfg(unix)]
+        let status = {
+            let mut status = status;
+            status["standby_notices"] = Value::Bool(true);
+            status["notice"] = self.notices.json(Instant::now());
+            status
+        };
+        status
     }
 
     pub fn should_suppress_third_person(&self, now_ms: u64) -> bool {
@@ -1645,6 +1666,43 @@ mod tests {
         bridge.ready.store(true, Ordering::Relaxed);
         bridge.commands.lock().unwrap().ready = true;
         (bridge, query)
+    }
+
+    #[test]
+    fn standby_notice_pushes_changes_without_a_viewer_or_route_switch() {
+        let (bridge, _) = paired();
+        let mut rx = bridge.status_tx.subscribe();
+        bridge.notify_status();
+        let initial = *rx.borrow_and_update();
+        let status = bridge.status_json();
+        assert_eq!(status["standby_notices"], true);
+        assert!(status["notice"].is_null());
+        assert!(!initial.visible && !initial.viewer);
+
+        let message = r#"{"id":"contact1","name":"Shop","body":"Ready"}"#;
+        let now = Instant::now();
+        bridge.notices.receive("vise.phone.notify", message, now);
+        bridge.notify_status();
+        assert!(rx.has_changed().unwrap());
+        let alert = *rx.borrow_and_update();
+        assert_eq!(
+            alert,
+            StatusSnapshot {
+                notice_id: 1,
+                ..initial
+            }
+        );
+        assert_eq!(bridge.status_json()["notice"]["id"], alert.notice_id);
+        bridge.notify_status();
+        assert!(!rx.has_changed().unwrap());
+
+        // Advance the expiry check without sleeping in the test.
+        assert_eq!(bridge.notices.id(now + Duration::from_secs(4)), 0);
+        bridge.notify_status();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), initial);
+        assert!(bridge.status_json()["notice"].is_null());
+        assert!(bridge.commands.lock().unwrap().queue.is_empty());
     }
 
     #[cfg(unix)]

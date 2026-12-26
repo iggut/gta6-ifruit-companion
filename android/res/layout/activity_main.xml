@@ -12,13 +12,32 @@
         <LinearLayout style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
             android:paddingHorizontal="26dp" android:paddingVertical="24dp">
             <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1"/>
-            <TextClock style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
+            <TextClock android:id="@+id/standbyDate" style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
                 android:textSize="18sp" android:fontFamily="sans-serif-medium"/>
-            <TextClock style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
+            <TextClock android:id="@+id/standbyClock" style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
                 android:textSize="82sp" android:includeFontPadding="false" android:letterSpacing="-0.055"
                 android:fontFamily="sans-serif-medium"/>
-            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="3"/>
-            <TextView style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
+            <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="3">
+                <LinearLayout android:id="@+id/noticeCard" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_gravity="center"
+                    android:background="@drawable/notice" android:orientation="horizontal"
+                    android:gravity="center_vertical" android:paddingHorizontal="16dp" android:paddingVertical="14dp"
+                    android:clickable="true" android:focusable="true" android:visibility="gone"
+                    android:saveEnabled="false" android:accessibilityLiveRegion="polite">
+                    <ImageView android:id="@+id/noticeIcon" android:layout_width="42dp"
+                        android:layout_height="42dp" android:importantForAccessibility="no"/>
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:layout_marginStart="12dp" android:orientation="vertical">
+                        <TextView android:id="@+id/noticeName" style="@style/Label" android:textSize="16sp"
+                            android:fontFamily="sans-serif-medium" android:ellipsize="end" android:maxLines="1"
+                            android:saveEnabled="false"/>
+                        <TextView android:id="@+id/noticeBody" style="@style/Label" android:textColor="#F1EEFA"
+                            android:layout_marginTop="2dp" android:maxLines="2" android:ellipsize="end"
+                            android:saveEnabled="false"/>
+                    </LinearLayout>
+                </LinearLayout>
+            </FrameLayout>
+            <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
             <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
                 android:layout_marginTop="6dp" android:text="Connecting…" android:accessibilityLiveRegion="polite"/>
             <Button android:id="@+id/standbySetup" style="@android:style/Widget.Material.Button.Borderless"
