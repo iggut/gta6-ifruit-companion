@@ -343,6 +343,8 @@ pub fn enqueue_controls(
 
 pub struct PendingControls {
     route_id: Arc<AtomicU32>,
+    #[cfg(unix)]
+    pub(crate) call_only: bool,
     landscape: bool,
     #[cfg(unix)]
     app_ticket: u64,
@@ -390,6 +392,8 @@ pub struct StatusSnapshot {
     pub route_id: u32,
     #[cfg(unix)]
     notice_id: u32,
+    #[cfg(unix)]
+    call_version: Option<(u32, u32)>,
     pub stream_fps: u32,
     pub jpeg_quality: u8,
     pub has_frames: bool,
@@ -450,6 +454,8 @@ pub struct Bridge {
     #[cfg(unix)]
     pub(crate) notices: crate::vise::Notices,
     #[cfg(unix)]
+    pub(crate) calls: crate::vise::Calls,
+    #[cfg(unix)]
     managed_app: AtomicU32,
     #[cfg(unix)]
     pub(crate) handset: Mutex<crate::vise::Session>,
@@ -502,6 +508,8 @@ impl Bridge {
             route_id: 1,
             #[cfg(unix)]
             notice_id: 0,
+            #[cfg(unix)]
+            call_version: None,
             stream_fps: 60,
             jpeg_quality: 62,
             has_frames: false,
@@ -514,6 +522,8 @@ impl Bridge {
             grid: Mutex::default(),
             commands: Mutex::new(PendingControls {
                 route_id: Arc::new(AtomicU32::new(1)),
+                #[cfg(unix)]
+                call_only: false,
                 landscape: false,
                 #[cfg(unix)]
                 app_ticket: 0,
@@ -539,6 +549,8 @@ impl Bridge {
             vise_overlay: AtomicBool::new(false),
             #[cfg(unix)]
             notices: crate::vise::Notices::default(),
+            #[cfg(unix)]
+            calls: crate::vise::Calls::default(),
             #[cfg(unix)]
             managed_app: AtomicU32::new(0),
             #[cfg(unix)]
@@ -629,6 +641,11 @@ impl Bridge {
         // A change or expiry warrants a push. The countdown alone does not.
         #[cfg(unix)]
         let notice_id = self.notices.id(Instant::now());
+        #[cfg(unix)]
+        let call_version = self
+            .calls
+            .version(Instant::now())
+            .filter(|_| self.call_available());
         // Read the owner and its generation together, under the same lock
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
@@ -682,9 +699,14 @@ impl Bridge {
             route_id: pending.route(),
             #[cfg(unix)]
             notice_id,
+            #[cfg(unix)]
+            call_version,
+            #[cfg(unix)]
+            touch: !pending.call_only && (menu_touch || (crate::phone_touch::available() && !app)),
+            #[cfg(windows)]
             touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
-            view_only: app && !menu_touch && !managed_app,
+            view_only: pending.call_only || (app && !menu_touch && !managed_app),
             #[cfg(windows)]
             view_only: false,
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
@@ -753,6 +775,9 @@ impl Bridge {
             let mut status = status;
             status["standby_notices"] = Value::Bool(true);
             status["notice"] = self.notices.json(Instant::now());
+            if snap.call_version.is_some() {
+                status["phone_call"] = self.calls.json(Instant::now());
+            }
             status
         };
         status
@@ -845,6 +870,28 @@ impl Bridge {
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         true
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn protect_call(&self, active: bool) {
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.call_only == active {
+            return;
+        }
+        pending.call_only = active;
+        pending.next_route();
+        pending.queue.clear();
+        pending.opening_until = None;
+        pending.list_back = None;
+        self.stow_active.store(false, Ordering::Release);
+        if active {
+            self.interactive.store(false, Ordering::Release);
+            let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+            if pointer.interrupt(None) {
+                cancel_touch();
+            }
+            self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+        }
     }
 
     #[cfg(unix)]
@@ -1036,6 +1083,10 @@ impl Bridge {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         // A delayed Up from a closed app must never become a legacy wake.
         // Likewise an unscoped key cannot select an item in a newly opened app.
+        #[cfg(unix)]
+        if pending.call_only {
+            return Err(CommandError(StatusCode::CONFLICT, "phone_call_active"));
+        }
         #[cfg(unix)]
         let managed = self.managed_app.load(Ordering::Acquire) != 0;
         #[cfg(windows)]
@@ -1648,6 +1699,20 @@ impl<'a> TouchSession<'a> {
         apply_touch(self.bridge, self.id, event)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn phone_call(&self, id: u32, revision: u32, action: &str) -> CommandResult {
+        if self.bridge.call_available()
+            && self
+                .bridge
+                .calls
+                .queue(self.id, id, revision, action, Instant::now())
+        {
+            Ok(Json(json!({"ok":true})))
+        } else {
+            Err(CommandError(StatusCode::CONFLICT, "call_unavailable"))
+        }
+    }
+
     #[cfg(test)]
     fn apply(
         &self,
@@ -1678,6 +1743,8 @@ fn cancel_touch() {
 
 impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        self.bridge.calls.disconnect(self.id);
         self.bridge.cancel_owned_touch(self.id);
     }
 }
@@ -3757,6 +3824,46 @@ mod tests {
             true,
         );
         assert_eq!(edges, [(0x26, true)]);
+    }
+
+    #[test]
+    fn call_interrupts_stow_and_a_late_lock_cannot_press_cancel() {
+        let (bridge, _) = paired();
+        let viewer = bridge.latest.subscribe();
+        bridge.set_visible(true);
+        let before = bridge.status_snapshot().route_id;
+        assert_eq!(bridge.command(Control::Stow).status(), StatusCode::OK);
+        let now = Instant::now();
+        let mut input = InputQueue::new(now);
+        let mut edges = Vec::new();
+        let mut tick = |ms| {
+            input.tick(
+                now + Duration::from_millis(ms),
+                |k, down| {
+                    edges.push((k, down));
+                    true
+                },
+                &bridge,
+                true,
+                true,
+                true,
+            )
+        };
+        tick(0);
+        bridge.protect_call(true);
+        tick(1);
+        let during = bridge.status_snapshot();
+        assert!(during.view_only && !during.touch && !during.stowing);
+        assert_ne!(during.route_id, before);
+        assert_eq!(bridge.command(Control::Stow).status(), StatusCode::CONFLICT);
+        assert_eq!(bridge.command(Control::Open).status(), StatusCode::CONFLICT);
+        tick(500);
+        bridge.protect_call(false);
+        tick(800);
+        assert_ne!(bridge.status_snapshot().route_id, during.route_id);
+        assert!(!bridge.status_snapshot().view_only);
+        assert_eq!(edges, [(0x1b, true), (0x1b, false)]);
+        drop(viewer);
     }
 
     #[test]

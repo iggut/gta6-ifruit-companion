@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * Pure-Java RFC 6455 WebSocket client for zero-RTT touch, gyro look, camera controls,
@@ -45,6 +46,7 @@ final class WsClient implements Runnable {
     private volatile boolean running = true;
     private volatile boolean open;
     private volatile long openedAfter;
+    private volatile PhoneCall.Stream calls = new PhoneCall.Stream();
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
     private OutputStream touchOut; // guarded by writeLock
@@ -70,6 +72,24 @@ final class WsClient implements Runnable {
         return isOpen() && status.receipt > openedAfter;
     }
 
+    void receiveStatus(CompanionClient.Status status, long frameAge) {
+        status.phoneCall = calls.refresh(status.phoneCall, status.receivedAt, frameAge);
+        listener.onStatus(this, status);
+    }
+
+    boolean offers(Listener standby, PhoneCall call) {
+        return call != null && call == calls.current && listener == standby && isOpen();
+    }
+
+    // The reader retires the old offer before posting its UI callback.
+    // Check again after waiting for any other writer. Never retry or fall back.
+    boolean sendCall(Listener standby, PhoneCall.Tap tap, BooleanSupplier active) {
+        synchronized (writeLock) {
+            if (tap == null || !offers(standby, tap.target) || !active.getAsBoolean()) return false;
+            return sendFrame(0x1, tap.json.getBytes(StandardCharsets.UTF_8)) == Delivery.SENT;
+        }
+    }
+
     // A foreground change of mode can retain this subscription only for
     // the same authenticated host. Never transfer a legacy connection.
     boolean handoff(CompanionClient next, Listener target) {
@@ -82,6 +102,7 @@ final class WsClient implements Runnable {
     void stop() {
         running = false;
         open = false;
+        calls.current = null;
         Socket s = activeSocket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) {}
@@ -288,6 +309,7 @@ final class WsClient implements Runnable {
                     try { connected.close(); } catch (IOException ignored) {}
                 }
                 open = false;
+                calls = new PhoneCall.Stream();
                 synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;
                 if (announced && running) listener.onState(this, false);
@@ -304,7 +326,7 @@ final class WsClient implements Runnable {
         try {
             JSONObject obj = new JSONObject(text);
             if ("status".equals(obj.optString("t", ""))) {
-                listener.onStatus(this, CompanionClient.parseStatus(obj));
+                receiveStatus(CompanionClient.parseStatus(obj), PhoneSound.nowMs() - startedMs);
             } else if ("phone_sound".equals(obj.opt("t"))) {
                 PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs);
                 if (sound != null) listener.onSound(this, sound);

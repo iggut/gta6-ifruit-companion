@@ -36,6 +36,10 @@ struct WsCommand {
     dx: Option<f32>,
     dy: Option<f32>,
     action: Option<String>,
+    #[cfg(unix)]
+    call_id: Option<u32>,
+    #[cfg(unix)]
+    revision: Option<u32>,
     btn: Option<String>,
     route_id: Option<u32>,
     keys: Option<Vec<String>>,
@@ -305,6 +309,12 @@ fn handle_command(
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
+        #[cfg(unix)]
+        "phone_call" => touch.phone_call(
+            cmd.call_id.unwrap_or_default(),
+            cmd.revision.unwrap_or_default(),
+            cmd.action.as_deref().unwrap_or_default(),
+        ),
         "touch" => touch.send(server::TouchEvent {
             x: cmd.x,
             y: cmd.y,
@@ -669,6 +679,60 @@ mod tests {
                 assert!(stream.bytes.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn phone_call_commands_require_a_live_phase_and_cannot_enter_the_input_queue() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let socket = server::TouchSession::new(&bridge);
+        let command = |id: u32, revision: u32, action: &str| {
+            handle_command(
+                &bridge,
+                &socket,
+                &json!({"t":"phone_call","call_id":id,"revision":revision,"action":action})
+                    .to_string(),
+            )
+        };
+        assert!(command(1, 1, "answer").is_some());
+        let now = std::time::Instant::now();
+        let report = |phase: &str, revision: u32| {
+            bridge.calls.report(
+                &json!({"owner":43,"name":"Harbor","phase":phase,"revision":revision}).to_string(),
+                &bridge.notices,
+                now,
+            )
+        };
+        report("ringing", 1);
+        let id = || bridge.status_json()["phone_call"]["id"].as_u64().unwrap() as u32;
+        let first = id();
+        assert_ne!(first, 0);
+        assert_eq!(bridge.status_json()["phone_call"]["revision"], 1);
+        assert!(command(first, 0, "answer").is_some());
+        assert!(command(first, 2, "answer").is_some());
+        assert!(command(first, 1, "hangup").is_some());
+        assert!(command(first, 1, "UP").is_some());
+        assert!(command(0, 1, "answer").is_some());
+        assert!(command(first, 1, "answer").is_none());
+        assert!(command(first, 1, "decline").is_some());
+        report("connected", 2);
+        assert_ne!(first, id());
+        assert!(bridge.calls.take(true, now).is_none());
+        assert!(command(first, 2, "answer").is_some());
+        assert!(command(first, 2, "hangup").is_some());
+        assert!(command(id(), 2, "decline").is_some());
+        let second = id();
+        let viewer = bridge.latest.subscribe();
+        assert!(bridge.status_json()["phone_call"].is_null());
+        assert!(command(second, 2, "hangup").is_some());
+        drop(viewer);
+        assert!(command(id(), 2, "hangup").is_none());
+        drop(socket);
+        assert!(bridge.calls.take(true, now).is_none());
+        report("closed", 3);
+        assert!(bridge.status_json()["phone_call"].is_null());
+        assert_eq!(bridge.pop_command(), None);
     }
 
     #[test]

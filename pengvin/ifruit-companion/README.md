@@ -11,9 +11,13 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 ## Standby notices
 
-When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a card dismisses it only on Android.
+When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a preview dismisses it only on Android.
 
-The authenticated status response advertises `standby_notices` and includes the current `notice` or null. A preview contains a local numeric ID, kind, name, body and remaining lifetime in milliseconds. Clients should display the text as plain text and clear it on disconnect. This subscription does not count as a video viewer and sends no game commands.
+The authenticated status response advertises `standby_notices` and includes the current `notice` or null. A preview contains a local numeric ID, kind, name, body and remaining lifetime in milliseconds. Clients should display the text as plain text and clear it on disconnect. The subscription does not count as a video viewer.
+
+For an incoming call identified by [PhoneComms](VISE.md#incoming-calls), the paired standby socket can also receive `phone_call` with `id`, `revision`, `phase`, `name` and `remaining_ms`. Only show call controls for this object. Discard it on disconnect, withdrawal or expiry. Send `{"t":"phone_call","call_id":12,"revision":7,"action":"answer"}` over that WebSocket with the current ID and revision captured at tap time. A ringing call accepts `answer` or `decline`. A connected call has a new ID and accepts only `hangup`. Wait for a fresh status to confirm the result.
+
+A short lease, game focus and the current script owner gate the buttons. Losing the active phone app, changing phase or missing the timing window invalidates queued actions. Native calls and unidentified callers remain preview-only. Phone navigation and stow retries stop during recognised calls. Conversation audio stays in the game.
 
 ## Third-party phone apps
 
@@ -42,7 +46,7 @@ When status reports `scoped_input`, copy its numeric `route_id` into every butto
 
 When status also reports `frame_routes`, each JPEG starts with SOI followed by an APP15 segment (`FF D8 FF EF 00 10`, ASCII `IFRT1:`, then eight uppercase hexadecimal digits for the nonzero 32-bit route ID). Relays should preserve the JPEG bytes. Wait until the displayed picture and status have the same ID before enabling controls. If either changes first, drop unfinished gestures and wait for the other. A missing tag or lost video connection disables controls until a matching picture arrives. Older hosts omit the capability or report `false`.
 
-When `back_only` is true, the only available command is a single Back (`B`) with the current `route_id`. ViceGarage uses this during startup. The Contractor can offer Back after drawing the first part of the new menu. Row taps and navigation wait until the whole menu is drawn. The completed page has its own ID, so a late Back cannot reach it.
+When `back_only` is true, the only available command is a single Back (`B`) with the current `route_id`. ViceGarage and Boat Hoes use this during startup. The Contractor can offer Back after drawing the first part of the new menu. Row taps and navigation wait until the whole menu is drawn. The completed page has its own ID, so a late Back cannot reach it.
 
 On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
 

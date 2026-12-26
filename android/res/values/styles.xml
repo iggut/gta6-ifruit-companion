@@ -53,6 +53,19 @@
         <item name="android:textColor">#FF23173B</item>
         <item name="android:textStyle">bold</item>
     </style>
+    <style name="CallAction" parent="Action">
+        <item name="android:background">@drawable/call_button</item>
+        <item name="android:backgroundTint">#C42746</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:layout_height">52dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">12sp</item>
+        <item name="android:autoSizeMaxTextSize">16sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
     <style name="Row">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

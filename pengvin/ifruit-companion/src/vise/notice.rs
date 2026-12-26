@@ -41,6 +41,8 @@ enum TitleRing {
     #[default]
     Idle,
     Waiting(Instant),
+    // A message already occupies the card. Preserve the original deadline.
+    Confirmed(Instant),
     // A banner can time out or be superseded before ringing stops. Do
     // not allocate another ID (or another haptic) during the same ring.
     Shown,
@@ -65,7 +67,7 @@ impl Slot {
     }
 
     fn show(&mut self, banner: Banner) {
-        if matches!(self.ring, TitleRing::Waiting(_)) {
+        if matches!(banner.source, Source::Call(_)) {
             self.ring = TitleRing::Idle;
         }
         self.sequence = self.sequence % i32::MAX as u32 + 1;
@@ -80,7 +82,7 @@ pub(crate) struct Notices {
     slot: Mutex<Slot>,
 }
 
-fn plain(text: &str, max_bytes: usize) -> String {
+pub(super) fn plain(text: &str, max_bytes: usize) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         let ch = if ch.is_whitespace() { ' ' } else { ch };
@@ -114,7 +116,8 @@ impl Notices {
         slot.expire(now);
         if cue == Some(Cue::End)
             || !matches!(state, Some(-1 | 15))
-            || (matches!(slot.ring, TitleRing::Shown) && state != Some(15))
+            || (matches!(slot.ring, TitleRing::Shown | TitleRing::Confirmed(_))
+                && state != Some(15))
         {
             slot.ring = TitleRing::Idle;
             if matches!(
@@ -123,7 +126,10 @@ impl Notices {
             ) {
                 slot.current = None;
             }
-        } else if slot.current.is_none() {
+        } else if !matches!(
+            slot.current.as_ref().map(|b| &b.source),
+            Some(Source::Call(_))
+        ) {
             if cue == Some(Cue::Ring) && matches!(slot.ring, TitleRing::Idle) {
                 slot.ring = TitleRing::Waiting(now);
             }
@@ -131,12 +137,19 @@ impl Notices {
                 if now.saturating_duration_since(start) > Duration::from_secs(2) {
                     slot.ring = TitleRing::Idle;
                 } else if state == Some(15) {
+                    slot.ring = TitleRing::Confirmed(start + Duration::from_secs(10));
+                }
+            }
+            if let TitleRing::Confirmed(until) = slot.ring {
+                if now >= until {
+                    slot.ring = TitleRing::Shown;
+                } else if slot.current.is_none() {
                     slot.ring = TitleRing::Shown;
                     slot.show(Banner {
                         source: Source::TitleRing,
                         name: String::new(),
                         body: String::new(),
-                        until: start + Duration::from_secs(10),
+                        until,
                     });
                 }
             }
@@ -197,6 +210,19 @@ impl Notices {
             until: now + Duration::from_secs(seconds),
         });
         self.active.store(true, Ordering::Release);
+    }
+
+    /// A live PhoneComms control card replaces that caller's passive preview.
+    pub(super) fn claim_call(&self, name: &str) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .current
+            .as_ref()
+            .is_some_and(|b| matches!(b.source, Source::Call(_)) && b.name == name)
+        {
+            slot.current = None;
+            self.active.store(slot.active(), Ordering::Release);
+        }
     }
 
     pub(super) fn clear(&self) {
@@ -275,6 +301,43 @@ mod tests {
             n.title_ring(exit, None, active);
             assert_eq!(n.id(active), 0);
         }
+    }
+
+    #[test]
+    fn overlapping_message_leaves_the_remaining_native_ring_once() {
+        for message_first in [true, false] {
+            let n = Notices::default();
+            let t = Instant::now();
+            let at = |ms| t + Duration::from_millis(ms);
+            if message_first {
+                n.receive(NOTIFY, MESSAGE, t);
+            }
+            n.title_ring(Some(-1), Some(Cue::Ring), at(1000));
+            if !message_first {
+                n.receive(NOTIFY, MESSAGE, at(1300));
+            }
+            n.title_ring(Some(15), None, at(1900));
+            assert_eq!(n.json(at(2100))["kind"], "notice");
+            n.title_ring(Some(15), None, at(5400));
+            assert_eq!(n.json(at(5400))["kind"], "ring");
+            assert_eq!(n.json(at(5400))["remaining_ms"], 5600);
+            n.receive(NOTIFY, MESSAGE, at(5500));
+            n.title_ring(Some(15), Some(Cue::Ring), at(9800));
+            assert_eq!(n.id(at(9800)), 0);
+        }
+    }
+
+    #[test]
+    fn native_ring_ending_under_a_message_cannot_come_back() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.receive(NOTIFY, MESSAGE, t);
+        n.title_ring(Some(15), Some(Cue::Ring), t);
+        n.title_ring(Some(15), Some(Cue::End), t);
+        assert_eq!(n.json(t)["kind"], "notice");
+        let later = t + Duration::from_secs(5);
+        n.title_ring(Some(15), None, later);
+        assert_eq!(n.id(later), 0);
     }
 
     #[test]

@@ -1379,6 +1379,13 @@ impl NativeMod for Companion {
             left_list = self.bridge.switch_route(route) && !disconnect;
             self.bridge.latest.send_replace(None);
         }
+        // Observed title and VISE call states are not launcher pages. They
+        // can suppress stale input, never authorize an answer or a decline.
+        let call_only = !app
+            && !camera_mode
+            && (state_sample.is_some_and(|(_, state, ..)| matches!(state, 0 | 4 | 7 | 15))
+                || self.bridge.calls.protected(Instant::now()));
+        self.bridge.protect_call(call_only);
         if watching {
             // Reconfigure the mailbox before registering a new callback.
             // Never hold its lock while waiting for an old callback to stop.
@@ -1435,12 +1442,13 @@ impl NativeMod for Companion {
 
         let focused =
             ready && self.host.input().window_focused() && !self.host.input_ext().focus_held();
-        let touch_active = visible && interactive_open && !camera_mode;
+        let touch_active = visible && interactive_open && !camera_mode && !call_only;
         self.bridge
             .interactive
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
         self.bridge.window_focused.store(focused, Ordering::Relaxed);
+        self.bridge.deliver_call(self.host);
         if let Some(cue) = feedback {
             self.bridge.phone_sound(cue);
         }

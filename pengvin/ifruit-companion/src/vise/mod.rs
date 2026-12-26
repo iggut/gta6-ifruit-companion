@@ -1,6 +1,7 @@
 //! Optional VISE handshake. The phone display can be mirrored independently;
 //! only an attached menu which responds to a live probe gets controls.
 mod boat;
+mod calls;
 mod comms;
 mod contractor;
 mod folder;
@@ -15,6 +16,7 @@ mod sunshine;
 mod trailer;
 mod trap;
 mod trap_ring;
+pub(crate) use calls::Calls;
 pub(crate) use notice::Notices;
 pub(crate) use session::{Page, Session};
 
@@ -506,6 +508,17 @@ end"#,
         assert_eq!(active.len(), 3);
         let (_, adapted) = active.iter().find(|(path, _)| *path == delivery).unwrap();
         assert!(adapted.contains("handset.step(surface, layout, pageKey()"));
+        assert!(adapted.contains("handset.poll(surface, layout, true)"));
+        if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
+            let script = stage.join("test-boat.luau");
+            let exercise = boat::REPLAY
+                .replace("-- INSERT SDK", MODULE)
+                .replace("-- INSERT BOAT", adapted);
+            fs::write(&script, exercise).unwrap();
+            let result = std::process::Command::new(luau).arg(&script).status();
+            fs::remove_file(script).unwrap();
+            assert!(result.unwrap().success(), "{delivery}");
+        }
         for event in ["order", "route"] {
             let call = format!(r#"send("{event}","#);
             assert_eq!(boat.matches(&call).count(), 1);

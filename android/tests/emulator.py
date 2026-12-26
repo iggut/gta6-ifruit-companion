@@ -794,6 +794,123 @@ class SoundProbe:
         assert actual == self.expected, (actual, self.expected)
 
 
+def test_standby_calls(f, sounds, card, empty):
+    """A short renewable call offer is the only authority for these three actions."""
+    socket_before, streams, polls = f.ws_connection, f.streams, len(f.polls)
+    assert not f.events
+    offer = dict(t='status', batch_input=True, ws=True, standby_notices=True,
+                 game_hooked=True, viewer=False, phone_visible=False)
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def update(id_, phase, name='Marina', notice=None, revision=1):
+        with lock:
+            offer.update(phone_call=dict(id=id_, revision=revision, phase=phase, name=name, remaining_ms=1600),
+                         notice=notice)
+            push_json(f, offer)
+
+    def renew():
+        while not stop.wait(.45):
+            with lock:
+                push_json(f, offer)
+
+    def controls(phase, name='Marina', landscape=False):
+        ui = {}
+
+        def ready():
+            nonlocal ui
+            ui = views()
+            return (ui.get('callPhase', {}).get('text') == phase
+                    and ui.get('callName', {}).get('text') == name)
+
+        wait_for(ready)
+        width, height = (2160, 1080) if landscape else (1080, 2160)
+        expected = {'callHangup'} if phase == 'Connected' else {'callAnswer', 'callDecline'}
+        assert {'callAnswer', 'callDecline', 'callHangup'} & ui.keys() == expected, ui.keys()
+        assert 'noticeCard' not in ui and 'handle' not in ui and 'status' not in ui
+        for key in expected | {'callCard', 'callName', 'callPhase'}:
+            x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
+            assert 0 <= x < right <= width and 0 <= y < bottom <= height, (key, ui[key].attrib)
+        return ui
+
+    def sent(id_, action, revision=1):
+        wait_for(lambda: f.events)
+        time.sleep(.2)
+        assert f.events == [('/api/ws', dict(t='phone_call', call_id=id_, revision=revision,
+                                              action=action))], f.events
+        f.events.clear()
+
+    push_json(f, dict(offer, phone_call=dict(id=200, phase='ringing', name='Test', remaining_ms=1600)))
+    assert empty(), 'call without a revision armed controls'
+    update(200, 'unverified')
+    assert empty()
+    update(201, 'ringing')
+    worker = threading.Thread(target=renew, daemon=True)
+    worker.start()
+    auto_rotate = shell('settings get system accelerometer_rotation') == '1'
+    try:
+        buttons = controls('Incoming call')
+        capture('standby-answer')
+        tap(buttons['callName'])  # Alert chrome must not wake or answer.
+        tap(buttons['standbyClock'])  # Keep the call available on a wallpaper tap.
+        buttons = controls('Incoming call')
+        x, y, right, bottom = map(int, re.findall(r'\d+', buttons['callAnswer'].get('bounds')))
+        pos = f'{(x+right)//2} {(y+bottom)//2}'
+        shell('input motionevent DOWN ' + pos)
+        try:
+            update(202, 'ringing', 'Harbor')
+            time.sleep(.35)
+        finally:
+            shell('input motionevent UP ' + pos)
+        buttons = controls('Incoming call', 'Harbor')
+        assert not f.events, f.events
+        # A heartbeat within the same phase keeps a press alive. Its
+        # revision at click, not finger-down, must cross the socket.
+        shell('input motionevent DOWN ' + pos)
+        try:
+            update(202, 'ringing', 'Harbor', revision=2)
+            time.sleep(.35)
+        finally:
+            shell('input motionevent UP ' + pos)
+        sent(202, 'answer', revision=2)
+        update(203, 'connected', 'Harbor', revision=3)
+        buttons = controls('Connected', 'Harbor')
+        capture('standby-connected')
+        tap(buttons['callHangup'])
+        sent(203, 'hangup', revision=3)
+        update(203, 'connected', 'Harbor', revision=2)
+        wait_for(empty)  # Even repeated stale heartbeats cannot restore the call.
+        update(204, 'ringing')
+        shell('wm user-rotation lock 1')
+        wait_for(lambda: screenshot().size == (2160, 1080))
+        buttons = controls('Incoming call', landscape=True)
+        capture('standby-answer-wide')
+        tap(buttons['callDecline'])
+        sent(204, 'decline')
+        shell('wm user-rotation lock 0')
+        wait_for(lambda: screenshot().size == (1080, 2160))
+        # Let the last heartbeat expire without a withdrawal push. A still
+        # current, unrelated message must reappear without restarting its TTL.
+        message = dict(id=60, kind='notice', name='Test', body='Meet by the boat.', remaining_ms=10000)
+        update(205, 'ringing', 'Harbor', message)
+        controls('Incoming call', 'Harbor')
+    finally:
+        stop.set()
+        worker.join(2)
+        shell('wm user-rotation lock 0')
+        if auto_rotate:
+            shell('wm user-rotation free')
+    wait_for(lambda: card('Test', message['body']))
+    tap(views()['noticeCard'])
+    wait_for(empty)
+    push_json(f, dict(offer, phone_call=None))
+    assert empty(), 'dismissed message resurfaced after call expiry'
+    sounds.expect()
+    assert not f.events and f.ws_connection is socket_before and socket_before not in f.ws_closed
+    assert f.streams == streams and len(f.polls) == polls and not f.visible
+    print('Standby answer, hangup, decline, rotation, held tap, revision, expiry and dismissal passed', flush=True)
+
+
 def test_standby_notices(f, launch, sounds):
     def push(notice):
         status = dict(t='status', ok=True, game_hooked=True, batch_input=True,
@@ -814,7 +931,7 @@ def test_standby_notices(f, launch, sounds):
     def empty():
         ui = views()
         return (ui.get('status', {}).get('text') == 'Tap to wake'
-                and not {'noticeName', 'noticeBody', 'noticeCard', 'handle'} & ui.keys())
+                and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'handle'} & ui.keys())
 
     # Reopen the legacy session against a capable host. A push while live
     # must not cover the phone or replace its current touch targets.
@@ -912,6 +1029,7 @@ def test_standby_notices(f, launch, sounds):
     wait_for(empty)
     sounds.expect()
     assert f.streams == streams and not f.events
+    test_standby_calls(f, sounds, card, empty)
     push(dict(notice, id=3, remaining_ms=4500))
     wait_for(lambda: card('Test', notice['body']))
     # A delayed snapshot with the same id must not extend the local deadline.

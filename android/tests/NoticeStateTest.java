@@ -49,6 +49,7 @@ public final class NoticeStateTest {
         require(state.remaining(1600) == 8500, "new snapshot cannot extend the call");
         require(state.update(call, 1600, 1700) == NoticeState.Change.KEEP, "same connected call");
         state.dismiss();
+        require(state.update(null, 1750, 1750) == NoticeState.Change.HIDE, "actionable preview withheld");
         state.disconnected();
         require(state.update(call, 1800, 1900) == NoticeState.Change.HIDE, "dismissed call");
         require(state.update(sms, 2000, 2100) == NoticeState.Change.SHOW, "next message");

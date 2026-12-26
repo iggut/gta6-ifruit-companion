@@ -77,7 +77,7 @@ For custom gestures, use `phone.poll(target, pageKey)` in place of `step`. It re
 
 ### Startup screens
 
-If a loading screen supports Back, call `phone.poll(target, pageKey, true)` while that screen is painted and attached. ViceGarage uses this for its splash and empty section list. The third argument limits input to a single Back. Changing it clears pending actions and starts a new page revision, even on a reused target.
+If a loading screen supports Back, call `phone.poll(target, pageKey, true)` while that screen is painted and attached. ViceGarage uses this for its splash and empty section list. Boat Hoes uses it while the boat list loads. The third argument limits input to a single Back. Changing it clears pending actions and starts a new page revision, even on a reused target.
 
 For menus drawn over several frames, The Contractor waits for a successful draw from the current page before offering Back. Skipped frames and the tail of the previous page do not count. Give each new page its own key. Check the active page and phone surface again before acting on Back, and let physical controls take priority. Switch to full input only after the last batch of rows is visible.
 
@@ -111,6 +111,14 @@ The companion checks the visible display, viewer, focus, active app and page bef
 ## Reusing a native game screen
 
 If your app temporarily repurposes a stock page, keep native touch. Prefer restoring its labels and handlers whenever the page closes. If the mod also needs to know about a successful companion Back press, it can listen for `ifruit:native_back_v1`. The callback should only affect the currently open replacement page. The game has already received Back, so do not press it again. The event excludes managed applications, private menu input, camera controls and stow retries.
+
+## Incoming calls
+
+Use the standard PhoneComms `contact:call_incoming` API and the usual answer, decline and hangup callbacks. The companion recognises the exact PhoneComms sources shipped with VISE 0.9.10 and 0.9.7-pengvin.12. Its temporary adapter can offer these actions to Android while the paired app is on standby. Physical input takes priority. The adapter verifies the live call and invokes PhoneComms through the existing script path. It never synthesises gameplay keys or changes installed scripts.
+
+A notification, ringtone or `vise.phone.call_started` event alone can only create a preview. Outgoing calls have no remote buttons. If the mod supplies its own call UI, leave that UI in control.
+
+To test with a copied save and a disposable VISE profile, copy [phone-actions.luau](tests/phone-actions.luau) into the profile's `.pengvin/data/vise/user-scripts` directory. Open iFruit and stow it with Android in the foreground. Answer the first test call, end it and decline the second. Check the VISE log for one answer, one hangup and one decline.
 
 ## Phone sounds
 

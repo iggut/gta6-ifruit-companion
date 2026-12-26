@@ -56,7 +56,7 @@ public final class CompanionClient {
                     value.opt("name"), value.opt("body"));
         }
 
-        private static String plain(Object value, int limit) {
+        static String plain(Object value, int limit) {
             if (!(value instanceof String)) return "";
             String s = (String)value;
             if (s.length() > limit) return "";
@@ -103,6 +103,7 @@ public final class CompanionClient {
         public boolean ws;
         boolean standbyNotices;
         Notice notice;
+        PhoneCall phoneCall;
         public boolean config;
         public boolean headerAuth;
         public boolean touch;
@@ -233,7 +234,12 @@ public final class CompanionClient {
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
-        if (s.standbyNotices) s.notice = Notice.parse(o.optJSONObject("notice"));
+        if (s.standbyNotices) {
+            s.notice = Notice.parse(o.optJSONObject("notice"));
+            JSONObject call = o.optJSONObject("phone_call");
+            if (call != null) s.phoneCall = PhoneCall.from(call.opt("id"), call.opt("revision"), call.opt("phase"),
+                    call.opt("name"), call.opt("remaining_ms"));
+        }
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
         s.viewOnly = o.optBoolean("view_only", false);

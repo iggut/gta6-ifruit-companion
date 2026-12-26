@@ -1,7 +1,7 @@
 //! The VISE ABI 1.3 event prefix for page acknowledgements, native
 //! overlay state and optional PhoneComms notifications. Native PengVIn
 //! mods can also report a sound directly, without a VISE session.
-use super::notice;
+use super::{calls, notice};
 use crate::cues::Cue;
 use crate::server::Bridge;
 use pengvin_mod::events::{EVENT_EXCLUDE_SELF, Events};
@@ -99,6 +99,12 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == calls::TOPIC {
+                bridge
+                    .calls
+                    .report(body, &bridge.notices, std::time::Instant::now());
+                return;
+            }
             bridge
                 .notices
                 .receive(topic, body, std::time::Instant::now());
@@ -139,6 +145,7 @@ unsafe extern "C" fn init(host: *const Api, info: *mut Info) -> i32 {
                 (api.subscribe)(api.ctx, Utf8::new(topic), phone_event, 0, &mut handle) == 0
             };
             listen(notice::NOTIFY);
+            listen(calls::TOPIC);
             if listen(notice::CALL_ENDED) {
                 listen(notice::CALL_STARTED);
             }
@@ -154,6 +161,7 @@ unsafe extern "C" fn stop(_: *const Api) {
     READY.store(false, Ordering::Release);
     if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
         bridge.vise_overlay.store(false, Ordering::Release);
+        bridge.calls.clear();
         bridge.notices.clear();
     }
 }

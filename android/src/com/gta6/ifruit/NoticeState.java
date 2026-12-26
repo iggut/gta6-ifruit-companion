@@ -28,7 +28,9 @@ final class NoticeState {
 
     Change update(CompanionClient.Notice notice, long received, long now) {
         if (notice == null) {
-            id = 0;
+            // An actionable call can temporarily suppress its plain preview.
+            // Do not revive a local dismissal when the controls disappear.
+            if (!dismissed || until <= now) id = 0;
             return Change.HIDE;
         }
         boolean fresh = id != notice.id;

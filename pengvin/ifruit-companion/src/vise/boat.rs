@@ -11,7 +11,8 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "local function giveBack()",
         r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes") end)
-if not okHandset or not handset or not handset.step then handset = nil end
+if not okHandset or type(handset) ~= "table" or type(handset.step) ~= "function"
+    or type(handset.poll) ~= "function" or type(handset.close) ~= "function" then handset = nil end
 local layout, snapshot, version, hits, verified = nil, nil, 0, {}, false
 local function release()
     if handset then handset.close() end
@@ -61,7 +62,9 @@ local function listPage()"#,
         &mut s,
         "local function paint()",
         r#"local function pageKey()
-    if not handset or not open or not state or since < SPLASH then return nil end
+    if not handset or not open then return nil end
+    if since < SPLASH then return "splash" end
+    if not state then return "loading" end
     if not page then return version .. ":list:" .. first end
     local b = state.boats[at]
     if not b or not b.id or not state.price then return nil end
@@ -115,6 +118,14 @@ local function remote()
     for key in pairs(allowed) do
         if Input.held(key) or Input.pressed(key) then blocked = true break end
     end
+    if layout == "splash" or layout == "loading" then
+        if blocked then release() return nil end
+        -- The app polls before it paints. Wait for a successful new paint
+        -- before polling its token, which discards any old queued Back.
+        if layout ~= pageKey() then return nil end
+        local action = handset.poll(surface, layout, true)
+        return if action and action.kind == "back" then "back" else nil
+    end
     local key, i = handset.step(surface, layout, pageKey(), blocked, allowed, pick)
     if i then
         if page then row = i else at = i end
@@ -132,3 +143,148 @@ local function buttons()
     edit(&mut s, body, &body.replace("Input.pressed(", "pressed("))?;
     Some(s)
 }
+
+// Exercise the hash-checked, staged delivery script and the real SDK together.
+#[cfg(test)]
+pub(super) const REPLAY: &str = r#"
+local function run(mode)
+    local handlers, ack, physical, display = {}, nil, nil, 35
+    local launch, failed, requests = true, false, 0
+    local function noop() end
+    local function down(key) return physical == key end
+    local vise = {
+        events = {
+            on = function(name, f) handlers[name] = f end,
+            emit = function(name, msg)
+                if name == "ifruit:page_v1" then ack = msg end
+                if name == "vicegarage.boathoes.do" and (msg.what == "order" or msg.what == "route") then
+                    requests += 1
+                end
+            end,
+        },
+        gameui = {
+            available = function() return true end,
+            picture_load = function() return "art" end,
+            phone = {
+                app_add = function() return 12 end,
+                app_poll = function(id) if launch then launch = false return id end end,
+                is_open = function() return true end,
+            },
+        },
+        native = {handle_valid = function(h) return h == 1 or h == 2 end},
+        on_tick = function(f) handlers.tick = f end, on_unload = noop, log = noop,
+    }
+    local function sdk()
+-- INSERT SDK
+    end
+    local function require(name)
+        if name == "ifruit_phone" then return sdk() end
+        assert(name == "ui_kit")
+        return {
+            input = {held=down, pressed=down, bind=noop, poll=noop, settle=noop},
+            draw = {
+                begin_frame=noop, end_frame=noop, set_screen=noop, set_alpha=noop,
+                image=noop, round_rect=noop, shape=noop, text=noop,
+                cap_size=function() return 16 end, measure=function() return 32 end,
+                rect=function() if failed then error("paint failed") end end,
+            },
+        }
+    end
+-- INSERT BOAT
+    vise.native.call = function(k, _, _, _, id)
+        if k == NATIVE.ped then return 1 end
+        if k == NATIVE.right then return 2 end
+        if k == NATIVE.model or k == NATIVE.modelOf then return 3 end
+        if k == NATIVE.make then return 321 end
+        if k == NATIVE.put then display = id end
+        if k == NATIVE.shown then return display end
+    end
+    local tick, dispatch = handlers.tick, handlers["ifruit:handset_v1"]
+    local function boats()
+        handlers["vicegarage.boathoes.state"]({v=1, price="$50",
+            boats={{id="01", name="Test", place="Dock", marina=true}}})
+    end
+    local function probe()
+        dispatch({target=321, kind="probe", challenge=41})
+    end
+    local seq = 0
+    local function press(kind, owner)
+        seq += 1
+        dispatch({target=321, kind=kind, challenge=41, app="vicegarage_boathoes",
+            revision=(owner or ack).revision, seq=seq, x=0.5, y=0.25})
+    end
+    boats() -- required to register the tile, cleared on launch
+    tick(.01)
+    for i = 1, 3 do
+        tick(.01)
+        probe()
+        assert(not ack and not state, "no input before the display is attached")
+    end
+    if mode == "splash" or mode == "early" then boats() end
+    tick(.01)
+    probe()
+    tick(.01)
+    assert(ack and ack.open and ack.back_only and ack.app == "vicegarage_boathoes" and display == 321)
+    local firstPage = ack
+    for _, k in {"accept", "tap", "up", "down", "left", "right", "tab_left", "tab_right"} do
+        press(k)
+        tick(.01)
+        assert(open and not page and requests == 0)
+    end
+    if mode == "early" then
+        press("back")
+        tick(1.6)
+        tick(.01)
+        assert(open and not page and ack.open and not ack.back_only and ack.revision ~= firstPage.revision,
+            "stale splash Back reached the already populated list")
+    elseif mode == "loading" or mode == "list" then
+        press("back")
+        tick(1.6)
+        tick(.01)
+        assert(open and ack.open and ack.back_only and ack.revision ~= firstPage.revision)
+        local loading = ack
+        press("back", firstPage)
+        tick(.01)
+        assert(open, "stale splash Back reached loading")
+        if mode == "list" then
+            press("back")
+            boats()
+            tick(.01)
+            tick(.01)
+            assert(open and not page and ack.open and not ack.back_only and ack.revision ~= loading.revision)
+            press("back", loading)
+            press("tap", loading)
+            tick(.01)
+            tick(.01)
+            assert(open and not page and requests == 0, "loading input reached the boat list")
+            press("tap")
+            tick(.01)
+            tick(.01)
+            assert(page and requests == 0, "fresh card tap should only open details")
+            press("back")
+            tick(.01)
+            tick(.01)
+            assert(open and not page)
+        end
+    elseif mode == "lost" or mode == "physical" then
+        if mode == "lost" then display = 987 else physical = "down" end
+        press("back")
+        tick(.01)
+        physical = nil
+        tick(.01)
+        assert(open and not ack.open and requests == 0, "physical priority or attachment loss")
+        assert(display == (if mode == "lost" then 987 else 321))
+        return
+    elseif mode == "failed" then
+        failed = true
+        tick(.01)
+        assert(not ack.open and requests == 0, "failed paint retained ownership")
+        return
+    end
+    press("back")
+    tick(.01)
+    assert(not open and not ack.open and display == 35 and requests == 0, "Back must restore the phone")
+end
+for _, mode in {"splash", "early", "loading", "list", "physical", "lost", "failed"} do run(mode) end
+print("Boat Hoes early Back, list handoff, physical input, ownership and failed paint passed")
+"#;

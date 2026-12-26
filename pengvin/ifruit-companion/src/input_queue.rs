@@ -55,6 +55,10 @@ impl InputQueue {
         // Read the front, inject and consume under one lock so a simultaneous
         // replace/lock cannot release a stale command or discard a fresh one.
         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        // A stow retry or wake on the new screen could answer or reject a
+        // call. Release any key we held and retire the old session instead.
+        #[cfg(unix)]
+        let ready = ready && !pending.call_only;
         pending.ready = ready;
         let server::PendingControls {
             queue,

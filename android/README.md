@@ -12,7 +12,9 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 ## Standby
 
-After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap the card to dismiss it locally. This does not answer, decline or mark a message as read. Tap the wallpaper to wake iFruit as usual.
+After you put iFruit away, leave the Android app open to see brief VISE PhoneComms notices and incoming call alerts from PengVIn. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. Tap the wallpaper to wake iFruit.
+
+**Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.
 
 When PengVIn detects both a game ringtone and the matching phone state, the card reads **iFruit · Ringing…**. This preview lasts up to ten seconds and carries no caller information. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
 
