@@ -26,7 +26,7 @@ use pengvin_mod::config::ConfigId;
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::screens::ScreenWatcher;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
-use phone_display::{Display, PhoneDisplay};
+use phone_display::PhoneDisplay;
 use phone_state::PhoneStatus;
 use server::{Bridge, RunningServer};
 
@@ -132,25 +132,14 @@ enum TakenFrame {
 }
 
 struct RgbaSlots {
-    native: Option<Display>,
+    buffered_app: Option<u64>,
     app_buf: Vec<u8>,
     app_ready: bool,
-    app_active: bool,
+    attached: Option<u64>,
     last_app: Option<Instant>,
     ready_buf: Vec<u8>,
     pending: FrameKind,
     stopped: bool,
-}
-
-impl RgbaSlots {
-    fn clear_app(&mut self) {
-        self.app_active = false;
-        self.app_ready = false;
-        self.last_app = None;
-        if matches!(self.pending, FrameKind::App) {
-            self.pending = FrameKind::None;
-        }
-    }
 }
 
 /// Zero-allocation double-buffered RGBA mailbox for phone frames, plus O(1) move slot for raw
@@ -165,10 +154,10 @@ impl LatestRgba {
     fn new() -> Self {
         Self {
             state: Mutex::new(RgbaSlots {
-                native: None,
+                buffered_app: None,
                 app_buf: vec![0u8; RGBA_BYTES],
                 app_ready: false,
-                app_active: false,
+                attached: None,
                 last_app: None,
                 ready_buf: vec![0u8; RGBA_BYTES],
                 pending: FrameKind::None,
@@ -178,10 +167,10 @@ impl LatestRgba {
         }
     }
 
-    fn publish_phone(&self, data: &[u8]) {
+    fn publish_phone(&self, data: &[u8], generation: Option<u64>) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match data.len() {
-            APP_BYTES => {
+            APP_BYTES if generation.is_some() => {
                 // The last batch of sprites can be the last draw for minutes.
                 // Resample directly into the stream buffer without allocating.
                 for (y, row) in slots
@@ -200,9 +189,10 @@ impl LatestRgba {
                 }
                 // VISE warms the surface before attaching it. Keep even a single
                 // draw, but never switch the stream based on dimensions alone.
+                slots.buffered_app = generation;
                 slots.app_ready = true;
             }
-            RGBA_BYTES if !slots.app_active => {
+            RGBA_BYTES if slots.attached.is_none() => {
                 slots.ready_buf.copy_from_slice(data);
                 slots.pending = FrameKind::Phone;
                 drop(slots);
@@ -212,28 +202,24 @@ impl LatestRgba {
         }
     }
 
-    fn update_display(&self, display: Option<Display>, fps: u32, now: Instant) -> bool {
+    fn update_display(&self, attached: Option<u64>, fps: u32, now: Instant) -> bool {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // A temporarily missing hand or failed query says nothing about a
-        // static app. Only a confirmed return to the native target closes it.
-        if let Some(current) = display {
-            if slots.native.is_none_or(|old| old.entity != current.entity) {
-                slots.native = Some(current);
+        if slots.attached != attached {
+            slots.attached = attached;
+            slots.last_app = None;
+            if matches!(slots.pending, FrameKind::Phone | FrameKind::App) {
+                slots.pending = FrameKind::None;
             }
-            if slots.native.is_some_and(|old| old.target == current.target) {
-                if slots.app_active {
-                    slots.clear_app();
-                }
-            } else if slots.app_ready {
-                slots.app_active = true;
-            }
+            // Re-send the last complete image after a viewer reconnects. An
+            // allocation generation prevents reusing a closed folder's frame.
+            slots.app_ready = attached.is_some() && slots.buffered_app == attached;
         }
-        // Read every draw, coalesce at the viewer rate. The tick still flushes
-        // the final buffered draw when the script stops drawing altogether.
-        if slots.app_active
+        if attached.is_some()
+            && slots.buffered_app == attached
             && slots.app_ready
             && slots.last_app.is_none_or(|last| {
-                now.duration_since(last) >= Duration::from_secs_f64(1.0 / fps.clamp(10, 60) as f64)
+                now.duration_since(last)
+                    >= Duration::from_millis(frame_interval_ms(fps).max(15).into())
             })
         {
             slots.pending = FrameKind::App;
@@ -241,7 +227,8 @@ impl LatestRgba {
             slots.last_app = Some(now);
             self.notify.notify_one();
         }
-        slots.app_active
+        // Gate touch as soon as VISE attaches, even before its first paint.
+        attached.is_some()
     }
 
     fn publish_camera(&self, rgba: Vec<u8>, side: usize) {
@@ -270,7 +257,10 @@ impl LatestRgba {
                 Some(TakenFrame::Phone)
             }
             FrameKind::App => {
-                std::mem::swap(&mut slots.app_buf, dst);
+                if slots.buffered_app != slots.attached {
+                    return None;
+                }
+                dst.copy_from_slice(&slots.app_buf);
                 slots.app_ready = false;
                 Some(TakenFrame::App)
             }
@@ -278,17 +268,13 @@ impl LatestRgba {
         }
     }
 
-    fn reset_phone(&self, stowed: bool) {
+    fn reset_phone(&self) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(slots.pending, FrameKind::Phone) {
+        if matches!(slots.pending, FrameKind::Phone | FrameKind::App) {
             slots.pending = FrameKind::None;
         }
-        slots.clear_app();
-        // A viewer can reconnect while a VISE page is still attached.
-        // Keep the original target for the lifetime of the held phone.
-        if stowed {
-            slots.native = None;
-        }
+        slots.attached = None;
+        slots.last_app = None;
     }
 
     fn stop(&self) {
@@ -313,7 +299,8 @@ unsafe extern "C" fn read_screen(user: usize, _: u64, data: *const u8, size: usi
         let capture = unsafe { &*(user as *const Capture) };
         if capture.visible.load(Ordering::Relaxed) {
             let bytes = unsafe { std::slice::from_raw_parts(data, size) };
-            capture.latest.publish_phone(bytes);
+            let generation = (size == APP_BYTES).then(phone_display::drawing).flatten();
+            capture.latest.publish_phone(bytes, generation);
         }
     }));
 }
@@ -740,6 +727,22 @@ impl NativeMod for Companion {
 
     fn register(&self, host: Host) -> Result<(), String> {
         let user = std::ptr::from_ref(self) as usize;
+        let observing = self
+            .phone_display
+            .as_ref()
+            .is_some_and(|display| display.install(host));
+        host.log(
+            if observing {
+                LogLevel::Info
+            } else {
+                LogLevel::Warn
+            },
+            if observing {
+                "iFruit VISE surface observers enabled"
+            } else {
+                "iFruit VISE observers unavailable, native phone only"
+            },
+        );
         let cfg = host.config();
         if let Some(id) = cfg.register_bool(
             "stay_third_person",
@@ -1101,24 +1104,35 @@ impl NativeMod for Companion {
             }
         } else if let Some(handles) = watch.take() {
             handles.stop(self.host);
-            self.capture.latest.reset_phone(!visible);
+            self.capture.latest.reset_phone();
             self.bridge.latest.send_replace(None);
-        } else if was_visible && !visible {
-            self.capture.latest.reset_phone(true);
         }
-        let app = if visible && !camera_mode {
-            let display = sample.and_then(|(ped, ..)| {
+        let display = if visible && !camera_mode {
+            sample.and_then(|(ped, ..)| {
                 self.phone_display
                     .as_ref()?
                     .sample(&self.host.natives(), &ped)
-            });
+            })
+        } else {
+            None
+        };
+        let app = display.is_some();
+        if self.bridge.app_screen.swap(app, Ordering::Relaxed) != app {
+            self.host.log(
+                LogLevel::Info,
+                if app {
+                    "iFruit VISE display attached"
+                } else {
+                    "iFruit native display resumed"
+                },
+            );
+            self.bridge.latest.send_replace(None);
+        }
+        if watching {
             self.capture
                 .latest
-                .update_display(display, target_fps, Instant::now())
-        } else {
-            false
-        };
-        self.bridge.app_screen.store(app, Ordering::Relaxed);
+                .update_display(display, target_fps, Instant::now());
+        }
         if !app && let Some(handles) = watch.as_ref() {
             gallery::paint_if_needed(&self.host, handles.phone);
         }
@@ -1153,6 +1167,9 @@ impl NativeMod for Companion {
     }
 
     fn shutdown(&self) {
+        if let Some(display) = &self.phone_display {
+            display.remove(self.host);
+        }
         drop(self.relay.lock().unwrap().take());
         if let Some(handles) = self.watch.lock().unwrap().take() {
             handles.stop(self.host);
@@ -1341,79 +1358,54 @@ mod tests {
         assert!(WAIT_AFTER_SAME_KEY > WAIT_AFTER_PRESS);
     }
 
-    fn display(target: i32) -> Option<Display> {
-        Some(Display {
-            entity: [123, 456],
-            target,
-        })
-    }
-
     #[test]
-    fn vise_page_survives_background_phone_redraws() {
+    fn vise_page_survives_idle_reconnect_and_brief_stow() {
         let mailbox = LatestRgba::new();
-        let mut app = vec![0u8; 690 * 1206 * 4];
-        for pixel in app.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&[4, 6, 5, 255]);
-        }
-        app[690 * 603 * 4..].fill(200);
+        let mut app = vec![42; APP_BYTES];
+        app[APP_BYTES / 2..].fill(200);
         let now = Instant::now();
-        assert!(!mailbox.update_display(display(7), 60, now));
-        mailbox.publish_phone(&app);
-        assert!(!mailbox.update_display(display(7), 60, now));
-        assert!(mailbox.update_display(display(9), 60, now));
-        mailbox.publish_phone(&vec![99; RGBA_BYTES]);
         let mut out = vec![0; RGBA_BYTES];
-        assert!(matches!(
-            mailbox.take_into(&mut out, Duration::ZERO),
-            Some(TakenFrame::App)
-        ));
-        assert_eq!(out.len(), RGBA_BYTES);
-        assert_eq!(&out[..4], &[4, 6, 5, 255]);
-        assert_eq!(out[RGBA_BYTES - 1], 200);
-
-        mailbox.publish_phone(&app);
-        mailbox.reset_phone(false);
+        mailbox.publish_phone(&app, Some(1));
+        assert!(!mailbox.update_display(None, 60, now));
+        for _ in 0..3 {
+            assert!(mailbox.update_display(Some(1), 60, now));
+            mailbox.publish_phone(&vec![99; RGBA_BYTES], None);
+            assert!(matches!(
+                mailbox.take_into(&mut out, Duration::ZERO),
+                Some(TakenFrame::App)
+            ));
+            assert_eq!(out[0], 42);
+            assert_eq!(out[RGBA_BYTES - 1], 200);
+            mailbox.reset_phone();
+        }
+        // A new page must suppress native input before it paints, without
+        // replaying the last page just because the title reused a target ID.
+        assert!(mailbox.update_display(Some(2), 60, now));
         assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
-        mailbox.publish_phone(&app);
-        assert!(mailbox.update_display(display(9), 60, now));
-        mailbox.reset_phone(true);
-        assert!(!mailbox.update_display(display(9), 60, now));
-        assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
-        mailbox.publish_phone(&vec![99; RGBA_BYTES]);
-        assert!(matches!(
-            mailbox.take_into(&mut out, Duration::ZERO),
-            Some(TakenFrame::Phone)
-        ));
-        assert_eq!(out[0], 99);
     }
 
     #[test]
     fn vise_close_resumes_phone_without_stopping_watchers() {
         let mailbox = LatestRgba::new();
-        let mut out = vec![0; RGBA_BYTES];
-        let phone = vec![99; RGBA_BYTES];
         let now = Instant::now();
-        assert!(!mailbox.update_display(display(0), 30, now));
+        let phone = vec![99; RGBA_BYTES];
         let app = vec![42; APP_BYTES];
-        mailbox.publish_phone(&app);
-        assert!(mailbox.update_display(display(12), 30, now));
+        let mut out = vec![0; RGBA_BYTES];
+        assert!(mailbox.update_display(Some(1), 60, now));
+        mailbox.publish_phone(&app, Some(1));
+        assert!(mailbox.update_display(Some(1), 60, now));
         mailbox.take_into(&mut out, Duration::ZERO).unwrap();
-        assert_eq!(out[0], 42);
         for _ in 0..600 {
-            mailbox.publish_phone(&phone);
+            mailbox.publish_phone(&phone, None);
         }
+        assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
         let later = now + Duration::from_secs(300);
-        assert!(mailbox.update_display(None, 30, later));
-        assert!(mailbox.update_display(display(12), 30, later));
+        mailbox.publish_phone(&app, Some(1));
+        assert!(mailbox.update_display(Some(1), 60, later));
+        assert!(!mailbox.update_display(None, 60, later));
         assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
-        // An in-flight draw must neither survive close nor reactivate the app.
-        mailbox.publish_phone(&app);
-        assert!(mailbox.update_display(display(12), 30, later));
-        assert!(!mailbox.update_display(display(0), 30, later));
-        assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
-        mailbox.publish_phone(&app);
-        assert!(!mailbox.update_display(display(0), 30, later));
-        mailbox.publish_phone(&phone);
+        mailbox.publish_phone(&app, None);
+        mailbox.publish_phone(&phone, None);
         assert!(matches!(
             mailbox.take_into(&mut out, Duration::ZERO),
             Some(TakenFrame::Phone)
@@ -1423,21 +1415,21 @@ mod tests {
 
     #[test]
     fn vise_last_draw_is_sent_at_viewer_rate_without_another_draw() {
-        let mailbox = LatestRgba::new();
-        let mut out = vec![0; RGBA_BYTES];
-        let now = Instant::now();
-        mailbox.update_display(display(7), 10, now);
-        mailbox.publish_phone(&vec![1; APP_BYTES]);
-        mailbox.update_display(display(8), 10, now);
-        mailbox.take_into(&mut out, Duration::ZERO).unwrap();
-        assert_eq!(out[0], 1);
-        mailbox.publish_phone(&vec![2; APP_BYTES]);
-        mailbox.publish_phone(&vec![3; APP_BYTES]);
-        mailbox.update_display(display(8), 10, now + Duration::from_millis(99));
-        assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
-        mailbox.update_display(display(8), 10, now + Duration::from_millis(100));
-        mailbox.take_into(&mut out, Duration::ZERO).unwrap();
-        assert_eq!(out[0], 3);
+        for (fps, delay) in [(10, 98), (60, 16)] {
+            let mailbox = LatestRgba::new();
+            let mut out = vec![0; RGBA_BYTES];
+            let now = Instant::now();
+            mailbox.publish_phone(&vec![1; APP_BYTES], Some(1));
+            mailbox.update_display(Some(1), fps, now);
+            mailbox.take_into(&mut out, Duration::ZERO).unwrap();
+            mailbox.publish_phone(&vec![2; APP_BYTES], Some(1));
+            mailbox.publish_phone(&vec![3; APP_BYTES], Some(1));
+            mailbox.update_display(Some(1), fps, now + Duration::from_millis(3));
+            assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
+            mailbox.update_display(Some(1), fps, now + Duration::from_millis(delay));
+            mailbox.take_into(&mut out, Duration::ZERO).unwrap();
+            assert_eq!(out[0], 3);
+        }
     }
 
     #[test]
@@ -1447,8 +1439,8 @@ mod tests {
         let mut f2 = vec![2u8; RGBA_BYTES];
         f1[0] = 0x11;
         f2[0] = 0x22;
-        mailbox.publish_phone(&f1);
-        mailbox.publish_phone(&f2);
+        mailbox.publish_phone(&f1, None);
+        mailbox.publish_phone(&f2, None);
         let mut out = vec![0u8; RGBA_BYTES];
         assert!(matches!(
             mailbox.take_into(&mut out, Duration::from_millis(50)),

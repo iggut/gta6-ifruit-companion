@@ -185,7 +185,7 @@ func serve(l net.Listener, h http.Handler) error {
 	return srv.Serve(limited{cs, l, make(chan struct{}, maxClients)})
 }
 
-const companionVersion = "0.5.3"
+const companionVersion = "0.5.4"
 
 func main() {
 	version := flag.Bool("version", false, "print the iFruit Companion version")

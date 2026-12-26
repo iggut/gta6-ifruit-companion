@@ -4,10 +4,14 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 ## Requirements
 
-- PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title).
+- PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). VISE app streaming uses the shared detour API in ABI 1.6 and the title 1.0.2.1. Without these observers, the native phone still works.
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
-- The Android companion APK (`iFruitCompanion.apk` v0.5.3).
+- The Android companion APK (`iFruitCompanion.apk` v0.5.4).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
+
+## VISE menus
+
+While a VISE page is attached, the stream shows that page and blocks direct touches to the native grid behind it. For menus that read the keyboard directly, use the PC arrow keys, Enter and Backspace. Closing the app restores native touch without putting the phone away.
 
 ## Loading and reconnects
 
@@ -15,7 +19,7 @@ While the title loads, the bundled relay sends a keepalive every second until th
 
 Keep pairing credentials private. With write access to `/dev/uinput`, anyone with those credentials can control the virtual mouse while the title has focus and the phone camera is active.
 
-## Pair with Android v0.5.3
+## Pair with Android v0.5.4
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.
@@ -72,7 +76,7 @@ helper="${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/mods/ifruit-companion/rende
 python3 "$helper" install
 ```
 
-The first build can take several minutes. The helper checks at login, when the launcher switches versions and when the mod settings change. It waits for the launcher's update lock, checks the installed source revision and applies the patch to a private copy. It preserves the channel and original version, checks the new executable with `--version`, then switches `current` atomically. It reuses a matching local build when possible. An update that changes the renderer may need a revised patch. If the patch or build fails, the new stock installation stays active.
+The first build can take several minutes. The helper checks at login, when the launcher switches versions and when the mod settings change. It waits for the launcher's update lock, checks the installed source revision and applies the patch to a private copy. It releases the lock during compilation and checks the active revision again before switching. If the launcher has pruned the original build, uninstall removes the watcher and leaves the current renderer in place until the next launcher update. It preserves the channel and original version, checks the new executable with `--version`, then switches `current` atomically. It reuses a matching local build when possible. An update that changes the renderer may need a revised patch. If the patch or build fails, the new stock installation stays active.
 
 **Restart the launcher after activation.** The helper leaves running games alone. Check progress, retry a failed build or remove the watcher with the following commands.
 

@@ -45,7 +45,6 @@ def switch(current, old, new, work):
 
 def build(root, stock, work, patch):
     version = work / "version"
-    run("cp", "-a", "--reflink=auto", stock, version)
     source = version / "source"
     run("git", "apply", "--check", patch, cwd=source)
     run("git", "apply", patch, cwd=source)
@@ -87,10 +86,20 @@ def sync(root, restore=False):
             return
         stock = active
         if marker.is_file():
-            stock = (versions / marker.read_text()).resolve(strict=True)
-            if stock.parent != versions or stock.name[:13] != active.name[:13]:
+            name = marker.read_text()
+            stock = versions / name
+            if (not re.fullmatch(r"[0-9a-f]{12}-[\w-]+", name)
+                    or name[:13] != active.name[:13] or stock == active or stock.is_symlink()):
                 raise RuntimeError("Invalid stock version reference")
-        with tempfile.TemporaryDirectory(dir=versions, prefix=".ifruit-") as tmp:
+            if not (stock / "pengvin").is_file():
+                print("PengVIn removed the stock build. Keeping the current renderer "
+                      "until the next launcher update.")
+                return
+        # Outside the launcher's prunable versions and staging trees. A
+        # stable parent also keeps the root path watcher from retriggering.
+        builds = root / ".ifruit-builds"
+        builds.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=builds) as tmp:
             work = Path(tmp)
             if not wanted:
                 return switch(current, active, stock, work)
@@ -109,12 +118,32 @@ def sync(root, restore=False):
                 return
             if subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source):
                 raise RuntimeError("Refusing to build a modified source tree")
-            if dest.exists():
-                if (dest / MARKER).read_text() != stock.name:
-                    raise RuntimeError("Unrecognized cached build")
-                run(dest / "pengvin", "--version")
-            else:
-                build(root, stock, work, patch).rename(dest)
+            if not dest.exists():
+                # Snapshot while protected from launcher pruning. Build privately
+                # and let the launcher update or roll back during compilation.
+                identity = source.stat()
+                run("cp", "-a", "--reflink=auto", stock, work / "version")
+                local_patch = work / PATCH
+                shutil.copyfile(patch, local_patch)
+                if hashlib.sha256(local_patch.read_bytes()).hexdigest()[:12] != digest:
+                    return
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                version = build(root, stock, work, local_patch)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if (current.resolve() != active or not source.is_dir()
+                        or not os.path.samestat(identity, source.stat())):
+                    raise RuntimeError("Launcher changed versions. Skipping activation.")
+                if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source).decode().strip() != head
+                        or subprocess.check_output(["git", "--no-optional-locks", "status", "--porcelain"], cwd=source)):
+                    raise RuntimeError("Stock source changed. Skipping activation.")
+                if (not enabled(root) or not patch.is_file()
+                        or patch.read_bytes() != local_patch.read_bytes()):
+                    return
+                if not dest.exists():
+                    version.rename(dest)
+            if dest.is_symlink() or (dest / MARKER).read_text() != stock.name:
+                raise RuntimeError("Unrecognized cached build")
+            run(dest / "pengvin", "--version")
             if enabled(root) and hashlib.sha256(patch.read_bytes()).hexdigest()[:12] == digest:
                 switch(current, active, dest, work)
 
@@ -126,7 +155,9 @@ def configure(root, install):
     script = root / "mods" / MOD / "renderer.py"
     ctl = ["systemctl", "--user"]
     if not install:
-        run(*ctl, "disable", "--now", watcher.name, service.name)
+        installed = [unit.name for unit in (watcher, service) if unit.is_file()]
+        if installed:
+            run(*ctl, "disable", "--now", *installed)
         watcher.unlink(missing_ok=True)
         service.unlink(missing_ok=True)
         run(*ctl, "daemon-reload")

@@ -549,7 +549,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   $('btn-setup').addEventListener('click', () => { sheetBg.classList.add('hidden'); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
   $('btn-stow').addEventListener('click', () => { sheetBg.classList.add('hidden'); sendOrHttp({t:'lock'}, '/api/lock'); });
   document.querySelectorAll('[data-btn]').forEach(b => b.addEventListener('click', () => {
-    sheetBg.classList.add('hidden');
+    if (!['UP','DOWN','LEFT','RIGHT'].includes(b.dataset.btn)) sheetBg.classList.add('hidden');
     sendOrHttp({t:'input', btn:b.dataset.btn}, '/api/input', `btn=${encodeURIComponent(b.dataset.btn)}&ms=55`);
   }));
   document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
@@ -2257,7 +2257,7 @@ def load_qr_credentials(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="0.5.3")
+    parser.add_argument("--version", action="version", version="0.5.4")
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--vodka-port", type=int, default=8769)

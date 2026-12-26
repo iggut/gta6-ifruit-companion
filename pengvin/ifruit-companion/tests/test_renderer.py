@@ -56,6 +56,7 @@ class RendererUpdates(unittest.TestCase):
     def compiler(self, extra=""):
         self.executable(self.root / "cargo", f"""
             test "$2" = --target-dir
+            case "$3" in */versions/*) exit 3;; esac
             test "$(cat list.rs)" = patched
             echo "$*" | grep -q -- '--no-default-features --features launcher'
             mkdir -p "$3/release"
@@ -116,17 +117,71 @@ class RendererUpdates(unittest.TestCase):
         self.assertEqual(file.read_text(), "user edits\n")
         self.assertEqual(self.current.resolve(), self.stock)
 
+    def test_build_does_not_block_launcher_updates(self):
+        self.compiler('flock -n "$3/../../../update.lock" true')
+        renderer.sync(self.root)
+        self.assertNotEqual(self.current.resolve(), self.stock)
+
+    def test_pruned_stock_keeps_a_working_launcher_on_uninstall(self):
+        renderer.sync(self.root)
+        active = self.current.resolve()
+        self.stock.rename(self.root / "pruned")
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config")):
+            units = self.root / "config/systemd/user"
+            units.mkdir(parents=True)
+            for suffix in (".path", ".service"):
+                (units / (renderer.UNIT + suffix)).touch()
+            self.executable(self.root / "systemctl", """
+                if test "$2" = disable; then
+                    test -f "$XDG_CONFIG_HOME/systemd/user/$4"
+                fi
+            """)
+            for _ in range(2):
+                with patch("builtins.print") as log:
+                    renderer.configure(self.root, False)
+                    self.assertIn("stock", log.call_args.args[0])
+                self.assertFalse(list(units.iterdir()))
+                self.assertEqual(self.current.resolve(strict=True), active)
+                subprocess.run([self.current / "pengvin", "--version"], check=True)
+
+    def test_changed_patch_discards_build(self):
+        self.compiler('echo changed >> "$3/../../../mods/ifruit-companion/' + renderer.PATCH + '"')
+        renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+        self.assertEqual(list(self.stock.parent.iterdir()), [self.stock])
+
+    def test_stock_edits_during_build_prevent_activation(self):
+        self.compiler('echo changed >> "$3/../../../current/source/list.rs"')
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
+    def test_stock_removed_during_build_prevents_activation(self):
+        self.compiler('mv "$3/../../../current/source" "$3/../../../pruned"')
+        with self.assertRaisesRegex(RuntimeError, "changed versions"):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
     def test_concurrent_switch_is_preserved(self):
         other = self.stock.parent / "123456abcdef-aabbccdd"
         other.mkdir()
-        self.compiler('ln -sfn versions/123456abcdef-aabbccdd "$3/../../../current"')
+        self.compiler('flock -n "$3/../../../update.lock" ln -sfn versions/123456abcdef-aabbccdd "$3/../../../current"')
         with self.assertRaisesRegex(RuntimeError, "changed versions"):
             renderer.sync(self.root)
         self.assertEqual(self.current.resolve(strict=True), other)
 
+    def test_concurrent_rollback_is_preserved(self):
+        renderer.sync(self.root)
+        self.patch.write_text(self.patch.read_text() + "\n")
+        self.compiler(f'flock -n "$3/../../../update.lock" ln -sfn versions/{self.stock.name} "$3/../../../current"')
+        with self.assertRaisesRegex(RuntimeError, "changed versions"):
+            renderer.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.stock)
+
     def test_disabled_during_build_keeps_stock(self):
         self.compiler('rm "$3/../../../mods/.pengvin/state.toml"')
         renderer.sync(self.root)
+        self.assertEqual(list(self.stock.parent.iterdir()), [self.stock])
         self.assertEqual(self.current.resolve(), self.stock)
 
     def test_launcher_revision_must_match(self):

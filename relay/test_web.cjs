@@ -239,9 +239,12 @@ test('browser menu navigates VISE without direct touch', () => {
   p.open();
   p.message({t:'status', phone_visible:true, touch:false});
   const sequence = ['LEFT', 'UP', 'DOWN', 'RIGHT', 'A', 'B'];
+  p.ids.handle.click();
   for (const btn of sequence) {
-    p.ids.handle.click();
+    if (btn === 'B') p.ids.handle.click();
+    assert.equal(p.ids['sheet-bg'].hidden, false);
     p.buttons[btn].click();
+    assert.equal(p.ids['sheet-bg'].hidden, btn === 'A' || btn === 'B');
   }
   assert.deepEqual(p.sent, sequence.map(btn => ({t:'input', btn})));
 });

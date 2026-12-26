@@ -37,7 +37,7 @@ Each QR lasts five minutes and can be redeemed once. **New pairing code** revoke
 | Component | Requirements |
 | --- | --- |
 | Android | Android 10 or newer. [Bundled signed APK](pengvin/ifruit-companion/native/assets/iFruitCompanion.apk) |
-| PengVIn | Linux x86-64, Screens and programs ABI 1.4+, mod network permission |
+| PengVIn | Linux x86-64, Screens and programs ABI 1.4+, ABI 1.6 for VISE pages, mod network permission |
 | Vodka | **v0.9.0-rc.2**, retail Series X **1.0.2.1**, Windows x64 or Proton |
 | Managed relay | Embedded in each desktop build. No Python, system service or separate installer needed for normal use |
 
@@ -196,7 +196,7 @@ See [how Vodka checks phone input](vodka/README.md#waking-during-a-cutscene) for
 | Wake | Open the companion or tap standby. Keep the desktop game focused. |
 | Touch | Tap or drag inside the picture. Starting a gesture in a margin sends no game input. |
 | Controller navigation | When direct touch is unavailable, swipe to move and hold for **X**. Setup can invert vertical swipes. |
-| VISE app menus | In The Contractor and other apps using VISE’s 690 × 1206 phone surface, swipe to move the highlight and tap to select the highlighted entry. Use Back to return. In a browser, open the controls and use the direction buttons, Select and Back. |
+| VISE app menus | On PengVIn, the companion mirrors the app and blocks touches to the hidden native grid. Some VISE menus read physical input directly. Use the PC arrow keys, Enter and Backspace for these menus. Where supported, swipe to move the highlight and tap to select, or use the browser direction buttons, Select and Back. |
 | Back | Tap with two fingers, use Android Back or press **Back** in the control sheet. |
 | Buttons and presets | Open the lower handle for **Select**, **X**, **Y**, **LB**, **RB**, stream presets and **Setup**. |
 | Camera | Drag or use gyro to aim, pinch to zoom, then use **Photo**, **Selfie**, **Light** or **Exit**. |
