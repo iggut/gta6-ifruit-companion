@@ -116,10 +116,27 @@ impl InputQueue {
                 && interactive_open
                 && bridge.has_viewer()
                 && now >= self.last_release + WAIT_AFTER_SAME_KEY
-                && let Some(key) = bridge.grid.lock().unwrap_or_else(|e| e.into_inner()).take()
+                && let Some(key) = {
+                    bridge
+                        .grid
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take(now)
+                }
+                && (key != 0x1b || bridge.accepts_native_touch())
                 && inject(key, true)
             {
-                self.held = Some((key, now + Duration::from_millis(55), false));
+                let hold = if key == 0x1b {
+                    bridge.back_presses.fetch_add(1, Ordering::Relaxed);
+                    bridge.phone_key_sound(key);
+                    // The title can miss a 55 ms pulse while closing the
+                    // list. Span several input polls with one key-down.
+                    // The usual release path still cuts it short on exit.
+                    130
+                } else {
+                    55
+                };
+                self.held = Some((key, now + Duration::from_millis(hold), false));
             }
             return;
         };

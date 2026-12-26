@@ -477,6 +477,25 @@ const EMPTY_STATE: State = State {
 };
 
 impl State {
+    // A page change inside the native phone does not necessarily replace
+    // its surface. Retire every delayed effect of the old contact, including
+    // both stages of a Snapmatic Like. Keep the live view and game focus.
+    fn interrupt(&mut self) {
+        self.finger = None;
+        self.hover = false;
+        self.heart = false;
+        self.like = None;
+        self.tap = None;
+        self.press = None;
+        self.roll = None;
+        self.fling = None;
+        self.asked = None;
+        self.picked = None;
+        self.swipe = 0;
+        self.wheel = 0;
+        self.arrows = 0;
+    }
+
     // Moving focus on finger-down can rebuild a virtual list before its
     // scroller is resolved. Only an explicit sideways swipe needs focus
     // while held. A vertical drag owns the gesture through its fling.
@@ -950,19 +969,17 @@ unsafe extern "C" fn before_update(_: usize, regs: *mut Regs) {
             })
         };
         let mut keys = Vec::new();
-        if is_phone_screen {
-            step_input(&mut keys);
-        }
+        let epoch = is_phone_screen.then(|| step_input(&mut keys));
         let base = base_addr();
         steady(base, regs.rcx);
         point(base, regs.rcx);
         roll(base, regs.rcx);
         refill(base, regs.rcx);
-        if is_phone_screen {
+        if let Some(epoch) = epoch {
             drain_actions(&mut keys);
-        }
-        if !keys.is_empty() {
-            enqueue_keys(bridge, &keys);
+            if !keys.is_empty() {
+                enqueue_keys(bridge, &keys, epoch);
+            }
         }
     }));
 }
@@ -2496,6 +2513,8 @@ pub(crate) unsafe fn install_phone(host: Host, bridge: Arc<Bridge>) -> bool {
 /// Preserve press and release edges across game ticks. Only the latest move
 /// in a drag is useful. A release may carry the final (or only) displacement.
 struct Pending {
+    epoch: u64,
+    interrupted: bool,
     cancelled: bool,
     pos: Option<[f32; 2]>,
     down: bool,
@@ -2506,12 +2525,22 @@ struct Pending {
 impl Pending {
     const fn new() -> Self {
         Self {
+            epoch: 0,
+            interrupted: false,
             cancelled: false,
             pos: None,
             down: false,
             samples: std::collections::VecDeque::new(),
             wheel: 0,
         }
+    }
+
+    fn interrupt(&mut self) {
+        *self = Self {
+            epoch: self.epoch.wrapping_add(1),
+            interrupted: true,
+            ..Self::new()
+        };
     }
 
     fn cancel(&mut self) {
@@ -2608,6 +2637,15 @@ pub(crate) fn cancel_pointer() {
         .cancel();
 }
 
+/// Called with the command lock held. A deliberate Back supersedes even
+/// a completed tap that has not yet reached the game.
+pub(crate) fn interrupt() {
+    PENDING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .interrupt();
+}
+
 /// Scroll wheel notches, up positive.
 pub fn add_wheel(notches: i32) {
     if let Some(mut p) = pending_input() {
@@ -2634,17 +2672,19 @@ pub fn set_active(active: bool) {
         lift();
     }
     if was_out || had_pending {
-        let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-        *p = Pending::new();
+        interrupt();
     }
 }
 
-fn enqueue_keys(bridge: &Bridge, keys: &[u8]) {
+fn enqueue_keys(bridge: &Bridge, keys: &[u8], epoch: u64) {
     let mut pending = bridge
         .commands
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    // A route switch may have cleared the command queue during step_input.
+    // Back or a route switch may have retired this batch during step_input.
+    if PENDING.lock().unwrap_or_else(PoisonError::into_inner).epoch != epoch {
+        return;
+    }
     #[cfg(unix)]
     if !OUT.load(Ordering::Acquire) || !bridge.accepts_native_touch() {
         return;
@@ -2663,8 +2703,8 @@ fn enqueue_keys(bridge: &Bridge, keys: &[u8]) {
 }
 
 /// Pops one pending sample and drives the finger state before `point`/`roll`/`refill`.
-fn step_input(keys: &mut Vec<u8>) {
-    let (pos, down, wheel, cancelled) = {
+fn step_input(keys: &mut Vec<u8>) -> u64 {
+    let (pos, down, wheel, cancelled, interrupted, epoch) = {
         let mut p = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         let (pos, down) = p.sample();
         (
@@ -2672,12 +2712,18 @@ fn step_input(keys: &mut Vec<u8>) {
             down,
             std::mem::take(&mut p.wheel),
             std::mem::take(&mut p.cancelled),
+            std::mem::take(&mut p.interrupted),
+            p.epoch,
         )
     };
-    if cancelled {
+    if interrupted || cancelled {
         PRESS_PENDING.store(false, Ordering::Relaxed);
         WAS_DOWN.store(false, Ordering::Relaxed);
-        lift();
+        if interrupted {
+            state().interrupt();
+        } else {
+            lift();
+        }
     }
     if wheel != 0 {
         self::wheel(wheel);
@@ -2700,6 +2746,7 @@ fn step_input(keys: &mut Vec<u8>) {
         Some([_, y]) if y != 0 => keys.push(if y > 0 { 0x28 } else { 0x26 }),
         _ => {}
     }
+    epoch
 }
 
 /// Harvests taps, Snapmatic heart likes, sideways swipes, and wheel-arrow fallbacks
@@ -2764,7 +2811,8 @@ mod touch_tests {
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         bridge.commands.lock().unwrap().ready = true;
         assert!(!bridge.accepts_native_touch());
-        enqueue_keys(&bridge, &[0x0D, 0x28]);
+        let epoch = PENDING.lock().unwrap().epoch;
+        enqueue_keys(&bridge, &[0x0D, 0x28], epoch);
         assert!(bridge.pop_command().is_none());
     }
 
@@ -2806,6 +2854,38 @@ mod touch_tests {
         });
         let_go(&mut st, 80_100);
         assert!(st.wants_selection());
+    }
+
+    #[test]
+    fn manual_back_retires_taps_motion_and_both_stages_of_like() {
+        for stage in [0, 1] {
+            let mut p = Pending::new();
+            let epoch = p.epoch;
+            let pos = [0.34, 0.24];
+            p.push(pos, true);
+            p.push(pos, false);
+            p.wheel = 2;
+            p.interrupt();
+            assert_ne!(p.epoch, epoch);
+            assert!(p.interrupted);
+            assert_eq!(p.sample(), (None, false));
+            assert_eq!(p.wheel, 0);
+            p.push(pos, true);
+            assert_eq!(p.sample(), (Some(pos), true));
+            let mut st = State {
+                tap: Some((1, true)),
+                swipe: 1,
+                arrows: 2,
+                heart: true,
+                like: Some((stage, 10)),
+                ..EMPTY_STATE
+            };
+            st.interrupt();
+            assert_eq!(st.like, None);
+            assert_eq!(st.tap, None);
+            assert!(!st.heart);
+            assert_eq!((st.swipe, st.arrows), (0, 0));
+        }
     }
 
     #[test]

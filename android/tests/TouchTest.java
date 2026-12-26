@@ -248,6 +248,15 @@ public class TouchTest implements TouchController.Callbacks {
         touch.onCancel();
         touch.onUp(1,1,120,0,0,true);
         expect("cancel");
+        touch.onDown(100, 100, 0);
+        touch.onCancel(); // Hardware Back while the first finger is still held.
+        if (touch.onLongPressTimer(true)) throw new AssertionError("Back left a pending X");
+        touch.onMove(300, 120, true);
+        touch.onUp(300, 120, 490, 900, 0, true);
+        expect("a drag after Back must not reach the previous page");
+        touch.onDown(100, 100, 500);
+        touch.onUp(100, 100, 590, 0, 0, true);
+        expect("first new contact after Back", "tap");
         touch.setNaturalScroll(true);
         touch.onDown(0,0,0);
         touch.onUp(0,42,80,0,650,true);

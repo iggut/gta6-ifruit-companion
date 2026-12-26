@@ -467,6 +467,7 @@ struct Companion {
     camera_feed: Mutex<CameraFeed>,
     phone_view: phone_view::PhoneView,
     input: Mutex<InputQueue>,
+    local_input: AtomicBool,
     phone_display: Option<PhoneDisplay>,
     phone_active: u64,
     phone_state: u64,
@@ -708,6 +709,20 @@ fn frame_interval_ms(target_fps: u32) -> u32 {
     }
 }
 
+fn take_app_action(
+    bridge: &Bridge,
+    route: mirror::Route,
+    input: &InputQueue,
+    active: bool,
+) -> Option<u8> {
+    // Keep a request behind a held key only while the app is active.
+    // Taking it later still checks the original ticket, age and idle state.
+    if route.ticket() == 0 || (active && input.held.is_some()) {
+        return None;
+    }
+    bridge.take_app_action(route).filter(|_| active)
+}
+
 impl Companion {
     /// While the phone camera's viewfinder is up, the title does not draw the phone screen:
     /// read the centre square of the game's presented frame and stream it instead.
@@ -754,6 +769,40 @@ impl Companion {
 }
 
 impl NativeMod for Companion {
+    // A press can begin and end between game ticks. Keep only an activity
+    // bit, never a key identity. No event is consumed or modified.
+    const HAS_KEY_LISTENER: bool = true;
+    const HAS_MOUSE_LISTENER: bool = true;
+    const HAS_GAMEPAD_LISTENER: bool = true;
+
+    fn on_key(&self, _: u8, down: bool, _: u16, _: u8) -> bool {
+        if down {
+            self.local_input.store(true, Ordering::Release);
+        }
+        false
+    }
+
+    fn on_mouse(&self, buttons: u8, _: i32, _: i32, wheel: i32) -> bool {
+        if buttons != 0 || wheel != 0 {
+            self.local_input.store(true, Ordering::Release);
+        }
+        false
+    }
+
+    fn on_gamepad(&self, _: u32, connected: bool, p: &mut pengvin_mod::input::Pad) -> u32 {
+        if connected
+            && (p.buttons != 0
+                || p.left_trigger > 0.2
+                || p.right_trigger > 0.2
+                || [p.left_x, p.left_y, p.right_x, p.right_y]
+                    .into_iter()
+                    .any(|v| v.abs() > 0.25))
+        {
+            self.local_input.store(true, Ordering::Release);
+        }
+        0
+    }
+
     fn init(host: Host) -> Result<Self, String> {
         let config_path = Path::new(host.data_dir()).join("companion.json");
         let (config, created) = server::Config::load_or_create(&config_path)?;
@@ -822,6 +871,7 @@ impl NativeMod for Companion {
             camera_feed: Mutex::new(CameraFeed::new()),
             phone_view: phone_view::PhoneView::default(),
             input: Mutex::new(InputQueue::new(Instant::now())),
+            local_input: AtomicBool::new(false),
             phone_display: PhoneDisplay::resolve(&natives),
             phone_active,
             phone_state,
@@ -1314,6 +1364,7 @@ impl NativeMod for Companion {
             }
         }
 
+        let mut left_list = false;
         if changed || disconnect {
             self.host
                 .log(LogLevel::Info, &format!("iFruit phone source {route:?}"));
@@ -1325,7 +1376,7 @@ impl NativeMod for Companion {
                     | mirror::Route::Direct { .. }
                     | mirror::Route::Layer
             ));
-            self.bridge.switch_route(route);
+            left_list = self.bridge.switch_route(route) && !disconnect;
             self.bridge.latest.send_replace(None);
         }
         if watching {
@@ -1417,12 +1468,7 @@ impl NativeMod for Companion {
         }
         *previous = route;
         let managed = route.managed();
-        if route.ticket() != 0
-            && let Some(action) = self.bridge.take_app_action(route)
-            && focused
-            && watching
-            && input.held.is_none()
-        {
+        if let Some(action) = take_app_action(&self.bridge, route, &input, focused && watching) {
             self.capture.paint.app_action(route, action);
         }
         let home = touch_active && !app && watching && focused && !changed;
@@ -1430,6 +1476,15 @@ impl NativeMod for Companion {
             let mut grid = self.bridge.grid.lock().unwrap_or_else(|e| e.into_inner());
             let state = if home { phone } else { Default::default() };
             grid.update(state, || self.host.phone().tiles());
+            let now = Instant::now();
+            let local = self.local_input.swap(false, Ordering::AcqRel);
+            if left_list && !local && self.bridge.accepts_native_touch() {
+                grid.after_list(phone, now);
+            } else {
+                grid.check_return(state, now, || {
+                    !self.bridge.accepts_native_touch() || input.held.is_some() || local
+                });
+            }
             grid.focus_changed(state)
         };
         if moved {
@@ -1689,6 +1744,57 @@ declare_mod!(Companion);
 mod tests {
     use super::*;
     const APP_BYTES: usize = 690 * 1206 * 4;
+
+    #[test]
+    fn app_action_waits_for_key_release_and_expires_on_handoff() {
+        let bridge = Bridge::new(server::Config::test_config());
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        let page = mirror::Route::Managed {
+            app: 123,
+            screen: 99,
+            landscape: false,
+            ticket: 8 | 1,
+        };
+        bridge.switch_route(page);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let id = Some(bridge.status_snapshot().route_id);
+        let hold = Duration::from_millis(55);
+        let send = |key| bridge.try_button(key, hold, false, id);
+        let now = Instant::now();
+        let mut input = InputQueue::new(now);
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(send("DOWN").is_ok());
+        let mut keys = Vec::new();
+        let mut inject = |key, down| {
+            keys.push((key, down));
+            true
+        };
+        input.tick(now, &mut inject, &bridge, true, true, true);
+        assert!(send("APP_FIRST").is_ok());
+        assert_eq!(take_app_action(&bridge, page, &input, true), None);
+        assert!(send("APP_SECOND").is_err());
+        input.tick(now + hold, inject, &bridge, true, true, true);
+        assert_eq!(keys, [(0x28, true), (0x28, false)]);
+        assert_eq!(take_app_action(&bridge, page, &input, true), Some(1));
+        assert_eq!(take_app_action(&bridge, page, &input, true), None);
+
+        input.held = Some((0x28, now, false));
+        assert!(send("APP_SECOND").is_ok());
+        assert_eq!(take_app_action(&bridge, page, &input, false), None);
+        input.held = None;
+        assert_eq!(take_app_action(&bridge, page, &input, true), None);
+
+        input.held = Some((0x28, now, false));
+        assert!(send("APP_SECOND").is_ok());
+        assert_eq!(take_app_action(&bridge, page, &input, true), None);
+        bridge.switch_route(page);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        input.held = None;
+        assert_eq!(take_app_action(&bridge, page, &input, true), None);
+    }
 
     #[test]
     fn a_native_frame_during_handoff_cannot_cover_a_private_app() {

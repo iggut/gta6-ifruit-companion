@@ -444,6 +444,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override public void onBackPressed() {
+        // A hardware Back can arrive without ACTION_CANCEL. Native pages
+        // may share a route, so retire the finger and its hold timer first.
+        // A raw cancellation runs ahead of B on the same command queue.
+        cancelGesture();
         if (controls.getVisibility() == View.VISIBLE) closeControls();
         else if (editing && Config.configured(this)) {
             pairingAttempt++;

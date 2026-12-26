@@ -349,6 +349,8 @@ pub struct PendingControls {
     // Separate from Control so no app-only command can become a game key.
     #[cfg(unix)]
     app_action: Option<(u8, Instant)>,
+    #[cfg(unix)]
+    list_back: Option<Instant>,
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
@@ -409,8 +411,23 @@ struct Pointer {
     owner: Option<u64>,
     // A dragged finger sends down=1 repeatedly, with no separate move opcode.
     // After a handoff, wait for its lift before considering a fresh press.
-    #[cfg(unix)]
-    interrupted: Option<u64>,
+    // A manual Back can leave the same route in place. In that case even
+    // a scoped move from this owner is stale until the lift or cancel.
+    interrupted: Option<(u64, Option<u32>)>,
+}
+
+impl Pointer {
+    fn interrupt(&mut self, route: Option<u32>) -> bool {
+        if let Some(owner) = self.owner.take() {
+            self.interrupted = Some((owner, route));
+            return true;
+        }
+        false
+    }
+
+    fn interrupted(&self, id: u64) -> bool {
+        self.interrupted.is_some_and(|(owner, _)| owner == id)
+    }
 }
 
 pub struct Bridge {
@@ -502,6 +519,8 @@ impl Bridge {
                 app_ticket: 0,
                 #[cfg(unix)]
                 app_action: None,
+                #[cfg(unix)]
+                list_back: None,
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
@@ -821,8 +840,7 @@ impl Bridge {
         self.camera.clear_pending();
         self.camera_active.store(active, Ordering::Release);
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = pointer.owner.take() {
-            pointer.interrupted = Some(old);
+        if pointer.interrupt(None) {
             cancel_touch();
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
@@ -839,8 +857,12 @@ impl Bridge {
             pending.next_route();
             if !visible {
                 let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(old) = pointer.owner.take() {
-                    pointer.interrupted = Some(old);
+                pending.list_back = None;
+                self.grid
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .interrupt_return();
+                if pointer.interrupt(None) {
                     cancel_touch();
                 }
             }
@@ -862,9 +884,7 @@ impl Bridge {
                 self.phone_sound(cue);
             }
             pending.next_route();
-            if let Some(old) = pointer.owner.take() {
-                pointer.interrupted = Some(old);
-            }
+            pointer.interrupt(None);
         }
     }
 
@@ -872,8 +892,16 @@ impl Bridge {
     /// new one. A command arriving during the transition is never replayed
     /// onto the hidden home screen.
     #[cfg(unix)]
-    pub(crate) fn switch_route(&self, route: Route) {
+    pub(crate) fn switch_route(&self, route: Route) -> bool {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        // The list can detach one tick before its overlay releases the
+        // stock display. Carry only a timestamp through that protected gap.
+        let left_list = route != Route::Protected
+            && pending
+                .list_back
+                .take()
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+            && route == Route::Native;
         pending.next_route();
         pending.landscape = route.landscape();
         pending.app_ticket = route.ticket();
@@ -886,14 +914,14 @@ impl Bridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset();
-        if let Some(old) = pointer.owner.take() {
-            pointer.interrupted = Some(old);
+        if pointer.interrupt(None) {
             cancel_touch();
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         self.managed_app.store(route.managed(), Ordering::Release);
         self.app_screen
             .store(route != Route::Native, Ordering::Release);
+        left_list
     }
 
     #[cfg(unix)]
@@ -1004,8 +1032,7 @@ impl Bridge {
         route_id: Option<u32>,
         sequence: bool,
     ) -> CommandResult {
-        #[cfg(windows)]
-        let _ = sequence;
+        let manual_back = !sequence && matches!(controls, [Control::Button(0x1b, _)]);
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         // A delayed Up from a closed app must never become a legacy wake.
         // Likewise an unscoped key cannot select an item in a newly opened app.
@@ -1026,6 +1053,7 @@ impl Bridge {
         }
         #[cfg(unix)]
         if self.menu_ready() {
+            let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
             let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
             if (menu.requires_route() && route_id.is_none())
                 || !self.page_visible(&menu, pending.route())
@@ -1034,7 +1062,12 @@ impl Bridge {
             }
             // Even a one-key sequence may be a remnant of a navigation
             // gesture. Startup accepts only an explicit, scoped Back.
+            let replace = replace || (manual_back && !menu.back_only());
             if !(sequence && menu.back_only()) && menu.buttons(controls, replace) {
+                if manual_back {
+                    pending.app_action = None;
+                    pointer.interrupt(Some(pending.route()));
+                }
                 return Ok(Json(json!({"ok":true,"menu_touch":true})));
             }
             if menu.back_only() {
@@ -1062,6 +1095,13 @@ impl Bridge {
         }
         let visible = self.visible.load(Ordering::Relaxed);
         let opening = pending.opening_until.is_some();
+        #[cfg(unix)]
+        if !manual_back {
+            self.grid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interrupt_return();
+        }
         let queue = &mut pending.queue;
         if controls == [Control::Stow] {
             // A fast wake/lock pair can arrive entirely between game ticks.
@@ -1089,9 +1129,34 @@ impl Bridge {
             self.stow_active.store(false, Ordering::Relaxed);
             return Ok(Json(json!({"ok": true, "queued": queue.len()})));
         }
-        if enqueue_controls(queue, controls, replace) {
+        if enqueue_controls(queue, controls, replace || manual_back) {
+            let queued = queue.len();
+            if manual_back {
+                #[cfg(unix)]
+                {
+                    pending.app_action = None;
+                }
+                if visible && !self.app_screen.load(Ordering::Acquire) {
+                    let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                    pointer.interrupt(Some(pending.route()));
+                    #[cfg(unix)]
+                    {
+                        if self
+                            .grid
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .manual_back(route_id.is_some())
+                        {
+                            // The grid owns this one press until its recheck.
+                            pending.queue.pop_back();
+                        }
+                        crate::gallery::cancel_touch();
+                    }
+                    crate::phone_touch::interrupt();
+                }
+            }
             self.stow_active.store(false, Ordering::Relaxed);
-            Ok(Json(json!({"ok": true, "queued": queue.len()})))
+            Ok(Json(json!({"ok": true, "queued": queued})))
         } else {
             Err(CommandError(StatusCode::TOO_MANY_REQUESTS, "busy"))
         }
@@ -1154,6 +1219,17 @@ impl Drop for ViewerStream {
         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
         drop(self.frames.take());
         if !bridge.has_viewer() {
+            #[cfg(unix)]
+            {
+                // A new viewer can connect before the next game tick.
+                pending.list_back = None;
+                pending.app_action = None;
+                bridge
+                    .grid
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .interrupt_return();
+            }
             if bridge.camera_active.load(Ordering::Acquire) {
                 // The native phone watcher is absent in camera mode. Invalidate
                 // the picture and any shutter still waiting for uinput here.
@@ -1493,11 +1569,16 @@ impl Bridge {
         now: Instant,
     ) -> Option<Value> {
         // Serialize the picture check and dequeue with acknowledge_page.
-        let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         let display = display.filter(|_| self.menu_ready());
         let current = display.and_then(|_| self.picture_current(pending.route()));
         let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-        menu.viewer_tick(display, now, current)
+        let event = menu.viewer_tick(display, now, current)?;
+        if event["kind"] != "probe" {
+            pending.list_back =
+                (event["kind"] == "back" && event["app"] == "contractor").then_some(now);
+        }
+        Some(event)
     }
 
     #[cfg(unix)]
@@ -1532,8 +1613,7 @@ impl Bridge {
 
     fn cancel_owned_touch(&self, id: u64) {
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(unix)]
-        if pointer.interrupted == Some(id) {
+        if pointer.interrupted(id) {
             pointer.interrupted = None;
         }
         if pointer.owner == Some(id) {
@@ -1661,16 +1741,16 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     // changes. A request may have waited here while the phone lost focus.
     let mut pointer = bridge.pointer.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
-    if pointer.interrupted == Some(id) && route_id.is_some() && matches!(point, Some((_, _, true)))
+    if pointer.interrupted(id)
+        && route_id.is_some()
+        && pointer.interrupted != Some((id, route_id))
+        && matches!(point, Some((_, _, true)))
     {
         // The old lift can no longer reach us. This client pins the whole
         // contact to one route and has explicitly started on the new one.
         pointer.interrupted = None;
     }
-    #[cfg(unix)]
-    if pointer.interrupted == Some(id)
-        && !(route_id.is_some() && point.is_none() && wheel.is_some())
-    {
+    if pointer.interrupted(id) && !(route_id.is_some() && point.is_none() && wheel.is_some()) {
         // A scoped wheel is independent. Keep ignoring legacy moves until
         // their lift, even when the new page has already scrolled.
         if matches!(point, Some((_, _, false))) {
@@ -1724,6 +1804,14 @@ fn apply_touch(bridge: &Bridge, id: u64, event: TouchEvent) -> CommandResult {
     #[cfg(unix)]
     if wheel.is_some() && id != HTTP_TOUCH && owner.is_some_and(|previous| previous > id) {
         return Err(CommandError(StatusCode::CONFLICT, "stale_touch"));
+    }
+    #[cfg(unix)]
+    if point.is_some() || wheel.is_some() {
+        bridge
+            .grid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .interrupt_return();
     }
     if let Some((x, y, down)) = point {
         #[cfg(windows)]
@@ -1943,6 +2031,31 @@ mod tests {
     }
 
     #[test]
+    fn only_an_accepted_manual_back_interrupts_queued_input() {
+        let (bridge, _) = paired();
+        bridge.set_visible(true);
+        let id = bridge.status_snapshot().route_id;
+        let select = Control::Button(0x0d, Duration::from_millis(55));
+        let back = Control::Button(0x1b, Duration::from_millis(55));
+        let press = |control| bridge.try_routed(&[control], false, Some(id)).is_ok();
+        assert!(press(select));
+        assert!(bridge.try_routed(&[back], false, Some(id + 1)).is_err());
+        assert!(bridge.try_sequence(&[back], false, Some(id)).is_ok());
+        assert_eq!(bridge.pop_command(), Some(select));
+        assert_eq!(bridge.pop_command(), Some(back));
+        assert!(press(select));
+        bridge.pointer.lock().unwrap().owner = Some(91);
+        bridge.commands.lock().unwrap().ready = false;
+        assert!(!press(back));
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(91));
+        bridge.commands.lock().unwrap().ready = true;
+        assert!(press(back));
+        assert_eq!(bridge.pop_command(), Some(back));
+        assert_eq!(bridge.pop_command(), None);
+        assert_eq!(bridge.pointer.lock().unwrap().owner, None);
+    }
+
+    #[test]
     fn standby_notice_pushes_changes_without_a_viewer_or_route_switch() {
         let (bridge, _) = paired();
         let mut rx = bridge.status_tx.subscribe();
@@ -2148,6 +2261,120 @@ mod tests {
         bridge.interactive.store(true, Ordering::Release);
         bridge.window_focused.store(true, Ordering::Release);
         bridge
+    }
+
+    #[test]
+    fn manual_back_ignores_moves_until_lift_even_on_same_native_route() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let id = Some(bridge.status_snapshot().route_id);
+        let contact = |down| {
+            socket
+                .send(TouchEvent {
+                    route_id: id,
+                    down: Some(down),
+                    x: Some(0.2),
+                    y: Some(0.6),
+                    ..Default::default()
+                })
+                .is_ok()
+        };
+        assert!(contact(1));
+        assert!(
+            bridge
+                .try_button("B", Duration::from_millis(55), false, id)
+                .is_ok()
+        );
+        assert!(contact(1));
+        assert_eq!(bridge.pointer.lock().unwrap().owner, None);
+        assert!(contact(0));
+        assert!(contact(1));
+        assert_eq!(bridge.pointer.lock().unwrap().owner, Some(socket.id));
+    }
+
+    #[test]
+    fn deferred_home_back_is_one_press_with_early_key_up_on_exit() {
+        use pengvin_mod::phone::PhoneState;
+        for exit in [true, false] {
+            let bridge = native_phone();
+            let _viewer = bridge.latest.subscribe();
+            let t = Instant::now();
+            let state = PhoneState {
+                flags: PhoneState::HOME | PhoneState::FREE,
+                slot: 3,
+                selected: 11,
+                ..Default::default()
+            };
+            let mut grid = bridge.grid.lock().unwrap();
+            grid.update(state, Vec::new);
+            grid.after_list(state, t);
+            drop(grid);
+            let id = Some(bridge.status_snapshot().route_id);
+            let mut input = InputQueue::new(t);
+            let mut edges = Vec::new();
+            assert!(
+                bridge
+                    .try_button("B", Duration::from_millis(55), false, id)
+                    .is_ok()
+            );
+            for ms in [900, 1199, 1200, 1265, 1300, 1330, 1600] {
+                input.tick(
+                    t + Duration::from_millis(ms),
+                    |k, down| {
+                        edges.push((ms, k, down));
+                        true
+                    },
+                    &bridge,
+                    true,
+                    !exit || ms < 1265,
+                    true,
+                );
+            }
+            assert_eq!(
+                edges,
+                [
+                    (1200, 0x1b, true),
+                    (if exit { 1265 } else { 1330 }, 0x1b, false)
+                ]
+            );
+            assert_eq!(bridge.back_presses.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn reconnect_before_next_tick_cannot_inherit_a_delayed_back() {
+        use pengvin_mod::phone::PhoneState;
+        let bridge = native_phone();
+        let first = ViewerStream::new(Arc::clone(&bridge));
+        let t = Instant::now();
+        let state = PhoneState {
+            flags: PhoneState::HOME | PhoneState::FREE,
+            selected: 4,
+            slot: 1,
+            ..Default::default()
+        };
+        {
+            let mut grid = bridge.grid.lock().unwrap();
+            grid.update(state, Vec::new);
+            grid.after_list(state, t);
+        }
+        let id = Some(bridge.status_snapshot().route_id);
+        assert!(
+            bridge
+                .try_button("B", Duration::from_millis(55), false, id)
+                .is_ok()
+        );
+        assert!(bridge.pop_command().is_none());
+        drop(first);
+        let _second = ViewerStream::new(Arc::clone(&bridge));
+        assert!(
+            !bridge
+                .grid
+                .lock()
+                .unwrap()
+                .take_back(t + Duration::from_millis(1200))
+        );
     }
 
     #[cfg(unix)]
@@ -2376,6 +2603,24 @@ mod tests {
         assert_eq!(tick().unwrap()["kind"], "accept");
         assert!(socket.send(down(dialog)).is_ok());
         assert!(bridge.handset.lock().unwrap().touching());
+        assert!(
+            bridge
+                .try_button("B", Duration::from_millis(55), false, Some(dialog))
+                .is_ok()
+        );
+        assert!(
+            socket
+                .send(TouchEvent {
+                    down: Some(0),
+                    ..down(dialog)
+                })
+                .is_ok()
+        );
+        let later = now + Duration::from_millis(60);
+        assert_eq!(
+            bridge.handset_event(Some(screen), later).unwrap()["kind"],
+            "back"
+        );
     }
 
     #[cfg(unix)]

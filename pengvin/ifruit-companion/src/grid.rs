@@ -9,6 +9,23 @@ pub(crate) struct Grid {
     focus: crate::cues::HomeFocus,
     finger: Option<Finger>,
     pending: Option<Scroll>,
+    returning: Option<Returning>,
+}
+
+// On 1.0.2.1 the title can show HOME | FREE while a closing list still
+// swallows Cancel. Only a second, explicit handset Back on that same tile
+// may wait here. Never retry an edge already sent to the game.
+struct Returning {
+    tile: (u32, i32),
+    release: Instant,
+    requested: bool,
+}
+
+fn home(state: PhoneState) -> bool {
+    state.flags == PhoneState::HOME | PhoneState::FREE
+        && state.open == 0
+        && (0..16).contains(&state.slot)
+        && state.selected != 0
 }
 struct Finger {
     x: f32,
@@ -29,6 +46,59 @@ impl Grid {
     pub fn cancel(&mut self) {
         self.pending = None;
         self.finger = None;
+        self.returning = None;
+    }
+
+    pub fn after_list(&mut self, state: PhoneState, now: Instant) {
+        self.returning = home(state).then_some(Returning {
+            tile: (state.selected, state.slot),
+            release: now + Duration::from_millis(1200),
+            requested: false,
+        });
+    }
+
+    pub fn check_return(
+        &mut self,
+        state: PhoneState,
+        now: Instant,
+        interrupted: impl FnOnce() -> bool,
+    ) {
+        if let Some(r) = &self.returning
+            && (!home(state)
+                || r.tile != (state.selected, state.slot)
+                || now > r.release + Duration::from_millis(150)
+                || (now >= r.release && !r.requested)
+                || interrupted())
+        {
+            self.returning = None;
+        }
+    }
+
+    pub fn interrupt_return(&mut self) {
+        self.returning = None;
+    }
+
+    pub fn manual_back(&mut self, scoped: bool) -> bool {
+        self.pending = None;
+        self.finger = None;
+        if scoped && let Some(r) = &mut self.returning {
+            r.requested = true;
+            return true;
+        }
+        self.interrupt_return();
+        false
+    }
+
+    pub fn take_back(&mut self, now: Instant) -> bool {
+        if let Some(r) = &self.returning
+            && r.requested
+            && now >= r.release
+        {
+            let send = self.active && now <= r.release + Duration::from_millis(150);
+            self.returning = None;
+            return send;
+        }
+        false
     }
     // Return true to consume the contact instead of lifting over an icon.
     pub fn point(&mut self, x: f32, y: f32, down: bool) -> bool {
@@ -78,10 +148,7 @@ impl Grid {
     }
 
     pub fn update(&mut self, state: PhoneState, tiles: impl FnOnce() -> Vec<PhoneTile>) {
-        self.active = state.flags == PhoneState::HOME | PhoneState::FREE
-            && state.open == 0
-            && (0..16).contains(&state.slot)
-            && state.selected != 0;
+        self.active = home(state);
         if !self.active {
             self.cancel();
             return;
@@ -109,7 +176,10 @@ impl Grid {
 
     // Called only when the normal phone input queue is empty and the
     // previous key has been released. Nothing survives a change of owner.
-    pub fn take(&mut self) -> Option<u8> {
+    pub fn take(&mut self, now: Instant) -> Option<u8> {
+        if self.take_back(now) {
+            return Some(0x1b);
+        }
         let scroll = self.pending.as_mut()?;
         if !scroll.ready {
             return None;
@@ -162,6 +232,61 @@ fn path(tiles: &[PhoneTile], slot: usize, down: bool) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_return_waits_for_one_explicit_back_on_the_same_uninterrupted_tile() {
+        let t = Instant::now();
+        let state = PhoneState {
+            flags: PhoneState::HOME | PhoneState::FREE,
+            selected: 7,
+            slot: 2,
+            ..Default::default()
+        };
+        let arm = || {
+            let mut g = Grid::default();
+            g.update(state, Vec::new);
+            g.after_list(state, t);
+            g
+        };
+        let release = t + Duration::from_millis(1200);
+        let mut g = arm();
+        assert!(!g.take_back(release));
+        assert!(!g.manual_back(false));
+        assert!(!g.manual_back(true));
+        let mut g = arm();
+        assert!(g.manual_back(true));
+        assert!(g.manual_back(true));
+        assert!(!g.take_back(t + Duration::from_millis(970)));
+        g.check_return(state, release, || false);
+        assert!(g.take_back(release));
+        assert!(!g.take_back(release));
+        for s in [
+            PhoneState::default(),
+            PhoneState { slot: 3, ..state },
+            PhoneState {
+                selected: 8,
+                ..state
+            },
+            PhoneState { open: 8, ..state },
+            PhoneState {
+                flags: PhoneState::HOME,
+                ..state
+            },
+        ] {
+            let mut g = arm();
+            assert!(g.manual_back(true));
+            g.check_return(s, t, || false);
+            g.check_return(state, release, || false);
+            assert!(!g.take_back(release));
+        }
+        let mut g = arm();
+        assert!(g.manual_back(true));
+        g.check_return(state, t, || true);
+        assert!(!g.take_back(release));
+        let mut g = arm();
+        assert!(g.manual_back(true));
+        assert!(!g.take_back(release + Duration::from_secs(1)));
+    }
     fn tiles(first: usize) -> Vec<PhoneTile> {
         (0..17)
             .map(|i| PhoneTile {
@@ -192,9 +317,9 @@ mod tests {
         assert!(grid.point(0.3, 0.43, false));
         for slot in [0, 4, 8, 12] {
             grid.update(at(slot), || tiles(0));
-            assert_eq!(grid.take(), Some(0x28));
+            assert_eq!(grid.take(Instant::now()), Some(0x28));
             grid.update(at(slot), || panic!());
-            assert_eq!(grid.take(), None);
+            assert_eq!(grid.take(Instant::now()), None);
         }
         assert!(grid.pending.is_none());
         assert_eq!(path(&tiles(4), 12, false).unwrap(), [5, 9, 13, 17]);
@@ -219,12 +344,12 @@ mod tests {
             },
             || panic!(),
         );
-        assert_eq!(grid.take(), None);
+        assert_eq!(grid.take(Instant::now()), None);
         assert!(!grid.point(0.53, 0.8, true));
         grid.update(at(12), || panic!());
         assert!(grid.point(0.53, 0.8, true));
         grid.cancel();
         assert!(!grid.point(0.53, 0.8, false));
-        assert_eq!(grid.take(), None);
+        assert_eq!(grid.take(Instant::now()), None);
     }
 }

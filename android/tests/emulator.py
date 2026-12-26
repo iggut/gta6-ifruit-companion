@@ -438,6 +438,7 @@ def test_frame_handoff(f, pages):
     f.paused = False
     status(44)
     show_page(f, 'frame-available', f.image)
+    test_held_back(f, status)
     tap_row(44)
     assert all('cancel' not in a for _, a in f.events), f.events
     test_landscape(f, tagged, status)
@@ -484,6 +485,45 @@ def test_frame_handoff(f, pages):
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_held_back(f, status):
+    # Native pages can retain their route through Back. A held finger must
+    # never lift as Select on the page that just came into view.
+    f.events.clear()
+    shell('input motionevent DOWN 540 828')
+    try:
+        wait_for(lambda: len(f.events) >= 1)
+        shell('input keyevent BACK')
+        wait_for(lambda: any(a.get('btn') == 'B' for _, a in f.events))
+    finally:
+        shell('input motionevent UP 540 828')
+    time.sleep(.2)
+    assert [(p, a.get('down'), a.get('cancel'), a.get('btn'), a.get('route_id'))
+            for p, a in f.events] == [
+        ('/api/touch', '1', None, None, '44'),
+        ('/api/touch', '0', '1', None, '44'),
+        ('/api/input', None, None, 'B', '44')], f.events
+
+    # In controller mode, hold past the X timer, then move and lift.
+    # Neither the timer nor the rest of the swipe may survive Back.
+    f.touch = False
+    status(44)
+    f.events.clear()
+    shell('input motionevent DOWN 540 828')
+    try:
+        shell('input keyevent BACK')
+        wait_for(lambda: any(a.get('btn') == 'B' for _, a in f.events))
+        time.sleep(.5)
+        shell('input motionevent MOVE 855 828')
+    finally:
+        shell('input motionevent UP 855 828')
+    time.sleep(.2)
+    assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+        ('/api/input', 'B', '44')], f.events
+    f.touch = True
+    status(44)
+    print('Hardware Back cancelled held native and controller contacts on the same route', flush=True)
 
 
 def test_held_sheet_buttons(f, tagged, status):
