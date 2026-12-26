@@ -148,6 +148,11 @@ impl Session {
             .as_ref()
             .is_some_and(|page| page.tap_select && !page.back_only)
     }
+    pub(crate) fn swipe_pages(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|page| page.swipe_pages && !page.back_only)
+    }
     pub(crate) fn back_only(&self) -> bool {
         self.owner.as_ref().is_some_and(|page| page.back_only)
     }

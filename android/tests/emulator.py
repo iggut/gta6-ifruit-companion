@@ -136,6 +136,10 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if hasattr(server, 'swipe_pages'):
+            status['swipe_pages'] = server.swipe_pages
+        if getattr(server, 'tap_select', False):
+            status['tap_select'] = True
         if server.landscape:
             status['landscape'] = True
         if getattr(server, 'app_controls', 0):
@@ -488,10 +492,74 @@ def test_frame_handoff(f, pages):
     f.camera = False
     print('Scoped HTTP zoom, camera pan and stale shutter cancellation passed', flush=True)
     test_held_sheet_buttons(f, tagged, status)
+    test_page_controls(f, tagged, status, pages[0][1])
     status(None)
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_page_controls(f, tagged, status, page):
+    """Page labels belong to the displayed VISE menu, never to its successor."""
+    def buttons(paged):
+        sheet = views()
+        for key, label, original in [('btnLb', 'Previous', 'LB'), ('btnRb', 'Next', 'RB')]:
+            assert sheet[key].get('text') == (label if paged else original), sheet[key].attrib
+            assert sheet[key].get('content-desc', '') == (label + ' page' if paged else '')
+        assert ('next page' in sheet['gestureHint'].get('text')) == paged
+        return sheet
+
+    f.events.clear()
+    f.menu_touch = f.swipe_pages = True
+    f.image = tagged(page, 59)
+    status(59)
+    shell('input tap 540 2460')
+    buttons(True)
+    # Video advances before status. Keep video live through slow UI dumps
+    # so the reconnect watchdog cannot close the sheet under test.
+    f.image = tagged(page, 60)
+    time.sleep(.3)
+    assert buttons(False)['btnRb'].get('enabled') == 'false'
+    f.swipe_pages = 'true'
+    status(60)
+    assert 'scroll' in buttons(False)['gestureHint'].get('text')
+    f.swipe_pages = True
+    status(60)
+    for key, command in [('btnRb', 'RB'), ('btnLb', 'LB')]:
+        sheet = buttons(True)
+        assert 'Swipe left' in sheet['gestureHint'].get('text')
+        capture('page-controls')
+        tap(sheet[key])
+        wait_for(lambda: len(f.events) >= 1)
+        assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+            ('/api/input', command, '60')], f.events
+        f.events.clear()
+        shell('input tap 540 2460')
+
+    # A mod may also use tap-to-select or draw a wide, clockwise-packed page.
+    f.tap_select = f.landscape = True
+    status(60)
+    sheet = views()
+    hint = sheet['gestureHint'].get('text')
+    assert 'Swipe up for the next page' in hint and 'select the highlight' in hint, hint
+    assert not {'btnLb', 'btnRb'} & sheet.keys()
+    f.tap_select = f.landscape = False
+    status(60)
+    button = buttons(True)['btnRb']
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', button.get('bounds')))
+    pos = f'{(x1+x2)//2} {(y1+y2)//2}'
+    shell('input motionevent DOWN ' + pos)
+    try:
+        del f.swipe_pages
+        f.menu_touch = False
+        f.image = tagged(HOME, 61)
+        status(61)
+    finally:
+        shell('input motionevent UP ' + pos)
+    assert 'Touch the screen directly' in buttons(False)['gestureHint'].get('text')
+    shell('input keyevent BACK')
+    assert not f.events, f.events
+    print('Page controls matched picture and orientation, held Next cancelled on return home', flush=True)
 
 
 def test_held_back(f, status):
@@ -1357,15 +1425,20 @@ def test_standby_notices(f, launch, sounds):
 
     # A dropped connection hides the card. Its current snapshot can restore
     # an ongoing call silently, unless the user actually dismissed the card.
+    started = time.monotonic()
     push(dict(call, id=4))
     wait_for(lambda: card('Marina', 'Incoming call'))
     standby.shutdown(socket.SHUT_RDWR)
-    wait_for(lambda: f.ws_connection is not standby)
     wait_for(empty)
+    wait_for(lambda: f.ws_connection is not standby)
+    restored_card = {}
     push(dict(call, id=4))
-    wait_for(lambda: card('Marina', 'Incoming call'))
+    wait_for(lambda: card('Marina', 'Incoming call', restored_card))
+    # The restored call keeps its original ten-second deadline. Reuse the
+    # verified bounds so a second UI dump cannot delay the tap until expiry.
+    assert time.monotonic() - started < 9.8, 'restored preview too close to expiry to tap'
+    tap(restored_card['noticeCard'])
     sounds.expect()
-    tap(views()['noticeCard'])
     wait_for(empty)
     restored = f.ws_connection
     restored.shutdown(socket.SHUT_RDWR)

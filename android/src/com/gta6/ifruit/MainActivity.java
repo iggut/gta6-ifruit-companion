@@ -223,6 +223,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 cancelGesture();
                 positionHandle();
+                if (session != null && session.status != null && session.status.swipePages)
+                    updateControlFeedback(false);
                 liveNotice.position();
             }
         });
@@ -839,11 +841,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         long elapsed = openingSince < 0 ? 0 : now() - openingSince;
         PhoneSession.ControlPhase phase = session.controlPhase(elapsed);
         handle.setContentDescription(phase.description);
-        gestureHint.setText(phase != PhoneSession.ControlPhase.READY ? phase.hint
-                : s.directional() ? "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back."
-                : s.menuTouch ? "Tap a menu item to select it. Swipe up or down to scroll, or sideways to navigate. Tap with two fingers to go back."
-                : s.touch ? "Touch the screen directly. Use X above. Tap with two fingers to go back."
-                : "Drag to move. Hold for X. Tap with two fingers to go back.");
+        gestureHint.setText(phase == PhoneSession.ControlPhase.READY ? readyHint(s) : phase.hint);
         boolean loading = phase == PhoneSession.ControlPhase.LOADING;
         boolean delay = loading && !reveal && elapsed < 220 && viewOnlyLabel.getVisibility() != View.VISIBLE;
         viewOnlyLabel.animate().cancel();
@@ -855,6 +853,22 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (delay) main.postDelayed(refreshFeedback, 220 - elapsed);
         else if (loading && s.viewOnly && session.routePresented())
             main.postDelayed(refreshFeedback, PhoneSession.VIEW_ONLY_MS - elapsed);
+    }
+
+    private String readyHint(CompanionClient.Status s) {
+        if (s.swipePages) {
+            // When held upright, a wide page is packed clockwise in the stream.
+            String swipe = s.landscape && !screen.turned()
+                    ? "Swipe up for the next page or down for the previous one."
+                    : "Swipe left for the next page or right for the previous one.";
+            String select = s.tapSelect ? " Tap anywhere to select the highlight." : "";
+            return swipe + " To cancel, return to the starting point before lifting."
+                    + select + " Tap with two fingers to go back.";
+        }
+        if (s.directional()) return "Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back.";
+        if (s.menuTouch) return "Tap a menu item to select it. Swipe to scroll or adjust a setting. Tap with two fingers to go back.";
+        if (s.touch) return "Touch the screen directly. Use X above. Tap with two fingers to go back.";
+        return "Drag to move. Hold for X. Tap with two fingers to go back.";
     }
 
     private void refreshControls(PhoneSession current) {
@@ -869,9 +883,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         updateControlFeedback(false);
         for (int id : new int[]{R.id.btnBack, R.id.btnSelect, R.id.btnAction, R.id.btnY,
                 R.id.btnLb, R.id.btnRb, R.id.btnLock}) {
-            View button = findViewById(id);
+            Button button = findViewById(id);
             button.cancelPendingInputEvents();
             button.setPressed(false);
+            if (id == R.id.btnLb || id == R.id.btnRb) {
+                boolean pages = !waiting && s.swipePages && !s.directional();
+                boolean prev = id == R.id.btnLb;
+                button.setText(pages ? (prev ? "Previous" : "Next") : (prev ? "LB" : "RB"));
+                button.setContentDescription(pages ? (prev ? "Previous page" : "Next page") : null);
+            }
             boolean hide = (s.menuTouch || s.managedApp)
                     && (id == R.id.btnAction || id == R.id.btnY || id == R.id.btnLock);
             if ((s.directional() || s.appControls != 0) && (id == R.id.btnLb || id == R.id.btnRb)) hide = true;

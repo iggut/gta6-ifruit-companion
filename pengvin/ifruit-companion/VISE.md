@@ -67,6 +67,8 @@ For a folder or gallery, pass `{swipe_pages = true}` as the second argument to `
 
 For a changing page count, keep the options table and set `options.swipe_pages = pageCount > 1` before polling. The SDK starts a fresh revision whenever this flag changes. Update your page key whenever the visible items or their actions change, even if the page number stays the same.
 
+Android checks the `swipe_pages` status flag against the displayed frame before showing paging instructions. On a direct-touch menu, the controls sheet labels LB and RB **Previous** and **Next**. Handle `tab_left` and `tab_right` the same way for swipes and buttons. A menu that also sets `tap_select` keeps its highlight controls and gets the swipe hint only. Turn paging off on detail pages where dragging adjusts values.
+
 If your menu briefly blocks Cancel after closing, bind with `{settle_home_back = true}`. When a handset Back returns directly to Home, a second explicit Back on the same tile can wait up to 1.2 seconds for the game controls to return. Local input, loss of focus, a new touch or a change of tile cancels the wait. Closing the menu alone never requests another Back. Leave this option off for menus that release controls immediately.
 
 For a matched action, `step` also returns a third value, the hold duration in milliseconds or zero. Only stationary releases lasting at least 800 ms and at most 30 seconds can report a hold. The host checks the contact duration against the client. Reserve hold actions for controls that explicitly support them.

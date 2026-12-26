@@ -21,6 +21,8 @@ For a phone mod, start with the [registered app interface](../pengvin/ifruit-com
 
 For a new client, read the [input and frame matching rules](../pengvin/ifruit-companion/README.md#third-party-phone-apps). When the host advertises `scoped_input`, keep the displayed `route_id` from press through release. With `frame_routes`, wait for a JPEG tagged with that same ID. Cancel any gesture that spans a page change. In `view_only`, send no input. In `back_only`, send only a single scoped Back.
 
+On an interactive VISE menu, HTTP and WebSocket status can include `swipe_pages`. Only a literal `true` for the displayed route indicates [page swipes](../pengvin/ifruit-companion/VISE.md#swiping-between-pages). Use it to label existing LB and RB controls as **Previous** and **Next**. It grants no additional commands. With `tap_select`, show the swipe hint and keep the highlight controls. Drop page labels whenever the flag is absent or the frame and status disagree.
+
 Use the desktop relay as the base URL. Authenticate with `Authorization: Bearer <token>:<pin>` or the `X-iFruit-Token` and `X-iFruit-Pin` pair. Legacy query parameters `t` and `pin` can appear in logs.
 
 | Request | Purpose |

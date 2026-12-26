@@ -110,6 +110,7 @@ public final class CompanionClient {
         public boolean viewOnly;
         public boolean menuTouch;
         public boolean tapSelect;
+        public boolean swipePages;
         public boolean backOnly;
         public boolean landscape;
         public boolean managedApp;
@@ -169,9 +170,12 @@ public final class CompanionClient {
             if (frameRoutes && !scopedInput) viewOnly = true;
             if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
             // Check conflicting camera/mode reports before clearing their flags.
-            if (!frameRoutes || !scopedInput || !phoneVisible || !viewer || stowing || camera
-                    || viewOnly || backOnly || (!managedApp && !(menuTouch && !tapSelect)))
-                appControls = 0;
+            boolean currentPage = frameRoutes && scopedInput && phoneVisible && viewer
+                    && !stowing && !camera && !viewOnly && !backOnly;
+            // Paging describes an existing menu gesture. It never grants buttons
+            // and can coexist with tap-to-select on a paged list.
+            swipePages &= currentPage && menuTouch && touch && !managedApp && appControls == 0;
+            if (!currentPage || (!managedApp && !(menuTouch && !tapSelect))) appControls = 0;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = backOnly = false;
             landscape &= frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
@@ -266,6 +270,7 @@ public final class CompanionClient {
         s.touch = o.optBoolean("touch", false);
         s.menuTouch = o.optBoolean("menu_touch", false);
         s.tapSelect = o.optBoolean("tap_select", false);
+        s.swipePages = Boolean.TRUE.equals(o.opt("swipe_pages"));
         s.backOnly = o.optBoolean("back_only", false);
         s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
         s.managedApp = o.optBoolean("managed_app", false);

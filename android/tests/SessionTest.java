@@ -565,6 +565,61 @@ public class SessionTest {
             throw new AssertionError("app button leaked into native controls");
     }
 
+    private static void swipePages() {
+        if (stamped(3).swipePages) throw new AssertionError("older host advertised paging");
+        for (int i = 0; i < 15; i++) {
+            CompanionClient.Status page = stamped(3);
+            page.swipePages = true;
+            if (i == 0) page.frameRoutes = false;
+            if (i == 1) page.scopedInput = false;
+            if (i == 2) page.phoneVisible = false;
+            if (i == 3) page.viewer = false;
+            if (i == 4) page.stowing = true;
+            if (i == 5) page.camera = true;
+            if (i == 6) page.viewOnly = true;
+            if (i == 7) page.backOnly = true;
+            if (i == 8) page.menuTouch = false;
+            if (i == 9) page.touch = false;
+            if (i == 10) page.managedApp = true;
+            if (i == 11) page.routeId = 0;
+            if (i == 12) page.routeId = 0x1_0000_0000L;
+            if (i == 13) page.appControls = 1;
+            if (i == 14) {
+                page.tapSelect = true;
+                page.appControls = 4;
+            }
+            page.normalizeControls();
+            if (page.swipePages) throw new AssertionError("paging on incompatible page " + i);
+        }
+        for (boolean highlighted : new boolean[]{false, true}) {
+            CompanionClient.Status base = stamped(3), paged = stamped(3);
+            base.tapSelect = paged.tapSelect = highlighted;
+            paged.swipePages = true;
+            paged.normalizeControls();
+            if (!paged.swipePages || paged.directional() != highlighted)
+                throw new AssertionError("paging changed tap semantics");
+            PhoneSession s = new PhoneSession("", "", "");
+            s.updateStatus(base, 1);
+            s.stageFrame(3, 2);
+            s.presented(3, 3);
+            if (!s.acceptTouch(true, 4, 4, 3) || !s.updateStatus(paged, 5))
+                throw new AssertionError("missed paging change on a held menu");
+            s.controlsChanged(5);
+            if (s.acceptsGesture(4) || s.allowsInput(4) || s.acceptTouch(true, 6, 6, 3)
+                    || !s.acceptTouch(false, 7, 7, 3) || !s.cancelLift(7, 7))
+                throw new AssertionError("gesture crossed paging change");
+            if (s.updateStatus(paged, 8) || s.updateStatus(stamped(2), 9)
+                    || s.status != paged || !s.acceptsGesture(10) || !s.acceptTouch(true, 10, 10, 3))
+                throw new AssertionError("duplicate or stale status disabled paging");
+            if (s.allowsKeys(List.of("LB"), 11, 3) == highlighted
+                    || s.allowsKeys(List.of("LEFT"), 11, 3) != highlighted
+                    || s.allowsKeys(List.of("APP_FIRST"), 11, 3))
+                throw new AssertionError("paging changed input authority");
+            if (!s.updateStatus(base, 12) || !s.acceptTouch(false, 13, 13, 3) || !s.cancelLift(13, 13))
+                throw new AssertionError("live swipe survived paging withdrawal");
+        }
+    }
+
     private static void landscapeStatus() {
         CompanionClient.Status wide = stamped(78);
         wide.landscape = true;
@@ -592,6 +647,7 @@ public class SessionTest {
     public static void main(String[] args) throws Exception {
         folderToApp();
         appButtons();
+        swipePages();
         landscapeStatus();
         transientNotices();
         unavailableApp();

@@ -385,6 +385,7 @@ pub struct StatusSnapshot {
     pub view_only: bool,
     pub menu_touch: bool,
     pub tap_select: bool,
+    pub swipe_pages: bool,
     pub back_only: bool,
     pub managed_app: bool,
     pub landscape: bool,
@@ -505,6 +506,7 @@ impl Bridge {
             view_only: false,
             menu_touch: false,
             tap_select: false,
+            swipe_pages: false,
             back_only: false,
             managed_app: false,
             landscape: false,
@@ -663,19 +665,20 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let (menu_touch, tap_select, back_only) = if self.menu_ready() {
+        let (menu_touch, tap_select, swipe_pages, back_only) = if self.menu_ready() {
             let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
             let active = menu.active() && self.page_visible(&menu, pending.route());
             (
                 active,
                 active && menu.tap_select(),
+                active && !pending.call_only && menu.swipe_pages(),
                 active && menu.back_only(),
             )
         } else {
-            (false, false, false)
+            (false, false, false, false)
         };
         #[cfg(windows)]
-        let (menu_touch, tap_select, back_only) = (false, false, false);
+        let (menu_touch, tap_select, swipe_pages, back_only) = (false, false, false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app
@@ -686,6 +689,8 @@ impl Bridge {
         let visible = self.visible.load(Ordering::Relaxed);
         let camera = self.camera_active.load(Ordering::Relaxed);
         let cell_cam = self.cell_cam_active.load(Ordering::Relaxed);
+        let stowing = self.stow_active.load(Ordering::Relaxed);
+        let viewer = self.has_viewer();
         StatusSnapshot {
             visible,
             camera,
@@ -699,14 +704,15 @@ impl Bridge {
             },
             #[cfg(windows)]
             app_controls: 0,
-            viewer: self.has_viewer(),
+            viewer,
             ready: self.ready.load(Ordering::Relaxed),
             first_person: self.first_person_active.load(Ordering::Relaxed),
             third_person_phone: self.stay_third_person.load(Ordering::Relaxed)
                 && self.third_person_hooked.load(Ordering::Relaxed),
-            stowing: self.stow_active.load(Ordering::Relaxed),
+            stowing,
             menu_touch,
             tap_select,
+            swipe_pages: swipe_pages && visible && viewer && !camera && !cell_cam && !stowing,
             back_only,
             managed_app,
             route_id: pending.route(),
@@ -762,6 +768,7 @@ impl Bridge {
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
             "tap_select": snap.tap_select,
+            "swipe_pages": snap.swipe_pages,
             "back_only": snap.back_only,
             "scoped_input": cfg!(unix),
             "frame_routes": cfg!(unix),
@@ -2241,6 +2248,7 @@ mod tests {
         assert_eq!(status["view_only"], false);
         assert_eq!(status["managed_app"], true);
         assert_eq!(status["menu_touch"], false);
+        assert_eq!(status["swipe_pages"], false);
         assert_eq!(status["touch"], false);
         bridge.commands.lock().unwrap().ready = true;
         assert!(bridge.try_enqueue(&[Control::Stow], false).is_err());
@@ -2584,6 +2592,7 @@ mod tests {
         assert!(touch(second, 1).is_err());
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         assert!(bridge.status_snapshot().menu_touch);
+        assert!(!bridge.status_snapshot().swipe_pages);
         assert!(touch(first, 0).is_err());
         assert_eq!(touch(second, 1).unwrap().0["touch"], true);
         assert!(bridge.handset.lock().unwrap().touching());
@@ -2799,6 +2808,83 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn swipe_pages_status_follows_the_visible_vise_page() {
+        let bridge = native_phone();
+        let viewer = bridge.latest.subscribe();
+        let mut updates = bridge.status_tx.subscribe();
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let paging = || bridge.status_json()["swipe_pages"].as_bool().unwrap();
+        assert!(!paging());
+        bridge.switch_route(Route::Attached(screen));
+        publish();
+        let probe = || bridge.handset_event(Some(screen), Instant::now()).unwrap();
+        let page = |probe: &Value, app, pages| {
+            serde_json::from_value(json!({
+                "app":app,"target":screen.id,"challenge":probe["challenge"],
+                "revision":1,"open":true,"swipe_pages":pages
+            }))
+            .unwrap()
+        };
+        let first = probe();
+        bridge.acknowledge_page(page(&first, "shop", true));
+        assert!(!paging(), "still showing the previous route");
+        publish();
+        bridge.notify_status();
+        assert!(updates.borrow_and_update().swipe_pages && paging());
+        assert!(!bridge.status_snapshot().tap_select);
+        let route = bridge.status_snapshot().route_id;
+        for flag in [
+            &bridge.camera_active,
+            &bridge.cell_cam_active,
+            &bridge.stow_active,
+        ] {
+            flag.store(true, Ordering::Release);
+            assert!(!paging());
+            flag.store(false, Ordering::Release);
+        }
+        bridge.window_focused.store(false, Ordering::Release);
+        assert!(!paging());
+        bridge.window_focused.store(true, Ordering::Release);
+        drop(viewer);
+        assert!(!paging());
+        let _viewer = bridge.latest.subscribe();
+        assert!(paging());
+
+        // A change in swipe semantics alone retires the displayed route.
+        bridge.acknowledge_page(page(&first, "shop", false));
+        assert_ne!(bridge.status_snapshot().route_id, route);
+        publish();
+        assert!(!paging() && bridge.status_snapshot().menu_touch);
+        bridge.acknowledge_page(page(&first, "shop", true));
+        publish();
+        bridge.notify_status();
+        assert!(updates.borrow_and_update().swipe_pages);
+        // Age the same acknowledgement without changing its frame or route.
+        let past = Instant::now() - Duration::from_secs(1);
+        let mut menu = bridge.handset.lock().unwrap();
+        assert!(!menu.acknowledge(page(&first, "shop", true), past));
+        drop(menu);
+        bridge.notify_status();
+        assert!(!updates.borrow_and_update().swipe_pages && !paging());
+
+        let next = probe();
+        bridge.acknowledge_page(page(&next, "shop", true));
+        publish();
+        assert!(paging());
+        bridge.acknowledge_page(page(&next, "other", true));
+        publish();
+        assert!(!paging(), "two apps claimed the same display");
+    }
+
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn back_only_requires_a_current_frame_and_explicit_scoped_back() {
         let bridge = native_phone();
@@ -2821,7 +2907,7 @@ mod tests {
             bridge.acknowledge_page(
                 serde_json::from_value(json!({
                     "app":"shop","target":screen.id,"challenge":probe["challenge"],
-                    "revision":1,"open":true,"tap_select":true,"back_only":startup
+                    "revision":1,"open":true,"tap_select":true,"swipe_pages":true,"back_only":startup
                 }))
                 .unwrap(),
             );
@@ -2845,6 +2931,7 @@ mod tests {
         assert_eq!(status["menu_touch"], true);
         assert_eq!(status["touch"], true);
         assert_eq!(status["tap_select"], false);
+        assert_eq!(status["swipe_pages"], false);
         assert_eq!(status["view_only"], false);
         assert!(bridge.try_routed(&back, false, Some(menu)).is_err());
         assert!(bridge.try_routed(&back, false, None).is_err());
@@ -2930,6 +3017,7 @@ mod tests {
         publish();
         assert!(!bridge.status_snapshot().back_only);
         assert!(bridge.status_snapshot().tap_select);
+        assert!(bridge.status_snapshot().swipe_pages);
         assert!(bridge.try_routed(&back, false, Some(startup)).is_err());
         assert!(bridge.try_sequence(&back, false, Some(active)).is_ok());
     }
@@ -3093,6 +3181,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .refresh_provider(Some((page, false)), Instant::now());
+            assert!(!bridge.status_snapshot().swipe_pages);
             assert!(bridge.try_routed(&select, false, old).is_err());
             assert!(socket.send(touch(old)).is_err());
             let id = Some(bridge.status_snapshot().route_id);

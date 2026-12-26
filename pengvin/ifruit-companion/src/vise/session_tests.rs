@@ -288,6 +288,7 @@ fn paged_swipes_commit_once_on_lift_and_respect_the_active_layout() {
     };
     s.touch(Some((0.85, 0.4, true)), None);
     assert!(s.acknowledge(paged(1), now));
+    assert!(s.swipe_pages());
     s.touch(Some((0.05, 0.4, false)), None);
     assert!(s.queue.is_empty());
     for x in [0.9, 0.7, 0.4, 0.1] {
@@ -316,6 +317,7 @@ fn paged_swipes_commit_once_on_lift_and_respect_the_active_layout() {
     assert_eq!(pending(&s), ["down", "tap", "right"]);
     s.touch(Some((0.7, 0.4, true)), None);
     assert!(s.acknowledge(page(c, 3), now));
+    assert!(!s.swipe_pages());
     s.touch(Some((0.25, 0.4, false)), None);
     assert!(s.queue.is_empty());
     s.touch(Some((0.7, 0.4, true)), None);
