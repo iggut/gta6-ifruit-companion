@@ -43,6 +43,7 @@ public final class TouchController {
     private final Callbacks callbacks;
     private float density;
     private boolean naturalScroll;
+    private boolean sideways;
 
     private boolean active;
     private float downX, downY, lastX, lastY;
@@ -66,6 +67,22 @@ public final class TouchController {
 
     public void setNaturalScroll(boolean naturalScroll) {
         this.naturalScroll = naturalScroll;
+    }
+
+    // A landscape app can still be packed clockwise while Android is
+    // locked to portrait. Convert only controller swipes. Raw drags are
+    // decoded on the host from their original stream coordinates.
+    void setSideways(boolean packed) { sideways = packed; }
+
+    String displayDirection(String key) {
+        if (!sideways) return key;
+        switch (key) {
+            case "UP": return "RIGHT";
+            case "DOWN": return "LEFT";
+            case "LEFT": return "UP";
+            case "RIGHT": return "DOWN";
+            default: return key;
+        }
     }
 
     public void onDown(float x, float y, long timeMs) {
@@ -200,7 +217,7 @@ public final class TouchController {
         if (lockedAxis == AXIS_X) {
             float threshold = (stepsSent == 0 ? FIRST_STEP_DP : REPEAT_STEP_DP) * density;
             while (Math.abs(accX) >= threshold) {
-                String btn = accX > 0f ? "RIGHT" : "LEFT";
+                String btn = direction(true, accX);
                 callbacks.onDirection(btn, 55, x, y);
                 accX -= Math.signum(accX) * threshold;
                 accY = 0f;
@@ -210,7 +227,7 @@ public final class TouchController {
         } else if (lockedAxis == AXIS_Y) {
             float threshold = (stepsSent == 0 ? FIRST_STEP_DP : REPEAT_STEP_DP) * density;
             while (Math.abs(accY) >= threshold) {
-                String btn = verticalButton(accY);
+                String btn = direction(false, accY);
                 callbacks.onDirection(btn, 55, x, y);
                 accY -= Math.signum(accY) * threshold;
                 accX = 0f;
@@ -251,11 +268,8 @@ public final class TouchController {
         }
         double velDpS = Math.hypot(vxPxPerSec, vyPxPerSec) / density;
         if (dist >= FLICK_MIN_DP * density && dt < FLICK_MAX_MS && velDpS >= FLICK_VEL_DP_S) {
-            if (Math.abs(dx) >= Math.abs(dy)) {
-                callbacks.onDirection(dx > 0f ? "RIGHT" : "LEFT", 55, x, y);
-            } else {
-                callbacks.onDirection(verticalButton(dy), 55, x, y);
-            }
+            boolean horizontal = Math.abs(dx) >= Math.abs(dy);
+            callbacks.onDirection(direction(horizontal, horizontal ? dx : dy), 55, x, y);
         }
     }
 
@@ -266,8 +280,9 @@ public final class TouchController {
         lockedAxis = AXIS_NONE;
     }
 
-    private String verticalButton(float dy) {
-        boolean down = dy > 0f;
+    private String direction(boolean horizontal, float delta) {
+        if (horizontal != sideways) return delta > 0 ? "RIGHT" : "LEFT";
+        boolean down = sideways ? delta < 0 : delta > 0;
         if (naturalScroll) down = !down;
         return down ? "DOWN" : "UP";
     }

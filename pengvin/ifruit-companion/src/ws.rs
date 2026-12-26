@@ -655,13 +655,36 @@ mod tests {
     }
 
     #[test]
+    fn status_reports_the_active_attachment_orientation_with_its_route() {
+        let bridge = Bridge::new(server::Config::test_config());
+        let _viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        let status = || serde_json::from_str::<Value>(&status_message(&bridge)).unwrap();
+        let native = status();
+        assert_eq!(native["landscape"], false);
+        bridge.switch_route(crate::mirror::Route::Attached(
+            crate::phone_display::Display {
+                id: 12,
+                generation: 2,
+                width: 1000,
+                height: 500,
+                readable: true,
+            },
+        ));
+        let wide = status();
+        assert_ne!(native["route_id"], wide["route_id"]);
+        assert_eq!(wide["landscape"], true);
+        bridge.switch_route(crate::mirror::Route::Layer);
+        assert_eq!(status()["landscape"], false);
+    }
+
+    #[test]
     fn back_only_rejects_even_a_single_key_sequence() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         let _viewer = bridge.latest.subscribe();
         bridge.ready.store(true, Ordering::Release);
         bridge.window_focused.store(true, Ordering::Release);
         bridge.visible.store(true, Ordering::Release);
-        bridge.switch_route(true, 0);
         let screen = crate::phone_display::Display {
             id: 13,
             generation: 1,
@@ -669,6 +692,7 @@ mod tests {
             height: 1206,
             readable: true,
         };
+        bridge.switch_route(crate::mirror::Route::Attached(screen));
         let now = std::time::Instant::now();
         let probe = bridge
             .handset

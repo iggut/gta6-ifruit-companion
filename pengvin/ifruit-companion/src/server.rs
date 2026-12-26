@@ -34,6 +34,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
+#[cfg(unix)]
+use crate::mirror::Route;
 use crate::{HEIGHT, WIDTH};
 
 #[cfg(windows)]
@@ -338,6 +340,7 @@ pub fn enqueue_controls(
 
 pub struct PendingControls {
     route_id: Arc<AtomicU32>,
+    landscape: bool,
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
@@ -371,6 +374,7 @@ pub struct StatusSnapshot {
     pub tap_select: bool,
     pub back_only: bool,
     pub managed_app: bool,
+    pub landscape: bool,
     pub route_id: u32,
     #[cfg(unix)]
     notice_id: u32,
@@ -465,6 +469,7 @@ impl Bridge {
             tap_select: false,
             back_only: false,
             managed_app: false,
+            landscape: false,
             route_id: 1,
             #[cfg(unix)]
             notice_id: 0,
@@ -480,6 +485,7 @@ impl Bridge {
             grid: Mutex::default(),
             commands: Mutex::new(PendingControls {
                 route_id: Arc::new(AtomicU32::new(1)),
+                landscape: false,
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
@@ -578,13 +584,19 @@ impl Bridge {
         let (menu_touch, tap_select, back_only) = (false, false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
-        let managed_app = app && self.managed_app.load(Ordering::Acquire) != 0;
+        let managed_app = app
+            && self.managed_app.load(Ordering::Acquire) != 0
+            && self.picture_current(pending.route()) == Some(true);
         #[cfg(windows)]
         let managed_app = false;
+        let visible = self.visible.load(Ordering::Relaxed);
+        let camera = self.camera_active.load(Ordering::Relaxed);
+        let cell_cam = self.cell_cam_active.load(Ordering::Relaxed);
         StatusSnapshot {
-            visible: self.visible.load(Ordering::Relaxed),
-            camera: self.camera_active.load(Ordering::Relaxed),
-            cell_cam: self.cell_cam_active.load(Ordering::Relaxed),
+            visible,
+            camera,
+            cell_cam,
+            landscape: app && visible && !camera && !cell_cam && pending.landscape,
             viewer: self.has_viewer(),
             ready: self.ready.load(Ordering::Relaxed),
             first_person: self.first_person_active.load(Ordering::Relaxed),
@@ -645,6 +657,7 @@ impl Bridge {
             "scoped_input": cfg!(unix),
             "frame_routes": cfg!(unix),
             "managed_app": snap.managed_app,
+            "landscape": snap.landscape,
             "route_id": snap.route_id,
             "camera": snap.camera,
             "viewer": snap.viewer,
@@ -799,9 +812,10 @@ impl Bridge {
     /// new one. A command arriving during the transition is never replayed
     /// onto the hidden home screen.
     #[cfg(unix)]
-    pub(crate) fn switch_route(&self, app: bool, managed: u32) {
+    pub(crate) fn switch_route(&self, route: Route) {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         pending.next_route();
+        pending.landscape = route.landscape();
         pending.queue.clear();
         pending.opening_until = None;
         pending.ready = false;
@@ -816,8 +830,9 @@ impl Bridge {
             cancel_touch();
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
-        self.managed_app.store(managed, Ordering::Release);
-        self.app_screen.store(app, Ordering::Release);
+        self.managed_app.store(route.managed(), Ordering::Release);
+        self.app_screen
+            .store(route != Route::Native, Ordering::Release);
     }
 
     pub(crate) fn try_enqueue(&self, controls: &[Control], replace: bool) -> CommandResult {
@@ -863,6 +878,10 @@ impl Bridge {
         if route_id.is_some_and(|id| id != pending.route() || !self.visible.load(Ordering::Relaxed))
             || (managed && route_id.is_none())
         {
+            return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+        }
+        #[cfg(unix)]
+        if managed && self.picture_current(pending.route()) != Some(true) {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
         }
         #[cfg(unix)]
@@ -1261,7 +1280,7 @@ impl Bridge {
     }
 
     #[cfg(unix)]
-    fn picture_current(&self, route: u32) -> Option<bool> {
+    pub(crate) fn picture_current(&self, route: u32) -> Option<bool> {
         self.latest
             .borrow()
             .as_ref()
@@ -1272,7 +1291,8 @@ impl Bridge {
     // display allocation, but it cannot borrow that page's published image.
     #[cfg(unix)]
     fn page_visible(&self, menu: &crate::vise::Session, route: u32) -> bool {
-        !menu.attached_page() || self.picture_current(route) == Some(true)
+        (!menu.attached_page() && !menu.requires_route())
+            || self.picture_current(route) == Some(true)
     }
 
     #[cfg(unix)]
@@ -1707,6 +1727,14 @@ mod tests {
     use crate::InputQueue;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+    fn managed(app: u32, landscape: bool) -> Route {
+        Route::Managed {
+            app,
+            screen: 9,
+            landscape,
+        }
+    }
+
     fn paired() -> (Arc<Bridge>, Query<Request>) {
         let config = Config::generate().unwrap();
         let query = Query(
@@ -1766,20 +1794,21 @@ mod tests {
         let _viewer = bridge.latest.subscribe();
         let back = Control::Button(0x1b, Duration::from_millis(55));
         assert!(bridge.try_enqueue(&[back], false).is_ok());
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Protected);
         assert_eq!(bridge.status_json()["view_only"], true);
         bridge.commands.lock().unwrap().ready = true;
         assert!(bridge.try_enqueue(&[back], false).is_err());
         assert!(bridge.pop_command().is_none());
         assert!(!bridge.status_snapshot().managed_app);
-        bridge.switch_route(true, 123);
+        bridge.switch_route(managed(123, false));
+        bridge.visible.store(true, Ordering::Release);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         let status = bridge.status_json();
         assert_eq!(status["view_only"], false);
         assert_eq!(status["managed_app"], true);
         assert_eq!(status["menu_touch"], false);
         assert_eq!(status["touch"], false);
         bridge.commands.lock().unwrap().ready = true;
-        bridge.visible.store(true, Ordering::Release);
         assert!(bridge.try_enqueue(&[Control::Stow], false).is_err());
         assert!(
             bridge
@@ -1794,7 +1823,7 @@ mod tests {
                 .try_routed(&[Control::Button(b'Q', Duration::ZERO)], false, id)
                 .is_err()
         );
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         assert!(!bridge.status_snapshot().managed_app);
         assert!(bridge.pop_command().is_none());
     }
@@ -1804,11 +1833,12 @@ mod tests {
         let (bridge, mut req) = paired();
         let _viewer = bridge.latest.subscribe();
         bridge.visible.store(true, Ordering::Release);
-        bridge.switch_route(true, 123);
+        bridge.switch_route(managed(123, false));
         let first = bridge.status_snapshot().route_id;
         req.btn = Some("UP".into());
         req.route_id = Some(first);
-        bridge.switch_route(true, 456);
+        bridge.switch_route(managed(456, false));
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         bridge.commands.lock().unwrap().ready = true;
         let second = bridge.status_snapshot().route_id;
         assert_ne!(first, second);
@@ -1822,7 +1852,7 @@ mod tests {
         assert!(bridge.try_routed(&back, false, Some(second)).is_ok());
         assert!(bridge.try_routed(&back, true, Some(first)).is_err());
         assert_eq!(bridge.pop_command(), Some(back[0]));
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         bridge.visible.store(false, Ordering::Release);
         bridge.commands.lock().unwrap().ready = true;
         assert!(matches!(
@@ -1846,6 +1876,98 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn managed_rotation_needs_its_own_frame_and_retires_the_previous_command() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let mut updates = bridge.status_tx.subscribe();
+        let press = [Control::Button(0x0d, Duration::ZERO)];
+        let mut old = None;
+        for landscape in [false, true, false] {
+            bridge.switch_route(managed(123, landscape));
+            bridge.commands.lock().unwrap().ready = true;
+            bridge.notify_status();
+            assert!(updates.has_changed().unwrap());
+            let snap = *updates.borrow_and_update();
+            assert_eq!(snap.landscape, landscape);
+            assert_eq!(bridge.status_json()["landscape"], landscape);
+            assert_ne!(old, Some(snap.route_id));
+            assert!(snap.view_only && !snap.managed_app);
+            assert!(bridge.pop_command().is_none());
+            assert!(
+                bridge
+                    .try_routed(&press, false, Some(snap.route_id))
+                    .is_err()
+            );
+            assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+            bridge.notify_status();
+            assert!(updates.borrow_and_update().managed_app);
+            assert!(bridge.try_routed(&press, false, old).is_err());
+            assert!(
+                bridge
+                    .try_routed(&press, false, Some(snap.route_id))
+                    .is_ok()
+            );
+            old = Some(snap.route_id);
+        }
+        bridge.switch_route(Route::Native);
+        assert!(!bridge.status_snapshot().landscape);
+    }
+
+    #[test]
+    fn direct_rotation_cancels_the_old_finger_and_blocks_touch_until_the_new_picture() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let socket = TouchSession::new(&bridge);
+        let rotate = |landscape| {
+            bridge.switch_route(Route::Direct {
+                app: 4,
+                screen: 7,
+                stamp: 91,
+                landscape,
+            });
+            bridge.handset.lock().unwrap().refresh_provider(
+                Some((crate::mirror::DIRECT | 91, landscape)),
+                Instant::now(),
+            );
+            bridge.status_snapshot().route_id
+        };
+        let touch = |id, down| {
+            socket.send(TouchEvent {
+                x: Some(0.25),
+                y: Some(0.6),
+                route_id: Some(id),
+                down: Some(down),
+                ..Default::default()
+            })
+        };
+        let first = rotate(false);
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert_eq!(touch(first, 1).unwrap().0["touch"], true);
+        let second = rotate(true);
+        assert_ne!(first, second);
+        assert!(bridge.status_snapshot().landscape);
+        assert!(!bridge.status_snapshot().menu_touch);
+        assert!(!bridge.handset.lock().unwrap().touching());
+        assert!(touch(second, 1).is_err());
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        assert!(bridge.status_snapshot().menu_touch);
+        assert!(touch(first, 0).is_err());
+        assert_eq!(touch(second, 1).unwrap().0["touch"], true);
+        assert!(bridge.handset.lock().unwrap().touching());
+        for camera in [&bridge.camera_active, &bridge.cell_cam_active] {
+            camera.store(true, Ordering::Release);
+            assert!(!bridge.status_snapshot().landscape);
+            camera.store(false, Ordering::Release);
+        }
+        bridge.set_visible(false);
+        assert!(!bridge.status_snapshot().landscape);
+        bridge.switch_route(Route::Protected);
+        bridge.set_visible(true);
+        assert!(!bridge.status_snapshot().landscape);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn native_overlay_blocks_the_grid_before_the_next_display_sample() {
         let bridge = native_phone();
         let _viewer = bridge.latest.subscribe();
@@ -1858,11 +1980,11 @@ mod tests {
         assert!(bridge.try_routed(&select, false, id).is_err());
         assert!(bridge.try_enqueue(&[Control::Stow], false).is_err());
         assert!(bridge.pop_command().is_none());
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Protected);
         assert!(bridge.status_snapshot().view_only);
         bridge.vise_overlay.store(false, Ordering::Release);
         assert!(!bridge.accepts_native_touch());
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         assert!(bridge.accepts_native_touch());
         assert!(bridge.try_routed(&select, false, id).is_err());
     }
@@ -1902,7 +2024,7 @@ mod tests {
             height: 1206,
             readable: true,
         };
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         let now = Instant::now();
         let tick = || bridge.handset_event(Some(screen), now);
         let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
@@ -1995,7 +2117,7 @@ mod tests {
         let now = Instant::now();
         let tick = || bridge.handset_event(Some(screen), now);
         let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         publish();
         let probe = tick().unwrap();
         let page = |startup| {
@@ -2128,7 +2250,7 @@ mod tests {
             height: 1206,
             readable: true,
         };
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         let mailbox = LatestRgba::with_route(bridge.capture_route());
         let pixels = vec![7; screen.width as usize * screen.height as usize * 4];
         let mut frame = vec![0; RGBA_BYTES];
@@ -2199,12 +2321,13 @@ mod tests {
         };
         let mut old = None;
         for page in 1..=2 {
-            bridge.switch_route(true, 0);
+            bridge.switch_route(Route::Provider(page));
+            assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
             bridge
                 .handset
                 .lock()
                 .unwrap()
-                .refresh_provider(Some(page), Instant::now());
+                .refresh_provider(Some((page, false)), Instant::now());
             assert!(bridge.try_routed(&select, false, old).is_err());
             assert!(socket.send(touch(old)).is_err());
             let id = Some(bridge.status_snapshot().route_id);
@@ -2212,7 +2335,7 @@ mod tests {
             assert!(bridge.try_routed(&select, false, id).is_ok());
             old = id;
         }
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         assert!(bridge.pop_command().is_none());
     }
 
@@ -2240,14 +2363,14 @@ mod tests {
         let native = active();
         assert!(native > 0);
         assert_eq!(bridge.status_json()["scoped_input"], true);
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         bridge.handset.lock().unwrap().test_page(screen, 1);
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         let old = active();
         assert!(socket.send(event(native, 1)).is_err());
         assert!(bridge.try_routed(&select, false, Some(native)).is_err());
         assert!(socket.send(event(old, 1)).is_ok());
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         bridge.handset.lock().unwrap().test_page(screen, 2);
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         for d in [1, 0] {
@@ -2272,7 +2395,7 @@ mod tests {
         assert!(socket.send(cancel_old()).is_ok());
         assert!(bridge.handset.lock().unwrap().touching());
         let current = active();
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         bridge.commands.lock().unwrap().ready = true;
         assert!(bridge.try_routed(&select, false, Some(current)).is_err());
         assert!(bridge.pop_command().is_none());
@@ -2312,7 +2435,7 @@ mod tests {
             readable: true,
         };
         let page = |revision| bridge.handset.lock().unwrap().test_page(screen, revision);
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         page(1);
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         assert!(bridge.status_snapshot().menu_touch);
@@ -2322,7 +2445,7 @@ mod tests {
         assert_eq!(point(1)["touch"], false);
         assert_eq!(point(0)["touch"], false);
         assert_eq!(point(1)["menu_touch"], true);
-        bridge.switch_route(false, 0);
+        bridge.switch_route(Route::Native);
         assert_eq!(point(1)["touch"], false);
         assert_eq!(point(0)["touch"], false);
         assert_eq!(bridge.pointer.lock().unwrap().owner, None);
@@ -2331,7 +2454,7 @@ mod tests {
         let _ = socket
             .apply(None, None, Some(0), None, Some(1), None)
             .unwrap();
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Attached(screen));
         page(3);
         drop(viewer);
         assert!(!bridge.status_snapshot().menu_touch);
@@ -2994,7 +3117,7 @@ mod tests {
             assert_eq!(&jpg[12..20], format!("{route:08X}").as_bytes());
             let decoded = image::load_from_memory(jpg).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (512, 1024));
-            bridge.switch_route(true, 0);
+            bridge.switch_route(Route::Protected);
         }
         assert_eq!(bridge.frames.load(Ordering::Relaxed), 2);
     }
@@ -3010,7 +3133,7 @@ mod tests {
         let now = Instant::now();
         mailbox.update_display(Some(8), 60, now);
         mailbox.publish_app(&pixels, 8, 512, 1024);
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Protected);
         mailbox.update_display(Some(8), 60, now);
         let (_, stale) = mailbox.take_into(&mut pixels, Duration::ZERO).unwrap();
         assert_eq!(stale.route, 1);
@@ -3020,7 +3143,7 @@ mod tests {
         let (_, fresh) = mailbox.take_into(&mut pixels, Duration::ZERO).unwrap();
         assert_eq!(fresh.route, 2);
         assert!(mailbox.current(fresh));
-        bridge.switch_route(true, 0);
+        bridge.switch_route(Route::Protected);
         assert!(
             !bridge.publish_if(&[0xff, 0xd8, 0xff, 0xd9], fresh.route, || mailbox
                 .current(fresh))

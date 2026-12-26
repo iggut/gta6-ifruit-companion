@@ -16,12 +16,30 @@ pub(super) enum Route {
     Native,
     Attached(Display),
     Provider(u64),
-    Direct { app: u32, screen: u64, stamp: u64 },
+    Direct {
+        app: u32,
+        screen: u64,
+        stamp: u64,
+        landscape: bool,
+    },
     // A complete private texture. It supplies pixels only, never actions.
     Layer,
-    Managed { app: u32, screen: u64 },
+    Managed {
+        app: u32,
+        screen: u64,
+        landscape: bool,
+    },
     Overlay,
     Protected,
+}
+
+// The host can rotate a registered app without replacing its GPU screen.
+// Retire both pending reads and input when that happens.
+pub(super) fn watched_app(state: phone::PhoneState) -> (u32, bool) {
+    (
+        state.open,
+        state.open != 0 && state.flags & phone::PhoneState::LANDSCAPE != 0,
+    )
 }
 
 impl Route {
@@ -34,10 +52,12 @@ impl Route {
         if let Some(surface) = display {
             return Self::Attached(surface);
         }
-        if state.open != 0 && composed && painted != 0 {
+        let (app, landscape) = watched_app(state);
+        if app != 0 && composed && painted != 0 {
             return Self::Managed {
-                app: state.open,
+                app,
                 screen: painted,
+                landscape,
             };
         }
         if painted != 0 && composed {
@@ -62,6 +82,13 @@ impl Route {
             app
         } else {
             0
+        }
+    }
+    pub fn landscape(self) -> bool {
+        match self {
+            Self::Managed { landscape, .. } | Self::Direct { landscape, .. } => landscape,
+            Self::Attached(d) => d.readable && d.width > d.height,
+            _ => false,
         }
     }
 }
@@ -216,10 +243,19 @@ impl Paint {
         if stamp == 0 || matches!(base, Route::Attached(_)) {
             return base;
         }
-        if let Route::Managed { app, screen } = base
+        if let Route::Managed {
+            app,
+            screen,
+            landscape,
+        } = base
             && self.send(screen, app, stamp, 0)
         {
-            return Route::Direct { app, screen, stamp };
+            return Route::Direct {
+                app,
+                screen,
+                stamp,
+                landscape,
+            };
         }
         Route::Protected
     }
@@ -486,7 +522,11 @@ mod tests {
         assert_eq!(Route::select(None, custom, 0, true), Route::Protected);
         assert_eq!(
             Route::select(None, custom, 9, true),
-            Route::Managed { app: 77, screen: 9 }
+            Route::Managed {
+                app: 77,
+                screen: 9,
+                landscape: false
+            }
         );
         let d = Display {
             id: 36,
@@ -503,6 +543,51 @@ mod tests {
             Route::select(None, custom, 9, true).guard_overlay(true),
             Route::Protected
         );
+    }
+
+    #[test]
+    fn landscape_follows_the_active_surface_and_changes_the_watch_on_rotation() {
+        let sideways = phone::PhoneState {
+            flags: phone::PhoneState::LANDSCAPE,
+            ..Default::default()
+        };
+        let portrait = phone::PhoneState {
+            open: 4,
+            ..Default::default()
+        };
+        let rotated = phone::PhoneState {
+            open: 4,
+            ..sideways
+        };
+        assert_ne!(watched_app(portrait), watched_app(rotated));
+        let managed = Route::select(None, rotated, 9, true);
+        assert!(managed.landscape());
+        assert_ne!(managed, Route::select(None, portrait, 9, true));
+        let wide = Display {
+            id: 8,
+            generation: 3,
+            width: 1200,
+            height: 600,
+            readable: true,
+        };
+        assert!(Route::select(Some(wide), portrait, 9, true).landscape());
+        for route in [
+            Route::select(Some(Display { width: 300, ..wide }), rotated, 9, true),
+            Route::Attached(Display { width: 600, ..wide }),
+            Route::Attached(Display {
+                readable: false,
+                ..wide
+            }),
+            Route::select(None, sideways, 9, true),
+            Route::select(None, sideways, 0, false),
+            Route::select(None, rotated, 0, true),
+            managed.guard_overlay(true),
+            Route::Provider(4),
+            Route::Layer,
+            Route::Native,
+        ] {
+            assert!(!route.landscape(), "{route:?}");
+        }
     }
 
     #[test]
@@ -546,7 +631,11 @@ mod tests {
                 )
             }
         };
-        let base = Route::Managed { app: 3, screen: 22 };
+        let base = Route::Managed {
+            app: 3,
+            screen: 22,
+            landscape: false,
+        };
         let now = std::time::Instant::now();
         let active = Some(DIRECT | 5);
         let paint = &capture.paint;
@@ -559,14 +648,26 @@ mod tests {
             Route::Direct {
                 app: 3,
                 screen: 22,
-                stamp: 5
+                stamp: 5,
+                landscape: false,
             }
         );
         assert_eq!(route.managed(), 0);
+        let rotated = paint.direct(Route::Managed {
+            app: 3,
+            screen: 22,
+            landscape: true,
+        });
+        assert_ne!(rotated, route);
+        assert!(rotated.landscape() && !route.landscape());
         assert_eq!(route.guard_overlay(true), Route::Protected);
         assert_eq!(paint.direct(Route::Native), Route::Protected);
         assert_eq!(
-            paint.direct(Route::Managed { app: 4, screen: 22 }),
+            paint.direct(Route::Managed {
+                app: 4,
+                screen: 22,
+                landscape: false
+            }),
             Route::Protected
         );
         assert!(paint.send(22, 3, 5, 6));

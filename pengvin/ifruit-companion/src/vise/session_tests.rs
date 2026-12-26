@@ -199,6 +199,82 @@ fn drags_lock_to_one_axis_reverse_and_never_turn_into_taps() {
 }
 
 #[test]
+fn sideways_registered_apps_rotate_swipes_but_keep_the_wire_tap() {
+    let now = Instant::now();
+    let gesture = |landscape, dx: f32, dy: f32| {
+        let mut s = Session::default();
+        s.refresh_provider(Some((91, landscape)), now);
+        s.touch(Some((0.2, 0.6, true)), None);
+        s.touch(Some((0.2 + dx, 0.6 + dy, false)), None);
+        s.poll_provider(91, false, now)
+    };
+    let tap = 1 | (13107 << 8) | (39321_u64 << 24);
+    assert_eq!(gesture(true, 0.03, 0.), tap);
+    assert_eq!(gesture(false, 0., 0.), tap);
+    // The stream is 512 by 1024 in both orientations. Preserve the same
+    // pixel slop, scroll and swipe thresholds after undoing its rotation.
+    assert_eq!(gesture(true, 0.07, 0.), 0);
+    assert_eq!(gesture(true, 0.09, 0.), 10 | (1 << 8)); // visual up -> down
+    assert_eq!(gesture(true, -0.09, 0.), 11 | (1 << 8));
+    assert_eq!(gesture(true, 0., 0.045), 0);
+    assert_eq!(gesture(true, 0., 0.055), 5); // visual right -> right
+    assert_eq!(gesture(true, 0., -0.055), 4);
+    assert_eq!(gesture(true, 0.10, 0.075), 5); // longer in pixels along stream Y
+    assert_eq!(gesture(true, 0.18, 0.075), 10 | (1 << 8));
+    assert_eq!(gesture(false, 0.12, 0.), 5);
+    assert_eq!(gesture(false, 0., -0.08), 10 | (1 << 8));
+}
+
+#[test]
+fn rotation_discards_a_held_contact_and_queued_press_even_with_the_same_stamp() {
+    let now = Instant::now();
+    let mut s = Session::default();
+    s.refresh_provider(Some((12, false)), now);
+    s.touch(Some((0.2, 0.7, true)), None);
+    assert!(s.buttons(&[key(0x0d)], false));
+    s.refresh_provider(Some((12, true)), now);
+    assert!(!s.touching());
+    s.touch(Some((0.2, 0.7, false)), None);
+    assert_eq!(s.poll_provider(12, false, now), 0);
+}
+
+#[test]
+fn wide_vise_swipes_follow_the_app_axes_and_keep_wire_coordinates() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    let screen = Display {
+        width: 1206,
+        height: 690,
+        ..SCREEN
+    };
+    let challenge = probe(&mut s, screen, now);
+    s.acknowledge(page(challenge, 1), now);
+    // Moving right on the wire is visually up. Reverse past the last
+    // vertical step to check that the anchor rotated with the finger.
+    s.touch(Some((0.2, 0.4, true)), None);
+    s.touch(Some((0.35, 0.41, true)), None);
+    assert_eq!(pending(&s), ["down", "down"]);
+    for (a, _) in &s.queue {
+        assert_eq!((a.x, a.y), (0.35, 0.41));
+    }
+    s.touch(Some((0.26, 0.41, false)), None);
+    assert_eq!(pending(&s), ["down", "down", "up"]);
+    s.cancel();
+    // Stream Y spans twice as many pixels. Lock to the longer movement
+    // in pixels even when its normalized displacement is smaller.
+    s.touch(Some((0.2, 0.3, true)), None);
+    s.touch(Some((0.39, 0.46, true)), None);
+    s.touch(Some((0.39, 0.29, false)), None);
+    assert_eq!(pending(&s), ["right", "left"]);
+    s.cancel();
+    s.touch(Some((0.35, 0.62, true)), None);
+    s.touch(Some((0.36, 0.62, false)), None);
+    s.touch(None, Some(1));
+    assert_eq!(pending(&s), ["tap", "up"]);
+    assert_eq!((s.queue[0].0.x, s.queue[0].0.y), (0.35, 0.62));
+}
+
+#[test]
 fn wheel_is_bounded_and_cancel_drops_both_scroll_and_press() {
     let (mut s, _, _) = connected();
     s.touch(None, Some(2));

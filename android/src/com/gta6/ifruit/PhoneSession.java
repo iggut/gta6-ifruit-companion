@@ -65,6 +65,7 @@ final class PhoneSession {
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.tapSelect != next.tapSelect || prev.backOnly != next.backOnly
+                || prev.landscape != next.landscape
                 || prev.scopedInput != next.scopedInput
                 || prev.frameRoutes != next.frameRoutes || prev.camera != next.camera || prev.routeId != next.routeId;
         if (changed) inputBarrier = now;

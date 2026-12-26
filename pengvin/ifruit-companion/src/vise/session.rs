@@ -74,7 +74,9 @@ pub(crate) struct Session {
     // extend it, even if we keep retrying the probe while waiting for a reply.
     deadline: Option<Instant>,
     owner: Option<Page>,
-    provider: Option<u64>,
+    // Generation and logical orientation. Private providers have no
+    // orientation signal, so only registered apps can set the second field.
+    provider: Option<(u64, bool)>,
     conflict: bool,
     seq: u32,
     finger: Option<Finger>,
@@ -252,19 +254,27 @@ impl Session {
         }
         let Some((x, y, down)) = point else { return };
         let p = [x.clamp(0., 1.), y.clamp(0., 1.)];
+        let landscape = matches!(self.provider, Some((_, true)))
+            || self.display.is_some_and(|d| d.width > d.height);
+        // The drag anchor follows the app's axes. Keep the contact origin
+        // and every reported x/y in stream coordinates, including taps.
+        let position = if landscape { [p[1], 1. - p[0]] } else { p };
         let Some(mut finger) = self.finger.take() else {
             if down {
                 self.finger = Some(Finger {
                     start: Instant::now(),
                     origin: p,
-                    anchor: p,
+                    anchor: position,
                     axis: None,
                 })
             }
             return;
         };
+        // Measure both axes in units of the stream's long edge before
+        // undoing its clockwise packing. The host rotates taps itself.
         let dx = (p[0] - finger.origin[0]) * 0.5;
         let dy = p[1] - finger.origin[1];
+        let (dx, dy) = if landscape { (dy, -dx) } else { (dx, dy) };
         if finger.axis.is_none() && dx.hypot(dy) >= 0.021 {
             finger.axis = Some(usize::from(dy.abs() >= dx.abs()));
         }
@@ -297,7 +307,7 @@ impl Session {
             // the direction of the gesture (folder navigation and steppers).
             let step = if axis == 1 { 0.067 } else { 0.15 };
             for _ in 0..5 {
-                let amount = p[axis] - finger.anchor[axis];
+                let amount = position[axis] - finger.anchor[axis];
                 if amount.abs() < step {
                     break;
                 }
@@ -423,16 +433,16 @@ impl Session {
         Some(event)
     }
 
-    pub(crate) fn refresh_provider(&mut self, generation: Option<u64>, now: Instant) {
-        if self.provider != generation || generation.is_none() || self.expired(now) {
+    pub(crate) fn refresh_provider(&mut self, provider: Option<(u64, bool)>, now: Instant) {
+        if self.provider != provider || provider.is_none() || self.expired(now) {
             self.reset();
         }
-        self.provider = generation;
-        self.deadline = generation.map(|_| now + TIMEOUT);
+        self.provider = provider;
+        self.deadline = provider.map(|_| now + TIMEOUT);
     }
 
     pub(crate) fn poll_provider(&mut self, generation: u64, blocked: bool, now: Instant) -> u64 {
-        if self.provider != Some(generation) {
+        if self.provider.is_none_or(|(id, _)| id != generation) {
             return 0;
         }
         if blocked || self.expired(now) {

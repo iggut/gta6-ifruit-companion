@@ -1888,7 +1888,7 @@ index 5a5af034..10f2ce0e 100644
                      open_apps(|o| o.hold(landscape));
                      app.rotated(landscape);
 diff --git i/crates/pengvin-runtime/src/phone/open.rs w/crates/pengvin-runtime/src/phone/open.rs
-index deacb054..06663398 100644
+index deacb054..c1ad338c 100644
 --- i/crates/pengvin-runtime/src/phone/open.rs
 +++ w/crates/pengvin-runtime/src/phone/open.rs
 @@ -65,6 +65,17 @@ pub enum News {
@@ -1920,7 +1920,7 @@ index deacb054..06663398 100644
      held: [Held; 3],
      /// What the last press was made on.
      source: Source,
-@@ -220,9 +235,106 @@ impl Apps {
+@@ -220,9 +235,112 @@ impl Apps {
          self.news.push_back((app, News::Opened));
      }
 
@@ -1928,9 +1928,15 @@ index deacb054..06663398 100644
 +        self.epoch
 +    }
 +
++    fn advance_serial(&mut self) {
++        self.serial = self.serial % ((1 << 61) - 1) + 1;
++    }
++
 +    pub(super) fn invalidate(&mut self, id: u32) {
 +        if self.app() == Some(id) {
 +            self.epoch = self.epoch.wrapping_add(1);
++            // Untagged presses also belong to the previous registration or orientation.
++            self.advance_serial();
 +            self.layout = None;
 +        }
 +    }
@@ -1944,7 +1950,7 @@ index deacb054..06663398 100644
 +            return 0;
 +        }
 +        if self.layout != Some((revision, owner)) {
-+            self.serial = self.serial % ((1 << 61) - 1) + 1;
++            self.advance_serial();
 +            self.layout = Some((revision, owner));
 +        }
 +        self.serial
@@ -2029,7 +2035,7 @@ index deacb054..06663398 100644
      }
 
      /// Closes the open app; true when none has the screen after it. Presses it has not heard go
-@@ -460,3 +572,66 @@ impl Apps {
+@@ -460,3 +578,97 @@ impl Apps {
          }
      }
  }
@@ -2064,6 +2070,37 @@ index deacb054..06663398 100644
 +        a.close(Why::Back);
 +        a.open(3, now);
 +        assert_ne!(a.tag(3, 5, 82), stamp);
++    }
++
++    #[test]
++    fn legacy_press_cannot_cross_registration_replacement_or_rotation() {
++        for rotate in [false, true] {
++            let mut a = Apps::default();
++            let now = Instant::now();
++            assert!(a.open(1, now));
++            a.next();
++            assert!(a.drawn(2, now));
++            if rotate {
++                // The script thread has taken Rotate but not yet invalidated the layout.
++                for down in [false, true, false] {
++                    a.rotate(Source::Keys, down, true, true, None);
++                }
++                assert_eq!(a.next(), Some((1, News::Rotate)));
++            }
++            assert!(a.legacy_press(1, 2, ACCEPT));
++            // Both change_app and Rotate invalidate while keeping the app and screen IDs.
++            a.invalidate(1);
++            let Some((_, News::RemotePress { serial, .. })) = a.next() else {
++                panic!()
++            };
++            assert!(!a.legacy(1, 2, serial));
++            assert!(a.legacy_press(1, 2, BACK));
++            a.invalidate(3);
++            let Some((_, News::RemotePress { serial, .. })) = a.next() else {
++                panic!()
++            };
++            assert!(a.legacy(1, 2, serial));
++        }
 +    }
 +
 +    #[test]

@@ -330,7 +330,11 @@ mod tests {
         for base in [
             Route::Overlay,
             Route::Protected,
-            Route::Managed { app: 1, screen: 1 },
+            Route::Managed {
+                app: 1,
+                screen: 1,
+                landscape: false,
+            },
         ] {
             state.show(1, 3, &[1], true, now);
             assert_eq!(
@@ -359,7 +363,7 @@ mod tests {
         for flag in [&b.ready, &b.visible, &b.window_focused] {
             flag.store(true, Ordering::Release);
         }
-        b.switch_route(true, 0);
+        b.switch_route(Route::Provider(1));
         connect(&b);
         let p = Provider::receiver_for_test(ifruit_phone_v1);
         let pixels = vec![1; RGBA_BYTES];
@@ -375,7 +379,7 @@ mod tests {
             b.handset
                 .lock()
                 .unwrap()
-                .refresh_provider(Some(id), Instant::now());
+                .refresh_provider(Some((id, false)), Instant::now());
         };
         let enqueue = || {
             assert!(

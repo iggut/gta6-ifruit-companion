@@ -99,6 +99,7 @@ public final class CompanionClient {
         public boolean menuTouch;
         public boolean tapSelect;
         public boolean backOnly;
+        public boolean landscape;
         public boolean managedApp;
         public boolean scopedInput;
         public boolean frameRoutes;
@@ -129,6 +130,8 @@ public final class CompanionClient {
             if (scopedInput && (routeId < 1 || routeId > 0xffff_ffffL)) viewOnly = true;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = backOnly = false;
+            landscape &= frameRoutes && scopedInput && routeId > 0 && routeId <= 0xffff_ffffL
+                    && phoneVisible && !stowing && !nativeControls();
             if (!nativeControls()) camera = false;
         }
     }
@@ -204,6 +207,7 @@ public final class CompanionClient {
         s.menuTouch = o.optBoolean("menu_touch", false);
         s.tapSelect = o.optBoolean("tap_select", false);
         s.backOnly = o.optBoolean("back_only", false);
+        s.landscape = Boolean.TRUE.equals(o.opt("landscape"));
         s.managedApp = o.optBoolean("managed_app", false);
         s.scopedInput = o.optBoolean("scoped_input", false);
         s.frameRoutes = o.optBoolean("frame_routes", false);

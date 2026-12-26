@@ -36,6 +36,25 @@ layout.begin(600, 1080)
 assert(layout.hit(0.05, 0.15) == nil) -- previous frame
 layout.add(0, 0, 600, 1080, "accept", 7)
 assert(layout.hit(-1, 0.5) == nil and layout.hit(0/0, 0.5) == nil)
+-- A wide surface is packed clockwise into the same 512 x 1024 stream.
+do
+    local layout = sdk().layout()
+    layout.begin(1024, 512)
+    layout.add(700, 100, 200, 100, "accept", "city")
+    local k, target = layout.hit(0.75, 0.8)
+    assert(k == "accept" and target == "city", "wide canvas did not undo clockwise packing")
+    assert(layout.hit(0.8, 0.25) == nil)
+    layout.add(0, 0, 100, 100, "back")
+    assert(layout.hit(1, 0) == "back")
+    assert(layout.hit(-0.1, 0.8) == nil)
+    layout.begin(1024, 512, false) -- virtual wide units on a portrait surface
+    layout.add(700, 100, 200, 100, "accept", 8)
+    assert(layout.hit(0.8, 0.25) == "accept" and layout.hit(0.75, 0.8) == nil)
+    layout.begin(600, 1080)
+    layout.add(80, 190, 100, 100, "accept", 9)
+    assert(layout.hit(0.2, 0.2) == "accept", "portrait layout inherited a rotation")
+    print("Landscape targets, virtual coordinates and portrait handoff passed")
+end
 
 local app = sdk().bind("example.weather")
 local function probe(target, challenge)

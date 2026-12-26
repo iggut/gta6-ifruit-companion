@@ -206,6 +206,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         touch = new TouchController(this, density);
+        screen.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                cancelGesture();
+                positionHandle();
+            }
+        });
         screen.setOnTouchListener((v, ev) -> onStreamTouch(ev));
         standby.setOnClickListener(v -> {
             if (session != null && session.useGamePhone(now())) return;
@@ -749,9 +755,35 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 : "Drag to move. Hold for X. Tap with two fingers to go back.");
     }
 
+    // Keep the controls handle off the bottom row of a wide app when
+    // there is space for it in the right-hand margin.
+    private void positionHandle() {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) handle.getLayoutParams();
+        boolean side = screen.turned() && screen.leftEdge() >= 40 * density;
+        int thickness = Math.round(44 * density);
+        if (side) thickness = Math.min(thickness, (int) screen.leftEdge());
+        int gravity = side ? Gravity.RIGHT | Gravity.CENTER_VERTICAL : Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        if (params.gravity == gravity && params.height == thickness) return;
+        params.height = thickness;
+        params.gravity = gravity;
+        handle.setRotation(side ? -90 : 0);
+        handle.setTranslationX(side ? (params.width - params.height) / 2f : 0);
+        handle.setLayoutParams(params);
+    }
+
+    private void fitPage(CompanionClient.Status s, Frame frame) {
+        // Video and status can arrive in either order. Never turn a frame
+        // according to metadata from the previous or next app.
+        if (s != null && frame != null && (!s.frameRoutes || s.routeId == frame.route)) {
+            screen.setLandscape(s.landscape);
+            positionHandle();
+        }
+    }
+
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
         if (current.updateStatus(s, now())) {
             cancelGesture();
+            fitPage(s, displayed);
             navigatingUntil = 0;
             refreshControls(current);
         }
@@ -908,6 +940,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 applyCameraMode(current.status.camera && canTouch());
             }
         });
+        fitPage(current.status, next);
         if (displayed != null) displayed.release();
         displayed = next;
         if (standby.getVisibility() == View.VISIBLE) {
@@ -948,11 +981,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (controls.getVisibility() != View.VISIBLE || session == null) return;
         String info = fps > 0 ? fps + " fps" : "Live";
         long rtt = CompanionClient.lastRttMs();
-        if (rtt >= 0) info += "  ·  " + rtt + " ms";
-        if (wsOpen) info += "  ·  WS";
+        if (rtt >= 0) info += " · " + rtt + " ms";
+        if (wsOpen) info += " · WS";
         if (session.status != null && session.status.jpegQuality > 0)
-            info += "  ·  Q" + session.status.jpegQuality;
-        if (session.status != null && session.status.thirdPersonPhone) info += "  ·  3P";
+            info += " · Q" + session.status.jpegQuality;
+        if (session.status != null && session.status.thirdPersonPhone) info += " · 3P";
         if (!info.contentEquals(stats.getText())) stats.setText(info);
     }
 
@@ -1232,7 +1265,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Reject the whole gesture at its start, including camera drag and pinch.
         // A drag that started inside still needs its final lift outside the frame.
         if (action == MotionEvent.ACTION_DOWN && !screen.contains(x, y)) return false;
-        if (session == null || !session.acceptsGesture(event.getDownTime())) {
+        if (session == null || !screen.acceptsContact(event.getDownTime())
+                || !session.acceptsGesture(event.getDownTime())) {
             if (action == MotionEvent.ACTION_DOWN && liveScreen()) showOpeningFeedback();
             cancelGesture();
             return true;
@@ -1259,6 +1293,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (action == MotionEvent.ACTION_DOWN) {
             cancelGesture();
             firstPointerId = event.getPointerId(0);
+            touch.setSideways(session.status.managedApp && session.status.landscape && !screen.turned());
             touch.onDown(x, y, event.getEventTime());
         } else if (event.getPointerCount() > 1) {
             handleTwoFingers(event);
@@ -1456,7 +1491,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 sendRawMove(x, y);
                 break;
             case MotionEvent.ACTION_UP:
-                TouchController.RawLift lift = touch.rawLift(x, y, screen.frameHeight(), session.status.menuTouch,
+                TouchController.RawLift lift = touch.rawLift(x, y, screen.gestureSpan(), session.status.menuTouch,
                         event.getEventTime(), rawEdge);
                 if (rawEdge) {
                     rawEdge = false;
@@ -1519,7 +1554,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     /** Sends a finger move: coalesced, so only the newest position waits while one is in flight. */
     private void sendRawMove(float x, float y) {
         if (!canTouch()) return;
-        float sx = screen.screenX(x), sy = screen.screenY(y);
+        float sx = screen.screenX(x, y), sy = screen.screenY(x, y);
         if (Float.isNaN(sx) || Float.isNaN(sy)) return;
         final float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
         final float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
@@ -1563,7 +1598,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             moveQueued = false;
         }
         if (session == null || displayed == null || (down && !canTouch())) return;
-        float sx = screen.screenX(x), sy = screen.screenY(y);
+        float sx = screen.screenX(x, y), sy = screen.screenY(x, y);
         if (Float.isNaN(sx) || Float.isNaN(sy)) return;
         float nx = Math.max(0f, Math.min(1f, sx / GridDetector.STREAM_W));
         float ny = Math.max(0f, Math.min(1f, sy / GridDetector.STREAM_H));
@@ -1603,7 +1638,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onTap(float x, float y) {
         if (!canTouch() || !screen.contains(x, y)) return;
-        float sx = screen.screenX(x), sy = screen.screenY(y);
+        float sx = screen.screenX(x, y), sy = screen.screenY(x, y);
         Bitmap bitmap = displayed.image;
         // Managed apps accept the highlighted item. Their artwork can resemble a home grid.
         if (!session.status.managedApp && bitmap.getWidth() == GridDetector.STREAM_W
@@ -1640,7 +1675,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override public void onDirection(String key, int ms, float x, float y) {
-        overlay.showSwipe(key, x, y);
+        overlay.showSwipe(touch.displayDirection(key), x, y);
         send(key);
     }
 

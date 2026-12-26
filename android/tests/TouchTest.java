@@ -22,6 +22,26 @@ public class TouchTest implements TouchController.Callbacks {
 
     private void test() {
         TouchController touch = new TouchController(this, 2f);
+        touch.setSideways(true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(180, 100, 220, 0, 0, true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(20, 100, 220, 0, 0, true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(100, 180, 220, 0, 0, true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(100, 60, 100, 0, -750, true);
+        expect("controller drags and flicks with portrait lock", "UP", "DOWN", "RIGHT", "LEFT");
+        if (!"RIGHT".equals(touch.displayDirection("UP")) || !"UP".equals(touch.displayDirection("LEFT")))
+            throw new AssertionError("chevron should follow the packed page");
+        touch.setNaturalScroll(true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(180, 100, 220, 0, 0, true);
+        touch.onDown(100, 100, 0);
+        touch.onUp(100, 180, 220, 0, 0, true);
+        expect("invert scrolling in the app's vertical direction", "DOWN", "RIGHT");
+        touch.setNaturalScroll(false);
+        touch.setSideways(false);
         touch.onDown(100, 100, 0);
         touch.trackFirst(100, 320);
         if (touch.rawLift(102, 101, 2160, true, 150, false) != TouchController.RawLift.CANCEL)

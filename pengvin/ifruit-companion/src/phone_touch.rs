@@ -2755,7 +2755,12 @@ mod touch_tests {
         bridge.interactive.store(true, Ordering::Release);
         bridge.window_focused.store(true, Ordering::Release);
         assert!(bridge.accepts_native_touch());
-        bridge.switch_route(true, 123);
+        bridge.switch_route(crate::mirror::Route::Managed {
+            app: 123,
+            screen: 1,
+            landscape: false,
+        });
+        assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         bridge.commands.lock().unwrap().ready = true;
         assert!(!bridge.accepts_native_touch());
         enqueue_keys(&bridge, &[0x0D, 0x28]);

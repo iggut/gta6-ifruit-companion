@@ -12,9 +12,13 @@ end
 -- A gap or an overlapping pair never resolves to a default selection.
 function API.layout()
     local regions, width, height = {}, 0, 0
-    local function begin(w, h)
+    local landscape = false
+    local function begin(w, h, wideTarget)
         table.clear(regions)
         width, height = w, h
+        -- Use the physical target's orientation when the menu uses a
+        -- different aspect ratio for its own drawing coordinates.
+        landscape = if wideTarget == nil then w > h else wideTarget == true
     end
     local function add(x, y, w, h, kind, item)
         if w > 0 and h > 0 and buttons[kind] then
@@ -23,6 +27,7 @@ function API.layout()
     end
     local function hit(x, y)
         if not normalized(x) or not normalized(y) or width <= 0 or height <= 0 then return nil end
+        if landscape then x, y = y, 1 - x end
         x, y = x * width, y * height
         local found
         for _, r in ipairs(regions) do

@@ -32,6 +32,8 @@ The authenticated status response advertises `standby_notices` and includes the 
 
 Use in-game controls for view-only apps. Closing a custom page restores native touch. The companion drops queued input as the owner changes. It does not register a phone tile or install a global keyboard provider. The status API reports `view_only`, `touch`, `menu_touch` and `managed_app` separately.
 
+When a registered phone app turns sideways or the phone displays a wide attached render target, status reports `landscape: true`. The wire image remains 512×1024, with the page packed clockwise. On a landscape display, rotate the image 90 degrees counterclockwise and map a touch at normalized display coordinates `(u, v)` to `(1 - v, u)` within the stream. Send directional buttons in the app's own orientation. Use the flag only with the corresponding frame route. A rotation in the game changes that route. Android follows the current page without sending a rotation command to the game.
+
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
 For PengVIn apps with `managed_app` set and VISE menus with `tap_select` set, swipe to move the highlight and tap anywhere to select it. Back returns one level. The companion hides unsupported buttons.

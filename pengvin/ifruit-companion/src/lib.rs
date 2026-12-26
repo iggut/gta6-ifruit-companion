@@ -440,7 +440,7 @@ impl CameraFeed {
 }
 
 struct Watches {
-    owner: u32,
+    owner: (u32, bool),
     phone: u64,
     target: Option<mirror::TargetWatch>,
     composed: bool,
@@ -1187,12 +1187,12 @@ impl NativeMod for Companion {
         } else {
             Default::default()
         };
-        let owner = phone.open;
+        let owner = mirror::watched_app(phone);
         let disconnect = watch.is_some() && !viewer;
         if watching {
             let needs_restart = match *watch {
-                // A folder and its child may share the same GPU screen.
-                // Retire queued callbacks before accepting the next app's first paint.
+                // A new app or orientation may reuse the same GPU screen.
+                // Retire queued callbacks before accepting its first paint.
                 Some(ref handles) => handles.interval != target_every_ms || handles.owner != owner,
                 None => true,
             };
@@ -1276,7 +1276,7 @@ impl NativeMod for Companion {
                     | mirror::Route::Direct { .. }
                     | mirror::Route::Layer
             ));
-            self.bridge.switch_route(app, route.managed());
+            self.bridge.switch_route(route);
             self.bridge.latest.send_replace(None);
         }
         if watching {
@@ -1406,16 +1406,23 @@ impl NativeMod for Companion {
             _ => None,
         };
         if let Some(id) = target {
-            let enabled =
-                can_control && self.bridge.menu_ready() && self.bridge.latest.borrow().is_some();
+            let enabled = can_control
+                && self.bridge.menu_ready()
+                && self
+                    .bridge
+                    .picture_current(self.capture.latest.route.load(Ordering::Acquire))
+                    == Some(true);
             let now = Instant::now();
             let mut handset = self
                 .bridge
                 .handset
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            handset.refresh_provider(enabled.then_some(id), now);
-            if let mirror::Route::Direct { app, screen, stamp } = route {
+            handset.refresh_provider(enabled.then_some((id, route.landscape())), now);
+            if let mirror::Route::Direct {
+                app, screen, stamp, ..
+            } = route
+            {
                 let action = handset.poll_provider(id, !enabled, now);
                 drop(handset);
                 if action != 0 {
@@ -1765,6 +1772,27 @@ mod tests {
         mailbox.update_display(Some(4), 60, Instant::now());
         assert!(mailbox.take_into(&mut out, Duration::ZERO).is_some());
         assert_eq!(out[0], 33);
+    }
+
+    #[test]
+    fn landscape_attachment_is_packed_clockwise_into_the_portrait_wire() {
+        let mailbox = LatestRgba::new();
+        let mut out = vec![0; RGBA_BYTES];
+        let input: Vec<u8> = (1..=8).flat_map(|v| [v; 4]).collect();
+        mailbox.publish_app(&input, 7, 4, 2);
+        mailbox.update_display(Some(7), 60, Instant::now());
+        let (_, stamp) = mailbox.take_into(&mut out, Duration::ZERO).unwrap();
+        assert!(mailbox.current(stamp));
+        let row = WIDTH as usize * 4;
+        assert_eq!(
+            [
+                out[0],
+                out[row - 4],
+                out[RGBA_BYTES - row],
+                out[RGBA_BYTES - 4]
+            ],
+            [5, 1, 8, 4]
+        );
     }
 
     #[test]

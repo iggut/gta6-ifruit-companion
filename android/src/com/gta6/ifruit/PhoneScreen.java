@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
 
@@ -34,6 +35,9 @@ public final class PhoneScreen extends View {
         }
     }
     private final RectF bounds = new RectF();
+    private final PhoneViewport viewport = new PhoneViewport();
+    private boolean landscape;
+    private long fittedAt = Long.MAX_VALUE;
     private Bitmap frame;
     private Runnable afterDraw;
 
@@ -43,7 +47,15 @@ public final class PhoneScreen extends View {
 
     void setFrame(Bitmap bitmap, Runnable onDrawn) {
         frame = bitmap;
+        if (bitmap == null) landscape = false;
         afterDraw = onDrawn;
+        measureFrame();
+        invalidate();
+    }
+
+    void setLandscape(boolean widePage) {
+        if (landscape == widePage) return;
+        landscape = widePage;
         measureFrame();
         invalidate();
     }
@@ -55,24 +67,38 @@ public final class PhoneScreen extends View {
     private void measureFrame() {
         if (frame == null) {
             bounds.setEmpty();
+            fittedAt = Long.MAX_VALUE;
             return;
         }
-        float scale = Math.min((float) getWidth()/frame.getWidth(), (float) getHeight()/frame.getHeight());
-        float x = Math.round((getWidth() - frame.getWidth()*scale)/2);
-        float y = Math.round((getHeight() - frame.getHeight()*scale)/2);
-        bounds.set(x, y, getWidth()-x, getHeight()-y);
+        boolean wasTurned = viewport.turned;
+        viewport.measure(getWidth(), getHeight(), frame.getWidth(), frame.getHeight(), landscape);
+        int x = viewport.insetX, y = viewport.insetY;
+        if (wasTurned != viewport.turned || bounds.left != x || bounds.top != y
+                || bounds.right != viewport.width - x || bounds.bottom != viewport.height - y) {
+            // A late status can rotate a static image that has already been
+            // presented. Ignore contacts started before the new layout draws.
+            fittedAt = Long.MAX_VALUE;
+            bounds.set(x, y, viewport.width - x, viewport.height - y);
+        }
     }
 
-    boolean contains(float x, float y) { return bounds.contains(x, y); }
-    float screenX(float x) { return (x - bounds.left) * frame.getWidth()/bounds.width(); }
-    float screenY(float y) { return (y - bounds.top) * frame.getHeight()/bounds.height(); }
-    float leftEdge() { return bounds.left; }
-    float frameHeight() { return bounds.height(); }
+    boolean turned() { return frame != null && viewport.turned; }
+    boolean acceptsContact(long downTime) { return downTime > fittedAt; }
+    boolean contains(float x, float y) { return frame != null && viewport.contains(x, y); }
+    float screenX(float x, float y) { return viewport.screenX(x, y); }
+    float screenY(float x, float y) { return viewport.screenY(x, y); }
+    float leftEdge() { return viewport.left(); }
+    float gestureSpan() { return viewport.longEdge(); }
 
     @Override protected void onDraw(Canvas canvas) {
         if (frame == null) return;
+        if (viewport.turned) {
+            canvas.save();
+            canvas.translate(0, getHeight());
+            canvas.rotate(-90);
+        }
         if (bounds.top > 0 && frame.getWidth() == row.length && frame.getHeight() == 1024) {
-            margin.set(0, 0, getWidth(), bounds.top);
+            margin.set(0, 0, viewport.width, bounds.top);
             canvas.save();
             canvas.translate(0, bounds.top);
             canvas.scale(1, -1);
@@ -84,6 +110,8 @@ public final class PhoneScreen extends View {
             canvas.restore();
         }
         canvas.drawBitmap(frame, null, bounds, paint);
+        if (viewport.turned) canvas.restore();
+        if (fittedAt == Long.MAX_VALUE) fittedAt = SystemClock.uptimeMillis();
         if (afterDraw != null) {
             post(afterDraw);
             afterDraw = null;

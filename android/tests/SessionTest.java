@@ -393,7 +393,32 @@ public class SessionTest {
             throw new AssertionError("unsafe or unsupported notice");
     }
 
+    private static void landscapeStatus() {
+        CompanionClient.Status wide = stamped(78);
+        wide.landscape = true;
+        wide.normalizeControls();
+        if (!wide.landscape) throw new AssertionError("landscape menu");
+        PhoneSession s = new PhoneSession("", "", "");
+        s.updateStatus(wide, 1);
+        s.stageFrame(78, 2);
+        s.presented(78, 3);
+        if (!s.routePresented() || !s.updateStatus(stamped(79), 4) || s.routePresented()
+                || s.allowsInput(5)) throw new AssertionError("landscape handoff");
+        for (int i = 0; i < 5; i++) {
+            CompanionClient.Status invalid = stamped(90);
+            invalid.landscape = true;
+            if (i == 0) invalid.frameRoutes = false;
+            if (i == 1) invalid.scopedInput = false;
+            if (i == 2) invalid.phoneVisible = false;
+            if (i == 3) invalid.menuTouch = false;
+            if (i == 4) invalid.routeId = 0;
+            invalid.normalizeControls();
+            if (invalid.landscape) throw new AssertionError("invalid orientation " + i);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        landscapeStatus();
         transientNotices();
         unavailableApp();
         interruptedHttpTouch();

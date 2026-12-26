@@ -4,7 +4,9 @@ Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build
 
 ## Live display
 
-The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, the top and bottom margins follow the colours of the current page. Each side samples a row just inside the bezel and diffuses its colours outward. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags. On wider screens the side margins stay dark.
+The entire `512×1024` game image stays centered at its original aspect ratio. On tall screens, the top and bottom margins follow the colours of the current page. Each side samples a row just inside the bezel and diffuses its colours outward. The handle opens the controls. Gestures starting in the surrounding space are ignored, including camera drags.
+
+When a PengVIn app opens sideways, turn your Android phone to landscape. With auto-rotate enabled, wide pages fill the available width or height and the controls handle moves into the right margin when it fits. Taps and swipes follow the displayed layout. The game keeps its own rotation controls. Turning either screen during a drag cancels that gesture. With portrait lock, turn the handset so its top edge points left to read a sideways page. Upright apps and older hosts keep the portrait frame.
 
 ## Standby
 

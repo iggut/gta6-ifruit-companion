@@ -113,6 +113,8 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if server.landscape:
+            status['landscape'] = True
         if getattr(server, 'back_only', False):
             status['back_only'] = True
         if server.standby_notices:
@@ -206,6 +208,12 @@ def test_menu_touch(f, launch, pages):
     wait_for(lambda: len(f.polls) >= before + 2)
     shell('input tap 540 2460')
     sheet = views()
+    # Connection stats can grow as the transport and camera state change.
+    # The title should still fit on one line inside the close button's height.
+    def height(key):
+        _, top, _, bottom = map(int, re.findall(r'-?\d+', sheet[key].get('bounds')))
+        return bottom - top
+    assert 0 < height('controlsTitle') <= height('closeControls'), sheet['controlsTitle']
     hint = sheet['gestureHint'].get('text')
     assert 'Tap a menu item' in hint and 'scroll' in hint and 'two fingers' in hint, hint
     assert not {'btnAction', 'btnY', 'btnLock'} & sheet.keys()
@@ -402,10 +410,121 @@ def test_frame_handoff(f, pages):
     show_page(f, 'frame-available', f.image)
     tap_row(44)
     assert all('cancel' not in a for _, a in f.events), f.events
+    test_landscape(f, tagged, status)
+    tap_row(46)
+    assert all('cancel' not in a for _, a in f.events), f.events
+    f.events.clear()
+    # The device is upright again. A downward motion over a clockwise
+    # packed directional page is a move to the right in app space.
+    f.landscape = f.managed_app = True
+    f.touch = False
+    f.image = tagged(pages[-1][1], 47)
+    status(47)
+    shell('input swipe 540 900 540 1040 250')
+    wait_for(lambda: len(f.events) >= 1)
+    assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+        ('/api/input', 'RIGHT', '47')], f.events
+    f.landscape = f.managed_app = False
+    f.touch = True
     status(None)
     f.image = HOME
     f.events.clear()
     print('Frame-bound menu taps, late video, status changes and legacy recovery passed', flush=True)
+
+
+def test_landscape(f, tagged, status):
+    # Asymmetric quadrants distinguish the two rotations, mirroring, stretching
+    # and cropping. The wire still carries a 512x1024 clockwise-packed JPEG.
+    page = Image.new('RGB', (1024, 512))
+    page.paste((230, 60, 50), (0, 0, 256, 320))
+    page.paste((50, 180, 80), (256, 0, 1024, 320))
+    page.paste((60, 90, 230), (0, 320, 256, 512))
+    page.paste((235, 200, 60), (256, 320, 1024, 512))
+    packed = io.BytesIO()
+    page.transpose(Image.Transpose.ROTATE_270).save(packed, format='JPEG', quality=95)
+
+    def upright():
+        screen = screenshot()
+        if screen.size != (2520, 1080):
+            return False
+        # Fit x=180..2340, y=0..1080. Probe both sides of the two colour
+        # boundaries at (720,675) as well as the outer edges of the page.
+        for x in (228, 696, 744, 2292):
+            for y in (144, 651, 699, 918):
+                expected = page.getpixel(((x-180)*1024//2160, y*512//1080))
+                if max(abs(a-b) for a, b in zip(expected, screen.getpixel((x, y)))) > 20:
+                    return False
+        return True
+
+    def contact(command):
+        shell(command)
+        wait_for(lambda: any(a.get('down') == '0' for _, a in f.events))
+        assert all(p == '/api/touch' and a.get('route_id') == '45' and 'cancel' not in a
+                   and 'held_ms' not in a for p, a in f.events), f.events
+        assert all(a['down'] == '1' for _, a in f.events[:-1]), f.events
+        points = [(float(a['x']), float(a['y'])) for _, a in f.events]
+        f.events.clear()
+        return points
+
+    f.events.clear()
+    auto_rotate = shell('settings get system accelerometer_rotation') == '1'
+    try:
+        shell('wm user-rotation lock 1')
+        wait_for(lambda: screenshot().size == (2520, 1080))
+        f.landscape = f.menu_touch = True
+        status(45)
+        # The previous portrait frame is still on the wire. Even Back must
+        # wait for a matching image before it can enter the new app.
+        shell('input tap 1260 540')
+        shell('input keyevent BACK')
+        f.image = tagged(packed.getvalue(), 45)
+        wait_for(upright)
+        capture('landscape-menu')
+        shell('input tap 90 160')
+        shell('input tap 2430 160')
+        time.sleep(.2)
+        assert not f.events, f.events
+        # The handle sits inside the right margin and leaves the last
+        # row of the actual page tappable.
+        shell('input tap 2470 540')
+        assert 'btnBack' in views() and not f.events
+        shell('input keyevent BACK')
+        wait_for(upright)
+        points = contact('input tap 1260 1026')
+        assert points == [(.05, .5), (.05, .5)], points
+
+        # Display fractions (u,v) map back to wire fractions (1-v,u).
+        points = contact('input tap 828 270')
+        assert points == [(.75, .3), (.75, .3)], points
+        points = contact('input swipe 1800 432 720 756 350')
+        assert len(points) > 2 and points[0] == (.6, .75) and points[-1] == (.3, .25), points
+        assert all(abs(x - (.15 + .6*y)) < .003 for x, y in points), points
+        shell('input keyevent BACK')
+        wait_for(lambda: len(f.events) >= 1)
+        assert [(p, a.get('btn'), a.get('route_id')) for p, a in f.events] == [
+            ('/api/input', 'B', '45')], f.events
+
+        # Returning the device to portrait must cancel the original contact
+        # even when the app itself has not changed routes.
+        f.events.clear()
+        shell('input motionevent DOWN 828 270')
+        try:
+            wait_for(lambda: len(f.events) >= 1)
+            shell('wm user-rotation lock 0')
+            wait_for(lambda: screenshot().size == (1080, 2520))
+            wait_for(lambda: len(f.events) >= 2)
+        finally:
+            shell('input motionevent UP 828 270')
+        f.landscape = f.menu_touch = False
+        status(46)
+        show_page(f, 'landscape-return-home', tagged(HOME, 46))
+        assert [(p, a.get('down'), a.get('route_id'), a.get('cancel')) for p, a in f.events] == [
+            ('/api/touch', '1', '45', None), ('/api/touch', '0', '45', '1')], f.events
+    finally:
+        shell('wm user-rotation lock 0')
+        if auto_rotate:
+            shell('wm user-rotation free')
+    print('Landscape pixels, margins, touch mapping, Back and rotation cancellation passed', flush=True)
 
 
 def test_standby_notices(f, launch):
@@ -844,6 +963,7 @@ def main():
         f.ws = f.paused = f.camera = f.bad_auth = f.view_only = f.menu_touch = f.managed_app = False
         f.ready, f.interrupt_wake = True, False
         f.frame_route = None
+        f.landscape = False
         f.standby_notices = False
         f.upgrades = f.streams = 0
         f.ws_closed = []

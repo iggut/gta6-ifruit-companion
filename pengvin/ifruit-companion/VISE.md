@@ -57,6 +57,8 @@ for _, row in ipairs(visibleRows) do
 end
 ```
 
+For wide render targets, `boxes.hit` undoes the clockwise turn that packs a landscape image into the portrait stream. By default `boxes.begin` uses `width > height` to detect a wide target. If your layout uses virtual units with a different aspect ratio, pass the physical orientation explicitly as `boxes.begin(width, height, targetWidth > targetHeight)`. Keep the hit boxes in the coordinates used for painting. Swipe directions already follow the app's axes.
+
 Keep this code inside the same optional SDK guard as the binding. For menus where a tap anywhere selects the highlight, bind with `{tap_select = true}` as the second argument and pass a hit function that returns `"accept"`. The option tells the companion which guidance to show. The app still decides what the tap does.
 
 For a matched action, `step` also returns a third value, the hold duration in milliseconds or zero. Only stationary releases lasting at least 800 ms and at most 30 seconds can report a hold. The host checks the contact duration against the client. Reserve hold actions for controls that explicitly support them.
@@ -89,7 +91,7 @@ Each poll returns at most one action. Ignore unknown kinds. Use the same code pa
 
 | Kind | What the app should do |
 | --- | --- |
-| `tap` | Multiply normalized `x` and `y` by the painted width and height. Hit-test visible items from the last completed layout. Ignore gaps. `held_ms` is optional. |
+| `tap` | Raw `x` and `y` are normalized stream coordinates. For wide targets, convert to `(y, 1 - x)` before multiplying by the painted width and height. The layout helper already does this. Hit-test visible items from the last completed layout. Ignore gaps. `held_ms` is optional. |
 | `up`, `down`, `left`, `right` | Move the selection or adjust the current value. A vertical swipe scrolls the list and a horizontal swipe follows the finger. |
 | `accept`, `back` | Confirm the current selection or return one level. |
 | `tab_left`, `tab_right` | Change tabs if available. |
