@@ -544,6 +544,31 @@ def upgrade_test(buttons, apk):
     return views()
 
 
+def media_volume():
+    result = shell('cmd media_session volume --stream 3 --get')
+    match = re.search(r'volume is (\d+) in range', result)
+    assert match, 'could not read media volume'
+    return int(match.group(1))
+
+
+def photo_shortcut(f, button):
+    # Both shortcuts are enabled. A hold must emit a single photo on the
+    # displayed route, without starting a recording or adjusting volume.
+    original = media_volume()
+    before = saved()
+    start = len(f.events)
+    shell('input keyevent --longpress KEYCODE_VOLUME_UP')
+    wait_for(lambda: 'toastRetake' in views())
+    wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
+    assert not recording(button)
+    assert saved() == before and media_volume() == original
+    wait_for(lambda: 'toastRetake' not in views(), timeout=10)
+    photos = [(path, a.get('route_id')) for path, a in f.events[start:] if a.get('action') == 'take']
+    assert photos == [('/api/camera', str(f.frame_route))], photos
+    print('Held Volume Up took one photo on the current route with both shortcuts enabled')
+    return original
+
+
 def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False, publication=False):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm dismiss-keyguard')
@@ -629,6 +654,8 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
             return interruption_test(f, buttons)
         if storage:
             return storage_test(buttons)
+        original_volume = photo_shortcut(f, buttons['camRecord'])
+        video_start = len(f.events)
         before = saved()
         tap(buttons['camRecord'])
         time.sleep(.7)
@@ -639,10 +666,12 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
         time.sleep(1.3)
         capture('recording')
         assert recording(buttons['camRecord'])
-        shell('input keyevent KEYCODE_VOLUME_DOWN')
+        shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
         wait_for(lambda: len(saved() - before) == 1)
         path, = saved() - before
         stamps = decode(path, 'manual')
+        assert not recording(buttons['camRecord'])
+        assert saved() - before == {path} and media_volume() == original_volume
         tap(views()['camReview'])
         wait_for(lambda: 'replay' in dialog().lower(), 25)
         check_player(stamps, navigate=True)
@@ -690,7 +719,8 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
         wait_for(lambda: len(saved() - before) == 1)
         path, = saved() - before
         decode(path, 'route-change')
-        assert not any(a.get('action') == 'take' for _, a in f.events)
+        assert media_volume() == original_volume
+        assert not any(a.get('action') == 'take' for _, a in f.events[video_start:])
         print('Review, volume control, hold suppression and route change passed')
 
         # The VISE plugin identifies camera frames but retains its legacy input API.

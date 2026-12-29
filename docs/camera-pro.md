@@ -88,7 +88,27 @@ Both settings start off. Open **Setup**, choose the combination you want and tap
 | Off | On | System volume | Start or stop video |
 | On | On | Take photo | Start or stop video |
 
-Hold a button for a single action. The shortcuts require a live, focused camera with no covering prompt. The camera buttons on screen remain available without hardware shortcuts.
+A press triggers one action, even if you hold the key. Wait for a live viewfinder with no prompt covering it. If Android shows its volume slider, release the key and check that the camera has focus. You can always use the on-screen controls.
+
+### Check both shortcuts
+
+1. Enable **Use volume buttons for photos** and **Use volume down for video instead**, then tap **Save and connect**.
+2. In the game camera, hold **Volume Up** briefly and release. Look for one **Save** and **Retake** prompt. Wait for it to disappear before using the next shortcut.
+3. Press **Volume Down** and release. Check that the red **Stop** timer advances. Move the game camera for a few seconds.
+4. Press **Volume Down** again and release. Open **Last clip** to check the recording. With the optional PC copy turned off, you should have one new silent clip. Check that media volume stayed the same.
+
+### Build 63 shortcut checks
+
+The Fold7 and REDMAGIC each ran an isolated Android preview with the build 63 payload. A local fixture replayed recorded camera frames through the RC1 relay over router Wi-Fi with encrypted Android pairing. Both shortcuts were enabled, and the optional PC copy was off. Android injected a long press for each action. We checked the photo command at the fixture, the prompt and red recording control on the handset, and the saved video after transfer.
+
+| Handset | Photo commands | New clips | Frames | Duration | Longest frame interval | Media volume |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Fold7 | 1 | 1 | 236 | 9.46 s | 68.13 ms | Unchanged |
+| REDMAGIC 9 Pro | 1 | 1 | 159 | 6.66 s | 80.00 ms | Unchanged |
+
+Both files matched the handset hashes and decoded with motion. The fixture returned the same timed sequence at 25 frames per second. Test automation determined the clip lengths. These checks cover Android's handling of long presses. Mechanical key delivery, in-game photo persistence and live gameplay latency require separate checks.
+
+The [Android emulator test](../android/tests/camera_emulator.py) also checks that a held shutter sends one command to the current camera, a held video shortcut stops a recording started by touch, and a camera switch saves a recording started by a held key. On Android 16, the signed build 63 passed on a fresh install and after a build 62 upgrade. The upgrade retained pairing, both shortcut choices and the previous clip with its original file hash and playback details. See [Reproduction](#reproduction) for the commands.
 
 ## Recovery and privacy
 
