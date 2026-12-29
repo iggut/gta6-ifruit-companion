@@ -16,6 +16,8 @@ The [Camera Exit checks](camera-exit.md) count game inputs when a player taps Ex
 
 The [Vodka Exit measurements](vodka-control.md) cover faster confirmation after closing Camera with the stock VISE plugin. See the [first-tap checks](bogdy-wake.md) and the [faster wake path on stock Vodka and Bogdy](selection-wake.md) for input timing and remaining limitations.
 
+The [build 63 recording comparison](camera-rc1.md) covers eight in-game captures on PengVIn and stock Vodka with Fold7 and REDMAGIC. The [VISE startup notes](vise-startup.md#when-startup-stops-during-phone-setup) cover a fresh Proton profile that needed a retry.
+
 ## What has been tested
 
 [Build 56](camera-progress.md) covers the PC recording limit and transfer feedback on Android. The [packaged upgrade and rollback check](releasing.md#verify-an-upgrade-from-a-previous-package) exercised build 55 and 56 on Linux in separate profiles for PengVIn, stock Vodka and experimental Bogdy. The tests used copies of runner files and synthetic user data. For live gameplay with both phones see the [build 55 interruption study](camera-resume-live.md).

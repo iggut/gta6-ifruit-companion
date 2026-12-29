@@ -8,6 +8,8 @@ Open **Camera → Last clip** after saving [both versions](camera-pro.md#save-a-
 
 A frame count alone cannot establish whether the scene changed. Watch both versions before deciding which to keep. The shortcut plays a separate file. It leaves the original and live stream unchanged.
 
+See the [build 63 in-game checks](camera-rc1.md) for examples with and without extra PC frames on Fold7 and REDMAGIC.
+
 ## When both videos pause
 
 One 45.83-second [Fold7 recording on PengVIn](camera-pressure.md) had two pauses. Both files held a picture for 349 ms near the beginning. At 39.15 s the phone held a picture for 311 ms while the PC saved six more pictures. Builds 61 and 62 checked only the first pause and offered no shortcut. Build 63 skips shared pauses when another interval has extra pictures. It still reports the full timing of each recording.
