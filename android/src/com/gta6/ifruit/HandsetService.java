@@ -85,8 +85,13 @@ public final class HandsetService extends Service implements WsClient.Listener {
         if (now() >= expiry)
             endCall();
     };
+    private final Runnable refreshDrive = this::refreshDriveNotice;
+    private final SharedPreferences.OnSharedPreferenceChangeListener unitsChanged = (prefs, name) -> {
+        if ("drive_miles".equals(name)) refreshDriveNotice();
+    };
     private final Runnable clearDrive = () -> {
         if (now() >= driveUntil) {
+            ui.removeCallbacks(refreshDrive);
             manager.cancel(DRIVE);
             drive = null;
             lastDrive = "";
@@ -106,6 +111,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
         channel(CALLS, "Game calls", NotificationManager.IMPORTANCE_HIGH);
         channel(MESSAGES, "Game messages", NotificationManager.IMPORTANCE_HIGH);
         channel(NAV, "Driving", NotificationManager.IMPORTANCE_LOW);
+        getSharedPreferences("ifruit", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(unitsChanged);
     }
 
     private void channel(String id, String title, int importance) {
@@ -259,10 +265,23 @@ public final class HandsetService extends Service implements WsClient.Listener {
         driveUntil = received + reading.lifetime;
         ui.removeCallbacks(clearDrive);
         ui.postDelayed(clearDrive, Math.max(0, driveUntil - now()) + 50);
+        refreshDriveNotice();
+    }
+
+    // Coalesce changes within the one-second limit. A reroute can be the
+    // last message before a pause, so never rely on another status to flush it.
+    private void refreshDriveNotice() {
+        ui.removeCallbacks(refreshDrive);
+        Handset.Drive reading = directions();
+        if (reading == null || socket == null || !socket.isOpen()) return;
         boolean miles = getSharedPreferences("ifruit", MODE_PRIVATE).getBoolean("drive_miles", false);
         String info = new Handset.Drive.Display(reading, miles).notice;
-        if (!lastDrive.isEmpty() && (info.equals(lastDrive) || now() - lastDriveUpdate < 1000))
+        if (info.equals(lastDrive)) return;
+        long delay = lastDriveUpdate + 1000 - now();
+        if (!lastDrive.isEmpty() && delay > 0) {
+            ui.postDelayed(refreshDrive, delay);
             return;
+        }
         lastDrive = info;
         lastDriveUpdate = now();
         manager.notify(DRIVE,
@@ -566,6 +585,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
     }
     @Override
     public void onDestroy() {
+        getSharedPreferences("ifruit", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(unitsChanged);
         if (socket != null)
             socket.stop();
         socket = null;

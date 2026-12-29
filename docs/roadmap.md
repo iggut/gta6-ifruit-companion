@@ -38,7 +38,7 @@ Repeat the physical fold transition during gameplay, calibrate speed independent
 
 | Area | Evidence so far |
 | --- | --- |
-| Driving and routes | The [driving dashboard preview](driving.md) covers minimap turns, direct waypoint fallback and vehicle speed. [Build 26](driving.md#live-driving-checks--build-26) kept guidance visible during a loss of phone controls and passed interruption and exit checks on both runners. Speed comparisons cover 83 moving intervals. |
+| Driving and routes | [Build 64](drive-fold.md#rerouting-during-a-display-change-in-build-64) checks fast reroutes and notification updates across simulated folds. The [driving dashboard preview](driving.md) covers minimap turns, direct waypoint fallback and vehicle speed. [Build 26](driving.md#live-driving-checks--build-26) kept guidance visible during a loss of phone controls and passed interruption and exit checks on both runners. Speed comparisons cover 83 moving intervals. |
 | Vehicle changes | The [vehicle switch checks](vehicle-switch.md) covered pickup-to-semi changes and waypoint replacement on both runners, 182 additional moving intervals and a replay of 60 handset observations. |
 | Standby | The [browser dashboard](web-driving.md) brings vehicle speed and route guidance to web standby. The [build 42 dashboard](standby-drive.md) showed live guidance on both phones in PengVIn and Vodka with notifications denied. Both cleared the route on exit and restored it on re-entry. |
 | Screen sizes | Build 22 passed simulated posture and window changes on Android 16. The Fold7 cover and REDMAGIC passed a Wi-Fi replay and restart. [Build 31](driving.md#large-text-and-folding-in-build-31) passed the signed foldable and large-text checks plus Wi-Fi replay on both phones. |

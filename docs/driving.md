@@ -24,6 +24,8 @@ The page uses the existing game status connection. Hiding the tab stops browser 
 
 The foreground dashboard stops listening when you leave the app. For directions in notifications, turn on **Lock screen calls, texts and driving directions** in **Setup**, save and allow notifications. This also enables background calls and texts. Turning off the dashboard alone leaves that choice unchanged. If you decline notification access, reopen iFruit to see directions on standby.
 
+In [Android build 64](drive-fold.md#rerouting-during-a-display-change-in-build-64), the service schedules the latest valid turn for the next notification update. During a reroute it normally waits up to one second between updates. Changing units refreshes the notification even if the game stops sending readings. The notification clears when guidance expires.
+
 For older desktop builds, update the plugin and its bundled relay together. A host without the dashboard capability may only start sending directions if you are already in a vehicle when you close the game phone. Legacy URL credentials do not support the standby subscription.
 
 ## Reading the dashboard on either screen

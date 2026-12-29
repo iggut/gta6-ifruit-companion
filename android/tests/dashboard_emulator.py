@@ -53,6 +53,69 @@ def check_actions(ui, density, image, *, split=False):
     return boxes
 
 
+def drive_card():
+    # Read only the active navigation notification from the disposable app.
+    keys = [key for key in shell('cmd notification list').splitlines()
+            if key.startswith(f'0|{APP}|804|')]
+    if not keys:
+        return ''
+    key, = keys
+    card = shell('cmd notification get ' + repr(key))
+    return next((line.strip() for line in card.splitlines() if 'android.text=' in line), '')
+
+
+def check_reroute(f):
+    # No subsequent reading should be required to deliver the latest turn.
+    def send(turn, metres=0, lifetime=3400):
+        data = dict(vehicle=bool(turn), distance=560, bearing=168, vehicle_mps=20,
+                    road_m=1718, turn=turn, turn_m=metres, remaining_ms=lifetime)
+        for connection in f.ws_connections.copy():
+            if connection not in f.ws_closed:
+                push_json(f, dict(t='status', ok=True, game_hooked=True, phone_visible=False,
+                                  viewer=False, ws=True, batch_input=True, standby_notices=True,
+                                  drive=data), connection)
+
+    def burst():
+        sent = time.monotonic()
+        send('right', 494)
+        wait_for(lambda: 'Turn right in 494 m' in drive_card(), timeout=2)
+        send('left', 210)
+        send('keep_left', 140)
+        assert time.monotonic() - sent < .9, 'failed to exercise notification throttle'
+
+    burst()
+    wait_for(lambda: 'Keep left in 140 m' in drive_card(), timeout=2)
+    print('Last turn reached notification without a further status', flush=True)
+    send('')
+    wait_for(lambda: '804' not in ids())
+    burst()
+    send('')
+    wait_for(lambda: '804' not in ids())
+    time.sleep(1.2)
+    assert not drive_card(), 'vehicle exit revived a queued instruction'
+    burst()
+    send('left', 120, lifetime=250)
+    wait_for(lambda: '804' not in ids())
+    time.sleep(1.2)
+    assert not drive_card(), 'expired instruction revived a queued notification'
+    print('Vehicle exit and expiry cancelled pending navigation', flush=True)
+
+    # Switch units without another game report. The cached fix must keep
+    # its original deadline and both surfaces must show the same units.
+    send('right', 494)
+    wait_for(lambda: 'Turn right in 494 m' in drive_card(), timeout=2)
+    wait_for(lambda: 'driveInfo' in views())
+    send('right', 494)
+    dashboard = views()['driveInfo']
+    send('right', 494)
+    tap(dashboard)
+    wait_for(lambda: 'Turn right in 0.31 mi' in drive_card(), timeout=2)
+    tap(dashboard)
+    wait_for(lambda: 'Turn right in 494 m' in drive_card(), timeout=2)
+    wait_for(lambda: '804' not in ids())
+    print('Miles and kilometres updated without another status', flush=True)
+
+
 def exercise(f, port, code, local, apk, *, fold=False, large_text=False):
     shell('settings put secure immersive_mode_confirmations confirmed')
     if fold:
@@ -99,6 +162,8 @@ def exercise(f, port, code, local, apk, *, fold=False, large_text=False):
     stow()
     assert 'driveInfo' not in views()
 
+    if fold:
+        check_reroute(f)
     hooked = True
     data = dict(vehicle=True, distance=1550, bearing=45, ground_mps=20, remaining_ms=3000)
     stop = threading.Event()
@@ -173,11 +238,18 @@ def exercise(f, port, code, local, apk, *, fold=False, large_text=False):
         panel('45 miles per hour. Turn right in 0.31 mi · 1.07 mi remaining', 'miles')
         if fold:
             before = len(f.events)
-            for i, opened in enumerate((True, False, True)):
+            changes = [('keep_left', 140, 'Keep left in 459 ft'),
+                       ('right', 90, 'Turn right in 295 ft'),
+                       ('left', 494, 'Turn left in 0.31 mi')]
+            for i, (turn, metres, expected) in enumerate(changes):
+                opened = i % 2 == 0
+                data = dict(data, turn=turn, turn_m=metres)
                 posture(opened)
-                panel('45 miles per hour. Turn right in 0.31 mi · 1.07 mi remaining',
+                panel('45 miles per hour. ' + expected + ' · 1.07 mi remaining',
                       'open-' + str(i) if opened else 'closed-' + str(i),
                       (1968, 2184) if opened else (1080, 2520))
+                card = drive_card()
+                assert expected in card, card
             assert all(path not in ('/api/touch', '/api/input', '/api/unlock') for path, _ in f.events[before:])
         else:
             shell('wm size 1968x2184')

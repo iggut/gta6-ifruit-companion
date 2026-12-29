@@ -41,6 +41,32 @@ The compact layout uses the available height after insets. It can move the short
 
 The [compact test](../android/tests/dashboard_emulator.py) uses a disposable Android 16 foldable with notifications denied. It checks painted labels and at least 48 dp of clickable area, taps **Decline** on the incoming call and **Later** on a timed message, verifies exactly one intended response per tap and waits for the route to return. It then checks the wide display again. The [foreground test](driving.md#verification) covers the unavailable viewer, expiration, connection loss, route replacement, exiting a vehicle and resuming the app.
 
+## Rerouting during a display change in build 64
+
+The optional driving notification updates at most once per second during continuous guidance. In a signed build 63 test, the relay sent **Turn right in 494 m** followed by **Keep left in 140 m** within that second. We then stopped sending readings. After 1.25 seconds Android still showed **Turn right in 494 m**. The service had updated its saved reading and skipped the notification update, relying on another reading to trigger publication.
+
+Local Android build 64 keeps the next notification update scheduled. It uses the latest valid reading and the current choice of units when that update runs. Changing units does not renew the route's lifetime. Vehicle exit, expiry and connection loss clear pending guidance.
+
+In a disposable Android 16 foldable emulator we read the active driving notification itself. A sequence of right, left and keep-left instructions ended with **Keep left in 140 m** without another report. A vehicle exit and a separate 250 ms reading each cleared the notification without a later reappearance. With a stationary fixture, tapping the dashboard changed the notification from 494 m to 0.31 mi and back without a fresh game message.
+
+The same test changed the turn as it requested each posture. The visible dashboard's accessibility description and the active navigation notification agreed after the display settled.
+
+| Simulated screen | Dashboard and notification | Remaining route |
+| --- | --- | --- |
+| Inner, 1968 × 2184 | Keep left in 459 ft | 1.07 mi |
+| Cover, 1080 × 2520 | Turn right in 295 ft | 1.07 mi |
+| Inner, 1968 × 2184 | Turn left in 0.31 mi | 1.07 mi |
+
+Both layouts ran at 420 dpi. The test checked process continuity, the rendered dashboard and controls, the space at the centre of the open screen, and the absence of new touch, button or unlock commands. It cannot detect every transient frame during the change. The emulator used a synthetic route through the native relay. Physical Fold7 evidence above is from an earlier build.
+
+A separate signed upgrade from build 63 to 64 on the emulator retained pairing, miles and the user’s decision to deny notifications. With notifications denied, the foreground dashboard kept guidance through a simulated fold and cleared stale directions after a disconnect.
+
+To repeat this [foldable test](../android/tests/dashboard_emulator.py) with the bundled APK, run the following from the repository root on a configured emulator host.
+
+```sh
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/dashboard_emulator.py --fold
+```
+
 ## Signed package checks
 
 Build 48 passed all three short-window cases and the foreground recovery check. A separate signed upgrade from build 46 to build 48 retained the pairing and the choice of miles. Build 49 adds the legacy-client guard. Its foreground test passed the unavailable viewer, expiry, connection loss, vehicle exit, backgrounding and dashboard-disabled message checks. Its 16 session cases include an already sent wake, a game-opened session and a legacy client against a host that advertises header support.
