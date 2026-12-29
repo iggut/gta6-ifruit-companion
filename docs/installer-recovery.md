@@ -132,4 +132,33 @@ On VISE, both RC1 and build 65 can log `1.0.0`. The RC1 ZIP digest starts with `
 - Four additional RC1 profiles used copied stock Vodka or Bogdy binaries, VISE 0.9.8, mixed-case plugin names and a path containing Cyrillic text and spaces. On Linux and under Wine each completed upgrade, rollback, reinstallation, removal and restoration. Each retained 11 unrelated files with unchanged contents and modification times, and ended with exactly one companion plugin.
 - All 13 PengVIn installer tests and 46 VISE installer tests passed on Linux. Under Wine the VISE suite passed 43 and skipped three POSIX link or case-alias checks. Two complete packaging runs matched across all nine assets. Both game plugins and the signed Android APK stayed unchanged from the preceding local build 65 bundle.
 
-These are installation checks on disposable profiles. They leave native Windows, manager-driven upgrades and post-upgrade gameplay for separate tests.
+These checks used disposable profiles. The next section covers gameplay. Native Windows and manager-driven upgrades still need separate tests.
+
+### Playing after an RC1 upgrade
+
+On stock Vodka and experimental Bogdy under Proton, Android **kept its pairing and recordings through both the upgrade and desktop rollback**. We paired once per runner. RC1 served Android build 63. After the desktop update the app upgraded in place to build 65. When we rolled the desktop back, setup served build 63 again. We kept the newer Android app installed and reopened Camera without a second QR.
+
+For a desktop rollback, close the game and use **rollback** from the same extracted installer that performed the upgrade. Reopen the existing app before trying another QR. These tests did not require clearing app data or installing an older APK. If the address or pairing changed, see the [pairing guide](guide.md#pair-android-without-a-camera).
+
+| Runner | Desktop / Android | Seconds on Android | Frames on Android / PC copy | Longest frame interval on Android / PC (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Vodka | RC1 / 63 | 6.69 | 171 / 170 | 64.80 / 64.80 |
+| Vodka | Local update / 65 | 6.69 | 171 / 170 | 67.23 / 67.23 |
+| Vodka | Local update / 65, past PC limit | 73.28 | 1861 / none | 74.76 / — |
+| Vodka | RC1 rollback / 65 | 6.50 | 167 / 166 | 67.92 / 67.93 |
+| Bogdy | RC1 / 63 | 6.41 | 159 / 158 | 65.88 / 65.88 |
+| Bogdy | Local update / 65 | 6.31 | 157 / 156 | 69.66 / 69.66 |
+| Bogdy | Local update / 65, past PC limit | 73.80 | 1795 / none | 80.60 / — |
+| Bogdy | RC1 rollback / 65 | 6.45 | 161 / 161 | 63.79 / 63.79 |
+
+[Frame counts and intervals for all 14 recordings](vise-upgrade-65.csv)
+
+Both long pans saved only the Android recording, as [expected after the PC limit](long-recording.md). After the first minute, 175 consecutive-frame comparisons on Vodka and 194 on Bogdy showed movement. We counted a change when the mean absolute difference between 32 × 32 grayscale thumbnails exceeded three levels.
+
+#### Test conditions on December 29, 2026
+
+- The runner SHA-256 prefixes were `15df4824b8451fc7` for stock Vodka and `c65f9bd6954e8eb4` for Bogdy. We used Proton Experimental, VISE 0.9.8, copied saves and a populated cache with frame generation off. Each launch started from the same copied save. We changed the plugin only while the game was closed, using the new package’s `upgrade-manual` and `rollback` commands. We compared the mapped plugin with the package and checked the current VISE log, game connection and moving Camera view on each launch.
+- The RC1 plugin and APK had SHA-256 prefixes `49cf07984c50b7df` and `0c7e7e749e71b185`. The local plugin and APK had prefixes `453154fcab67acc5` and `22df30c281b3ceb8`. We compared full digests. The private configuration, pairing file, TLS certificate and key were unchanged from the first pairing.
+- A disposable Android 16 emulator used the desktop QR payload directly. Each short pan started with the Record button and stopped with an injected Volume Down event. We checked each saved file on Android against its exported copy, decoded every frame and rechecked earlier file hashes after the update and rollback.
+- We ran the steps individually on stock Vodka and used the scripted sequence on Bogdy. The original game plugins and all 108 files checked in the original save folders matched their pre-test hashes.
+- The [repeatable check](camera-signed.md#keep-the-same-pairing-across-a-desktop-update) uses the emulator network. It does not measure handset Wi-Fi, optical QR scanning, physical keys, Android downgrades or behavior on a fresh Proton profile. One run per stage cannot establish a performance trend.

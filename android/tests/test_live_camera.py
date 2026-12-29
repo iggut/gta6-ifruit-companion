@@ -1,14 +1,17 @@
 """Local checks for Camera Pro's device test assertions. No ADB calls."""
+import hashlib
 import io
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 from PIL import Image
 
 import camera_emulator
 import emulator
 import live_camera
+import live_upgrade
 
 
 class PairingTarget(unittest.TestCase):
@@ -25,6 +28,63 @@ class PairingTarget(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         live_camera.check_target('http://127.0.0.1:18767', expected)
+
+
+class HostUpgrade(unittest.TestCase):
+    @patch('live_camera.urllib.request.urlopen')
+    def test_reject_wrong_apk_without_overwriting_download(self, request):
+        with tempfile.TemporaryDirectory() as root:
+            scratch = Path(root)
+            pinned = scratch / 'trusted.apk'
+            pinned.write_bytes(b'earlier')
+            request.side_effect = [io.BytesIO(b'earlier'), io.BytesIO(b'newer')]
+            path = live_camera.bundled_apk(scratch, 'http://localhost', pinned)
+            with self.assertRaises(ValueError):
+                live_camera.bundled_apk(scratch, 'http://localhost', pinned)
+            self.assertEqual(path.read_bytes(), b'earlier')
+
+    @patch('live_upgrade.shell')
+    @patch('live_upgrade.saved')
+    def test_previous_files_must_be_unchanged(self, saved, shell):
+        clips = {'original': 'abc', 'copy': 'def'}
+        for paths in ({'original'}, {'original', 'copy', 'extra'}):
+            saved.return_value = paths
+            with self.assertRaises(AssertionError):
+                live_upgrade.check_files(clips)
+        saved.return_value = set(clips)
+        shell.side_effect = ['abc original', 'def copy', 'abc original', 'xyz copy']
+        live_upgrade.check_files(clips)
+        with self.assertRaises(AssertionError):
+            live_upgrade.check_files(clips)
+
+    def test_roll_back_host_only_without_pairing_again(self):
+        names = ('check_target', 'connect', 'capture', 'shell', 'require_avd',
+                 'check_installed', 'check_files', 'wait_for', 'bundled_apk', 'adb')
+        mocks = {name: MagicMock() for name in names}
+        previous, current = Path('previous.apk'), Path(__file__)
+        scratch = Path('scratch')
+        download = scratch / 'iFruitCompanion.apk'
+        mocks['bundled_apk'].return_value = download
+        with patch.multiple(live_upgrade, **mocks), patch('builtins.input'), patch('builtins.print'):
+            live_upgrade.exercise(scratch, 'local', 'origin', previous, current, True)
+        mocks['connect'].assert_called_once_with(scratch, 'local', 'origin', pinned=previous)
+        self.assertEqual(mocks['bundled_apk'].call_args_list, [
+            call(scratch, 'local', current), call(scratch, 'local', previous)])
+        mocks['adb'].assert_called_once_with('install', '--no-incremental', '-r', download)
+        self.assertEqual([c.args[2] for c in mocks['capture'].call_args_list],
+                         ['previous', 'upgrade', 'long', 'rollback'])
+        digest = hashlib.sha256(current.read_bytes()).hexdigest()
+        self.assertEqual(mocks['check_installed'].call_args_list, [call(digest), call(digest)])
+
+    @patch('live_upgrade.video_deltas')
+    def test_long_clip_needs_motion_after_deadline(self, deltas):
+        with self.assertRaisesRegex(AssertionError, 'ended early'):
+            live_upgrade.check_long(Path('clip'), [0, 59])
+        deltas.return_value = [4000, 3072]
+        with self.assertRaisesRegex(AssertionError, 'No motion'):
+            live_upgrade.check_long(Path('clip'), [0, 60, 72])
+        deltas.return_value = [0, 3073]
+        live_upgrade.check_long(Path('clip'), [0, 60, 72])
 
 
 class ScreenCapture(unittest.TestCase):

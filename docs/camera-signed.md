@@ -56,3 +56,21 @@ python3 android/tests/live_camera.py --isolated-game https://192.168.1.20:9768 \
 ```
 
 Run one test at a time. Use `--desktop-port` for a non-default desktop setup port. The [test](../android/tests/live_camera.py) creates a new emulator, refuses an occupied ADB serial, checks the AVD identity and removes temporary storage at exit. Use only an earlier app you trust, signed by the same key. The upgrade check uses the emulator’s host alias for a local fixture. Existing game and phone profiles are unnecessary.
+
+### Keep the same pairing across a desktop update
+
+Use [live_upgrade.py](../android/tests/live_upgrade.py) to test two signed packages against the same game profile. Use an isolated profile with backed-up saves, a fixed Android address and port, and a copy of each trusted APK outside the installation. The previous and current APK must differ and support the same Camera Pro shortcuts. Keep this emulator running until all three launches finish. The test uses the same prerequisites as above.
+
+1. Start the earlier plugin and open Camera on a detailed scene. Start the test below. It checks the APK served by the game against the earlier file and pairs a fresh emulator using the desktop QR payload.
+2. At the first prompt, close the game, upgrade the desktop plugin, relaunch and reopen Camera. Leave the pairing files alone. Press Enter in the test terminal. The script checks the new download, updates Android in place and opens Camera without a new QR.
+3. At the second prompt, close the game and roll back **only the desktop plugin**. Reopen the same scene in Camera. Press Enter to test the newer Android app against the earlier host.
+
+```sh
+python3 android/tests/live_upgrade.py --isolated-game https://192.168.1.20:9768 \
+    --previous-apk /path/to/earlier/iFruitCompanion.apk \
+    --current-apk /path/to/newer/iFruitCompanion.apk --long
+```
+
+Each launch must produce a moving Android recording and a PC copy. The test fully decodes both videos and checks the file list and SHA-256 digests again after each change. With `--long`, it also pans for over 70 seconds after the update. That take must have motion after 60 seconds and save only the Android video. Omit the option for a shorter six-file test. The emulator and its recordings are temporary. The script never changes the installed desktop plugin itself.
+
+A failure leaves the desktop at the last step you performed. Close the isolated game before using the [installer recovery instructions](installer-recovery.md#upgrading-from-rc1). This procedure exercises an Android update. Downgrading the APK or clearing app data would invalidate the test.

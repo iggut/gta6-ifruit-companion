@@ -82,25 +82,37 @@ def upgrade(previous, apk):
         print('Signed upgrade reconnected with saved credentials')
 
 
-def connect(scratch, local, expected, previous=None, *, early=False):
+def bundled_apk(scratch, local, pinned):
+    apk = scratch / 'iFruitCompanion.apk'
+    with urllib.request.urlopen(local + '/' + apk.name, timeout=10) as res:
+        data = res.read()
+    if data != pinned.read_bytes():
+        raise ValueError('The running game served a different APK')
+    apk.write_bytes(data)
+    return apk
+
+
+def check_installed(digest):
+    require_avd()
+    package = shell('pm path ' + APP).removeprefix('package:')
+    assert shell('sha256sum', shlex.quote(package)).split()[0] == digest
+    assert not adb('reverse', '--list').strip()
+    print('Installed exact bundled APK', digest)
+
+
+def connect(scratch, local, expected, previous=None, *, early=False, pinned=None):
     require_avd()
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm dismiss-keyguard')
-    apk = scratch / 'iFruitCompanion.apk'
-    with urllib.request.urlopen(local + '/' + apk.name, timeout=10) as res:
-        apk.write_bytes(res.read())
-    pinned = emulator.ROOT / 'pengvin/ifruit-companion/native/assets' / apk.name
-    if apk.read_bytes() != pinned.read_bytes():
-        raise ValueError('The running game served a different APK')
+    if pinned is None:
+        pinned = emulator.ROOT / 'pengvin/ifruit-companion/native/assets/iFruitCompanion.apk'
+    apk = bundled_apk(scratch, local, pinned)
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
     if previous is None:
         adb('install', '--no-incremental', apk)
     else:
         upgrade(previous, apk)
-    package = shell('pm path ' + APP).removeprefix('package:')
-    assert shell('sha256sum', shlex.quote(package)).split()[0] == digest
-    assert not adb('reverse', '--list').strip()
-    print('Installed exact bundled APK', digest)
+    check_installed(digest)
     check_target(local, expected)
     qr = desktop(local, '/secure-qr')
     link = subprocess.check_output(['zbarimg', '-q', '--raw', '-'], input=qr,

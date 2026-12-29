@@ -1,0 +1,15 @@
+host,phase,android_build,recording,frames,seconds,median_ms,p95_ms,max_ms,over250,changes
+Vodka,rc1,63,android,171,6.69,32.65,58.42,64.8,0,33
+Vodka,rc1,63,pc,170,6.66,32.69,58.42,64.8,0,33
+Vodka,upgrade,65,android,171,6.692,32.71,60.27,67.23,0,34
+Vodka,upgrade,65,pc,170,6.642,32.68,60.27,67.23,0,34
+Vodka,long,65,android,1861,73.278,32.94,60.88,74.76,0,842
+Vodka,rollback,65,android,167,6.498,33.31,61.38,67.92,0,31
+Vodka,rollback,65,pc,166,6.463,33.27,61.64,67.93,0,31
+Bogdy,rc1,63,android,159,6.411,42.19,58.93,65.88,0,18
+Bogdy,rc1,63,pc,158,6.364,42.19,58.93,65.88,0,20
+Bogdy,upgrade,65,android,157,6.309,44.11,57.9,69.66,0,24
+Bogdy,upgrade,65,pc,156,6.259,43.67,57.89,69.66,0,24
+Bogdy,long,65,android,1795,73.801,41.07,60.05,80.6,0,984
+Bogdy,rollback,65,android,161,6.445,44.89,55.17,63.79,0,27
+Bogdy,rollback,65,pc,161,6.417,44.66,55.1,63.79,0,27
