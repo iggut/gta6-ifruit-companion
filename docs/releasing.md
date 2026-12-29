@@ -29,7 +29,7 @@ The local build 46 repeat matched all nine assets. A fresh extraction also passe
 
 ## Verify an upgrade from a previous package
 
-Use two trusted local package directories, each with its original `SHA256SUMS.txt`, Linux mod archive and VISE ZIP. They must have different payloads and both must include guided installers. This Linux check executes the installers from those directories. Only use builds you trust independently of the checksum files.
+Use two trusted local package directories, each with its original `SHA256SUMS.txt`, Linux mod archive and VISE ZIP. For an installer-managed upgrade they must have different payloads and both must include guided installers. This Linux check executes the installers from those directories. Only use builds you trust independently of the checksum files.
 
 ```sh
 python3 scripts/test_packaged_upgrade.py "$PREVIOUS_BUILD" "$CURRENT_BUILD" \
@@ -39,3 +39,14 @@ python3 scripts/test_packaged_upgrade.py "$PREVIOUS_BUILD" "$CURRENT_BUILD" \
 Each optional runner argument points to a folder with the corresponding runner executable, VISE libraries and profiles. The test copies those inputs into temporary profiles. It never starts a game or runs an installer on the input folders. Omit both flags to check only PengVIn.
 
 The test starts with status on a fresh profile. It installs the previous build, upgrades to the current one twice, checks status again, rolls back and reinstalls. Both status checks must leave the profile files unchanged. It then removes, restores and removes the package. At every step it compares the entire active mod or plugin with the expected payload and checks the original runner files, dummy save, settings and unrelated mod files. The packages containing Android builds 55 through 58 passed all three consecutive upgrade tests on PengVIn and on copied stock Vodka and Bogdy inputs with VISE 0.9.8. This covers package operations on Linux. Native Windows, launch and live pairing require separate checks.
+
+### Check an upgrade from a manual copy
+
+Run this additional check with trusted release directories for 0.8.0, 0.9.0 and 1.0.0-rc.1. It tests the first upgrade of a manually copied mod or ASI, including versions that shipped without a setup helper. Only the current installer runs. Each directory must contain both original archives and their checksum list.
+
+```sh
+python3 scripts/test_packaged_upgrade.py "$PREVIOUS_BUILD" "$CURRENT_BUILD" --manual \
+  --vodka "$VODKA_APP" --bogdy "$BOGDY_APP"
+```
+
+The test extracts the earlier PengVIn tree or copies its VISE plugin into each temporary profile. It checks status, uses the earlier tarball with `--previous` on PengVIn or the explicit `upgrade-manual` action for VISE, then repeats the regular install, rollback, reinstall, removal and restore checks. The input folders stay outside the temporary profile. For a release with its own installer, run the regular test too. See the [build 65 upgrade results](installer-recovery.md#upgrading-from-rc1).

@@ -111,3 +111,25 @@ On December 29, 2026 we built the revised VISE archive twice. Both copies matche
 - All 44 [installer tests](../vodka/asi/tests/installer.py) passed on Linux. Windows Python under Wine passed 41 and skipped three tests for case aliases and POSIX links. This leaves native Windows unverified.
 - The extracted helper correctly identified two early [phone setup stops](vise-startup.md#when-startup-stops-during-phone-setup) and three successful launches from saved VISE logs on both Python environments. The logs stayed unchanged.
 - The [archive test](../vodka/asi/tests/manual_upgrade.py) first checks a matching external plugin, then exercises manual upgrade and rollback. Both original 0.8.0 and 0.9.0 ZIPs passed on Linux.
+
+## Upgrading from RC1
+
+**Use the newer helper after closing the launcher and game.** These checks cover local build 65 packages. The [published RC1 prerelease](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1) predates the changes. If you used a mod manager, update through that manager. If you used a previous installer, keep the receipt and run **install** from the new package.
+
+| If you copied RC1 by hand | How to check before changing anything | How to upgrade |
+| --- | --- | --- |
+| [PengVIn](../pengvin/ifruit-companion/README.md#guided-installation-from-a-linux-archive) | From the extracted newer package run `python3 install.py status --previous "/path/to/rc1.tar.gz"`. Supply the original RC1 Linux archive. | Run `python3 install.py --previous "/path/to/rc1.tar.gz"` and choose **install**. |
+| [Vodka or experimental Bogdy](../vodka/asi/INSTALL.md#which-upgrade-should-i-use) | Run `python3 install.py status "/path/to/runner"`. Look for **Unmanaged 1.0.0-rc.1 (prerelease)**. | Run `python3 install.py` and choose **upgrade-manual** only if you installed that copy yourself. |
+
+On PengVIn the older helper rejected a manually copied RC1 archive because it already contained a manifest. The new helper verifies that manifest against the files inside the archive, then checks the installed tree. It also accepts the earlier layouts without a manifest. Launcher-managed copies, changed files, duplicate files in the archive and mismatched receipts stop setup. Keep the original archives and any local edits outside the mod directory.
+
+On VISE, both RC1 and build 65 can log `1.0.0`. The RC1 ZIP digest starts with `e033e49bae05a108` and its plugin digest starts with `49cf07984c50b7df`. The helper checks the full plugin digest, labels the prerelease and identifies it again when available for rollback. If a VIper store appears during an interrupted upgrade from a recognized release, the helper stops on retry. Check your manager and keep the store, backup and receipt intact. A mixed-case plugin keeps its name on upgrade and rollback. Restoring a removed plugin creates the standard lowercase `ifruit-companion.asi`.
+
+### Local package checks on December 29, 2026
+
+- The [manual package test](releasing.md#check-an-upgrade-from-a-manual-copy) passed all nine Linux combinations of PengVIn, stock Vodka and experimental Bogdy with the original 0.8.0, 0.9.0 and RC1 packages. The installer-managed RC1 test passed on the same three profiles. Each test checked the previous payload after rollback and preserved synthetic saves, settings and unrelated mods.
+- All three VISE ZIPs passed the [manual upgrade test](../vodka/asi/tests/manual_upgrade.py) on Linux and with Windows Python 3.12.15 under Wine 11.23. The helper refused a modified plugin, a VIper marker and ordinary installation over a manual copy. Declining the guided upgrade left the plugin untouched and created no receipt. A confirmed upgrade saved a byte-identical backup.
+- Four additional RC1 profiles used copied stock Vodka or Bogdy binaries, VISE 0.9.8, mixed-case plugin names and a path containing Cyrillic text and spaces. On Linux and under Wine each completed upgrade, rollback, reinstallation, removal and restoration. Each retained 11 unrelated files with unchanged contents and modification times, and ended with exactly one companion plugin.
+- All 13 PengVIn installer tests and 46 VISE installer tests passed on Linux. Under Wine the VISE suite passed 43 and skipped three POSIX link or case-alias checks. Two complete packaging runs matched across all nine assets. Both game plugins and the signed Android APK stayed unchanged from the preceding local build 65 bundle.
+
+These are installation checks on disposable profiles. They leave native Windows, manager-driven upgrades and post-upgrade gameplay for separate tests.

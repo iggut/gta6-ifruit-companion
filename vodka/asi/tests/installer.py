@@ -374,6 +374,35 @@ class Installer(unittest.TestCase):
             self.assertFalse((self.vault / "setup.lock").exists())
             path.unlink()
 
+    def test_manager_appearing_during_interrupted_upgrade(self):
+        self.manual_copy()
+        marker = self.root / ".VIPER-VISE-store.TOML"
+        for after in (False, True):
+            self.interrupt("upgrade-manual", after=after)
+            before = (self.target.read_bytes(), self.receipt.read_bytes())
+            marker.touch()
+            for action in ("upgrade-manual", "install", "remove", "rollback"):
+                self.assertIn("VIper store", self.invoke(action, False))
+                self.assertEqual(before, (self.target.read_bytes(), self.receipt.read_bytes()))
+            marker.unlink()
+        self.invoke("upgrade-manual")
+        self.invoke("rollback")
+        self.assertEqual(self.target.read_bytes(), b"manual 080")
+
+    def test_rc1_label_and_rollback(self):
+        release = b"RC1 fixture"
+        self.script.write_text(self.script.read_text().replace(
+            runpy.run_path(str(self.script))["MANUAL_RC1"], digest(release)))
+        self.target.write_bytes(release)
+        self.assertIn("1.0.0-rc.1 (prerelease)", self.invoke("status"))
+        self.invoke("install", False)
+        self.assertIn("prerelease", self.guide(f'{self.root}\nupgrade-manual\nyes\n'))
+        self.assertEqual(self.target.read_bytes(), b"one")
+        self.assertIn("1.0.0-rc.1 (prerelease)", self.invoke("status"))
+        self.invoke("rollback")
+        self.assertEqual(self.target.read_bytes(), release)
+        self.assertIn("1.0.0-rc.1 (prerelease)", self.invoke("status"))
+
     def test_resume_needs_intact_original(self):
         self.manual_copy()
         self.interrupt("upgrade-manual")

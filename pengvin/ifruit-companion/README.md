@@ -40,7 +40,7 @@ The default location is `$XDG_DATA_HOME/PengVIn/mods`, normally `~/.local/share/
 | Finish an interrupted change | `python3 install.py resume` |
 | Remove the managed mod | Disable it in the launcher first. Close PengVIn and [uninstall the optional renderer helper](#automatic-updates-on-linux) if you installed it. Run `python3 install.py remove`. |
 
-For an older manual build, supply the exact original archive. Every file must match. If it is unavailable or you have local edits, back up the whole mod outside the mods folder and move it aside before installing. Keep any personal files separately. A launcher-managed installation always stays with the launcher.
+For a first upgrade of a mod you copied by hand, run the newer package’s helper with `--previous` and the original archive. This includes the 1.0.0-rc.1 prerelease, which shipped with a file manifest. Every file must match. If the earlier helper installed the mod, use **install** without `--previous`. If it is unavailable or you have local edits, back up the whole mod outside the mods folder and move it aside before installing. Keep any personal files separately. A launcher-managed installation always stays with the launcher.
 
 Keep your extracted package for repairs. The installer stages complete folders in `mods/.pengvin/ifruit-installer` and switches them with a Linux atomic rename. Use a local filesystem supporting directory exchange. If setup stops, run **status** and follow its instructions. A pending switch can be completed with **resume**. The installer never merges changed files. Restore any changed files from your trusted backup before retrying.
 

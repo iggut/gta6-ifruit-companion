@@ -192,6 +192,45 @@ class Installer(unittest.TestCase):
         self.assertFalse((self.target / install.MANIFEST).exists())
         self.cli("install")
 
+    def test_manual_archive_with_manifest(self):
+        previous = self.root / "manual.tar.gz"
+        with tarfile.open(previous, "w:gz") as archive:
+            archive.add(self.two, arcname=install.MOD)
+        shutil.copytree(self.two, self.target)
+        self.cli("install", code=1)
+        marker = self.target / ".pengvin-browser.json"
+        marker.touch()
+        self.assertIn("launcher", self.cli("install", "--previous", previous, code=1))
+        marker.unlink()
+        # A locally regenerated inventory must still match the original archive.
+        (self.target / "sdk/two").write_text("modified")
+        (self.target / install.MANIFEST).write_bytes(install.listing(self.target))
+        self.cli("install", "--previous", previous, code=1)
+        self.assertFalse(self.vault.exists())
+        (self.target / "sdk/two").write_text("two")
+        (self.target / install.MANIFEST).write_bytes(install.listing(self.target))
+        self.cli("status", "--previous", previous)
+        self.assertFalse(self.vault.exists())
+        self.cli("install", "--previous", previous)
+        self.cli("install", "--previous", previous, code=1)
+        self.assertEqual(install.inspect(self.target), install.inspect(self.one))
+        self.cli("rollback")
+        self.assertEqual(install.inspect(self.target), install.inspect(self.two))
+
+    def test_previous_manifest_must_match_archived_files(self):
+        previous = self.root / "manual.tar.gz"
+        (self.two / "sdk/two").write_text("changed after packaging")
+        with tarfile.open(previous, "w:gz") as archive:
+            archive.add(self.two, arcname=install.MOD)
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            install.previous_build(previous)
+        (self.two / install.MANIFEST).write_bytes(install.listing(self.two))
+        with tarfile.open(previous, "w:gz") as archive:
+            archive.add(self.two, arcname=install.MOD)
+            archive.add(self.two / install.MANIFEST, arcname=install.MOD + "/" + install.MANIFEST)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            install.previous_build(previous)
+
     def test_pengvin_mapped_copy_after_unlink(self):
         self.do("install")
         proc = self.root / "proc"

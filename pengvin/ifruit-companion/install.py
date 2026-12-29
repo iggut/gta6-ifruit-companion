@@ -75,11 +75,20 @@ def previous_build(path):
             if member.isdir():
                 continue
             name = "/".join(parts[1:])
-            require(member.isfile() and name and name not in entries and name != MANIFEST,
-                    "Expected a previous Linux archive without an installer manifest.")
+            require(member.isfile() and name and all(p not in ("", ".") for p in parts),
+                    "Unexpected file in previous Linux archive.")
+            require(name not in entries, f"Duplicate file in previous Linux archive: {name}")
             with archive.extractfile(member) as f:
                 entries[name] = hashlib.file_digest(f, "sha256").hexdigest()
-    return hashlib.sha256(b"previous\0" + inventory(entries)).hexdigest()
+    manifest = entries.pop(MANIFEST, None)
+    content = inventory(entries)
+    if manifest is None:
+        # Retain the identity used by older receipts for unmanifested copies.
+        content = b"previous\0" + content
+    else:
+        require("install.py" in entries and manifest == hashlib.sha256(content).hexdigest(),
+                "Previous archive manifest does not match its files. Use the original Linux archive.")
+    return hashlib.sha256(content).hexdigest()
 
 
 def inspect(root, *, allow_previous=False):

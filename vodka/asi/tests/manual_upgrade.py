@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test a packaged VISE installer against the released manual 0.8.0 or 0.9.0 archive."""
+"""Test a packaged VISE installer against the original VISE release archives."""
 import argparse
 from pathlib import Path
 import unittest
@@ -7,8 +7,9 @@ from zipfile import ZipFile
 
 import installer
 
-# Full VISE ZIP digests from the aVIary 0.8.0 listing and GitHub 0.9.0 release.
+# Full VISE ZIP digests from the aVIary 0.8.0 listing and GitHub release assets.
 RELEASES = {
+    "e033e49bae05a108eb596ca178d742a21831700a20cb88ef01c364c5eaa0975b": "1.0.0-rc.1",
     "3b5d1f3f2361c4d83a54ad8a390011514618888068ecaf825d7b61ec8e214053": "0.8.0",
     "cf0739d97970b4ba6006a7f8260bcda6dba14c97773ba5cfdece5bd5e364fd4b": "0.9.0",
 }
@@ -46,7 +47,13 @@ class ArchiveUpgrade(installer.Installer):
         self.assertFalse(self.vault.exists())
 
         self.target.write_bytes(previous)
-        self.assertIn(f"Unmanaged {version}", self.invoke("status"))
+        status = self.invoke("status")
+        self.assertIn(f"Unmanaged {version}", status)
+        if version == "1.0.0-rc.1":
+            self.assertIn("prerelease", status)
+        self.assertIn("No files changed", self.guide(f'"{self.root}"\nupgrade-manual\nno\n'))
+        self.assertEqual(self.target.read_bytes(), previous)
+        self.assertFalse(self.vault.exists())
         marker = self.root / ".viper-vise-store.toml"
         marker.touch()
         self.invoke("upgrade-manual", False)
@@ -69,7 +76,7 @@ class ArchiveUpgrade(installer.Installer):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("previous", type=Path, help="Original v0.8.0 or v0.9.0 VISE ZIP")
+    parser.add_argument("previous", type=Path, help="Original v0.8.0, v0.9.0 or v1.0.0-rc.1 VISE ZIP")
     parser.add_argument("package", type=Path, help="VISE ZIP built from this checkout")
     args = parser.parse_args()
     result = unittest.TextTestRunner().run(ArchiveUpgrade(args.previous, args.package))

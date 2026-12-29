@@ -18,7 +18,12 @@ EXPECTED = "@ASI_SHA256@"
 # This identifies the build only. The user must opt into taking over a manual copy.
 MANUAL_080 = "aa9a56dc1a61594c78073f68f2513dd6a138e391048082d541dc40d454ad2214"
 MANUAL_090 = "d9212243a0fc5879e36f53de8ce76534c0a40844e11f83a9a8ac53e42afc2d94"
-MANUAL_RELEASES = {MANUAL_080: "0.8.0", MANUAL_090: "0.9.0"}
+MANUAL_RC1 = "49cf07984c50b7dfe494c414c388a067b96be27e718264d92d7484800b92aba8"
+MANUAL_RELEASES = {
+    MANUAL_080: "0.8.0",
+    MANUAL_090: "0.9.0",
+    MANUAL_RC1: "1.0.0-rc.1 (prerelease)",
+}
 PLUGIN = "ifruit-companion.asi"
 RUNNERS = ("vodka.exe", "victory-amd.exe")
 
@@ -358,14 +363,17 @@ def manage(action, root):
     if manual:
         check(action in ("setup", "status", "upgrade-manual"),
               f"Unmanaged {manual} plugin. Use upgrade-manual only for your own manual copy.")
-        manual_upgrade_allowed(root)
         record = Receipt(current, None)
     else:
         record = state(receipt, current)
+    # The receipt is created before replacing the plugin. Interrupted manual
+    # upgrades look like installs from a known release, even after replacement.
+    pending_release = record.operation == "install" and record.installed in MANUAL_RELEASES
+    if manual or pending_release:
+        manual_upgrade_allowed(root)
     if action == "upgrade-manual":
-        check(manual or (record.operation == "install" and record.installed in MANUAL_RELEASES
-                         and record.pending == EXPECTED),
-              "Expected an unmanaged copy of the released 0.8.0 or 0.9.0 plugin.")
+        check(manual or (pending_release and record.pending == EXPECTED),
+              "Expected a manual copy of the original 0.8.0, 0.9.0 or 1.0.0-rc.1 plugin.")
         action = "install"
 
     def recheck():
@@ -373,7 +381,7 @@ def manage(action, root):
               and (read(target) if plain(target) else None) == old
               and (not plain(receipt) if manual else state(receipt, current) == record),
               "Installation changed. Try again.")
-        if manual:
+        if manual or pending_release:
             manual_upgrade_allowed(root)
 
     applied = record.operation is not None and current == record.pending
@@ -400,6 +408,10 @@ def manage(action, root):
         else:
             print("Plugin:", "absent" if current is None else
                   "matches this package" if current == EXPECTED else "different managed build")
+            if current in MANUAL_RELEASES:
+                print("Installed release:", MANUAL_RELEASES[current])
+        if previous in MANUAL_RELEASES:
+            print("Rollback would restore:", MANUAL_RELEASES[previous])
         diagnose(root, target)
         if action == "status":
             print("Unmanaged SHA-256:" if manual else "Managed SHA-256:", current or "absent")

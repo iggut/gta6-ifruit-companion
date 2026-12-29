@@ -21,7 +21,7 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def unpack(build, dest):
+def unpack(build, dest, *, manual=False):
     # These are locally trusted builds. Check for stale/mixed artifacts before
     # executing any installer. An adjacent checksum list cannot establish trust.
     lines = (build / 'SHA256SUMS.txt').read_text().splitlines()
@@ -31,7 +31,7 @@ def unpack(build, dest):
     with tarfile.open(build / PENGVIN) as package:
         package.extractall(dest, filter='data')
     with zipfile.ZipFile(build / VISE) as package:
-        for name in ('install.py', PLUGIN):
+        for name in ((PLUGIN,) if manual else ('install.py', PLUGIN)):
             package.extract(name, dest / 'vise')
 
 
@@ -43,7 +43,7 @@ def payload(path):
     return {p.relative_to(path): digest(p) for p in path.rglob('*') if p.is_file()}
 
 
-def exercise(work, name, runner=None):
+def exercise(work, name, runner=None, *, manual=None):
     profile = work / f'Profile with spaces · {name}'
     profile.mkdir()
     if runner:
@@ -77,10 +77,10 @@ def exercise(work, name, runner=None):
     if not old or not new or old == new:
         raise ValueError(f'{name} requires two different packaged payloads')
 
-    def step(build, action, expected):
+    def step(build, action, expected, *options):
         before = payload(profile) if action == 'status' else None
         script = work / build / package / 'install.py'
-        subprocess.run([sys.executable, '-I', script, action, *arguments], check=True, cwd=work,
+        subprocess.run([sys.executable, '-I', script, action, *arguments, *options], check=True, cwd=work,
                        env=dict(os.environ, HOME=str(work), XDG_DATA_HOME=str(work / 'data'),
                                 XDG_CONFIG_HOME=str(work / 'config')), timeout=90)
         if action == 'status' and payload(profile) != before:
@@ -91,9 +91,20 @@ def exercise(work, name, runner=None):
             raise ValueError(f'{name} changed unrelated data during {build} {action}')
 
     step('new', 'status', None)
-    step('old', 'install', old)
+    if manual is None:
+        step('old', 'install', old)
+        step('new', 'install', new)
+    elif runner:
+        shutil.copyfile(work / 'old' / item, target)
+        step('new', 'status', old)
+        step('new', 'upgrade-manual', new)
+    else:
+        shutil.copytree(work / 'old' / item, target)
+        previous = (manual / PENGVIN).resolve()
+        step('new', 'status', old, '--previous', previous)
+        step('new', 'install', new, '--previous', previous)
     # A repeated install must leave the original build available for rollback.
-    for action, expected in [('install', new), ('install', new), ('status', new), ('rollback', old),
+    for action, expected in [('install', new), ('status', new), ('rollback', old),
                              ('install', new), ('remove', None), ('rollback', new),
                              ('remove', None)]:
         step('new', action, expected)
@@ -106,13 +117,16 @@ if __name__ == '__main__':
     parser.add_argument('current', type=Path, help='trusted current package directory')
     parser.add_argument('--vodka', type=Path, help='input folder with vodka.exe and VISE')
     parser.add_argument('--bogdy', type=Path, help='input folder with victory-amd.exe and VISE')
+    parser.add_argument('--manual', action='store_true',
+                        help='copy the original release by hand and use only the new installer')
     args = parser.parse_args()
+    manual = args.previous if args.manual else None
     with tempfile.TemporaryDirectory(prefix='ifruit-packages-') as scratch:
         root = Path(scratch)
-        unpack(args.previous, root / 'old')
+        unpack(args.previous, root / 'old', manual=args.manual)
         unpack(args.current, root / 'new')
-        exercise(root, 'PengVIn')
+        exercise(root, 'PengVIn', manual=manual)
         if args.vodka:
-            exercise(root, 'Vodka', (args.vodka, 'vodka.exe'))
+            exercise(root, 'Vodka', (args.vodka, 'vodka.exe'), manual=manual)
         if args.bogdy:
-            exercise(root, 'Bogdy', (args.bogdy, 'victory-amd.exe'))
+            exercise(root, 'Bogdy', (args.bogdy, 'victory-amd.exe'), manual=manual)
