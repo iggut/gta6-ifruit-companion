@@ -42,6 +42,8 @@ python3 install.py install "/path/to/runner"
 
 ### Which upgrade should I use?
 
+**Plugin matches this package. No installer receipt.** Your plugin already matches the one in this ZIP. Guided setup and **status** check the installation and the latest VISE log without changing any files. Keep using the original mod manager or manual method for updates and removal. Matching files alone cannot tell you which tool installed the plugin.
+
 - **Mod manager** — Update through the same manager. If a VIper store is present, the manual upgrade option is disabled. Leave the store in place.
 - **Previous checked install** — Run the new package's **install** command. It keeps the last managed plugin for rollback.
 - **I copied the 0.8.0 or 0.9.0 plugin myself** — Keep your original ZIP. Run **status** with the new package. If it identifies the unmanaged plugin as an exact match for your original release, use guided setup, type `upgrade-manual`, check the folder and confirm with `yes`. The command-line equivalent is `python3 install.py upgrade-manual "/path/to/runner"`. Use this only for an installation you manage by hand. A checksum cannot tell who installed a file.
@@ -81,7 +83,7 @@ These settings affect the whole game and may reduce performance. The runner must
 
 Check the UTC log time against your launch. For this build, look for `iFruit 1.0.0 ready` alongside the load confirmation. The report uses the latest startup header in the last 4 MiB and prints only known results. It cannot confirm a live connection. Missing, incomplete or changing logs can leave the result uncertain. Check again after loading. Guided setup and **status** include this check after the installation checks pass. Keep the game closed for those commands.
 
-- If the log ends at map sprite setup and the screen stays blank, keep a private copy of the log. Once the game closes, retry with the same settings. This message alone gives no cause. Keep your saves and pairing.
+- If the log ends at **phone home and grid setup**, **phone flow setup** or **map sprite setup**, VISE has reached a step that also occurs on successful launches. Let loading continue if you see progress. If startup stays blank and the log stops changing, keep a private copy of the log. Once the game closes, retry once with the same settings. Keep your saves, pairing and cache. The last message alone cannot identify the cause.
 - If the scan finished without confirming iFruit, check which plugins folder your launcher uses and whether the manager enabled the plugin.
 - **Gamepad readiness unconfirmed** can be normal during loading. The plugin can load minutes before the game accepts phone input. If shader progress looks stuck, compare the number of pipelines ready. The percentage can stay the same while the count rises. Let the game finish loading, enter Story Mode and run the check again. Keep your cache, saves and pairing.
 - If gamepad injection is unavailable, enable SDL3 in Vodka and restart. If positional touch is unavailable, try the navigation buttons.

@@ -92,6 +92,49 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"manual")
         self.assertFalse(self.vault.exists())
 
+    def test_phone_setup_before_load_and_after_retry(self):
+        self.invoke("install")
+        for marker, label in [
+            ("game ui: phone home and grid hooks installed", "phone home and grid setup"),
+            ("game ui: phone flow hook installed", "phone flow setup"),
+        ]:
+            with self.subTest(stage=label):
+                path = self.log("loaded plugin 'ifruit-companion.asi'", "Android tile registered",
+                                "vise_core bootstrap started; version=0.9.8; root=PRIVATE", marker)
+                before = path.read_bytes()
+                for report in (self.invoke("diagnose"), self.invoke("status"),
+                               self.guide(str(self.root) + "\n\n")):
+                    self.assertIn(label, report)
+                    self.assertIn("before any confirmed iFruit load", report)
+                    self.assertIn("same settings", report)
+                    self.assertIn("pairing and saves", report)
+                    self.assertNotIn("Android tile registered", report)
+                    self.assertNotIn("PRIVATE", report)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(self.target.read_bytes(), b"one")
+                self.log(marker, "iFruit host: vodka.exe", "iFruit 1.0.0 ready",
+                         "loaded plugin 'ifruit-companion.asi'", "Android tile registered")
+                report = self.invoke("diagnose")
+                self.assertIn("Android tile registered", report)
+                self.assertNotIn("retry", report)
+
+    def test_phone_setup_advice_requires_exact_final_marker(self):
+        marker = "game ui: phone flow hook installed"
+        for messages, expected in [
+            ((marker + " PRIVATE",), "load unconfirmed"),
+            ((marker, "PRIVATE"), "load unconfirmed"),
+            (("iFruit host: vodka.exe", marker), "initialization started"),
+            (("plugin directory load complete: loaded=5, failed=0, plain=0", marker),
+             "without confirming iFruit"),
+            ((marker, "game ui map sprites: ready"), "map sprite setup"),
+        ]:
+            with self.subTest(messages=messages):
+                self.log(*messages)
+                report = self.invoke("diagnose")
+                self.assertIn(expected, report)
+                self.assertNotIn("phone flow setup", report)
+                self.assertNotIn("PRIVATE", report)
+
     def test_diagnose_last_attachment_only(self):
         self.log("iFruit host: vodka.exe", "Positional touch ready", "iFruit 1.0.0 ready",
                  "loaded plugin 'ifruit-companion.asi'", "iFruit virtual gamepad ready (XInput hook)",
@@ -473,6 +516,36 @@ runpy.run_path(script, run_name='__main__')
         self.guide(path + "remove\nyes\n")
         self.assertFalse(self.target.exists())
         self.guide(path + "rollback\nyes\n")
+        self.assertEqual(self.target.read_bytes(), b"one")
+
+    def test_matching_external_plugin_is_read_only(self):
+        self.target.write_bytes(self.payload.read_bytes())
+        self.log("iFruit host: vodka.exe", "loaded plugin 'ifruit-companion.asi'",
+                 "Android tile registered")
+        for manager in (False, True):
+            if manager:
+                (self.root / ".viper-vise-store.toml").write_text("unchanged")
+            with self.subTest(manager=manager):
+                for report in (self.invoke("status"), self.guide(f"{self.root}\nremove\nyes\n")):
+                    self.assertIn("matches this package", report)
+                    self.assertIn("mod manager", report)
+                    self.assertIn("Android tile registered", report)
+                    self.assertNotIn("Managed SHA-256:", report)
+                    self.assertNotIn("Remove the managed plugin", report)
+                for action in ("install", "upgrade-manual", "rollback", "remove"):
+                    self.assertIn("mod manager", self.invoke(action, False))
+                self.assertFalse(self.vault.exists())
+                self.assertEqual(self.target.read_bytes(), b"one")
+        self.assertEqual((self.root / ".viper-vise-store.toml").read_text(), "unchanged")
+
+    def test_matching_external_plugin_still_checks_package_and_receipt(self):
+        self.target.write_bytes(self.payload.read_bytes())
+        self.payload.write_bytes(b"other")
+        self.assertIn("Package mismatch", self.invoke("status", False))
+        self.payload.write_bytes(b"one")
+        self.vault.mkdir()
+        self.receipt.write_text(json.dumps(dict(installed=digest(b"old"), previous=None)))
+        self.assertIn("changed outside", self.invoke("status", False))
         self.assertEqual(self.target.read_bytes(), b"one")
 
     def test_guided_unmanaged(self):

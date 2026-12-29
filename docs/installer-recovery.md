@@ -100,3 +100,14 @@ python3 vodka/asi/tests/manual_upgrade.py \
   /path/to/v0.9.0/ifruit-companion-vodka-vise.zip \
   dist/v1.0.0/ifruit-companion-vodka-vise.zip
 ```
+
+## Checking a matching plugin without a receipt
+
+A mod manager can put the exact plugin from the ZIP in the game folder without creating a receipt for this installer. The RC1 installer stops here and asks you to back up the file. The revised local [setup helper](../vodka/asi/INSTALL.md#which-upgrade-should-i-use) recognizes an exact match, checks the package and runner, then shows the last VISE startup result. You can leave the plugin in place. Use its original installation method for changes. A mismatched receipt still stops setup.
+
+On December 29, 2026 we built the revised VISE archive twice. Both copies matched byte for byte. Compared with the RC1 archive, only the helper and its installation guide changed. These checks cover the updated local archive.
+
+- Four disposable profiles covered stock Vodka and experimental Bogdy with Linux Python and Windows Python under Wine. Each used the actual runner and VISE files, the matching plugin in a mixed-case path, synthetic save data and a synthetic settings file. **Status** and guided setup inspected each profile. **Install**, **upgrade-manual**, **rollback** and **remove** were refused. The file inventory, contents and modification times stayed unchanged. No manager or game ran during this check.
+- All 44 [installer tests](../vodka/asi/tests/installer.py) passed on Linux. Windows Python under Wine passed 41 and skipped three tests for case aliases and POSIX links. This leaves native Windows unverified.
+- The extracted helper correctly identified two early [phone setup stops](vise-startup.md#when-startup-stops-during-phone-setup) and three successful launches from saved VISE logs on both Python environments. The logs stayed unchanged.
+- The [archive test](../vodka/asi/tests/manual_upgrade.py) first checks a matching external plugin, then exercises manual upgrade and rollback. Both original 0.8.0 and 0.9.0 ZIPs passed on Linux.

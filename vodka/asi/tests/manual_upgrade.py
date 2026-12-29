@@ -37,6 +37,14 @@ class ArchiveUpgrade(installer.Installer):
             self.assertEqual(new.read("install.py"), source)
             self.script.write_bytes(source)
             self.payload.write_bytes(payload)
+        # A mod manager may have already installed just the ASI.
+        self.target.write_bytes(payload)
+        self.assertIn("matches this package", self.invoke("status"))
+        self.assertIn("mod manager", self.guide(f'"{self.root}"\nremove\nyes\n'))
+        self.invoke("remove", False)
+        self.assertEqual(self.target.read_bytes(), payload)
+        self.assertFalse(self.vault.exists())
+
         self.target.write_bytes(previous)
         self.assertIn(f"Unmanaged {version}", self.invoke("status"))
         marker = self.root / ".viper-vise-store.toml"

@@ -145,9 +145,18 @@ def startup_report(lines):
         if any(line.startswith(b"plugin directory load complete:") for line in session):
             return ["VISE finished scanning plugins without confirming iFruit.",
                     "Check the active plugins folder and whether the manager enabled the plugin."]
-        if lines[-1] == b"[INFO] game ui map sprites: ready":
-            return ["Log ends at VISE map sprite setup, before any confirmed iFruit load.",
-                    "If startup stays blank, save the log. Once the game closes, retry with the same settings.",
+        # These markers occur during normal launches too. Only name a stage
+        # when the log ends there, and never print arbitrary text from the log.
+        stage = {
+            b"[INFO] game ui: phone home and grid hooks installed": "phone home and grid setup",
+            b"[INFO] game ui: phone flow hook installed": "phone flow setup",
+            b"[INFO] game ui map sprites: ready": "map sprite setup",
+        }.get(lines[-1])
+        if stage:
+            return [f"Log ends at VISE {stage}, before any confirmed iFruit load.",
+                    "If loading is progressing, let it finish and check again.",
+                    "If startup stays blank, save the log privately. "
+                    "Once the game closes, retry once with the same settings.",
                     "Keep your pairing and saves. The last message alone cannot identify the cause."]
         return ["VISE startup recorded, iFruit load unconfirmed. Check again when loading finishes."]
 
@@ -249,7 +258,8 @@ class Receipt(NamedTuple):
 
 def state(receipt, current):
     if not plain(receipt):
-        check(current is None, "Unmanaged plugin found. Back it up outside plugins before installing.")
+        check(current is None, "Unmanaged plugin found. Check its origin. Use the original mod manager "
+              "or see INSTALL.md for manual copies.")
         return Receipt(None, None)
     record = json.loads(read(receipt))
     check(isinstance(record, dict) and set(record) in (
@@ -314,6 +324,12 @@ def guide(target, current, previous, resume, manual=None):
     return None
 
 
+def verified_package():
+    payload = read(Path(__file__).parent / "plugins" / PLUGIN)
+    check(digest(payload) == EXPECTED, "Package mismatch. Extract a fresh copy of the VISE ZIP.")
+    return payload
+
+
 def manage(action, root):
     if action == "diagnose":
         diagnose(root)
@@ -322,7 +338,23 @@ def manage(action, root):
     target, vault, receipt = locations(root)
     old = read(target) if plain(target) else None
     current = digest(old) if old is not None else None
-    manual = MANUAL_RELEASES.get(current) if not plain(receipt) else None
+    # A matching digest identifies the file. Only a receipt establishes
+    # installer ownership. Leave matching external installs read-only.
+    unmanaged = current is not None and not plain(receipt)
+    if unmanaged and current == EXPECTED:
+        check(action in ("setup", "status"),
+              "Plugin already matches this package. Use the original mod manager or manual method for changes.")
+        preflight(root)
+        verified_package()
+        print("Plugin matches this package. No installer receipt. No changes needed.")
+        print("For updates or removal, use the original mod manager or manual method.")
+        diagnose(root, target)
+        if action == "status":
+            print("Unmanaged SHA-256:", current)
+            print("Package SHA-256:", EXPECTED)
+        return
+
+    manual = MANUAL_RELEASES.get(current) if unmanaged else None
     if manual:
         check(action in ("setup", "status", "upgrade-manual"),
               f"Unmanaged {manual} plugin. Use upgrade-manual only for your own manual copy.")
@@ -354,8 +386,7 @@ def manage(action, root):
     if action != "remove":
         preflight(root)
     if action in ("install", "status", "setup"):
-        payload = read(Path(__file__).parent / "plugins" / PLUGIN)
-        check(digest(payload) == EXPECTED, "Package mismatch. Extract a fresh copy of the VISE ZIP.")
+        payload = verified_package()
     if action in ("status", "setup"):
         if record.operation:
             phase = "file change complete" if applied else "file change pending"
