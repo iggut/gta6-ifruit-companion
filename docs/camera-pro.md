@@ -45,7 +45,7 @@ For a take you want to keep, try one viewer first. If two Android phones need th
 
 The shared target applies only while multiple secure camera subscriptions on the same route have recently stalled. A single viewer keeps the ordinary target. This setting leaves the Android tile stream, browser viewers and PC copy selection unchanged.
 
-To check whether sharing activated during a test, see [the desktop diagnostics and measured recording gaps](camera-decisions.md).
+To check whether sharing activated during a test, see [the desktop diagnostics and measured recording gaps](camera-decisions.md). The [paired recording test on Vodka](camera-paired-65.md) shows how a pause can appear in a saved video even when pictures arrive together on the phone.
 
 ## Save a second video from the PC
 

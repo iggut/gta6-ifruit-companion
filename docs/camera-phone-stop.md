@@ -32,6 +32,8 @@ The Fold7 and REDMAGIC 9 Pro recorded the same moving game view at the same time
 
 **Gaps inside the movie remain.** Of the 32 build 60 gaps over 250 ms, one preceded the first timed sample. In 30 others there were additional timestamps between the saved pictures and no interval over 250 ms in the combined desktop and handset observations. This points to a need to trace individual relay decisions. It does not prove packet loss. Across the measured viewfinder windows, Linux memory pressure stalled all active tasks in the game control group for at most 0.196% of a window. System-wide full memory pressure reached 4.578%. These window averages cannot exclude a short stall.
 
+The [build 65 paired test](camera-paired-65.md) traced each relay subscription on stock Vodka. All 15 long recording intervals overlapped slow socket writes. The earlier sessions lack the individual traces needed to assign the same explanation to them.
+
 ## Reproducing the measurement
 
 1. On a separate game profile, install the VISE kit from the local build 58 package. Verify the plugin loaded from that profile. Use the default relay settings, with shared pacing and camera packing disabled. Pair two temporary instrumented apps using the [recording probe](../scripts/benchmark/README.md) and the normal secure QR flow. Compare the network routes on both ends and check that no ADB forward or reverse rules are active. The desktop used router Wi-Fi, as did both phones. ADB was wireless on the Fold7 and USB on the REDMAGIC.

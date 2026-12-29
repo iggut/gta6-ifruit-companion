@@ -883,6 +883,28 @@ python3 scripts/benchmark/camera_decisions.py docs/camera-decisions.json.gz
 
 See [the in-game measurements](../../docs/camera-decisions.md) for how to interpret the counters.
 
+### Paired camera delivery on build 65
+
+The [six paired takes](../../docs/camera-paired-65.md) use the default adaptive policy on stock Vodka. To replay the archived comparison, use Python 3.11 or newer at the project root.
+
+```sh
+set -eu
+results=$(mktemp -d)
+python3 scripts/benchmark/paired_delivery.py docs/camera-paired-65.json.gz "$results/clips.csv" "$results/gaps.csv"
+cmp "$results/clips.csv" docs/camera-paired-65.csv
+cmp "$results/gaps.csv" docs/camera-paired-65-gaps.csv
+python3 -m unittest discover -s scripts/benchmark -p 'test_paired_delivery.py'
+```
+
+For new captures, use the [paired phone procedure](../../docs/camera-phone-stop.md#reproducing-the-measurement) with the current recording probe. Enable `IFRUIT_CAMERA_TRACE=1` as [described above](#diagnose-camera-recording-gaps-in-a-packaged-game). Use standard pacing, separate budgets, normal HTTP framing and no camera packing. Start with an empty report list. Take a snapshot after each pair, before the eight-report ring wraps. Preserve the next two sequence numbers only. Include all decisions and slow writes from each subscription, even those before and after the six-second recording. Verify the handset transfer hash, decode, thumbnail changes, recording route and manual Stop before removing a test video.
+
+The gzip file holds a JSON list in take order. Each entry contains two lists.
+
+- `phones` contains the manual Stop fields `trial`, `phone`, `rows`, `times`, `counters` and `desktop` for both devices. Add the rounded MP4 duration in `duration_ms` and number of changed thumbnail pairs in `changes`. Use the same desktop publications and origin for both phones. Each row contains the publication time, elapsed receipt time and presentation time (−1 for an unsampled picture).
+- `reports` holds two anonymous relay reports. Keep the summary and slow writes under `subscription`. Split each decision into aligned entries in `decisions` (publication time and action) and `decision_us` (decision time and queue residence). Subtract the same origin from publication times in the phone rows, desktop list and relay decisions, leaving the earliest positive. Keep the relative subscription clocks unchanged. Times are integer microseconds unless labeled otherwise.
+
+The verifier tests both assignments against every receipt. A missing assignment fails. Two valid assignments leave phone-specific relay fields blank. The gap table uses strictly more than 250,000 µs between consecutive MP4 frames. The opening preview has no timed left endpoint. For later intervals `overlap_us` measures the intersection of the two selections' time span with socket writes of at least 32,000 µs. `selected` counts intermediate selections absent from the phone log. `unsampled` counts intermediate receipts absent from the MP4. Blank fields indicate unavailable attribution. The numeric archive cannot recheck the MP4 contents or image motion.
+
 ## Native Android controls and returning game pictures
 
 This is a separate measurement from Android sharing to the game. A tap goes from the Android companion to the game and a new camera or phone route comes back. From the repository root, reproduce the [Fold7 results](../../docs/control-response.md) with Python 3.
