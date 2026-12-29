@@ -40,11 +40,39 @@ def stalls(samples, start, stop):
                 io_ms=(b[3]-a[3])/1000)
 
 
-def analyze(data):
+def analyze(data, *, include_status=False):
     blocks = data['blocks']
     timing = compare({'pg': blocks})
     trials = [t for block in blocks for t in block['taps']]
     receipts = [a for block in blocks for _, a in block['arrivals']]
+    rows = []
+    for i, request, mode, publish, stages, camera in exit_events(data, trials, receipts):
+        trial, measurement, arrival = trials[i], timing[i], receipts[i]
+        inbound = round(measurement['local_ms'] - (arrival - request) / 1000, 4)
+        if inbound < -measurement['error_ms']:
+            raise ValueError('Exit arrived before Android event')
+        rows.append(dict(tap=i+1, block=measurement['block'], camera=trial['before'], portrait=trial['after'],
+                         requested_ms=stages['requested_ms'], interval_ms=stages['interval_ms'],
+                         to_request_ms=inbound, **stages['input'],
+                         subscriber_ms=(arrival-publish)/1000, max_tick_ms=stages['max_tick_ms'],
+                         local_ms=measurement['local_ms'], draw_ms=measurement['draw'],
+                         commit_ms=measurement['commit'], error_ms=measurement['error_ms'],
+                         **camera))
+        if include_status:
+            # Offset uncertainty applies only across clocks. A negative value
+            # means the local JPEG arrived before the handset status.
+            status = measurement['status']
+            local = measurement['local_ms']
+            rows[-1].update(status_ms=status,
+                            status_to_local_ms=round(local-status, 4),
+                            status_to_draw_ms=measurement['draw']-status,
+                            mode_to_publish_ms=(publish-mode)/1000,
+                            mode_to_status_ms=round(status-local+(arrival-mode)/1000, 4))
+    return rows
+
+
+def exit_events(data, trials, receipts):
+    """Validate each game transition independently of the viewer's clock."""
     points = sorted(data['points'])
     if not points or any(lost or not 1 <= k <= 10 for _, k, _, _, lost in points):
         raise ValueError('Missing or unknown events')
@@ -54,8 +82,7 @@ def analyze(data):
                    for a, b in zip(samples, samples[1:]))):
         raise ValueError('Invalid pressure counters')
     ticks = [t for t, k, _, _, _ in points if k == TICK]
-    rows = []
-    for i, (trial, measurement, arrival) in enumerate(zip(trials, timing, receipts, strict=True)):
+    for i, (trial, arrival) in enumerate(zip(trials, receipts, strict=True)):
         if trial['action'] != 'exit':
             continue
         old, new = trial['before'], trial['after']
@@ -93,21 +120,15 @@ def analyze(data):
         gaps = [b-a for a, b in zip(span, span[1:])]
         if not gaps or ticks[0] > request or ticks[-1] < publish:
             raise ValueError('Missing game ticks')
-        inbound = round(measurement['local_ms'] - (arrival - request) / 1000, 4)
-        if inbound < -measurement['error_ms']:
-            raise ValueError('Exit arrived before Android event')
-        rows.append(dict(tap=i+1, block=measurement['block'], camera=old, portrait=new,
-                         requested_ms=hold, interval_ms=interval, to_request_ms=inbound,
-                         validate_ms=(check-request)/1000, dispatch_ms=(press-check)/1000,
-                         held_ms=(release-press)/1000, mode_ms=(mode-press)/1000,
-                         watch_ms=(watch-mode)/1000, pixels_ms=(pixels-watch)/1000,
-                         mailbox_ms=(encode-pixels)/1000, jpeg_ms=(publish-encode)/1000,
-                         subscriber_ms=(arrival-publish)/1000, max_tick_ms=max(gaps)/1000,
-                         local_ms=measurement['local_ms'], draw_ms=measurement['draw'],
-                         commit_ms=measurement['commit'], error_ms=measurement['error_ms'],
-                         camera_ms=(mode-opened)/1000, pauses=len(pauses),
-                         pause_ms=sum(pauses)/1000, **stalls(samples, opened, mode)))
-    return rows
+        stages = dict(requested_ms=hold, interval_ms=interval,
+                      input=dict(validate_ms=(check-request)/1000, dispatch_ms=(press-check)/1000,
+                                 held_ms=(release-press)/1000, mode_ms=(mode-press)/1000,
+                                 watch_ms=(watch-mode)/1000, pixels_ms=(pixels-watch)/1000,
+                                 mailbox_ms=(encode-pixels)/1000, jpeg_ms=(publish-encode)/1000),
+                      max_tick_ms=max(gaps)/1000)
+        camera = dict(camera_ms=(mode-opened)/1000, pauses=len(pauses),
+                      pause_ms=sum(pauses)/1000, **stalls(samples, opened, mode))
+        yield i, request, mode, publish, stages, camera
 
 
 if __name__ == '__main__':
@@ -116,13 +137,15 @@ if __name__ == '__main__':
     parser.add_argument('table', type=Path)
     parser.add_argument('--capture', type=Path)
     parser.add_argument('--blocks', type=int, default=2)
+    parser.add_argument('--include-status', action='store_true',
+                        help='show signed differences from Android status and game mode change')
     args = parser.parse_args()
     if args.capture:
         data = capture(args.capture, args.blocks)
-        rows = analyze(data)
+        rows = analyze(data, include_status=args.include_status)
         with args.archive.open('xb') as stream:
             stream.write(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), mtime=0))
     else:
         with gzip.open(args.archive) as stream:
-            rows = analyze(json.load(stream))
+            rows = analyze(json.load(stream), include_status=args.include_status)
     write(args.table, rows)

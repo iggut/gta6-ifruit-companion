@@ -40,14 +40,26 @@ class PengvinControlTest(unittest.TestCase):
             self.assertIsNone(stalls(p, start, stop)['memory_ms'])
 
     def test_reproduce_tables(self):
-        for tag in ['original', 'reuse', 'disabled']:
+        for tag in ['original', 'reuse', 'disabled', '65-off', '65-on']:
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as folder:
                 with gzip.open(DOCS / f'pengvin-exit-{tag}.json.gz') as source:
-                    rows = analyze(json.load(source))
+                    rows = analyze(json.load(source), include_status=tag.startswith('65-'))
                 self.assertEqual(len(rows), 20)
                 table = Path(folder) / 'table.csv'
                 write(table, rows)
                 self.assertEqual(table.read_bytes(), (DOCS / f'pengvin-exit-{tag}.csv').read_bytes())
+
+    def test_status_uses_the_original_handset_clock(self):
+        with gzip.open(DOCS / 'pengvin-exit-original.json.gz') as source:
+            data = json.load(source)
+        extended = analyze(data, include_status=True)
+        for row, original in zip(extended, analyze(data), strict=True):
+            self.assertEqual({k: row[k] for k in original}, original)
+            self.assertAlmostEqual(row['status_to_local_ms'] + row['status_ms'], row['local_ms'])
+            self.assertEqual(row['status_to_draw_ms'] + row['status_ms'], row['draw_ms'])
+            self.assertAlmostEqual(row['mode_to_status_ms'] + row['status_to_local_ms'],
+                                   row['mode_to_publish_ms'] + row['subscriber_ms'])
+        self.assertTrue(any(row['status_to_local_ms'] < 0 for row in extended))
 
     def test_reject_invalid_traces(self):
         with gzip.open(DOCS / 'pengvin-exit-original.json.gz') as source:

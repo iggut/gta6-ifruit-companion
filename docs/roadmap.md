@@ -15,7 +15,7 @@ For every milestone, check the signed or packaged artifacts separately from inst
 
 **Still to verify**
 
-Measure energy with a calibrated instrument and time physical contact to a visible panel change. Repeat the PengVIn Camera exit comparison in a different run order and check the earlier delay after status changed.
+Measure energy with a calibrated instrument and time physical contact to a visible panel change. If the earlier PengVIn delays over 200 ms after status changes recur, trace the game and GPU while waiting for portrait pixels.
 
 | Area | Evidence so far |
 | --- | --- |
@@ -27,7 +27,7 @@ Measure energy with a calibrated instrument and time physical contact to a visib
 | Vodka presentation | The [Vodka queue comparison](swapchain.md) measures the two presentation settings independently. The [build 44 repeat](queue-44.md) covers four more Vodka launches, both phones on PengVIn and a measured REDMAGIC fallback to TCP. Keep the default presentation settings. The repeat did not reproduce a consistent advantage from a shorter queue. |
 | Transport recovery | The [build 45 recovery study](fallback-45.md) compares keeping the live encoder and recreating it when UDP fails. On REDMAGIC, reusing the encoder reduced the controlled interruption from 243 to 115 ms on PengVIn and 294 to 142 ms on Vodka. |
 | Touch response | The [touch-response study](touch-response.md) follows Android touch-down to the first changed desktop picture on both runners. The [native control study](control-response.md) follows Fold7 taps through both games to the returning Camera picture. The [REDMAGIC repeat](control-redmagic.md) compares Android drawing with simultaneous desktop receipts on both games. |
-| Game controls | The [screen matching checks](control-routes.md) cover stale commands, portrait returns and desktop timings. The [PengVIn exit study](pengvin-exit.md) compares game ticks and Android draws with camera buffer reuse on and off. The [Vodka exit study](vodka-control.md) separates input, HUD, GPU and encoding times. |
+| Game controls | The [screen matching checks](control-routes.md) cover stale commands, portrait returns and desktop timings. The [PengVIn exit study](pengvin-exit.md#reverse-order-on-build-65) checks buffer reuse in both launch orders and follows one desktop delay to the wait for portrait pixels. The [Vodka exit study](vodka-control.md) separates input, HUD, GPU and encoding times. |
 | Battery use | The [build 39 battery report](stream-report.md#battery-report-in-build-39) excluded externally powered sessions on both phones. The [playback comparison](playback-charge.md) checks whole-phone current and charge while sharing and playing locally on both games. |
 
 ## Second screen

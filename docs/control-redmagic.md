@@ -17,7 +17,7 @@ All 80 taps in the completed sets produced a matching draw and commit. For 19 of
 
 ## Which delay to investigate
 
-- **PengVIn** had two different kinds of slow exits. On tap 26 Android received the new status at 239 ms, the desktop received its first matching JPEG around 733 ms and Android drew at 815 ms. On tap 34 even status arrived late at 665 ms, followed by desktop receipt around 673 ms and draw at 698 ms. The next useful comparison would time game input dispatch, mode change and first portrait publication together. The current probes cannot distinguish those stages.
+- **PengVIn** had two different kinds of slow exits. On tap 26 Android received the new status at 239 ms, the desktop received its first matching JPEG around 733 ms and Android drew at 815 ms. On tap 34 even status arrived late at 665 ms, followed by desktop receipt around 673 ms and draw at 698 ms. The [follow-up traces](pengvin-exit.md#where-the-wait-after-status-happened) separate input dispatch, mode change and publication. A smaller desktop delay occurred while waiting for portrait pixels. The cause of the original delay on tap 26 remains unknown.
 - **Vodka** had eight exits where the phone drew more than 50 ms after the first desktop receipt. The slowest exit reached the desktop around 216 ms and drew at 338 ms. The median difference for all exits was 28 ms, computed per tap. These runs cannot isolate the contribution of the network from the separate subscriber queues.
 - Once the returned bitmap was decoded, Android drew it within 16 ms on every measured tap. The [Fold7 results](control-routes.md) and [Vodka follow-up](vodka-control.md) used different sessions and plugin versions. This is not a controlled comparison between phones.
 

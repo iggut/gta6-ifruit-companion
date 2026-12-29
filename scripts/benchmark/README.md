@@ -1336,6 +1336,37 @@ python3 scripts/benchmark/pengvin_control.py "$LAB/session.json.gz" "$LAB/sessio
 
 Each point records host microseconds relative to the first USB probe, event number, route, detail and cumulative dropped events. In order, 1–10 denote exit request, validation, game tick, press, release, mode change, portrait watcher registration attempt, portrait pixels, compression start and JPEG publication. The private probe queues events without waiting for the file writer. A nonzero loss count invalidates the trace. Pressure samples contain relative sample start and end, followed by the game's cumulative memory and I/O “some” totals in microseconds. Blank cells indicate missing coverage.
 
+### Reversed launch order and desktop control
+
+The [build 65 comparison](../../docs/pengvin-exit.md#reverse-order-on-build-65) includes a separate desktop control after the Android blocks. Regenerate the four tables with these commands.
+
+```sh
+set -eu
+results=$(mktemp -d)
+for mode in off on; do
+    base="docs/pengvin-exit-65-$mode"
+    python3 scripts/benchmark/pengvin_control.py "$base.json.gz" "$results/$mode.csv" --include-status
+    cmp "$base.csv" "$results/$mode.csv"
+    python3 scripts/benchmark/pengvin_host.py "$base-host.json.gz" "$results/$mode-host.csv"
+    cmp "$base-host.csv" "$results/$mode-host.csv"
+done
+python3 -m unittest discover -s scripts/benchmark -p 'test_pengvin_host.py'
+```
+
+Use `--include-status` on new or archived handset traces for the Android status time, signed desktop receipt minus Android status, draw minus status, and times from game mode change to publication and status. Only differences between machines need clock alignment. Omitting the flag preserves the original table format.
+
+For a new run, check the value of `IFRUIT_CAMERA_READBACK` on the running game process. Start with 0, then use 1 on a fresh copy with all other settings unchanged. For each launch, collect the two Android blocks above. Save a snapshot of the phone data before moving on to the local control. Disconnect the Android preview and keep the game, local viewer, plugin probe and pressure sampler running. Follow the [desktop control reference](#desktop-control-reference), including a known home image and a warmup with one pair. Save the independent viewer log at `$RAM/pg/frames.csv` and the plugin and pressure logs directly under `$RAM`.
+
+```sh
+umask 077
+node scripts/benchmark/control_host.cjs --disposable "$LOCAL_IPV4_PORT" 10 \
+    --after-ready-ms 1050 --home-jpeg "$HOME_JPEG" <"$LAB_CONFIG" >"$RAM/a.jsonl"
+# Stop the viewer and sampler and close the private game before archiving.
+python3 scripts/benchmark/pengvin_host.py "$LAB/host.json.gz" "$LAB/host.csv" --capture "$RAM" --blocks a
+```
+
+The local trace uses the Linux monotonic clock. Times start at the command, with separate fields for WebSocket status, the client's JPEG and the independent observer's JPEG. A negative status difference means the frame arrived first. The analysis checks matching routes, event order, clock coverage and probe loss. Each row describes an exit. The two JPEG consumers can receive different pictures on the same route. Keep all pairing files and pictures private.
+
 ## Long Camera Pro recordings
 
 The [Vodka duration check](../../docs/long-recording.md) follows the phone recording through the optional PC copy deadline. Rebuild the published timing table and run the timeline tests.

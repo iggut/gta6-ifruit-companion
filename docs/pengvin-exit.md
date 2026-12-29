@@ -1,8 +1,40 @@
 # Why PengVIn Camera sometimes takes longer to close
 
-**Buffer reuse reduced the longest waits in this REDMAGIC Wi-Fi test.** On the same executable, the 95th percentile for closing Camera fell from 507 ms with reuse disabled to 289 ms with it enabled. The median changed by only 3.5 ms. The biggest difference was how often the game paused while Camera was open.
+**Buffer reuse consistently reduced game pauses in these runs. The effect on Camera exit time varied.** On REDMAGIC over Wi-Fi, the first comparison gave a 95th percentile of 507 ms with reuse off and 289 ms with it on. Reversing the launch order gave 307 and 301 ms. The median was within 4 ms between settings in both comparisons. Keep the helper optional.
 
 Use the [optional renderer helper](guide.md#optional-renderer-helper) on compatible PengVIn builds. Its read-only `status` command checks the installed patch and the executable selected for the next launch. On this machine the installed mod lacked the patch and the selected executable lacked its markers. The test builds stayed separate.
+
+## Reverse order on build 65
+
+On December 29, 2026 we ran **off first, then on**. Each setting had one fresh launch, 20 handset exits and then 10 desktop-only exits. Times are in milliseconds unless labeled otherwise. With 20 exits the nearest-rank p95 is the second slowest. With ten exits it is the maximum, so the desktop table reports the maximum directly.
+
+| Reuse | Android draw median / p95 / max | Android commit median / p95 / max | Status to draw max | Status to local JPEG max | Game gaps over 100 ms | Memory pressure / sampled seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Off](pengvin-exit-65-off.csv) · [trace](pengvin-exit-65-off.json.gz) | 263.5 / 307 / 342 | 268 / 309 / 345 | 41 | 11.7 | 13 in 8 sessions | 1,643.1 ms / 40.44 s |
+| [On](pengvin-exit-65-on.csv) · [trace](pengvin-exit-65-on.json.gz) | 265.5 / 301 / 306 | 269.5 / 306 / 309 | 41 | 13.1 | 0 | 4.4 ms / 39.83 s |
+
+All 80 Android taps matched the expected route, draw and commit. The longest game callback interval overlapping an exit was 168.9 ms with reuse off and 37.6 ms with it on. Many gaps happened while Camera was open, before the exit request. The I/O pressure totals were 61.0 and 56.1 ms. Changes in memory pressure, the small samples and one launch per setting limit what we can infer about the 6 ms difference at p95.
+
+### Where the wait after status happened
+
+In the [earlier REDMAGIC data](control-redmagic-events.csv), PengVIn taps 8 and 26 had 217.6 and 493.5 ms between Android status and the desktop's first matching portrait. Neither delay recurred. Across the three earlier instrumented launches and both new ones (100 exits), the largest such difference was 25.0 ms. The clocks are independent. Negative differences mean the desktop JPEG arrived first by the clock estimate. The largest cross-device uncertainty in the new runs was ±2.87 ms. Android status to draw uses only the phone clock.
+
+We then checked for a wait without Android or the Wi-Fi hop. A local WebSocket client sent commands and timed status and the first complete matching JPEG. A second reader independently timed that route on the same desktop clock.
+
+| Reuse | Command to JPEG median / max | Status to JPEG median / max | Status to second reader median / max | Mode change to publication max | Game gaps over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Off](pengvin-exit-65-off-host.csv) · [trace](pengvin-exit-65-off-host.json.gz) | 216.0 / 304.1 | 13.7 / 94.4 | 13.6 / 94.3 | 94.4 | 4 |
+| [On](pengvin-exit-65-on-host.csv) · [trace](pengvin-exit-65-on-host.json.gz) | 220.5 / 238.1 | 14.2 / 15.1 | 14.2 / 15.0 | 15.1 | 0 |
+
+**Desktop exit 3 with reuse off** returned status at 209.7 ms and the JPEG at 304.1 ms. The mod requested the portrait watcher 0.15 ms after detecting the mode change. It waited 90.84 ms for pixels, another 0.89 ms for compression to start and 2.48 ms for JPEG publication. Both readers received the image within 0.56 ms of publication. An 80.13 ms interval between game callbacks overlapped the wait for pixels. This local delay occurred before publication. The trace cannot separate game scheduling from GPU completion or explain the two earlier handset outliers.
+
+### Test conditions
+
+Both launches used identical private PengVIn 0.3.3 executables (SHA-256 prefix `08f5b2c81cbddce5`), separately copied saves, 1920 × 1080, frame generation off and the packaged relay. We checked `IFRUIT_CAMERA_READBACK=0` then `1` on the running processes. With reuse enabled, the renderer logged 20 allocations and 982 reuses during the measured handset sessions. The local model was paused. Pressure sampling and the gap definition follow the [original method](#how-to-reproduce-it).
+
+The REDMAGIC 9 Pro (1116 × 2480) ran a separately signed build 65 preview (`639cdecd88e5cd76`) with timing probes and a screen wake flag. Both endpoints used router Wi-Fi, with USB for taps and clock alignment and no ADB port mappings. Each launch used a private timing plugin (`cdb767f9550ceabc`), one warmup before the handset blocks and another before the desktop block. The home icon check caught a different menu once per launch before sending input. We stowed and reopened the game phone and rechecked the icon. Neither trace lost probe events. The app draw metric excludes the physical touchscreen and display response. This test covers Camera controls on one phone and runner.
+
+[Reproduce both comparisons](../scripts/benchmark/README.md#pengvin-camera-exits)
 
 ## Three launches on December 29, 2026
 
@@ -22,7 +54,7 @@ The original run only had pressure sampling for its second set. The following ta
 | Reuse | 20.45 | 11.6 | 15.8 | 0 | 262.5 |
 | Disabled | 21.51 | 3088.7 | 21.6 | 24 | 282.5 |
 
-The game showed more memory pressure in both runs without reuse. The [earlier allocation study](camera-readback.md) measured allocation waits directly. Together these results support keeping reuse available. All three launches ran in the order shown. Memory pressure varied during the runs and we did not randomize or repeat the launch order. The result does not predict an individual exit or establish a general Wi-Fi improvement.
+The game showed more memory pressure in both runs without reuse. The [earlier allocation study](camera-readback.md) measured allocation waits directly. Together these results support keeping reuse available. These three launches ran in the order shown. Memory pressure varied during the runs. The later comparison above reversed the two settings on a new build. The result does not predict an individual exit or establish a general Wi-Fi improvement.
 
 ## What the slow exits showed
 
@@ -42,7 +74,7 @@ A tick gap spans consecutive entries into the companion's game callback. It can 
 
 ## How to reproduce it
 
-Each of three PengVIn 0.3.3 launches used a separate copy of the same story save, a private 1920 × 1080 display, frame generation off and the same packaged relay. The local model was paused during each game. We left the vehicle and ran an unmeasured Camera warmup. Each launch then had two sets of ten open/exit pairs with the same instrumented companion plugin (SHA-256 prefix `b51086c701925df0`). The plugin sent timestamps to a bounded queue and a separate thread wrote to RAM. All 120 measured taps matched a desktop return, an Android draw and a commit. No probe events were reported lost. Twice the home grid check caught a different menu before input. We stowed and reopened the game phone and verified the icon before continuing.
+Each of the original three PengVIn 0.3.3 launches used a separate copy of the same story save, a private 1920 × 1080 display, frame generation off and the same packaged relay. The local model was paused during each game. We left the vehicle and ran an unmeasured Camera warmup. Each launch then had two sets of ten open/exit pairs with the same instrumented companion plugin (SHA-256 prefix `b51086c701925df0`). The plugin sent timestamps to a bounded queue and a separate thread wrote to RAM. All 120 measured taps matched a desktop return, an Android draw and a commit. No probe events were reported lost. Twice the home grid check caught a different menu before input. We stowed and reopened the game phone and verified the icon before continuing.
 
 1. **Original** used a copy of the selected launcher executable (`2573eecd884db326`). Its renderer already had earlier companion changes. It lacked the camera reuse patch.
 2. **Reuse** used a private rebuild of the same launcher source with the [camera patch](../pengvin/ifruit-companion/pengvin-camera-readback.patch) applied (`b0231452e61a48be`). The renderer logged 20 allocations and 1,028 reuses across the 20 measured activations after warmup.
