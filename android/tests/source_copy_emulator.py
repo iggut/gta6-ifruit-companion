@@ -40,25 +40,56 @@ def markers(remote, count):
             for i in range(0, len(data), size)]
 
 
-def review_match(original, copy, stamps, recovered, replay, area):
-    # Only the phone misses the first interval. In the shared-gap fixture
-    # both files then miss a longer interval, which must not win.
-    gaps = [(round((b - a) * 1e6), a) for a, b in zip(stamps, stamps[1:]) if b - a > .6]
+def review_match(original, copy, stamps, recovered, replay, area, legacy=False):
+    # The last and longest hold in the shared fixture affects both files.
+    # Review both shorter phone-only holds on the two different clocks.
+    gaps = [(round((b - a) * 1e6), a) for a, b in zip(stamps, stamps[1:]) if b - a > .45]
     shared = max(b - a for a, b in zip(recovered, recovered[1:])) > .9
-    assert len(gaps) == (2 if shared else 1), gaps
-    gap, at = gaps[0]
+    assert len(gaps) == (3 if shared else 1), gaps
     if shared:
-        assert gaps[1][0] > gap
-        print('Shared gap skipped', gaps[1], 'reviewing', gaps[0])
-    frames = round(gap / 80_000) - 1
-    assert frames > 0
-    ui = views()
-    ticks = round(at * 1_000_000) // 10_000
-    clock = f'{ticks // 6000}:{ticks // 100 % 60:02d}.{ticks % 100:02d}'
-    info = ui['matchInfo'].get('text')
-    assert info == f'The PC copy has {frames} frames during the phone gap at {clock}.', info
-    assert ui['playMatch'].get('text') == 'Review phone gap in PC copy'
-    tap(ui['playMatch'])
+        assert gaps[2][0] > gaps[0][0] > gaps[1][0], gaps
+        print('Shared gap skipped', gaps.pop(), 'reviewing', gaps)
+    if legacy:
+        gaps = gaps[:1]
+    phone = markers(original, len(stamps))
+    pc = markers(copy, len(recovered))
+
+    def clock(t):
+        ticks = round(t * 1_000_000) // 10_000
+        return f'{ticks // 6000}:{ticks // 100 % 60:02d}.{ticks % 100:02d}'
+
+    for i, (gap, at) in enumerate(gaps):
+        frames = round(gap / 80_000) - 1
+        assert frames > 0
+        # Resolve the marker cycle independently of the app's saved index.
+        start, = [t for t, x in zip(recovered, pc)
+                  if abs(t - at) < .7 and abs(x - phone[stamps.index(at)]) < 1]
+        ui = views()
+        count = f' {i + 1} of {len(gaps)}' if len(gaps) > 1 else ''
+        length = '' if legacy else f' · {round(gap / 1000)} ms'
+        info = ui['matchInfo'].get('text')
+        expected = (f'Phone gap{count}{length} Phone {clock(at)} · PC {clock(start)} '
+                    f'{frames} extra PC frames')
+        assert ' '.join(info.split()) == expected, (info, expected)
+        assert ('nextGap' in ui) == ('previousGap' in ui) == (len(gaps) > 1)
+        emulator.capture('match-' + str(i + 1))
+        for key, title, times, pixels, where in [
+                ('playMatch', 'PC copy', recovered, pc, start),
+                ('playPhoneMatch', 'Phone recording', stamps, phone, at)]:
+            tap(views()[key])
+            check_match_playback(title, where, times, pixels, replay, area,
+                                 shared or key == 'playPhoneMatch', f'{key}-{i + 1}')
+            assert views()['matchInfo'].get('text') == info
+        if len(gaps) > 1:
+            tap(views()['nextGap'])
+    if len(gaps) > 1:
+        assert '1 of 2' in views()['matchInfo'].get('text')
+        tap(views()['previousGap'])
+        assert '2 of 2' in views()['matchInfo'].get('text')
+    print('Reviewed both tracks for', len(gaps), 'matched gaps')
+
+
+def check_match_playback(title, start, times, pixels, replay, area, has_gap, label):
     # The positive button occupies the same location as Replay in the PC
     # player. Reading the hierarchy during playback can block until the end.
     # A fixed delay can expire before the decoder is ready. Tap as soon
@@ -72,41 +103,34 @@ def review_match(original, copy, stamps, recovered, replay, area):
     wait_for(playing, timeout=4)
     tap(replay)
     text = dialog()
-    emulator.capture('match-paused')
+    emulator.capture('match-paused-' + label)
     labels = [n.get('text') for n in ET.fromstring(text).iter('node') if n.get('text')]
-    assert 'PC copy' in labels and 'play' in [v.lower() for v in labels] and ('clipGap' in text) == shared, labels
+    assert title in labels and 'play' in [v.lower() for v in labels] and ('clipGap' in text) == has_gap, labels
     minutes, seconds = re.search(r'text="(\d+):(\d+) / ', text).groups()
     elapsed = int(minutes) * 60 + int(seconds)
     video = next(n for n in ET.fromstring(text).iter('node') if n.get('class') == 'android.widget.VideoView')
     bounds = tuple(map(int, re.findall(r'\d+', video.get('bounds'))))
     paused = marker_x(emulator.screenshot().crop(bounds).resize((128, 128)).convert('RGB'))
-    phone = markers(original, len(stamps))
-    pc = markers(copy, len(recovered))
-    index = stamps.index(at)
-    # The marker repeats every 1.6 s. Resolve the cycle using the approximate
-    # time, then match the picture independently of the phone's saved index.
-    start, = [t for t, x in zip(recovered, pc) if abs(t - at) < .7 and abs(x - phone[index]) < 1]
     # At 80 ms per frame a picture can straddle a clock boundary. Keep the
     # window shorter than one cycle. A stale 250 ms player tick can fail this.
-    candidates = [t for t, x in zip(recovered, pc) if abs(x - paused) < 1]
+    candidates = [t for t, x in zip(times, pixels) if abs(x - paused) < 1]
     matches = [t for t in candidates if elapsed - .12 <= t < elapsed + 1.12]
     assert len(matches) == 1, (elapsed, candidates)
     shown, = matches
     assert start - 1.12 <= shown < start + .25, (start, shown, elapsed)
-    print('Matched PC gap at', start, 's and paused picture at', shown, 's')
+    print('Matched', title, 'gap at', start, 's and paused picture at', shown, 's')
     choose('close')
     wait_for(lambda: 'Compare recordings' in dialog())
-    print('Reviewed', frames, 'PC frames inside phone gap at', at, 's, paused at', elapsed, 's')
 
 
-def compare_versions(original, copy, stamps, recovered, *, match=False, interrupted=False):
+def compare_versions(original, copy, stamps, recovered, *, match=False, interrupted=False, legacy=False):
     require_avd()
     wait_for(lambda: views()['camReview'].get('enabled') == 'true')
     tap(views()['camReview'])
     text = dialog()
     assert 'Compare recordings' in text and 'Play phone recording' in text and 'Play PC copy' in text
     if interrupted:
-        assert 'playMatch' not in text and 'matchInfo' not in text
+        assert not any(key in text for key in ('playMatch', 'playPhoneMatch', 'matchInfo', 'nextGap', 'previousGap'))
     emulator.capture('versions')
     for title, samples in [('Phone recording', stamps), ('PC copy', recovered)]:
         check_timing(text, samples)
@@ -128,13 +152,13 @@ def compare_versions(original, copy, stamps, recovered, *, match=False, interrup
         choose('close')
         wait_for(lambda: 'Compare recordings' in dialog())
     if match:
-        review_match(original, copy, stamps, recovered, replay, area)
+        review_match(original, copy, stamps, recovered, replay, area, legacy)
     choose('done')
     assert {original, copy} <= saved()
     print('Compared both saved tracks, played both versions and checked their own details')
 
 
-def large_text_versions():
+def large_text_versions(multiple):
     require_avd()
     previous = shell('settings get system font_scale')
     try:
@@ -143,13 +167,16 @@ def large_text_versions():
         wait_for(lambda: 'camReview' in views(), 15)
         tap(views()['camReview'])
         scale = int(re.findall(r'density: (\d+)', shell('wm density'))[-1]) / 160
-        for button, title in [('playPhone', 'Play phone recording'), ('playCopy', 'Play PC copy'),
-                              ('playMatch', 'Review phone gap in PC copy')]:
+        controls = [('playPhone', 'Play phone recording'), ('playCopy', 'Play PC copy')]
+        if multiple:
+            controls += [('previousGap', 'Previous gap'), ('nextGap', 'Next gap')]
+        controls += [('playPhoneMatch', 'Review original'), ('playMatch', 'Review PC copy')]
+        for button, title in controls:
             for _ in range(5):
                 node = views().get(button)
                 if node is not None:
                     x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
-                    if bottom - y >= round(48 * scale):
+                    if min(bottom - y, right - x) >= round(48 * scale):
                         break
                 shell('input swipe 540 1590 540 1010 420')
             else:
@@ -157,7 +184,7 @@ def large_text_versions():
             assert node.get('text') == title and node.get('enabled') == 'true'
             emulator.capture('large-' + button)
         choose('done')
-        print('All three comparison buttons accessible with 200% text')
+        print('Both versions and matched playback accessible with 200% text')
     finally:
         if previous == 'null':
             shell('settings delete system font_scale')
@@ -219,10 +246,10 @@ def recover_pair(before):
 
 
 def exercise(f, port, code, local, apk, *, slow=False, extended=False, expired=False,
-             hold=None, recover=False, resume=None, packed=False, shared=False):
+             hold=None, recover=False, resume=None, packed=False, shared=False, previous=None):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm dismiss-keyguard')
-    adb('install', '--no-incremental', '-r', apk)
+    adb('install', '--no-incremental', '-r', previous or apk)
     request = urllib.request.Request(local + '/secure-qr', method='POST',
                                      headers={'Origin': local, 'X-iFruit-Setup': '1'})
     with urllib.request.urlopen(request, timeout=5) as res:
@@ -340,6 +367,10 @@ def exercise(f, port, code, local, apk, *, slow=False, extended=False, expired=F
             hold.unlink()
             time.sleep(1.2)
             if shared:
+                hold.touch()
+                time.sleep(.48)
+                hold.unlink()
+                time.sleep(1.2)
                 # Withhold upstream of both recordings, then restore movement.
                 hold.with_suffix('.both').touch()
                 time.sleep(1.12)
@@ -401,10 +432,19 @@ def exercise(f, port, code, local, apk, *, slow=False, extended=False, expired=F
             largest = max(b - a for a, b in zip(recovered, recovered[1:]))
             assert (largest > 1 if shared else largest <= .25), largest
             assert .8 <= recovered[-1] - stamps[-1] <= 1.6, (stamps[-1], recovered[-1])
+        if previous:
+            require_avd()
+            hashes = shell('sha256sum', original, copy)
+            shell('am force-stop ' + emulator.APP)
+            adb('install', '--no-incremental', '-r', apk)
+            shell('am start -W -n ' + emulator.APP + '/.MainActivity')
+            wait_for(lambda: 'camRecord' in views(), 15)
+            assert shell('sha256sum', original, copy) == hashes
+            print('Upgrade preserved the paired clips and reconnected')
         if hold or packed:
-            compare_versions(original, copy, stamps, recovered, match=bool(hold))
+            compare_versions(original, copy, stamps, recovered, match=bool(hold), legacy=bool(previous))
         if hold:
-            large_text_versions()
+            large_text_versions(shared and not previous)
         if extended:
             assert recovered[-1] > 30
         assert not f.bad_auth
@@ -502,6 +542,8 @@ if __name__ == '__main__':
     mode.add_argument('--recover', action='store_true', help='recover an interrupted PC copy and review both files')
     mode.add_argument('--slow', action='store_true', help='delay the test relay to exercise Skip copy')
     mode.add_argument('--resume', action='store_true', help='cut the connection during picture eight')
+    mode.add_argument('--upgrade-match', type=Path, metavar='APK',
+                      help='record a pair with build 63 or 64, then review its shortcut after upgrading')
     mode.add_argument('--shared-gap', action='store_true', help='skip a longer pause shared by both copies')
     mode.add_argument('--tail', action='store_true', help='withhold the last 1.2 seconds of live delivery')
     args = parser.parse_args()
@@ -553,11 +595,12 @@ if __name__ == '__main__':
             overlay.write_text(json.dumps({'Replace': {str(source): str(helper)}}))
             os.environ['GOFLAGS'] = f'-overlay={overlay}'
             emulator.main(lambda *values: exercise(*values, resume=evidence))
-    elif args.tail or args.shared_gap:
+    elif args.tail or args.shared_gap or args.upgrade_match:
         with tempfile.TemporaryDirectory() as tmp:
             hold = Path(tmp) / 'hold'
             os.environ['GOFLAGS'] = f'-overlay={tail_overlay(Path(tmp), hold)}'
-            emulator.main(lambda *values: exercise(*values, hold=hold, shared=args.shared_gap))
+            emulator.main(lambda *values: exercise(*values, hold=hold, shared=not args.tail,
+                                                   previous=args.upgrade_match))
     elif not (args.slow or args.recover):
         emulator.main(lambda *values: exercise(*values, extended=args.long, expired=args.limit))
     else:

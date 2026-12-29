@@ -13,10 +13,27 @@
             android:layout_weight="0" android:layout_marginTop="20dp" android:text="Play PC copy"/>
         <TextView android:id="@+id/copyTiming" style="@style/Label" android:layout_marginHorizontal="4dp"
             android:lineSpacingExtra="3dp" android:layout_marginTop="4dp"/>
-        <TextView android:id="@+id/matchInfo" style="@style/Hint" android:visibility="gone"
-            android:layout_marginHorizontal="4dp" android:layout_marginTop="12dp"/>
-        <Button android:id="@+id/playMatch" style="@style/Action" android:layout_width="match_parent"
-            android:visibility="gone" android:layout_weight="0" android:layout_marginTop="8dp"
-            android:text="Review phone gap in PC copy"/>
+        <LinearLayout android:id="@+id/matchPanel" android:visibility="gone"
+            android:orientation="vertical" android:layout_marginTop="16dp"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:id="@+id/matchInfo" style="@style/Label" android:layout_marginHorizontal="4dp"
+                android:lineSpacingExtra="3dp" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:id="@+id/gapControls" android:orientation="horizontal"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" android:baselineAligned="false">
+                <Button android:id="@+id/previousGap" style="@style/Action"
+                    android:layout_height="match_parent" android:text="Previous gap"/>
+                <Button android:id="@+id/nextGap" style="@style/Action"
+                    android:layout_height="match_parent" android:text="Next gap"/>
+            </LinearLayout>
+            <LinearLayout android:orientation="horizontal" android:layout_marginTop="4dp"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:baselineAligned="false">
+                <Button android:id="@+id/playPhoneMatch" style="@style/Action"
+                    android:layout_height="match_parent" android:text="Review original"/>
+                <Button android:id="@+id/playMatch" style="@style/Action"
+                    android:layout_height="match_parent" android:text="Review PC copy"/>
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

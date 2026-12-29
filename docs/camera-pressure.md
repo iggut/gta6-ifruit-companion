@@ -4,7 +4,7 @@
 
 ## Which recording paused?
 
-Use **Last clip** to inspect the two videos after [saving a PC copy](camera-pro.md#save-a-second-video-from-the-pc). When the PC video includes movement missing from the phone, use [Review phone gap in PC copy](camera-match.md). If both files held a picture at the same time, check game frame pacing and the [optional renderer helper](camera-readback.md). Neither recording can supply pictures that were never captured.
+Use **Last clip** to inspect the two videos after [saving a PC copy](camera-pro.md#save-a-second-video-from-the-pc). When the PC video includes movement missing from the phone, use [Review PC copy](camera-match.md). If both files held a picture at the same time, check game frame pacing and the [optional renderer helper](camera-readback.md). Neither recording can supply pictures that were never captured.
 
 In the third take below, both recordings had a 349 ms gap before the scripted pan. The phone also had a 311 ms gap at 39.15 s. The PC recorded six intermediate pictures during the second pause. Build 62 only looked at the longest interval and missed the second one. This is the case covered by the build 63 comparison change.
 

@@ -52,6 +52,23 @@ public final class ClipMatchTest {
         check(compare(two, 50_000, 120_000, 520_000, 710_000, 900_000).positionMs() == 50);
         check(compare(new long[]{0, 100_000, 400_000, 700_000},
                 90_000, 200_000, 500_000, 700_000).positionMs() == 10);
+        // Review both tracks in phone order, starting on the longest covered
+        // interval. The middle pause is shared. A tie keeps the earlier one.
+        ClipMatch pair = compare(new long[]{0, 100_000, 400_000, 900_000, 1_301_002, 1_702_004},
+                50_000, 200_000, 400_000, 900_000, 950_000, 1_200_000, 1_301_002,
+                1_501_002, 1_702_004);
+        var gaps = ClipMatch.read(pair.encode());
+        check(gaps.size() == 3 && ClipMatch.longest(gaps) == 1);
+        check(gaps.get(0).phoneMs == 100 && gaps.get(0).copyMs == 50 && gaps.get(0).frames == 1);
+        check(gaps.get(1).durationUs == 401_002 && gaps.get(1).frames == 2);
+        check(gaps.get(2).phoneMs == 1301 && gaps.get(2).copyMs == 1251);
+        check(pair.positionMs() == 850 && pair.phoneMs() == 900 && pair.inside() == 2);
+        check(ClipMatch.read(later.encode()).size() == 1);
+        check(ClipMatch.read(null).isEmpty());
+        for (String bad : new String[]{"", "bad", "1,2,3", "0,0,0,400000", "0,0,1,250000",
+                "0,0,1,300000;1,1,2,999999999999", "2,2,3,400000;1,1,1,500000",
+                "0,0,1,400000;600,0,2,300000", "-1,1,1,500000", "1,2,9999,500000"})
+            check(ClipMatch.read(bad).isEmpty());
         // Skip unknown opening timestamps and trimmed intervals.
         check(compare(new long[]{0, 500_000, 800_000}, 0, 600_000, 900_000).positionMs() == 500);
         check(compare(two, 450_000, 700_000, 820_000).positionMs() == 50);
@@ -74,6 +91,7 @@ public final class ClipMatchTest {
         m.saved(949_997);
         check(m.positionMs() == 300 && m.inside() == 1);
         m.saved(1_200_000);
+        check(m.encode() == null);
         check(m.positionMs() == -1);
         m = phone();
         m.submitted(0, 2_100_000);
