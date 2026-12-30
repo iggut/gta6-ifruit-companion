@@ -22,6 +22,8 @@ The verifier also checks for the current desktop setup page, download page, brow
 
 ## Check repeat packaging
 
+For a repeat signed build on Linux, set `SOURCE_DATE_EPOCH` to the timestamp of the original DEX file in Unix seconds before running `./scripts/release.py build`. Info-ZIP stores that timestamp in the APK and changing it changes the signature. Keep the same timezone, user and group IDs, file creation mask, SDK and signing key. Without this setting the APK uses the new DEX file time. Always compare the signed files before reusing test results.
+
 With the same checkout, build tools, compiled inputs and pinned signed APK, two packaging runs should produce identical distribution checksums. Run these commands in Bash from the project root. The output folders are separate from the release directory.
 
 ```bash

@@ -41,6 +41,10 @@ javac --release 11 -classpath "$PLATFORM" -d "$OUT/classes" "${SRCS[@]}"
 # 3. classes -> dex
 jar cf "$OUT/classes.jar" -C "$OUT/classes" .
 "$BT/d8" --release --lib "$PLATFORM" --min-api 29 --output "$OUT/dex" "$OUT/classes.jar"
+# Info-ZIP includes the DEX file times in the signed APK.
+if [[ -n ${SOURCE_DATE_EPOCH:-} ]]; then
+    touch -d "@$SOURCE_DATE_EPOCH" "$OUT/dex/classes.dex"
+fi
 (cd "$OUT/dex" && zip -q ../base.apk classes.dex)
 
 # 4. align + sign
