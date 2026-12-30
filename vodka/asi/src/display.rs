@@ -98,7 +98,8 @@ impl Canvas {
     }
 
     pub(crate) fn interactive(&self, route: u32) -> bool {
-        self.wallpaper(route)
+        self.folder(route)
+            || self.wallpaper(route)
             || (route != 0
                 && self.route == route
                 && self.owner == Some(Signal::Trap)

@@ -41,6 +41,7 @@ files = {
     "install.py": (here / "install.py").read_bytes().replace(
         b"@ASI_SHA256@", hashlib.sha256(asi).hexdigest().encode()
     ).replace(b"@APK_SHA256@", hashlib.sha256(apk).hexdigest().encode()),
+    "folder_controls.txt": (here / "folder_controls.luau").read_bytes(),
     "trap_controls.txt": (here / "trap_controls.luau").read_bytes(),
     "wallpaper_controls.txt": (here / "wallpaper_controls.luau").read_bytes(),
     "phone_controls.txt": (root / "pengvin/ifruit-companion/src/vise/phone_controls.luau").read_bytes(),
@@ -105,7 +106,7 @@ entry = {
     },
     "description": {"en": manifest["description"]},
     "how_to_use": {
-        "en": "Use stock Vodka with SDL3. Close other phone mods. Start the game, open http://127.0.0.1:18767/ on the PC and scan the QR on a trusted LAN. Return focus to the game. Restart after changing plugins."
+        "en": "Use stock Vodka with SDL3 and VISE. Disable Phone2D, other phone companions and competing camera plugins. Compatible VISE apps can stay enabled. Start the game and open http://127.0.0.1:18767/ on the PC. Install or update the Android app, then choose Pair Android securely and scan the new code on a trusted LAN. Return focus to the game. Restart after changing plugins."
     },
     "images": [],
     "claims": {"files": ["{exe}/plugins/ifruit-companion.asi"], "hotkeys": []},
@@ -124,7 +125,7 @@ entry = {
             "install": [{"from": manifest["files"][0], "to": "{exe}/plugins/"}],
             "keep_on_update": [],
             "changelog": {
-                "en": "Unified iFruit Companion release for stock Vodka with matching relay and Android installer."
+                "en": "Driving directions, Camera Pro and VISE Apps support. Install the bundled Android update. The manager installs only the plugin. The optional Apps and TRAP touch helpers require the separate checked installer."
             },
         }
     ],

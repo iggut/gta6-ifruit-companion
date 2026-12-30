@@ -166,15 +166,18 @@ pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
 pub(super) fn canvas_event(event: Signal) {
     let mut canvas = CANVAS.lock().unwrap();
     let route = capture_route(false);
-    if matches!(event, Signal::Wallpaper | Signal::Trap)
-        || (event == Signal::TrapClosed
-            && canvas.requires_adapter(route, mono_ms())
-            && canvas.interactive(route))
-    {
-        crate::wallpaper::INPUT
-            .lock()
-            .unwrap()
-            .start(event != Signal::Wallpaper);
+    use crate::canvas_input::{Channel, INPUT};
+    match event {
+        Signal::Wallpaper => INPUT.lock().unwrap().start(Channel::Wallpaper),
+        Signal::Folder => INPUT.lock().unwrap().start(Channel::Folder),
+        Signal::Trap => INPUT.lock().unwrap().start(Channel::Trap),
+        Signal::TrapClosed
+            if canvas.requires_adapter(route, mono_ms()) && canvas.interactive(route) =>
+        {
+            INPUT.lock().unwrap().start(Channel::Trap);
+        }
+        Signal::Handoff => INPUT.lock().unwrap().handoff(route),
+        _ => {}
     }
     canvas.signal(event, route, mono_ms());
 }
@@ -238,7 +241,7 @@ pub fn start_encoder() -> std::io::Result<()> {
                         let canvas = CANVAS.lock().unwrap();
                         canvas.opening(route, mono_ms())
                             || (canvas.interactive(route)
-                                && crate::wallpaper::INPUT.lock().unwrap().changed(route))
+                                && crate::canvas_input::INPUT.lock().unwrap().changed(route))
                     };
                     if frame == 2 && (!in_app || next_page) {
                         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
@@ -264,7 +267,7 @@ pub fn start_encoder() -> std::io::Result<()> {
                             canvas.enter(route, pending.route(), mono_ms());
                         }
                         if canvas.interactive(pending.route()) {
-                            crate::wallpaper::INPUT
+                            crate::canvas_input::INPUT
                                 .lock()
                                 .unwrap()
                                 .bind(pending.route(), mono_ms());
@@ -306,7 +309,7 @@ pub fn start_encoder() -> std::io::Result<()> {
                     }
                 }
                 let rows = if frame == 2 && CANVAS.lock().unwrap().wallpaper(route) {
-                    crate::wallpaper::INPUT
+                    crate::canvas_input::INPUT
                         .lock()
                         .unwrap()
                         .photo_rows(route, mono_ms())
@@ -331,7 +334,7 @@ pub fn start_encoder() -> std::io::Result<()> {
                     &rgba
                 } else {
                     corrected.clone_from(&rgba);
-                    crate::wallpaper::correct_photo(&mut corrected, rows);
+                    crate::canvas_input::correct_photo(&mut corrected, rows);
                     &corrected
                 };
                 let mut bytes = Vec::with_capacity(64000);

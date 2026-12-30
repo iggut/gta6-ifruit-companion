@@ -136,7 +136,7 @@ These checks used disposable profiles. The next section covers gameplay. Native 
 
 ### Local package checks on December 30, 2026
 
-We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `06cf7a86869d` and the VISE archive with `c12e2bc4efdd`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `ee8160fd88ef` and the VISE archive with `05e2cf114d5d`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
 
 On disposable Linux profiles, the [packaged upgrade test](../scripts/test_packaged_upgrade.py) verified the installed payload and unrelated files through upgrade, rollback, reinstall, removal and restore.
 
@@ -175,3 +175,13 @@ Both long pans saved only the Android recording, as [expected after the PC limit
 - A disposable Android 16 emulator used the desktop QR payload directly. Each short pan started with the Record button and stopped with an injected Volume Down event. We checked each saved file on Android against its exported copy, decoded every frame and rechecked earlier file hashes after the update and rollback.
 - We ran the steps individually on stock Vodka and used the scripted sequence on Bogdy. The original game plugins and all 108 files checked in the original save folders matched their pre-test hashes.
 - The [repeatable check](camera-signed.md#keep-the-same-pairing-across-a-desktop-update) uses the emulator network. It does not measure handset Wi-Fi, optical QR scanning, physical keys, Android downgrades or behavior on a fresh Proton profile. One run per stage cannot establish a performance trend.
+
+### Offline manager checks on December 30, 2026
+
+We used the same archives as in the [local package checks](#local-package-checks-on-december-30-2026). All profiles and catalog changes were disposable.
+
+- **aVIary.** We added the 1.0.0 entry to registry snapshot `6e96782` and revised the setup warning about competing plugins. The archive check from `13f9a9d` passed. The registry's pinned tools at `298476f` accepted the community entry and built an index containing all nine prior versions, four screenshots and the new version. The install list contains just the ASI. Apps and TRAP touch remain optional.
+- **VIper.** We used the [manager test](../vodka/asi/tests/viper.rs) with `9909168` on Linux for a clean install and upgrades from 0.9.0 and RC1. All three installed the exact packaged plugin, disabled it, restored it on re-enable and removed it.
+- **PengVIn.** We simulated the stable tag and publication time with the local package. Replacing the 0.9.0 linked entry in a saved catalog preserved its original listing date and left 153 unique IDs, names and library names. We checked the source path, build manifests, archive digest and size. The packaged mod defaults to disabled. The library resolved its dependencies locally, required at most GLIBC 2.35 and exported `pengvin_mod_entry` and the existing `ifruit_phone_v1` SDK entry point.
+
+These checks used saved snapshots. The [release workflow](releasing.md#catalog-updates-after-rc1) still requires a published stable tag, public download checks and verification of the live listings. Manager UI updates and native Windows installations need separate testing.

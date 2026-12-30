@@ -416,15 +416,23 @@ CALL_ADAPTERS = {
 }
 
 
-def call_library(root):
+def script_library(root, filename, name):
     directory = root
     for part in ("scripts", "lib"):
         directory = member(directory, part)
         check(plain(directory, directory=True), "Missing VISE scripts/lib folder.")
-    path = member(directory, "phone_comms.luau")
+    path = member(directory, filename)
     check(plain(path) and path.stat().st_nlink == 1 and path.stat().st_size <= 256 * 1024,
-          "Expected a single regular PhoneComms library.")
+          f"Expected a single regular {name} library.")
     return path
+
+
+def call_library(root):
+    return script_library(root, "phone_comms.luau", "PhoneComms")
+
+
+def folder_library(root):
+    return script_library(root, "vise_phone_folder_app.luau", "VISE Apps")
 
 
 def with_controls(original):
@@ -542,8 +550,45 @@ def with_trap(original):
     return result if original == data else result.replace(b"\n", b"\r\n")
 
 
+APPS = "9b3f2e2bac99d8c7a708e5988442f93fa9795cc7958f5f4d459569893e90edb8"
+WIRED_APPS = "11cae8a49e62a93c2836b26a6bc2ff7b0b4d9bd832c2ff46a58240d11e592cc2"
+
+
+def with_apps(original):
+    data = original.replace(b"\r\n", b"\n")
+    check(digest(data) == APPS and original in (data, data.replace(b"\n", b"\r\n")),
+          "Unknown or modified VISE Apps library. Use VISE Apps 0.2.0.")
+    helper = read(Path(__file__).with_name("folder_controls.txt")).replace(b"\r\n", b"\n")
+    result = data
+    for anchor, before in (
+        (b"    local function close_folder()", helper + b"\n"),
+        (b"        folder.open = false\n        folder.release", b"        forget_grid()\n"),
+        (b"        log(\"opens \" .. a.label)", b"        forget_grid()\n"),
+        (b"        held = s\n", b"        folder_touch(s, press)\n"),
+        (b"        local s = W / 618", b"        table.clear(remote.tiles)\n"),
+        (b"            local ix = cx - icon_size / 2",
+         b"            local u, v = RT_W / W, RT_H / H\n"
+         b"            remote.tiles[i] = { left=(cx - cell_w/2 + 5*s)*u, right=(cx + cell_w/2 - 5*s)*u,\n"
+         b"                top=(iy - 8*s)*v, bottom=(iy + icon_size + 46*s)*v }\n"),
+        (b"                if ok and phone.on == nil then", b"                report_grid(ok)\n"),
+        (b"            local x, y, w, h = phone_box(sw, sh)", b"            forget_grid()\n"),
+    ):
+        check(result.count(anchor) == 1, "Unexpected VISE Apps layout.")
+        result = result.replace(anchor, before + anchor)
+    check(digest(result) == WIRED_APPS, "Wrong Apps adapter. Extract the complete ZIP.")
+    return result if original == data else result.replace(b"\n", b"\r\n")
+
+
+ADAPTERS = ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper",
+            "enable-trap", "disable-trap", "enable-apps", "disable-apps")
+
+
 def manage_adapter(root, vault, action):
-    if action.endswith("-trap"):
+    if action.endswith("-apps"):
+        name, locate, adapt = "VISE Apps", folder_library, with_apps
+        filename, expected, previous_digest = "apps-original.bin", APPS, None
+        enabled = "Apps touch enabled."
+    elif action.endswith("-trap"):
         name, locate, adapt = "TRAP", trap_script, with_trap
         filename, expected, previous_digest = "trap-original.bin", TRAP, None
         enabled = "TRAP touch enabled."
@@ -602,7 +647,7 @@ def manage(action, root):
     if action == "diagnose":
         diagnose(root)
         return
-    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"), "Unknown action.")
+    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", *ADAPTERS), "Unknown action.")
     target, vault, receipt = locations(root)
     old = read(target) if plain(target) else None
     current = digest(old) if old is not None else None
@@ -654,7 +699,7 @@ def manage(action, root):
     resume = record.operation if applied else None
     if resume == "install" and current != EXPECTED:
         resume = None
-    if action not in ("remove", "disable-calls", "disable-wallpaper", "disable-trap"):
+    if action not in ("remove", "disable-calls", "disable-wallpaper", "disable-trap", "disable-apps"):
         preflight(root)
     if action in ("install", "status", "setup"):
         payload = verified_package()
@@ -673,6 +718,9 @@ def manage(action, root):
                   "matches this package" if current == EXPECTED else "different managed build")
             if current in MANUAL_RELEASES:
                 print("Installed release:", MANUAL_RELEASES[current])
+        if plain(vault, directory=True) and plain(member(vault, "apps-original.bin")):
+            wired = digest(read(folder_library(root)).replace(b"\r\n", b"\n"))
+            print("Apps touch enabled." if wired == WIRED_APPS else "Check Apps backup.")
         if plain(vault, directory=True) and plain(member(vault, "trap-original.bin")):
             wired = digest(read(trap_script(root)).replace(b"\r\n", b"\n"))
             print("TRAP touch enabled." if wired == WIRED_TRAP else "Check TRAP backup.")
@@ -708,11 +756,14 @@ def manage(action, root):
             preflight(root)
 
     finish = action == resume
-    if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"):
+    if action in ADAPTERS:
         check(not record.operation and current == EXPECTED,
               "Install this package first or finish the interrupted operation.")
         if action.startswith("enable-"):
             verified_package()
+        if action == "enable-apps":
+            check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "vise-phone-folder.asi")),
+                  "Install VISE Apps on stock Vodka first.")
         if action == "enable-trap":
             check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "drug-inv.asi")),
                   "Install VICEHUSTLING on stock Vodka first.")
@@ -744,9 +795,11 @@ def manage(action, root):
             import fcntl
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         recheck()
-        if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"):
+        if action in ADAPTERS:
             manage_adapter(root, vault, action)
             return
+        if action in ("remove", "rollback") and plain(member(vault, "apps-original.bin")):
+            manage_adapter(root, vault, "disable-apps")
         if action in ("remove", "rollback") and plain(member(vault, "trap-original.bin")):
             manage_adapter(root, vault, "disable-trap")
         if action in ("remove", "rollback") and plain(member(vault, "wallpaper-original.bin")):
@@ -791,7 +844,7 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
-    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"),
+    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", *ADAPTERS),
                         help="diagnose reads the last VISE log, including for manual installs")
     parser.add_argument("--check-setup", action="store_true",
                         help="with diagnose, also verify the APK served on local port 18767")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional Phone Wallpaper and TRAP adapters. A script revision is usable only after
+//! Optional touch for VISE Apps, Phone Wallpaper and TRAP. A script revision is usable only after
 //! its own canvas has been captured. Never replay input across pages.
 
 #[cfg(windows)]
@@ -18,9 +18,31 @@ pub(crate) struct Action {
     revision: u32,
 }
 
+// Shared with companion_take_canvas and its VISE event dispatch in plugin.cpp.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Channel {
+    #[default]
+    Wallpaper = 0,
+    Trap = 1,
+    Folder = 2,
+}
+
+impl Channel {
+    pub(crate) fn from_topic(topic: &[u8]) -> Option<Self> {
+        match topic {
+            b"ifruit:wallpaper_v1" => Some(Self::Wallpaper),
+            b"ifruit:trap_v1" => Some(Self::Trap),
+            b"ifruit:folder_v1" => Some(Self::Folder),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Input {
-    pub(crate) trap: bool,
+    pub(crate) channel: Channel,
+    handing_over: bool,
     revision: u32,
     seen: u64,
     route: u32,
@@ -33,16 +55,24 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    pub(crate) fn start(&mut self, trap: bool) {
+    pub(crate) fn start(&mut self, channel: Channel) {
         *self = Self {
-            trap,
+            channel,
             ..Self::default()
         };
     }
 
-    pub(crate) fn page(&mut self, trap: bool, revision: u32, editor: bool, full: bool, now: u64) {
-        if trap == self.trap {
-            self.report(revision, !trap && editor, !trap && full, now);
+    pub(crate) fn page(
+        &mut self,
+        channel: Channel,
+        revision: u32,
+        editor: bool,
+        full: bool,
+        now: u64,
+    ) {
+        if !self.handing_over && channel == self.channel {
+            let photo = channel == Channel::Wallpaper;
+            self.report(revision, photo && editor, photo && full, now);
         }
     }
 
@@ -57,6 +87,15 @@ impl Input {
         self.full = full;
         self.revision = revision;
         self.seen = now;
+    }
+
+    // The folder can keep drawing after launching a child. Pending
+    // gestures must stop at launch, even before the child's first frame.
+    pub(crate) fn handoff(&mut self, route: u32) {
+        if self.channel == Channel::Folder && self.route == route {
+            self.cancel();
+            self.handing_over = true;
+        }
     }
 
     pub(crate) fn bind(&mut self, route: u32, now: u64) {
@@ -74,8 +113,9 @@ impl Input {
     }
 
     pub(crate) fn available(&self, route: u32, now: u64) -> Option<bool> {
-        (route != 0 && self.route == route && self.revision != 0)
-            .then(|| !self.changed(route) && now.saturating_sub(self.seen) <= 800)
+        (route != 0 && self.route == route && self.revision != 0).then(|| {
+            !self.handing_over && !self.changed(route) && now.saturating_sub(self.seen) <= 800
+        })
     }
 
     pub(crate) fn photo_rows(&self, route: u32, now: u64) -> usize {
@@ -160,7 +200,7 @@ impl Input {
         } else if !down && now.saturating_sub(start) < 1200 {
             if let Some(key) = dir {
                 // TRAP swipes move the list or tabs with the finger.
-                let action = match (self.trap, key) {
+                let action = match (self.channel == Channel::Trap, key) {
                     (true, "up") => "down",
                     (true, "down") => "up",
                     (true, "left") => "right",
@@ -212,12 +252,12 @@ mod tests {
     fn trap_requires_its_own_fresh_revision_and_cancels_cross_page_touches() {
         let mut input = page();
         input.queue(4, "A", 51);
-        input.start(true);
-        input.page(false, 88, true, true, 52);
+        input.start(Channel::Trap);
+        input.page(Channel::Wallpaper, 88, true, true, 52);
         input.bind(5, 53);
         assert_eq!(input.available(5, 54), None);
         assert!(input.take(4, 54).is_none());
-        input.page(true, 1, true, true, 56);
+        input.page(Channel::Trap, 1, true, true, 56);
         assert_eq!(input.available(5, 57), Some(false));
         input.bind(6, 58);
         assert_eq!(input.photo_rows(6, 59), 0);
@@ -225,16 +265,47 @@ mod tests {
         input.contact(6, (0.4, 0.4, false), 75);
         assert_eq!(input.take(6, 76).unwrap().key, "down");
         input.contact(6, (0.4, 0.7, true), 80);
-        input.page(true, 2, false, false, 81);
+        input.page(Channel::Trap, 2, false, false, 81);
         input.contact(6, (0.4, 0.7, false), 82);
         assert!(input.take(6, 83).is_none());
         input.bind(7, 84);
-        input.page(false, 3, true, true, 800);
+        input.page(Channel::Wallpaper, 3, true, true, 800);
         assert_eq!(input.available(7, 882), Some(false));
-        input.start(false);
-        input.page(true, 4, false, false, 890);
+        input.start(Channel::Wallpaper);
+        input.page(Channel::Trap, 4, false, false, 890);
         input.bind(8, 891);
         assert_eq!(input.available(8, 892), None);
+    }
+
+    #[test]
+    fn folder_contacts_cannot_cross_selection_changes_or_launch() {
+        let mut input = Input::default();
+        let channel = Channel::from_topic(b"ifruit:folder_v1").unwrap();
+        assert!(Channel::from_topic(b"ifruit:folder_v2").is_none());
+        input.start(channel);
+        input.bind(1, 2);
+        assert_eq!(input.available(1, 3), None); // unmodified folder
+        input.page(channel, 4, true, true, 4);
+        assert!(input.changed(1));
+        input.bind(2, 5);
+        assert_eq!(input.photo_rows(2, 6), 0);
+        input.contact(2, (0.2, 0.5, true), 7);
+        input.page(channel, 5, false, false, 8);
+        input.bind(3, 9);
+        input.contact(3, (0.2, 0.5, false), 10);
+        assert!(input.take(3, 11).is_none());
+        input.contact(3, (0.2, 0.5, true), 12);
+        input.contact(3, (0.6, 0.5, false), 13);
+        assert_eq!(input.take(3, 14).unwrap().key, "right");
+        input.queue(3, "A", 15);
+        input.handoff(3);
+        input.page(channel, 6, false, false, 16);
+        assert!(input.take(3, 17).is_none());
+        assert_eq!(input.available(3, 17), Some(false));
+        input.start(Channel::Trap);
+        input.page(channel, 7, false, false, 18);
+        input.bind(4, 19);
+        assert_eq!(input.available(4, 20), None);
     }
 
     fn page() -> Input {

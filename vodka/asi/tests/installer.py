@@ -143,6 +143,56 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(library.read_bytes(), data)
 
+    def folder_fixture(self, data):
+        path = self.root / "Scripts" / "Lib" / "Vise_Phone_Folder_App.luau"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        (self.plugins / "vise-phone-folder.asi").write_bytes(PE)
+        (self.base / "folder_controls.txt").write_bytes(
+            SOURCE.with_name("folder_controls.luau").read_bytes())
+        self.invoke("install")
+        return path
+
+    def test_folder_rejects_unknown_and_linked_scripts(self):
+        script = self.folder_fixture(b"custom")
+        self.assertIn("Unknown or modified", self.invoke("enable-apps", False))
+        script.with_suffix(".copy").hardlink_to(script)
+        self.assertIn("regular", self.invoke("enable-apps", False))
+        self.assertFalse((self.vault / "apps-original.bin").exists())
+        self.assertEqual(script.read_bytes(), b"custom")
+
+    @unittest.skipUnless(os.environ.get("IFRUIT_APPS_FOLDER"), "provide VISE Apps 0.2.0")
+    def test_folder_direct_touch(self):
+        data = Path(os.environ["IFRUIT_APPS_FOLDER"]).read_bytes().replace(b"\r\n", b"\n")
+        script = self.folder_fixture(data)
+        backup = self.vault / "apps-original.bin"
+        for original in (data, data.replace(b"\n", b"\r\n")):
+            script.write_bytes(original)
+            self.invoke("enable-apps")
+            wired = script.read_bytes()
+            self.assertIn(b"ifruit:folder_v1", wired)
+            self.assertEqual(b"\r" in original, b"\r" in wired)
+            self.assertEqual(backup.read_bytes(), original)
+            self.invoke("enable-apps")
+            self.assertEqual(script.read_bytes(), wired)
+            self.assertIn("Apps touch enabled", self.invoke("status"))
+            if os.environ.get("IFRUIT_LUAU"):
+                replay = self.base / "folder.luau"
+                harness = Path(__file__).with_name("folder.luau").read_bytes()
+                replay.write_bytes(harness.replace(b"-- INSERT_LOCAL_SCRIPT", wired))
+                subprocess.run([os.environ["IFRUIT_LUAU"], replay], check=True, timeout=10)
+            script.write_bytes(wired + b" ")
+            self.invoke("remove", False)
+            self.assertTrue(self.target.exists())
+            self.assertEqual(script.read_bytes(), wired + b" ")
+            script.write_bytes(wired)
+            self.invoke("disable-apps")
+            self.assertEqual(script.read_bytes(), original)
+            self.assertFalse(backup.exists())
+        self.invoke("enable-apps")
+        self.invoke("remove")
+        self.assertEqual(script.read_bytes(), original)
+
     def trap_fixture(self, source):
         script = self.root / "Scripts" / "Drug_Menu.luau"
         script.parent.mkdir(exist_ok=True)

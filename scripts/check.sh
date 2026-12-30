@@ -130,15 +130,15 @@ bash vodka/launch/test-presentation.sh
 echo "==> Testing Vodka wake readiness and camera response"
 (
     temp=$(mktemp -d)
-    trap 'rm -f -- "$temp/wake" "$temp/exit" "$temp/display" "$temp/wallpaper" "$temp/camera_motion"; rmdir -- "$temp"' EXIT
+    trap 'rm -f -- "$temp/wake" "$temp/exit" "$temp/display" "$temp/canvas_input" "$temp/camera_motion"; rmdir -- "$temp"' EXIT
     rustc --edition 2024 -D warnings --test vodka/standalone/wake.rs -o "$temp/wake"
     "$temp/wake"
     rustc --edition 2024 -D warnings --test vodka/asi/src/exit.rs -o "$temp/exit"
     "$temp/exit"
     rustc --edition 2024 -D warnings --test vodka/asi/src/display.rs -o "$temp/display"
     "$temp/display"
-    rustc --edition 2024 -D warnings --test vodka/asi/src/wallpaper.rs -o "$temp/wallpaper"
-    "$temp/wallpaper"
+    rustc --edition 2024 -D warnings --test vodka/asi/src/canvas_input.rs -o "$temp/canvas_input"
+    "$temp/canvas_input"
     rustc --edition 2024 -D warnings --test pengvin/ifruit-companion/src/camera_motion.rs -o "$temp/camera_motion"
     "$temp/camera_motion"
 )

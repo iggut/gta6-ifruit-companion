@@ -25,13 +25,13 @@ mod server;
 mod ws;
 include!(concat!(env!("OUT_DIR"), "/runtime_mod.rs"));
 mod android_tile;
+mod canvas_input;
 mod display;
 mod exit;
 mod pacing;
 mod phone_companion;
 mod stream_jpeg;
 mod title;
-mod wallpaper;
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
 const MAX_SCAN_CHUNK: usize = 1024 * 1024;
@@ -299,7 +299,7 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
-        if matches!(topic, b"ifruit:wallpaper_v1" | b"ifruit:trap_v1") {
+        if let Some(channel) = canvas_input::Channel::from_topic(topic) {
             #[derive(serde::Deserialize)]
             struct Page {
                 revision: u32,
@@ -309,8 +309,8 @@ unsafe extern "C" fn companion_phone_event(
                 full: bool,
             }
             if let Ok(page) = serde_json::from_slice::<Page>(payload) {
-                wallpaper::INPUT.lock().unwrap().page(
-                    topic == b"ifruit:trap_v1",
+                canvas_input::INPUT.lock().unwrap().page(
+                    channel,
                     page.revision,
                     page.editor,
                     page.full,
@@ -374,7 +374,7 @@ unsafe extern "C" fn companion_take_call(out: *mut u8, capacity: usize) -> usize
 }
 
 // The script owns input only while the matching canvas is actually visible.
-fn wallpaper_ready(bridge: &server::Bridge, route: u32) -> bool {
+fn canvas_ready(bridge: &server::Bridge, route: u32) -> bool {
     bridge.app_screen.load(Ordering::Acquire)
         && bridge.ready.load(Ordering::Acquire)
         && bridge.window_focused.load(Ordering::Acquire)
@@ -393,24 +393,24 @@ fn wallpaper_ready(bridge: &server::Bridge, route: u32) -> bool {
 unsafe extern "C" fn companion_take_canvas(
     out: *mut u8,
     capacity: usize,
-    trap: *mut bool,
+    channel: *mut u8,
 ) -> usize {
     let Some(bridge) = ifruit::INSTANCE.get() else {
         return 0;
     };
-    if trap.is_null() || out.is_null() || !bridge.app_screen.load(Ordering::Acquire) {
+    if channel.is_null() || out.is_null() || !bridge.app_screen.load(Ordering::Acquire) {
         return 0;
     }
     let route = phone_companion::capture_route(false);
-    let (action, is_trap) = {
-        let mut input = wallpaper::INPUT.lock().unwrap();
+    let (action, target) = {
+        let mut input = canvas_input::INPUT.lock().unwrap();
         let Some(action) = input.take(route, mono_ms()) else {
             return 0;
         };
-        (action, input.trap)
+        (action, input.channel)
     };
-    unsafe { *trap = is_trap };
-    if !wallpaper_ready(bridge, route) {
+    unsafe { *channel = target as u8 };
+    if !canvas_ready(bridge, route) {
         return 0;
     }
     let Ok(data) = serde_json::to_vec(&action) else {

@@ -294,6 +294,30 @@ def verify_embedded_assets(payload, name):
         require(data and data in payload, f"Missing or stale {filename} in {name}")
 
 
+def verify_aviary(mod):
+    # Local submission metadata contains just the new version. Registry history
+    # stays in the upstream entry. Optional script changes require user opt-in.
+    plugin = "plugins/ifruit-companion.asi"
+    entries = mod.get("versions")
+    require(
+        mod.get("id") == "ifruit-companion"
+        and mod.get("claims", {}).get("files") == ["{exe}/" + plugin]
+        and isinstance(entries, list) and len(entries) == 1,
+        "Wrong aVIary mod, claims or version count",
+    )
+    entry = entries[0]
+    require(
+        entry.get("version") == VERSION
+        and entry.get("install") == [{"from": plugin, "to": "{exe}/plugins/"}]
+        and entry.get("asset") == {
+            "url": f"https://github.com/{REPO}/releases/download/{TAG}/{VISE}",
+            "sha256": digest(OUT / VISE),
+            "size": (OUT / VISE).stat().st_size,
+        },
+        "Stale aVIary metadata or unexpected install path",
+    )
+
+
 def verify():
     versions()
     for name in ASSETS:
@@ -341,6 +365,11 @@ def verify():
             "Stale PhoneComms adapter",
         )
         require(
+            z.namelist().count("folder_controls.txt") == 1
+            and z.read("folder_controls.txt") == Path("vodka/asi/folder_controls.luau").read_bytes(),
+            "Stale VISE Apps adapter",
+        )
+        require(
             z.namelist().count("trap_controls.txt") == 1
             and z.read("trap_controls.txt") == Path("vodka/asi/trap_controls.luau").read_bytes(),
             "Stale TRAP adapter",
@@ -379,17 +408,7 @@ def verify():
             z.read("relay/ifruit-relay.py") == (OUT / "ifruit-relay.py").read_bytes(),
             "Stale relay",
         )
-    entry = load(OUT / "aVIary/mods/ifruit-companion.json")["versions"][-1]
-    require(
-        entry["version"] == VERSION
-        and entry["asset"]
-        == {
-            "url": f"https://github.com/{REPO}/releases/download/{TAG}/{VISE}",
-            "sha256": digest(OUT / VISE),
-            "size": (OUT / VISE).stat().st_size,
-        },
-        "Stale aVIary metadata",
-    )
+    verify_aviary(load(OUT / "aVIary/mods/ifruit-companion.json"))
     print(f"Verified {TAG} and {len(ASSETS)} artifacts")
 
 

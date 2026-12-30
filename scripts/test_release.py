@@ -55,6 +55,37 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Version drift"):
             release.versions()
 
+    def test_aviary_installs_only_the_plugin_from_one_stable_version(self):
+        archive = self.root / release.VISE
+        archive.write_bytes(b"plugin")
+        path = "plugins/ifruit-companion.asi"
+        version = {
+            "version": release.VERSION,
+            "asset": {
+                "url": f"https://github.com/{release.REPO}/releases/download/{release.TAG}/{release.VISE}",
+                "size": archive.stat().st_size,
+                "sha256": release.digest(archive),
+            },
+            "install": [{"from": path, "to": "{exe}/plugins/"}],
+        }
+        mod = {
+            "id": "ifruit-companion",
+            "claims": {"files": ["{exe}/" + path]},
+            "versions": [version],
+        }
+        release.verify_aviary(mod)
+        for change in (
+            {"id": "other-mod"}, {"claims": {"files": []}},
+            {"versions": []}, {"versions": [version, version]},
+            {"versions": [dict(version, version=release.VERSION + "-rc.1")]},
+            {"versions": [dict(version, install=version["install"] + [
+                {"from": "folder_controls.txt", "to": "{exe}/scripts/"}
+            ])]},
+            {"versions": [dict(version, asset=dict(version["asset"], size=1))]},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, "aVIary"):
+                release.verify_aviary(mod | change)
+
     def test_stable_listing_preserves_catalog_date_and_pins_source(self):
         (self.root / release.VISE).write_bytes(b"plugin")
         info = dict(tag_name=release.TAG, draft=False, prerelease=False,

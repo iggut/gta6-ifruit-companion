@@ -53,6 +53,15 @@ python3 install.py install "/path/to/runner"
 
 The manual upgrade checks the entire plugin against the published builds listed above. It saves and verifies the original before replacing it. **Rollback** restores your original file byte for byte. The installer continues to manage that copy, so use **install** for later upgrades. If interrupted, check **status**. A recorded upgrade appears as an interrupted **install**. Repeating `upgrade-manual` with the same package can also finish a pending upgrade. If setup now reports a VIper store, keep the receipt and backups and check the installation through your manager. Leave the store file in place.
 
+### Tap icons in VISE Apps
+
+By default, **Apps** works like a controller. Swipe toward an icon, then tap to open the highlighted app. For direct taps on stock Vodka, install VISE Apps 0.2.0 and use the checked Companion installer. Close the game before changing the integration. Use `py -3` in place of `python3` on Windows.
+
+1. Run `python3 install.py enable-apps "/path/to/runner"` from the same extracted ZIP. The installer backs up the original `scripts/lib/vise_phone_folder_app.luau` and checks the exact version. It leaves custom versions alone.
+2. Run `python3 install.py status "/path/to/runner"` and check for **Apps touch enabled**. Start the game, connect the phone and open **Apps**.
+3. Tap an unlocked icon or its label to open that app. You can still swipe to move the highlight or use Back to leave. Blank space does nothing. Each app has its own controls. Enable TRAP separately below if you want direct taps inside it too.
+4. Before updating VISE Apps, close the game and run `python3 install.py disable-apps "/path/to/runner"`. Removing or rolling back Companion also restores the original library. If the library changed, back up your edits before restoring it.
+
 ### TRAP in VICEHUSTLING
 
 TRAP opens in view-only mode by default on stock Vodka. Use **I** and **K** to move, **J** and **L** to switch pages and **O** to close on the desktop. To add direct touch, install VICEHUSTLING 1.7.1 and the matching Companion plugin with the checked installer. Close the game and use the same extracted ZIP. Substitute `py -3` for `python3` on Windows.
