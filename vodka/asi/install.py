@@ -551,7 +551,8 @@ def with_trap(original):
 
 
 PALMSHIFT = "90cf41e7214cc7dfac0a69b6afe6b10c04eb1fda9db4695b1905b6b098cc5841"
-WIRED_PALMSHIFT = "a5c337003f12df27637f0c04c825e6e715053970ccc84609a4cab942cfde1aa7"
+PREVIOUS_PALMSHIFT = "a5c337003f12df27637f0c04c825e6e715053970ccc84609a4cab942cfde1aa7"
+WIRED_PALMSHIFT = "2e09d0407484c84a3c461e6b1761f61cc17961a465e62c6a3636b8b73f3780d2"
 
 
 def palmshift_script(root):
@@ -644,7 +645,8 @@ local function clean()
 
 
 APPS = "9b3f2e2bac99d8c7a708e5988442f93fa9795cc7958f5f4d459569893e90edb8"
-WIRED_APPS = "11cae8a49e62a93c2836b26a6bc2ff7b0b4d9bd832c2ff46a58240d11e592cc2"
+PREVIOUS_APPS = "11cae8a49e62a93c2836b26a6bc2ff7b0b4d9bd832c2ff46a58240d11e592cc2"
+WIRED_APPS = "01b178658f6a7d1129224801df0c730fe7e73eadd0ae0459de364c2c6bad357b"
 
 
 def with_apps(original):
@@ -680,11 +682,11 @@ def plan_adapter(root, vault, action, *, optional=False):
     """Validate now, then recheck the files when applying the change under the setup lock."""
     if action.endswith("-palmshift"):
         name, locate, adapt = "Palmshift", palmshift_script, with_palmshift
-        filename, expected, previous_digest = "palmshift-original.bin", PALMSHIFT, None
+        filename, expected, previous_digest = "palmshift-original.bin", PALMSHIFT, PREVIOUS_PALMSHIFT
         enabled = "Palmshift touch enabled."
     elif action.endswith("-apps"):
         name, locate, adapt = "VISE Apps", folder_library, with_apps
-        filename, expected, previous_digest = "apps-original.bin", APPS, None
+        filename, expected, previous_digest = "apps-original.bin", APPS, PREVIOUS_APPS
         enabled = "Apps touch enabled."
     elif action.endswith("-trap"):
         name, locate, adapt = "TRAP", trap_script, with_trap
@@ -822,10 +824,14 @@ def manage(action, root):
                 print("Installed release:", MANUAL_RELEASES[current])
         if plain(vault, directory=True) and plain(member(vault, "palmshift-original.bin")):
             wired = digest(read(palmshift_script(root)).replace(b"\r\n", b"\n"))
-            print("Palmshift touch enabled." if wired == WIRED_PALMSHIFT else "Check Palmshift backup.")
+            print("Palmshift touch enabled." if wired == WIRED_PALMSHIFT else
+                  "Older Palmshift controls. Run enable-palmshift to update." if wired == PREVIOUS_PALMSHIFT
+                  else "Check Palmshift backup.")
         if plain(vault, directory=True) and plain(member(vault, "apps-original.bin")):
             wired = digest(read(folder_library(root)).replace(b"\r\n", b"\n"))
-            print("Apps touch enabled." if wired == WIRED_APPS else "Check Apps backup.")
+            print("Apps touch enabled." if wired == WIRED_APPS else
+                  "Older Apps controls. Run enable-apps to update." if wired == PREVIOUS_APPS
+                  else "Check Apps backup.")
         if plain(vault, directory=True) and plain(member(vault, "trap-original.bin")):
             wired = digest(read(trap_script(root)).replace(b"\r\n", b"\n"))
             print("TRAP touch enabled." if wired == WIRED_TRAP else "Check TRAP backup.")

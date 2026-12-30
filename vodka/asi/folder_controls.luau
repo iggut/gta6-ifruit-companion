@@ -46,7 +46,7 @@
     local function folder_touch(s: { boolean }, press: { boolean })
         local p = remote.pending
         remote.pending = nil
-        if not p or clock - remote.time >= 0.2 or p.revision ~= remote.revision
+        if not p or clock - remote.time >= 0.35 or p.revision ~= remote.revision
             or folder.mode ~= "phone" or not same_grid() or not phone_is_open()
             or not valid(phone.on) or not exists(phone.on) then return end
         for _, down in s do if down then return end end

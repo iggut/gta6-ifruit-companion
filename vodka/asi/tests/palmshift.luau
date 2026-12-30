@@ -90,6 +90,10 @@ local function send(key,x,y,rev)
 end
 local function tap(x,y,rev) send("tap",x,y,rev) frame() end
 local function back() send("B") frame() end
+-- At four frames per second, a gesture can wait 250 ms for one tick.
+send("tap",470,702) frame(1,0.36) title("Catalog")
+send("tap",470,702) frame(1,0.25) title("Details")
+send("B") frame(1,0.25) title("Catalog")
 local first=ack
 tap(310,300) title("Catalog")
 tap(470,702) title("Details") expect(45,443,"Gauntlet Hellfire")

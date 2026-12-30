@@ -136,7 +136,9 @@ These checks used disposable profiles. The next section covers gameplay. Native 
 
 ### Local package checks on December 30, 2026
 
-We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `ee8160fd88ef` and the VISE archive with `797dd4e00a85`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `ee8160fd88ef` and the VISE archive with `92743dd8d968`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+
+**Older touch controls.** Close the game, install the new plugin and run **status**. If it reports older Apps or Palmshift controls, repeat **enable-apps** or **enable-palmshift** from the new ZIP for the indicated mod. On a disposable Linux profile we upgraded from ZIP `797dd4e00a85` with both controls and TRAP enabled. Setup recognized the older scripts, refused to overwrite edited copies, then updated the unedited copies. Removal restored the original mod scripts.
 
 **Several touch controls enabled together.** The earlier installer could disable Palmshift and Apps before noticing a change to the TRAP script. Removal and rollback now check all managed scripts and the required plugin backups before restoring any script. If you edit a script, save a separate copy of your edits before following [the recovery steps](../vodka/asi/INSTALL.md#undo-or-recover-a-change). Keep the game closed throughout. File changes made during setup or an interruption can still require recovery.
 

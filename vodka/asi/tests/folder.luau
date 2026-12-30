@@ -52,10 +52,10 @@ local Folder = (function()
 -- INSERT_LOCAL_SCRIPT
 end)()
 local f = Folder.new()
-local function tick(n)
+local function tick(n, dt)
     for _=1,n or 1 do
         table.clear(tiles)
-        f.tick(0.04)
+        f.tick(dt or 0.04)
     end
 end
 local function list(entries) handlers["vise-phone-folder:apps"]({apps=entries}) end
@@ -94,7 +94,10 @@ fail=false
 tick()
 assert(#launches==0)
 send("tap",tiles[1])
-tick(1)
+tick(1,0.36)
+assert(#launches==0)
+send("tap",tiles[1])
+tick(1,0.25)
 assert(#launches==1 and launches[1]==11)
 send("A")
 tick(4)
@@ -105,7 +108,7 @@ send("right")
 tick()
 assert(f.folder.sel==2)
 send("B")
-tick()
+tick(1,0.25)
 assert(not f.folder.open and #launches==1)
 chosen=true
 tick(6)

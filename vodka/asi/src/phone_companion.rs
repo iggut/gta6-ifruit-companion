@@ -166,13 +166,11 @@ pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
 pub(super) fn canvas_page(
     bridge: &crate::server::Bridge,
     channel: crate::canvas_input::Channel,
-    revision: u32,
-    editor: bool,
-    full: bool,
+    page: crate::canvas_input::Page,
 ) {
     use crate::canvas_input::{Channel, INPUT};
     use std::sync::atomic::Ordering::Acquire;
-    if revision == 0 {
+    if page.revision == 0 {
         return;
     }
     let owner = match channel {
@@ -192,7 +190,7 @@ pub(super) fn canvas_page(
     {
         input.start(channel);
     }
-    input.page(channel, revision, editor, full, now);
+    input.page(channel, page, now);
 }
 
 pub(super) fn canvas_event(event: Signal) {

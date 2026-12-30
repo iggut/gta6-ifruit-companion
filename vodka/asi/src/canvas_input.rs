@@ -42,7 +42,17 @@ impl Channel {
 }
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Deserialize), serde(default))]
+pub(crate) struct Page {
+    pub(crate) revision: u32,
+    editor: bool,
+    full: bool,
+    browsing: bool,
+}
+
+#[derive(Default)]
 pub(crate) struct Input {
+    browsing: bool,
     pub(crate) channel: Channel,
     handing_over: bool,
     revision: u32,
@@ -64,18 +74,21 @@ impl Input {
         };
     }
 
-    pub(crate) fn page(
-        &mut self,
-        channel: Channel,
-        revision: u32,
-        editor: bool,
-        full: bool,
-        now: u64,
-    ) {
-        if !self.handing_over && channel == self.channel {
-            let photo = channel == Channel::Wallpaper;
-            self.report(revision, photo && editor, photo && full, now);
+    pub(crate) fn page(&mut self, channel: Channel, page: Page, now: u64) {
+        if self.handing_over
+            || channel != self.channel
+            || page.revision == 0
+            || page.revision < self.revision
+        {
+            return;
         }
+        let browsing = channel == Channel::Palmshift && page.browsing;
+        if self.browsing != browsing {
+            self.cancel();
+        }
+        self.browsing = browsing;
+        let photo = channel == Channel::Wallpaper;
+        self.report(page.revision, photo && page.editor, photo && page.full, now);
     }
 
     pub(crate) fn report(&mut self, revision: u32, editor: bool, full: bool, now: u64) {
@@ -227,7 +240,13 @@ impl Input {
 
     pub(crate) fn take(&mut self, route: u32, now: u64) -> Option<Action> {
         let (at, action) = self.pending.take()?;
-        (self.available(route, now) == Some(true) && now.saturating_sub(at) < 200).then_some(action)
+        // A single game tick at 4 fps takes 250 ms. Allow navigation up to
+        // the portrait timeout. Never extend a payment or other confirmation.
+        let navigation = self.channel == Channel::Folder
+            || (self.channel == Channel::Palmshift && (self.browsing || action.key == "B"));
+        let expiry = if navigation { 350 } else { 200 };
+        (self.available(route, now) == Some(true) && now.saturating_sub(at) < expiry)
+            .then_some(action)
     }
 }
 
@@ -250,16 +269,31 @@ pub(crate) fn correct_photo(rgba: &mut [u8], rows: usize) {
 mod tests {
     use super::*;
 
+    fn menu(revision: u32) -> Page {
+        Page {
+            revision,
+            ..Default::default()
+        }
+    }
+
+    fn photo(revision: u32) -> Page {
+        Page {
+            editor: true,
+            full: true,
+            ..menu(revision)
+        }
+    }
+
     #[test]
     fn trap_requires_its_own_fresh_revision_and_cancels_cross_page_touches() {
         let mut input = page();
         input.queue(4, "A", 51);
         input.start(Channel::Trap);
-        input.page(Channel::Wallpaper, 88, true, true, 52);
+        input.page(Channel::Wallpaper, photo(88), 52);
         input.bind(5, 53);
         assert_eq!(input.available(5, 54), None);
         assert!(input.take(4, 54).is_none());
-        input.page(Channel::Trap, 1, true, true, 56);
+        input.page(Channel::Trap, photo(1), 56);
         assert_eq!(input.available(5, 57), Some(false));
         input.bind(6, 58);
         assert_eq!(input.photo_rows(6, 59), 0);
@@ -267,14 +301,14 @@ mod tests {
         input.contact(6, (0.4, 0.4, false), 75);
         assert_eq!(input.take(6, 76).unwrap().key, "down");
         input.contact(6, (0.4, 0.7, true), 80);
-        input.page(Channel::Trap, 2, false, false, 81);
+        input.page(Channel::Trap, menu(2), 81);
         input.contact(6, (0.4, 0.7, false), 82);
         assert!(input.take(6, 83).is_none());
         input.bind(7, 84);
-        input.page(Channel::Wallpaper, 3, true, true, 800);
+        input.page(Channel::Wallpaper, photo(3), 800);
         assert_eq!(input.available(7, 882), Some(false));
         input.start(Channel::Wallpaper);
-        input.page(Channel::Trap, 4, false, false, 890);
+        input.page(Channel::Trap, menu(4), 890);
         input.bind(8, 891);
         assert_eq!(input.available(8, 892), None);
     }
@@ -284,12 +318,12 @@ mod tests {
         let mut i = Input::default();
         let channel = Channel::from_topic(b"ifruit:palmshift_v1").unwrap();
         i.start(channel);
-        i.page(channel, 4, true, true, 12);
+        i.page(channel, photo(4), 12);
         i.bind(2, 13);
         assert_eq!(i.photo_rows(2, 14), 0);
         i.contact(2, (0.5, 0.7, true), 15);
         i.start(channel);
-        i.page(channel, 4, false, false, 100);
+        i.page(channel, menu(4), 100);
         assert_eq!(i.available(3, 101), None);
         i.bind(4, 102);
         i.contact(4, (0.5, 0.7, false), 103);
@@ -307,12 +341,12 @@ mod tests {
         input.start(channel);
         input.bind(1, 2);
         assert_eq!(input.available(1, 3), None); // unmodified folder
-        input.page(channel, 4, true, true, 4);
+        input.page(channel, photo(4), 4);
         assert!(input.changed(1));
         input.bind(2, 5);
         assert_eq!(input.photo_rows(2, 6), 0);
         input.contact(2, (0.2, 0.5, true), 7);
-        input.page(channel, 5, false, false, 8);
+        input.page(channel, menu(5), 8);
         input.bind(3, 9);
         input.contact(3, (0.2, 0.5, false), 10);
         assert!(input.take(3, 11).is_none());
@@ -321,11 +355,11 @@ mod tests {
         assert_eq!(input.take(3, 14).unwrap().key, "right");
         input.queue(3, "A", 15);
         input.handoff(3);
-        input.page(channel, 6, false, false, 16);
+        input.page(channel, menu(6), 16);
         assert!(input.take(3, 17).is_none());
         assert_eq!(input.available(3, 17), Some(false));
         input.start(Channel::Trap);
-        input.page(channel, 7, false, false, 18);
+        input.page(channel, menu(7), 18);
         input.bind(4, 19);
         assert_eq!(input.available(4, 20), None);
     }
@@ -434,6 +468,60 @@ mod tests {
         i.cancel();
         i.contact(4, (0.6, 0.5, false), 210);
         assert!(i.take(4, 220).is_none());
+    }
+
+    #[test]
+    fn navigation_survives_a_slow_tick_without_extending_confirmations() {
+        for channel in [
+            Channel::Folder,
+            Channel::Palmshift,
+            Channel::Trap,
+            Channel::Wallpaper,
+        ] {
+            let mut i = Input::default();
+            i.start(channel);
+            i.page(channel, menu(1), 5);
+            i.bind(2, 6);
+            i.queue(2, "B", 10);
+            let menu = matches!(channel, Channel::Folder | Channel::Palmshift);
+            assert_eq!(i.take(2, 260).is_some(), menu);
+            i.queue(2, "A", 270);
+            assert_eq!(i.take(2, 520).is_some(), channel == Channel::Folder);
+            i.report(1, false, false, 530);
+            i.queue(2, "B", 540);
+            assert!(i.take(2, 890).is_none());
+        }
+    }
+
+    #[test]
+    fn a_slow_catalog_tap_cannot_cross_to_a_payment_page() {
+        let mut i = Input::default();
+        let c = Channel::Palmshift;
+        i.start(c);
+        let catalog = || Page {
+            revision: 7,
+            browsing: true,
+            ..Page::default()
+        };
+        i.page(c, catalog(), 10);
+        i.bind(4, 20);
+        i.contact(4, (0.2, 0.3, true), 30);
+        i.contact(4, (0.2, 0.3, false), 60);
+        assert_eq!(i.take(4, 310).unwrap().key, "tap");
+        i.queue(4, "A", 320);
+        i.page(
+            c,
+            Page {
+                revision: 8,
+                ..Page::default()
+            },
+            340,
+        );
+        i.bind(5, 350);
+        assert!(i.take(5, 360).is_none());
+        i.page(c, catalog(), 370);
+        i.queue(5, "A", 380);
+        assert!(i.take(5, 580).is_none());
     }
 
     #[test]

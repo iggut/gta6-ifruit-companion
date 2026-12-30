@@ -13,6 +13,10 @@ local function hit(x,y,w,h,key,index)
     local scale = 1206/1080
     table.insert(touch.boxes,{x*scale,y*scale,(x+w)*scale,(y+h)*scale,key,index})
 end
+-- Only read-only browsing and Back can wait for a slow game tick.
+local function browsing()
+    return mode=="grid" or mode=="filters" or mode=="search"
+end
 local function publish()
     local current=page_key()
     if not current then forget_touch() return end
@@ -23,7 +27,7 @@ local function publish()
     end
     if not touch.sent or age-touch.sent>=0.25 then
         touch.sent=age
-        pcall(vise.events.emit,"ifruit:palmshift_v1",{revision=touch.revision})
+        pcall(vise.events.emit,"ifruit:palmshift_v1",{revision=touch.revision,browsing=browsing()})
     end
 end
 if vise.events and vise.events.on then
@@ -36,7 +40,9 @@ end
 local function read_touch()
     local p=touch.pending
     touch.pending=nil
-    if not p or age-touch.at>=0.2 or p.revision~=touch.revision or not touch.page or touch.page~=page_key()
+    if not p then return end
+    local expiry=if browsing() or p.key=="B" then 0.35 else 0.2
+    if age-touch.at>=expiry or p.revision~=touch.revision or not touch.page or touch.page~=page_key()
         or not entity or handset()~=entity or not valid(entity) then return end
     local shown=get(entity)
     if shown~=rt and (confirmed or shown~=original) then forget_touch() return end

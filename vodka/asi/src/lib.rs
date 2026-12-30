@@ -300,22 +300,8 @@ unsafe extern "C" fn companion_phone_event(
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
         if let Some(channel) = canvas_input::Channel::from_topic(topic) {
-            #[derive(serde::Deserialize)]
-            struct Page {
-                revision: u32,
-                #[serde(default)]
-                editor: bool,
-                #[serde(default)]
-                full: bool,
-            }
-            if let Ok(page) = serde_json::from_slice::<Page>(payload) {
-                phone_companion::canvas_page(
-                    bridge,
-                    channel,
-                    page.revision,
-                    page.editor,
-                    page.full,
-                );
+            if let Ok(page) = serde_json::from_slice::<canvas_input::Page>(payload) {
+                phone_companion::canvas_page(bridge, channel, page);
             }
             return;
         }
