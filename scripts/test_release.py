@@ -62,6 +62,21 @@ class ReleaseTests(unittest.TestCase):
                 release.verify_build_paths(b"event " + path + b"/source.rs", "VISE plugin")
         release.verify_build_paths(b"/target/out/runtime.rs /cargo/registry/src", "VISE plugin")
 
+    def test_only_the_vise_plugin_embeds_the_apple_silicon_workaround(self):
+        name = "VISE plugin"
+        setting = b"asyncpreemptoff=1"
+        for defaults, tail in ((b"", b""), (b"randseednop=0,updatemaxprocs=0,", b""),
+                               (b"", b",updatemaxprocs=0")):
+            plugin = b"\0" + defaults + setting + tail + b"\0"
+            release.verify_relay_preemption(plugin, name, embedded=True)
+            with self.assertRaisesRegex(SystemExit, "standalone"):
+                release.verify_relay_preemption(plugin, "standalone", embedded=False)
+        for other in (b"", b"asyncpreemptoff=0", b"asyncpreemptoff=10", b"xasyncpreemptoff=1"):
+            data = b"\0" + other + b"\0"
+            release.verify_relay_preemption(data, "standalone", embedded=False)
+            with self.assertRaisesRegex(SystemExit, name):
+                release.verify_relay_preemption(data, name, embedded=True)
+
     def test_same_version_relay_with_stale_setup(self):
         assets = release.NATIVE / "assets"
         names = ["desktop.html", "setup.html", "web.html", "icon.svg", "apk.sha256"]

@@ -279,6 +279,14 @@ def verify_standalone_relay(kit):
                 f"Missing or stale standalone relay file: {name}")
 
 
+def verify_relay_preemption(payload, name, *, embedded):
+    """Reject a stale ASI or a workaround accidentally applied to standalone Go builds."""
+    # The ASI build appends one option to the linker's NUL-terminated
+    # runtime.godebugDefault string. The toolchain can supply zero defaults.
+    found = re.search(rb"[\0,]asyncpreemptoff=1[\0,]", payload) is not None
+    require(found == embedded, f"Unexpected Go asyncpreemptoff setting in {name}")
+
+
 def verify_embedded_assets(payload, name):
     """Catch outdated relay UI even when version and signed APK are unchanged."""
     for filename in ("desktop.html", "setup.html", "web.html", "icon.svg", "apk.sha256"):
@@ -311,11 +319,13 @@ def verify():
         payload = (OUT / name).read_bytes()
         require(signed in payload, f"Wrong APK in {name}")
         verify_embedded_assets(payload, name)
+        verify_relay_preemption(payload, name, embedded=False)
     verify_pengvin()
     with zipfile.ZipFile(OUT / VISE) as z:
         plugin = z.read("plugins/ifruit-companion.asi")
         verify_build_paths(plugin, "VISE plugin")
         verify_embedded_assets(plugin, "VISE plugin")
+        verify_relay_preemption(plugin, "VISE plugin", embedded=True)
         require(
             signed in plugin and f"iFruit {VERSION} ready".encode() in plugin,
             "Stale ASI",
