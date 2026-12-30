@@ -271,7 +271,7 @@ The Contractor’s job texts appear when the game displays them. With **Phone so
 
 ### Taking calls from standby
 
-**Vodka** shows [PhoneComms banners](phone-mods.md#vodka-phonecomms-banners) in the paired Android app. Put iFruit away to see the incoming caller. Answer or decline in the game. The banner clears after ten seconds or when the matching call ends. If a call is ringing before iFruit first opens, leave Android connected on **Waiting for the game…**. It can [wake automatically after the call](phone-mods.md#first-wake-during-a-call).
+**Vodka and experimental Bogdy** show [PhoneComms banners](phone-mods.md#vodka-phonecomms-banners) in the paired Android app. Put iFruit away to see the incoming caller. Answer or decline in the game. The banner clears after ten seconds or when the matching call ends. If a call is ringing before iFruit first opens, leave Android connected on **Waiting for the game…**. It can [wake automatically after the call](phone-mods.md#first-wake-on-stock-vodka-and-bogdy).
 
 **PengVIn** supports call controls. Leave the paired Android app open after you put iFruit away. For incoming calls from supported VISE PhoneComms mods, tap **Answer** or **Decline**. Once connected, tap **End call**. Keep the game focused. The buttons work without waking iFruit or starting a video stream. Dialogue still plays in the game.
 

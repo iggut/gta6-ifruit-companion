@@ -160,6 +160,7 @@ def startup_report(lines):
             b"[INFO] game ui: phone flow hook installed": "phone flow setup",
             b"[INFO] game ui phone: ready": "phone UI readiness",
             b"[INFO] game ui map sprites: ready": "map sprite setup",
+            b"[INFO] VISE::_CREATE_VEHICLE ready (found by the profile's code patterns)": "vehicle native setup",
         }.get(lines[-1])
         if stage:
             return [f"Log ends at VISE {stage}, before any confirmed iFruit load.",

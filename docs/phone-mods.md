@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). Check startup, folder, call controls and handoff. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). Check the Apps folder, call controls and handoff. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -24,7 +24,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 **Tested with Vodka 0.9.0-rc.2, VISE 0.9.8 and Android build 69.** We used two private Proton sessions and copies of the same save. The runner, VISE core, Luau plugin and PhoneComms library matched the installed files. We installed the ASI from the local ZIP. The test contact used real PhoneComms calls and texts. A separate script event supplied the optional preview.
 
-To repeat, use a disposable profile with the same library in `scripts/lib`. Copy [the test script](../vodka/asi/tests/phone_events.luau.example) to `scripts/ifruit_qa.luau` in that profile only. It repeats every 20 seconds of game ticks. Wait for play to start, put iFruit away and follow the numbered stages in `vise.log`. Remove the script after the run.
+To repeat, use a disposable profile with the same library in `scripts/lib`. Copy [the test script](../vodka/asi/tests/phone_events.luau.example) to `scripts/companion_qa.luau` in that profile only. It repeats every 20 seconds of game ticks. Wait for play to start, put iFruit away and follow the numbered stages in `vise.log`. Remove the script after the run.
 
 | Stages | Stimulus | Observed result |
 | --- | --- | --- |
@@ -69,9 +69,29 @@ We repeated the longer overlap with the same two build 69 previews over router W
 
 A separate run began the call **after** the game had signaled readiness. An early unlock received HTTP 503 (`loading`). After hang-up we waited another 1.81 s with the viewer attached. The phone stayed closed until a fresh request opened it in 1.401 s. This check covers stale requests across the readiness change.
 
-To reproduce the overlap, use the same disposable setup as above. Keep the test contact, replace the repeating stages with a single `shop:call_incoming({timeout_ms=9000, missed_text=false})` after 14 seconds of script ticks, then call `shop:hangup()` seven seconds later. For the later call, start after 23 seconds instead. Confirm the overlap by checking the actual status and event order. Load times vary.
+The stock retests after the initial fix used ZIP `650380b436ea51630c24e79ea8983be22eda7109dc5391f0724369512e337223`. The ASI was `18e7a87150f7e35f3482e3392d98f51623b5eee8fd9a30fa89cf773ddcdebbdc`.
 
-The updated ZIP had SHA-256 `650380b436ea51630c24e79ea8983be22eda7109dc5391f0724369512e337223`. The ASI was `18e7a87150f7e35f3482e3392d98f51623b5eee8fd9a30fa89cf773ddcdebbdc`. These runs used stock Vodka only. Other VISE runners need their own in-game verification.
+### First wake on stock Vodka and Bogdy
+
+On experimental Bogdy, the first desktop status sample with an incoming banner still reported ready with ASI `18e7a87150f7`. The next sample 452 ms later already reported unavailable. The gap between samples leaves the duration of the stale value unknown. A regression test reproduced the problem by delivering an incoming call between game ticks and immediately checking status and unlock.
+
+The plugin now withdraws readiness before publishing a valid incoming call if the phone has never opened. The status response checks readiness again after reading the banner. Invalid messages and outgoing calls leave it unchanged. The first-wake check stops applying once iFruit has been visible.
+
+We tested ASI `d1d575d531f4b6090c55c1e02a2f11ef4de23bde020018519b04a57777afa124` with VISE 0.9.8, the PhoneComms library and the separate build 69 preview identified above. The final local ZIP (`8ba0277d51dbb840fb65c23878cb1c732ce703e261fa2e19634143ca0346e1f8`) contains the same ASI with updated installer diagnostics. Each row covers two launches from copies of the same save. The timings are desktop observations from the authenticated status endpoint. They exclude handset presentation time.
+
+| Runner | Call after readiness, desktop client | Call during startup, both phones over Wi-Fi |
+| --- | --- | --- |
+| Stock Vodka 0.9.0-rc.2 | Fresh unlock to visible in 1.375 s | Call cleared to visible in 1.815 s |
+| Experimental Bogdy VIctory AMD fac3da1a | Fresh unlock to visible in 1.338 s | Call cleared to visible in 1.756 s |
+
+To repeat, install the plugin first. Put [the single-call script](../vodka/asi/tests/phone_wake.luau.example) in the disposable profile as `scripts/companion_qa.luau`. Use a fresh game process for each check. Remove the script when finished.
+
+1. For the desktop run, change `startAfter` to 23. Keep a video viewer attached with the phone closed. Confirm readiness before the call. Poll status about every 10 ms until the first call banner. On both runners that response had `game_hooked=false`. An immediate unlock returned HTTP 503 (`loading`). Neither replayed it within 1.8 s after hang-up. A fresh unlock opened the phone. Locking it hid it again.
+2. For the Wi-Fi run, leave `startAfter` at 14 and connect during loading. Check that the incoming call precedes readiness. Wait for the seven-second call to end without touching reconnect. Both phones displayed the live grid automatically. The Fold7 cover display and REDMAGIC 9 Pro used HTTPS over router Wi-Fi. ADB handled test setup and observation without forwarding or reverse tunnels.
+
+On Bogdy, both handsets also showed **Open QA** over the live grid. After stowing the phone we repeated the banner sequence above. The text, incoming call and preview stayed in desktop status for 4.02, 4.01 and 1.29 s. Both screens showed the matching banners. The route stayed fixed without a video viewer. Both temporary previews were removed. We verified the original app paths and the checksums of the live saves and selected mods.
+
+A [separate launch stalled before any confirmed plugin load](vise-startup.md#what-happened-on-bogdy). Bogdy remains experimental. These synthetic contacts do not qualify individual phone mods or in-app call controls.
 
 ## PandaMart and Pandakea 8.0.0
 

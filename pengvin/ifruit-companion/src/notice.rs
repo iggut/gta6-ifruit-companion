@@ -202,6 +202,16 @@ impl Notices {
     }
 
     pub(crate) fn receive(&self, topic: &str, payload: &str, now: Instant) {
+        self.receive_guarded(topic, payload, now, || {});
+    }
+
+    pub(crate) fn receive_guarded(
+        &self,
+        topic: &str,
+        payload: &str,
+        now: Instant,
+        before_incoming: impl FnOnce(),
+    ) {
         if payload.len() > MAX_EVENT || !payload.trim_start().starts_with('{') {
             return;
         }
@@ -267,6 +277,9 @@ impl Notices {
         slot.expire(now);
         let until = now + duration;
         if matches!(source, Source::Call) {
+            // Revoke the first wake before publishing the caller. The
+            // callback must not take any locks while the slot is held.
+            before_incoming();
             slot.ring = TitleRing::Idle;
             slot.incoming = Some(Incoming {
                 id: event.id,

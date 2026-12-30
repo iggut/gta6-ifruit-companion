@@ -293,7 +293,12 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
-        bridge.phone_event(topic, payload, Instant::now());
+        bridge.phone_event(
+            topic,
+            payload,
+            Instant::now(),
+            ifruit::WAKE.awaiting_first_open(),
+        );
     }
 }
 

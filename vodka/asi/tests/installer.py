@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 
+VEHICLE_READY = "VISE::_CREATE_VEHICLE ready (found by the profile's code patterns)"
 SOURCE = Path(__file__).resolve().parents[1] / "install.py"
 PE = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\x00\x00\x64\x86"
 
@@ -161,6 +162,7 @@ class Installer(unittest.TestCase):
             ("game ui: phone home and grid hooks installed", "phone home and grid setup"),
             ("game ui: phone flow hook installed", "phone flow setup"),
             ("game ui phone: ready", "phone UI readiness"),
+            (VEHICLE_READY, "vehicle native setup"),
         ]:
             with self.subTest(stage=label):
                 path = self.log("loaded plugin 'ifruit-companion.asi'", "Android tile registered",
@@ -185,6 +187,8 @@ class Installer(unittest.TestCase):
     def test_phone_setup_advice_requires_exact_final_marker(self):
         marker = "game ui: phone flow hook installed"
         for messages, expected in [
+            ((VEHICLE_READY + " PRIVATE",), "load unconfirmed"),
+            ((VEHICLE_READY, "PRIVATE"), "load unconfirmed"),
             ((marker + " PRIVATE",), "load unconfirmed"),
             (("game ui phone: ready PRIVATE",), "load unconfirmed"),
             (("game ui phone: ready", "PRIVATE"), "load unconfirmed"),

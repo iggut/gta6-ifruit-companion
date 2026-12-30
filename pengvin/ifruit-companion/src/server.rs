@@ -1064,7 +1064,7 @@ impl Bridge {
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn phone_event(&self, topic: &[u8], payload: &[u8], now: Instant) {
+    pub(crate) fn phone_event(&self, topic: &[u8], payload: &[u8], now: Instant, first_wake: bool) {
         if !self.notice_support.load(Ordering::Acquire)
             || topic.len() > 64
             || payload.len() > notice::MAX_EVENT
@@ -1074,7 +1074,13 @@ impl Bridge {
         if let (Ok(topic), Ok(body)) = (std::str::from_utf8(topic), std::str::from_utf8(payload)) {
             // The next script tick publishes the sequence number. Never
             // forward the original payload, contact ID or script metadata.
-            self.notices.receive(topic, body, now);
+            self.notices.receive_guarded(topic, body, now, || {
+                // Luau can start a call after our input tick. The next
+                // tick will check both the binding and the ring again.
+                if first_wake {
+                    self.ready.store(false, Ordering::Release);
+                }
+            });
         }
     }
 
@@ -1181,7 +1187,6 @@ impl Bridge {
             "viewer": snap.viewer,
             "unlocked": true,
             "phone_visible": snap.visible,
-            "game_hooked": snap.ready,
             "first_person": snap.first_person,
             "third_person_phone": snap.third_person_phone,
             "phone_weapon": snap.phone_weapon,
@@ -1216,6 +1221,9 @@ impl Bridge {
             status["standby_notices"] = Value::Bool(true);
             status["notice"] = self.notices.json(Instant::now());
         }
+        // A call may have revoked readiness between the snapshot and
+        // the notice read. Never send the new caller with stale readiness.
+        status["game_hooked"] = Value::Bool(snap.ready && self.ready.load(Ordering::Acquire));
         status["drive_dashboard"] = Value::Bool(true);
         self.events.write(&mut status);
         status["android_tile"] = json!(reverse::active());
@@ -3218,13 +3226,47 @@ mod tests {
     }
 
     #[test]
+    fn incoming_call_revokes_first_wake_before_the_next_game_tick() {
+        let now = Instant::now();
+        let topic = b"vise.phone.call_started";
+        let incoming = br#"{"id":"shop","name":"Shop","direction":"in"}"#;
+        let outgoing = br#"{"id":"shop","name":"Shop","direction":"out"}"#;
+        for first in [true, false] {
+            let (bridge, _) = paired();
+            let _viewer = bridge.latest.subscribe();
+            bridge.set_phone_events(true);
+            for ignored in [outgoing.as_slice(), b"{}", b"not json"] {
+                bridge.phone_event(topic, ignored, now, first);
+                assert_eq!(bridge.status_json()["game_hooked"], true);
+            }
+            bridge.phone_event(topic, incoming, now, first);
+            // No input tick between the callback, status read and unlock.
+            let status = bridge.status_json();
+            assert_eq!(status["notice"]["kind"], "call");
+            assert_eq!(status["game_hooked"], !first);
+            if first {
+                assert_eq!(
+                    bridge.command(Control::Open).status(),
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+                assert_eq!(bridge.pop_command(), None);
+                bridge.phone_event(b"vise.phone.call_ended", incoming, now, first);
+                // Only a new control-table sample may restore readiness.
+                assert_eq!(bridge.status_json()["game_hooked"], false);
+            } else {
+                assert_eq!(bridge.command(Control::Open).status(), StatusCode::OK);
+            }
+        }
+    }
+
+    #[test]
     fn optional_phone_events_do_not_grant_call_controls_or_replay_alerts() {
         let (bridge, _) = paired();
         let now = Instant::now();
         let body = br#"{"id":"shop","name":"Shop","body":"Open"}"#;
         let notify = b"vise.phone.notify";
         bridge.set_phone_events(false);
-        bridge.phone_event(notify, body, now);
+        bridge.phone_event(notify, body, now, false);
         let off = bridge.status_json();
         assert!(off.get("standby_notices").is_none() && off.get("notice").is_none());
         bridge.set_phone_events(true);
@@ -3234,21 +3276,21 @@ mod tests {
             (b"vise.phone.notify\0", body),
             (b"ifruit:call_v1", body),
         ] {
-            bridge.phone_event(topic, data, now);
+            bridge.phone_event(topic, data, now, false);
         }
         assert!(bridge.status_json()["notice"].is_null());
-        bridge.phone_event(notify, body, now);
+        bridge.phone_event(notify, body, now, false);
         let status = bridge.status_json();
         assert_eq!(status["notice"]["body"], "Open");
         assert!(status["notice"].get("native_id").is_none());
         let call = br#"{"id":"shop","name":"Shop","direction":"in"}"#;
-        bridge.phone_event(b"vise.phone.call_started", call, now);
+        bridge.phone_event(b"vise.phone.call_started", call, now, false);
         let status = bridge.status_json();
         assert_eq!(status["notice"]["kind"], "call");
         assert!(status.get("phone_call").is_none());
-        bridge.phone_event(b"vise.phone.call_ended", call, now);
+        bridge.phone_event(b"vise.phone.call_ended", call, now, false);
         assert!(bridge.status_json()["notice"].is_null());
-        bridge.phone_event(notify, body, now);
+        bridge.phone_event(notify, body, now, false);
         bridge.set_phone_events(false);
         bridge.set_phone_events(true);
         assert!(bridge.status_json()["notice"].is_null());

@@ -11,7 +11,7 @@ Compare the displayed UTC modification time with your launch. Keep the raw log p
 
 | What the last recorded launch shows | What you can do |
 | --- | --- |
-| The log ends at phone home and grid setup, phone flow setup, phone UI readiness or map sprite setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
+| The log ends at phone home and grid setup, phone flow setup, phone UI readiness, map sprite setup or vehicle native setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
 | VISE finished scanning plugins without confirming iFruit | Check the launcher profile, active plugins folder and whether the manager enabled iFruit. |
 | iFruit initialization failed | Check the reported stage, runner version and conflicting plugins in the [installation guide](../vodka/asi/INSTALL.md#troubleshooting-and-removal). |
 | VISE loaded iFruit, gamepad readiness unconfirmed | If the shader percentage looks stuck, watch the number of pipelines ready. Let a rising count continue. Check again in Story Mode. |
@@ -63,6 +63,8 @@ After closing the games, we used the updated installer on each played copy. Stat
 - **After plugin load**, the second profile opened a window and reported all six plugins loaded. The desktop setup listener was present but returned no APK bytes in three-second requests starting at 53.9, 91.6 and 229.6 seconds. The game, graphics and VISE log sizes stayed unchanged across those checks. The new command reported the plugin load and the setup timeout separately. On retry, the same command confirmed the APK and gameplay was available at 41.1 seconds.
 
 Neither observation identifies a cause. We saw the same phone UI message during successful startup. A retry can also reuse cached work. Keep Bogdy experimental.
+
+In a later [PhoneComms test](phone-mods.md#first-wake-on-stock-vodka-and-bogdy), a Bogdy launch ended its log at vehicle native setup. Five samples from 27 to 65 seconds showed the same process with VISE core mapped, no Companion or Luau plugin mapped, no game window and no listener. The log stopped at exactly 2,048 bytes, so later messages may have been buffered. The installer now recognizes this exact final line. The same isolated profile reached gameplay on retry and the report confirmed tile registration. This observation does not establish where startup stopped or why.
 
 ### How we measured startup
 

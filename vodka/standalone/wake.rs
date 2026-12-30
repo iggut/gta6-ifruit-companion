@@ -50,6 +50,10 @@ impl WakeGate {
             .store(bindings.phone && !bindings.script, Ordering::Release);
     }
 
+    pub(crate) fn awaiting_first_open(&self) -> bool {
+        !self.opened.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn ready(
         &self,
         visible: bool,
@@ -70,8 +74,7 @@ impl WakeGate {
         // both Up attempts. Withhold readiness so the client retains its
         // conditional wake. Never queue a key to replay after the call.
         visible
-            || (self.owns_up.load(Ordering::Acquire)
-                && (self.opened.load(Ordering::Relaxed) || !ringing()))
+            || (self.owns_up.load(Ordering::Acquire) && (!self.awaiting_first_open() || !ringing()))
     }
 }
 

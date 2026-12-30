@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Disposable profile only. Start from a fresh process with iFruit closed.
+-- See docs/phone-mods.md for the client checks and expected event order.
+local startAfter = 14 -- Use 23 for a call after the game becomes ready.
+local phone = require("phone_comms")
+local shop = phone.contact({id = "qa_local", name = "Companion QA", callable = false})
+local elapsed = 0
+local phase = "waiting"
+vise.on_tick(function(dt)
+    if phase == "done" then return end
+    elapsed += math.clamp(dt, 0, 0.25)
+    if phase == "waiting" and elapsed >= startAfter then
+        assert(shop:call_incoming({timeout_ms = 9000, missed_text = false}))
+        elapsed, phase = 0, "ringing"
+        vise.log("WAKE_QA start")
+    elseif phase == "ringing" and elapsed >= 7 then
+        assert(shop:hangup())
+        phase = "done"
+        vise.log("WAKE_QA end")
+    end
+end)
