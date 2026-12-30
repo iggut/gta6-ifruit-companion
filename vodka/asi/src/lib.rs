@@ -335,21 +335,24 @@ extern "C" fn companion_tick(menu: bool) -> State {
     PLAY.store(play, Ordering::Relaxed);
     let focused = !menu && ifruit::focused();
     let private = android_tile::tick(play && focused && !title::camera());
+    let invoke = |hash, args: &[u64]| {
+        let mut out = [0; 2];
+        // SAFETY: synchronous VISE tick and a fixed two-cell return buffer.
+        unsafe { companion_read_native(hash, args.as_ptr(), args.len(), out.as_mut_ptr()) }
+            .then_some(out)
+    };
     if let Some(bridge) = ifruit::INSTANCE.get() {
         if bridge.has_viewer() && bridge.pointer_down() {
             phone_companion::portrait_activity();
         }
-        phone_touch::observer::sample(bridge, play && !private, false, &|hash, args| {
-            let mut out = [0; 2];
-            // SAFETY: synchronous VISE tick and a fixed two-cell return buffer.
-            unsafe { companion_read_native(hash, args.as_ptr(), args.len(), out.as_mut_ptr()) }
-                .then_some(out)
-        });
+        phone_touch::observer::sample(bridge, play && !private, false, &invoke);
     }
     ifruit::WAKE.publish(bindings);
     // An unfocused poll releases every held key and retires pending wake,
     // aim and stow requests. It must run even while Android owns the screen.
-    let input = ifruit::poll(focused && !private, play && !private);
+    let input = ifruit::poll_with_phone_state(focused && !private, play && !private, || {
+        phone_touch::observer::mobile_state(&invoke)
+    });
     if input.key != 0 {
         phone_companion::portrait_activity();
     }

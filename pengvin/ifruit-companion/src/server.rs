@@ -4176,6 +4176,51 @@ mod tests {
     }
 
     #[test]
+    fn dialing_retires_contact_actions_until_a_fresh_screen_is_ready() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let select = [Control::Button(13, Duration::from_millis(55))];
+        let contacts = bridge.status_snapshot().route_id;
+        assert!(bridge.try_routed(&select, false, Some(contacts)).is_ok());
+        let now = Instant::now();
+        let move_to = |state| {
+            bridge.transition_capture(
+                crate::phone_touch::observer::game_call_state(state),
+                false,
+                None,
+                now,
+                || {},
+            )
+        };
+        assert!(move_to(0));
+        let dialing = bridge.status_snapshot();
+        assert_ne!(dialing.route_id, contacts);
+        assert!(dialing.game_controls && dialing.view_only && !dialing.touch);
+        assert!(!dialing.call_handoff);
+        assert!(bridge.commands.lock().unwrap().queue.is_empty());
+        assert!(
+            bridge
+                .try_routed(&select, false, Some(dialing.route_id))
+                .is_err()
+        );
+        assert!(!move_to(7));
+        assert!(move_to(9));
+        let resumed = bridge.status_snapshot();
+        assert!(!resumed.game_controls && !resumed.view_only);
+        assert!(bridge.try_routed(&select, false, Some(contacts)).is_err());
+        assert!(
+            bridge
+                .try_routed(&select, false, Some(dialing.route_id))
+                .is_err()
+        );
+        assert!(
+            bridge
+                .try_routed(&select, false, Some(resumed.route_id))
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn vise_call_and_capture_generation_change_under_one_lock() {
         let bridge = native_phone();
         let now = Instant::now();

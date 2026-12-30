@@ -154,7 +154,16 @@ struct Controls {
 
 static CONTROLS: OnceLock<Mutex<Controls>> = OnceLock::new();
 
+// The standalone source integration has no VISE script tick.
 pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
+    poll_with_phone_state(input_focused, gameplay, || None)
+}
+
+pub(crate) fn poll_with_phone_state(
+    input_focused: bool,
+    gameplay: bool,
+    phone_state: impl FnOnce() -> Option<i32>,
+) -> Input {
     let Some(bridge) = INSTANCE.get() else { return Input::default(); };
     // The title's camera viewfinder keeps the phone canvas drawn, so the
     // renderer's missing-target check cannot see it. Its HUD component is shown
@@ -196,7 +205,11 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     } else if visible && bridge.has_viewer() {
         bridge.suppress_latch.store(true, Relaxed);
     }
-    let call = bridge.calls.protected(now);
+    // Sample before touch dispatch, independently of notification throttling.
+    // The existing transition retires the previous frame and queued inputs.
+    let call = bridge.calls.protected(now)
+        || (gameplay && visible && !camera && !bridge.app_screen.load(Relaxed)
+            && phone_state().is_some_and(crate::phone_touch::observer::game_call_state));
     let held = larp_gpu::pipeline::holding_input();
     let world = larp_gpu::world_drawn_for().is_some();
     let ready = WAKE.ready(visible, gameplay, held, world, || call || bridge.notices.ringing(now));

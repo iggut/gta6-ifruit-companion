@@ -1588,7 +1588,8 @@ impl NativeMod for Companion {
         // can suppress stale input, never authorize an answer or a decline.
         let call_only = !app
             && !camera_mode
-            && (state_sample.is_some_and(|(_, state, ..)| matches!(state, 0 | 4 | 7 | 15))
+            && (state_sample
+                .is_some_and(|(_, state, ..)| phone_touch::observer::game_call_state(state))
                 || self.bridge.calls.protected(Instant::now()));
         self.bridge.protect_call(call_only);
         if watching {

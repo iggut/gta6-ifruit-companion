@@ -591,6 +591,21 @@ fn live_tone(tone: u64, registered: u64, now: u64) -> Option<u8> {
         && now.saturating_sub(played) <= 60_000_000)
         .then_some(tone as u8)
 }
+// Retail 1.0.2.1 call screens own game input. This observation alone
+// grants no Answer, Hang Up or PhoneComms action.
+pub(crate) fn game_call_state(state: i32) -> bool {
+    matches!(state, 0 | 4 | 7 | 15)
+}
+
+pub(crate) fn mobile_state(invoke: &Native<'_>) -> Option<i32> {
+    let ped = invoke(0x6471f11ff69d8a77, &[])?;
+    // A missing ped during a scene transition is not state zero (dialing).
+    if ped == [0, 0] {
+        return None;
+    }
+    Some(invoke(0xa0567ffc02a30d36, &ped)?[0] as i32)
+}
+
 fn call(invoke: &Native<'_>) -> Option<Call> {
     let handle = active_ring().handle;
     if !TRACE.load(Ordering::Relaxed) && handle.is_none() {
@@ -618,8 +633,7 @@ fn call(invoke: &Native<'_>) -> Option<Call> {
     {
         return None;
     }
-    let ped = invoke(0x6471f11ff69d8a77, &[])?;
-    let state = invoke(0xa0567ffc02a30d36, &ped)?[0] as u32;
+    let state = mobile_state(invoke)? as u32;
     let registered = screen.map(|_| SCREEN_AT.load(Ordering::Acquire));
     let (object, tone) = active_ring().incoming(registered, now_us(), state)?;
     // Keep the notification, Silence action and audio intact when the
@@ -1016,6 +1030,34 @@ mod tests {
         assert_eq!(ring.incoming(None, 2_100_000, 0), None);
         assert_eq!(ring.incoming(Some(4_900_000), 5_000_000, 15), None);
         assert_eq!(ring.incoming(None, 5_100_000, 15), None);
+    }
+
+    #[test]
+    fn native_call_state_uses_the_complete_player_handle() {
+        for state in [-1_i32, 0, 4, 5, 7, 9, 15] {
+            let seen = mobile_state(&|hash, args| match hash {
+                0x6471f11ff69d8a77 if args.is_empty() => Some([0, 123]),
+                0xa0567ffc02a30d36 if args == [0, 123] => Some([state as u32 as u64, 0]),
+                _ => panic!("unexpected native or truncated ped"),
+            });
+            assert_eq!(seen, Some(state));
+            assert_eq!(
+                seen.is_some_and(game_call_state),
+                [0, 4, 7, 15].contains(&state)
+            );
+        }
+        assert_eq!(mobile_state(&|_, _| None), None);
+        assert_eq!(
+            mobile_state(&|_, args| {
+                assert!(args.is_empty());
+                Some([0, 0])
+            }),
+            None
+        );
+        assert_eq!(
+            mobile_state(&|_, args| args.is_empty().then_some([1, 2])),
+            None
+        );
     }
 
     #[test]

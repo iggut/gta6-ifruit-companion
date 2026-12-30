@@ -12,6 +12,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
+| Contacts and native calls | [Fold7 with Heist Hotline loaded](#heist-hotline-and-contacts-on-pengvin) | [Fold7 on stock Vodka with VISE](#contacts-and-native-calls-on-vodka) passed navigation, outgoing call protection and a synthetic PhoneComms handoff. |
 | Heist Hotline 0.4.1 | [Contacts and outgoing calls on Fold7](#heist-hotline-and-contacts-on-pengvin) passed with the mod loaded. Yasmani was locked. | No port verified here. |
 | Grand Land Lord 0.1.1-pengvin.1 | [Keyboard and Fold7 over Wi-Fi](#grand-land-lord-on-pengvin) opened listings and floor plans. Use game controls for transactions. | No port verified here. |
 | Phone Maps 0.3.2 | [Game controls and optional direct touch on Fold7](#phone-maps-on-pengvin) passed for aim, pin, rotation, clear and exit. Zoom and Follow passed by touch. REDMAGIC pending. | PengVIn adapter only. No other runner verified. |
@@ -61,7 +62,22 @@ Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version
 
 **Android build 73.** A signed emulator test found that the hint could linger after the host omitted it on the same screen. The fix refreshes the label, accessibility text and control sheet without changing input permissions. Upgrading from build 71 preserved pairing. The emulator verified that the hint appeared and cleared. Taps remained blocked throughout the read-only interval. The physical test above used build 72.
 
-**Remaining checks.** Wyman was the last contact on the available save. Yasmani appears after *Boobie Time* and the default offer requires *That’s Where the Money Is…*. Repeat with an eligible save to verify his offer, cancellation and mission flow. No purchase or mission was tested. The letter strip is recognized by its layout. Recheck other layouts, REDMAGIC and the shared Contacts code on Vodka separately.
+**Remaining checks.** Wyman was the last contact on the available save. Yasmani appears after *Boobie Time* and the default offer requires *That’s Where the Money Is…*. Repeat with an eligible save to verify his offer, cancellation and mission flow. No purchase or mission was tested. The letter strip is recognized by its layout. Recheck other layouts and REDMAGIC. The [stock Vodka check](#contacts-and-native-calls-on-vodka) covers the shared Contacts behavior only.
+
+## Contacts and native calls on Vodka
+
+**Comparison.** Two isolated gameplay sessions used the same stock Vodka 0.9.0-rc.2 executable, VISE 0.9.8, copied save and Android build 73 preview on the Fold7 cover screen. We used Proton Experimental, the packaged VISE plugin and LAN HTTPS over router Wi-Fi without ADB forwarding. The contact list came from the game. Heist Hotline was absent.
+
+K selected Kat and B selected Billy. Tapping Kenton opened his actions. Back returned to Kenton. After a sideways swipe, two taps on W left the action sheet closed. We tapped Wyman, then Call. The handset showed “Calling…” and the game showed “Dialing…”. In both runs we sent game Back 2.7 seconds after tapping Call.
+
+| Observation | Previous plugin | Updated plugin |
+| --- | --- | --- |
+| Input while dialing | Contacts and dialing shared screen ID 2. Touch remained enabled. | Dialing switched to ID 3. The phone showed **Use game controls** and touch was disabled. |
+| After game Back | Returned to standby. | Returned to standby. Waking the phone opened a fresh screen. Tapping Phone opened Contacts and Back returned to the launcher. |
+
+The VISE plugin checks the player’s phone state on the game thread. A call retires queued selections from Contacts. The native call image provides no remote Answer or Hang Up command. With the updated plugin we then loaded the [test caller](../vodka/asi/tests/phone_controls.luau.example) limited to one incoming call, using the installer’s PhoneComms adapter. Live video yielded to the standby prompt. The script logged one answer and one hang-up. The live launcher returned automatically.
+
+**Scope.** REDMAGIC, other runners and the standalone source kit remain unverified for this change. The source kit lacks the VISE script callback used for native call detection. The two gameplay runs used copied shader caches after a cold launch was stopped during compilation. They do not establish long-term GPU stability.
 
 ## Grand Land Lord on PengVIn
 

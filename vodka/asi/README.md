@@ -24,6 +24,10 @@ The build fetches pinned MinHook, VISE SDK and SDL archives and verifies their c
 - The Go relay links as a C archive. Startup and shutdown are paired with the server session. Shutdown closes hijacked connections too. The DLL remains mapped until process exit because of the Go runtime. Restart the game to change plugins.
 - During loading the Android app waits on the video connection with a 3.5-second read timeout. For clients that explicitly request multipart MJPEG, the relay sends a blank line each second until the first JPEG. This keeps wake tied to a connected viewer. After the first frame the normal stream timeout still detects a stall.
 
+## Contacts and calls
+
+Tap a letter to jump to a contact, then tap a name to open its actions. When Android shows **Use game controls**, use the game keyboard or controller to end the call. The phone stops sending touch input during the call and discards any queued selection from Contacts. Supported PhoneComms mods can still offer their own Answer or Hang Up controls on standby.
+
 ## Verification
 
 Run `python3 vodka/asi/tests/installer.py` for a temporary-folder upgrade, rollback, interruption and conflict check. For a separate loopback relay, set `IFRUIT_TEST_DESKTOP_PORT` and `IFRUIT_TEST_PHONE_PORT` for the live test. Confirm both listeners belong to the disposable test instance first.
