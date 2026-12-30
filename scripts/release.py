@@ -341,6 +341,11 @@ def verify():
             "Stale PhoneComms adapter",
         )
         require(
+            z.namelist().count("trap_controls.txt") == 1
+            and z.read("trap_controls.txt") == Path("vodka/asi/trap_controls.luau").read_bytes(),
+            "Stale TRAP adapter",
+        )
+        require(
             z.namelist().count("wallpaper_controls.txt") == 1
             and z.read("wallpaper_controls.txt") == Path("vodka/asi/wallpaper_controls.luau").read_bytes(),
             "Stale Phone Wallpaper adapter",

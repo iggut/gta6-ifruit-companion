@@ -53,6 +53,15 @@ python3 install.py install "/path/to/runner"
 
 The manual upgrade checks the entire plugin against the published builds listed above. It saves and verifies the original before replacing it. **Rollback** restores your original file byte for byte. The installer continues to manage that copy, so use **install** for later upgrades. If interrupted, check **status**. A recorded upgrade appears as an interrupted **install**. Repeating `upgrade-manual` with the same package can also finish a pending upgrade. If setup now reports a VIper store, keep the receipt and backups and check the installation through your manager. Leave the store file in place.
 
+### TRAP in VICEHUSTLING
+
+TRAP opens in view-only mode by default on stock Vodka. Use **I** and **K** to move, **J** and **L** to switch pages and **O** to close on the desktop. To add direct touch, install VICEHUSTLING 1.7.1 and the matching Companion plugin with the checked installer. Close the game and use the same extracted ZIP. Substitute `py -3` for `python3` on Windows.
+
+1. Run `python3 install.py enable-trap "/path/to/runner"`. This backs up the original `scripts/drug_menu.luau` and adds controls to its phone menu. Customized scripts and other versions are left alone.
+2. Run `python3 install.py status "/path/to/runner"` and look for **TRAP touch enabled**. Start the game, connect Companion and open **Apps → TRAP**.
+3. Tap a tab to switch pages. Swipe up or down to move the highlight. **A row tap performs that action immediately.** Use Back to return home. Release desktop buttons before using the touchscreen.
+4. Before updating VICEHUSTLING, close the game and run `python3 install.py disable-trap "/path/to/runner"`. Removing or rolling back Companion also restores the original script. If the file changed, preserve your edits before restoring it.
+
 ### Phone Wallpaper
 
 With Phone Wallpaper 1.0.0 installed on stock Vodka, Companion points **Select from Camera Roll** at the active game data folder for this process. It looks for the title’s storage under `LARP_DATA_DIR`, portable `data` or `%LOCALAPPDATA%\larp\data`, in that order. It leaves an existing `PHONE_ROLL_DIR` alone. To set that variable yourself, choose the absolute folder **containing** `7952987A`. Use a path shorter than 260 characters. The mod looks for GA8 photos, so a GA411 photo can appear in Companion only.

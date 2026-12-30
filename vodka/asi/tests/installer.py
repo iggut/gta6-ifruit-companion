@@ -143,6 +143,56 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(library.read_bytes(), data)
 
+    def trap_fixture(self, source):
+        script = self.root / "Scripts" / "Drug_Menu.luau"
+        script.parent.mkdir(exist_ok=True)
+        script.write_bytes(source)
+        (self.plugins / "drug-inv.asi").write_bytes(PE)
+        (self.base / "trap_controls.txt").write_bytes(
+            SOURCE.with_name("trap_controls.luau").read_bytes())
+        self.invoke("install")
+        return script
+
+    def test_trap_rejects_unknown_and_linked_scripts(self):
+        script = self.trap_fixture(b"custom")
+        self.assertIn("Unknown or modified", self.invoke("enable-trap", False))
+        script.with_suffix(".original").hardlink_to(script)
+        self.assertIn("regular", self.invoke("enable-trap", False))
+        self.assertFalse((self.vault / "trap-original.bin").exists())
+        self.assertEqual(script.read_bytes(), b"custom")
+
+    @unittest.skipUnless(os.environ.get("IFRUIT_TRAP"), "provide VICEHUSTLING 1.7.1")
+    def test_trap_round_trip(self):
+        data = Path(os.environ["IFRUIT_TRAP"]).read_bytes().replace(b"\r\n", b"\n")
+        script = self.trap_fixture(data)
+        backup = self.vault / "trap-original.bin"
+        for original in (data, data.replace(b"\n", b"\r\n")):
+            script.write_bytes(original)
+            self.invoke("enable-trap")
+            wired = script.read_bytes()
+            self.assertIn(b"ifruit:trap_v1", wired)
+            self.assertEqual(b"\r" in original, b"\r" in wired)
+            self.assertEqual(backup.read_bytes(), original)
+            self.invoke("enable-trap")
+            self.assertEqual(script.read_bytes(), wired)
+            self.assertIn("TRAP touch enabled", self.invoke("status"))
+            if os.environ.get("IFRUIT_LUAU"):
+                replay = self.base / "trap.luau"
+                harness = Path(__file__).with_name("trap.luau").read_bytes()
+                replay.write_bytes(harness.replace(b"-- INSERT_LOCAL_SCRIPT", wired))
+                subprocess.run([os.environ["IFRUIT_LUAU"], replay], check=True, timeout=10)
+            script.write_bytes(wired + b" ")
+            self.invoke("remove", False)
+            self.assertTrue(self.target.exists())
+            self.assertEqual(script.read_bytes(), wired + b" ")
+            script.write_bytes(wired)
+            self.invoke("disable-trap")
+            self.assertEqual(script.read_bytes(), original)
+            self.assertFalse(backup.exists())
+        self.invoke("enable-trap")
+        self.invoke("remove")
+        self.assertEqual(script.read_bytes(), original)
+
     def wallpaper_fixture(self, data):
         path = self.root / "Scripts" / "Phone_Background.luau"
         path.parent.mkdir(exist_ok=True)

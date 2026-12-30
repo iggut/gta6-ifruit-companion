@@ -16,9 +16,10 @@ std::vector<Entry> entries;
 std::string fail;
 unsigned received;
 unsigned sent;
-bool expectCall;
+bool expectCall, expectTrap;
 vise_status_t VISE_CALL emit(void *, vise_str_view_t topic, vise_str_view_t payload, uint32_t flags) {
-    assert(std::string_view(topic.data, topic.len) == (expectCall ? "ifruit:call_input_v1" : "ifruit:wallpaper_input_v1"));
+    assert(std::string_view(topic.data, topic.len) == (expectCall ? "ifruit:call_input_v1" :
+            expectTrap ? "ifruit:trap_input_v1" : "ifruit:wallpaper_input_v1"));
     assert(std::string_view(payload.data, payload.len) == "{}");
     assert(flags == 0);
     ++sent;
@@ -94,6 +95,12 @@ int main() {
     assert(!events.sendCall(&api, "{}", 2));
     api.emit_event = emit;
     entries.clear();
+    fail = "ifruit:trap_v1";
+    assert(events.start(&api));
+    assert(!events.sendTrap(&api, "{}", 2));
+    assert(events.sendWallpaper(&api, "{}", 2));
+    events.stop(&api);
+    entries.clear();
     fail = "drug_menu";
     assert(events.start(&api));
     for (const auto &entry : entries) assert(entry.name != "drug_menu_open");
@@ -108,21 +115,24 @@ int main() {
     entries.clear();
     fail = "phone_background";
     assert(events.start(&api));
-    assert(entries.size() == 10 && entries.back().name == "ifruit:call_v1");
+    assert(entries.size() == 11 && entries.back().name == "ifruit:call_v1");
     events.stop(&api);
     for (const auto &entry : entries) assert(entry.removed);
     entries.clear();
     fail = "ifruit:call_v1";
     assert(events.start(&api)); // Banners survive an unavailable optional channel.
-    assert(entries.size() == 11);
+    assert(entries.size() == 12);
     assert(!events.sendCall(&api, "{}", 2));
     events.stop(&api);
     entries.clear();
     fail.clear();
     assert(events.start(&api));
-    assert(entries.size() == 12);
+    assert(entries.size() == 13);
     const auto &call = entries.back();
     assert(events.sendWallpaper(&api, "{}", 2));
+    expectTrap = true;
+    assert(events.sendTrap(&api, "{}", 2));
+    assert(!events.sendTrap(&api, "{}", 2049));
     expectCall = true;
     const vise_str_view_t topic{call.name.data(), call.name.size()};
     call.callback(call.user, topic, {"{}", 2});
@@ -134,6 +144,7 @@ int main() {
     call.callback(call.user, topic, {"{}", 2});
     assert(!events.sendCall(&api, "{}", 2));
     assert(!events.sendWallpaper(&api, "{}", 2));
-    assert(received == 2 && sent == 2);
+    assert(!events.sendTrap(&api, "{}", 2));
+    assert(received == 2 && sent == 4);
     for (const auto &entry : entries) assert(entry.removed);
 }

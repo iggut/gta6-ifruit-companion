@@ -235,7 +235,7 @@ With the [optional Garage Lens build](../pengvin/ifruit-companion/sdk/README.md#
 | Browse VISE apps on PengVIn | Open **Apps** and tap a page dot to jump to that page. Tap an icon or its name to open the app. You can also swipe left or right between pages. Start away from the left edge to avoid Back. |
 | Direct touch | Tap a visible item or drag to scroll. Gestures starting outside the picture send no input. |
 | [Apps and Palmshift on Vodka](phone-mods.md#apps-and-palmshift-on-stock-vodka) | Tap **Apps**. Swipe to move the highlight, then tap to select it. Use Android **Back** to return home. Use **Enter** and **Backspace** on the desktop. In Apps, the mapped Back key closes the folder. Press it again from home to stow the phone. |
-| [TRAP on stock Vodka](phone-mods.md#trap-and-palmshift-on-stock-vodka) | Select **TRAP** in Apps. The remote screen is view-only inside TRAP. Use **I** or **K** on the desktop to move and **O** to close. Wait for the phone home screen before using remote controls again. |
+| [TRAP on stock Vodka](phone-mods.md#trap-and-palmshift-on-stock-vodka) | Select **TRAP** in Apps. With [optional TRAP touch](../vodka/asi/INSTALL.md#trap-in-vicehustling), tap a tab to switch pages, swipe to move the highlight and use **Back** to exit. **Tapping a row acts immediately.** The default remote view is read-only. Use **I** or **K** on the desktop to move and **O** to close. |
 | Directional app | Swipe to move the highlight. Tap anywhere to select the highlighted item. Check the highlight first. |
 | Controller mode | Drag to move and hold for **X**. You can invert vertical swipes in **Setup**. |
 | Back | Tap with two fingers, swipe right from the left edge, use Android Back or tap **Back** in the sheet. |

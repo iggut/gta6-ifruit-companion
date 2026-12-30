@@ -15,7 +15,7 @@ class PhoneEvents {
     };
     std::array<vise_handle_t, topics.size()> handles{};
     vise_handle_t calls{}, wallpaper{}, page{};
-    vise_handle_t handoff{}, folder{}, palmshift{}, trap_page{}, trap_open{};
+    vise_handle_t handoff{}, folder{}, palmshift{}, trap_page{}, trap_open{}, trap_controls{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -65,6 +65,8 @@ public:
         observe("Palmshift.Inventory9.command", palmshift);
         observe("drug_menu", trap_page);
         if (vise_handle_valid(trap_page)) observe("drug_menu_open", trap_open);
+        if (vise_handle_valid(trap_open) && h->emit_event)
+            observe("ifruit:trap_v1", trap_controls);
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -89,9 +91,15 @@ public:
                h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
     }
 
+    bool sendTrap(const vise_host_api_v1 *h, const char *json, size_t len) const {
+        constexpr std::string_view topic = "ifruit:trap_input_v1";
+        return active.load() && vise_handle_valid(trap_controls) && json && len && len <= 2048 &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
+    }
+
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
-        for (auto *entry : {&folder, &handoff, &palmshift, &trap_open, &trap_page}) {
+        for (auto *entry : {&folder, &handoff, &palmshift, &trap_controls, &trap_open, &trap_page}) {
             if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
             *entry = {};
         }

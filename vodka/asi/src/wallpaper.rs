@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional Phone Wallpaper adapter. A script revision is usable only after
+//! Optional Phone Wallpaper and TRAP adapters. A script revision is usable only after
 //! its own canvas has been captured. Never replay input across pages.
 
 #[cfg(windows)]
@@ -20,6 +20,7 @@ pub(crate) struct Action {
 
 #[derive(Default)]
 pub(crate) struct Input {
+    pub(crate) trap: bool,
     revision: u32,
     seen: u64,
     route: u32,
@@ -32,6 +33,19 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    pub(crate) fn start(&mut self, trap: bool) {
+        *self = Self {
+            trap,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn page(&mut self, trap: bool, revision: u32, editor: bool, full: bool, now: u64) {
+        if trap == self.trap {
+            self.report(revision, !trap && editor, !trap && full, now);
+        }
+    }
+
     pub(crate) fn report(&mut self, revision: u32, editor: bool, full: bool, now: u64) {
         if revision == 0 || revision < self.revision {
             return;
@@ -145,7 +159,15 @@ impl Input {
             ));
         } else if !down && now.saturating_sub(start) < 1200 {
             if let Some(key) = dir {
-                self.queue(route, key, now);
+                // TRAP swipes move the list or tabs with the finger.
+                let action = match (self.trap, key) {
+                    (true, "up") => "down",
+                    (true, "down") => "up",
+                    (true, "left") => "right",
+                    (true, "right") => "left",
+                    _ => key,
+                };
+                self.queue(route, action, now);
             } else if now.saturating_sub(start) < 500 {
                 self.pending = Some((
                     now,
@@ -185,6 +207,35 @@ pub(crate) fn correct_photo(rgba: &mut [u8], rows: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap_requires_its_own_fresh_revision_and_cancels_cross_page_touches() {
+        let mut input = page();
+        input.queue(4, "A", 51);
+        input.start(true);
+        input.page(false, 88, true, true, 52);
+        input.bind(5, 53);
+        assert_eq!(input.available(5, 54), None);
+        assert!(input.take(4, 54).is_none());
+        input.page(true, 1, true, true, 56);
+        assert_eq!(input.available(5, 57), Some(false));
+        input.bind(6, 58);
+        assert_eq!(input.photo_rows(6, 59), 0);
+        input.contact(6, (0.4, 0.7, true), 60);
+        input.contact(6, (0.4, 0.4, false), 75);
+        assert_eq!(input.take(6, 76).unwrap().key, "down");
+        input.contact(6, (0.4, 0.7, true), 80);
+        input.page(true, 2, false, false, 81);
+        input.contact(6, (0.4, 0.7, false), 82);
+        assert!(input.take(6, 83).is_none());
+        input.bind(7, 84);
+        input.page(false, 3, true, true, 800);
+        assert_eq!(input.available(7, 882), Some(false));
+        input.start(false);
+        input.page(true, 4, false, false, 890);
+        input.bind(8, 891);
+        assert_eq!(input.available(8, 892), None);
+    }
 
     fn page() -> Input {
         let mut i = Input::default();

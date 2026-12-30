@@ -143,8 +143,8 @@ pub(crate) extern "C" fn portrait_activity() {
 static CANVAS: std::sync::LazyLock<Mutex<Canvas>> = std::sync::LazyLock::new(Default::default);
 static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn canvas_view_only(route: u32) -> bool {
-    CANVAS.lock().unwrap().view_only(route, mono_ms())
+pub(crate) fn canvas_requires_adapter(route: u32) -> bool {
+    CANVAS.lock().unwrap().requires_adapter(route, mono_ms())
 }
 
 pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
@@ -164,13 +164,19 @@ pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
 }
 
 pub(super) fn canvas_event(event: Signal) {
-    if event == Signal::Wallpaper {
-        *crate::wallpaper::INPUT.lock().unwrap() = Default::default();
+    let mut canvas = CANVAS.lock().unwrap();
+    let route = capture_route(false);
+    if matches!(event, Signal::Wallpaper | Signal::Trap)
+        || (event == Signal::TrapClosed
+            && canvas.requires_adapter(route, mono_ms())
+            && canvas.interactive(route))
+    {
+        crate::wallpaper::INPUT
+            .lock()
+            .unwrap()
+            .start(event != Signal::Wallpaper);
     }
-    CANVAS
-        .lock()
-        .unwrap()
-        .signal(event, capture_route(false), mono_ms());
+    canvas.signal(event, route, mono_ms());
 }
 
 #[unsafe(no_mangle)]
@@ -231,7 +237,7 @@ pub fn start_encoder() -> std::io::Result<()> {
                     let next_page = frame == 2 && in_app && {
                         let canvas = CANVAS.lock().unwrap();
                         canvas.opening(route, mono_ms())
-                            || (canvas.wallpaper(route)
+                            || (canvas.interactive(route)
                                 && crate::wallpaper::INPUT.lock().unwrap().changed(route))
                     };
                     if frame == 2 && (!in_app || next_page) {
@@ -249,13 +255,15 @@ pub fn start_encoder() -> std::io::Result<()> {
                             .app_screen
                             .store(true, std::sync::atomic::Ordering::Release);
                         let mut canvas = CANVAS.lock().unwrap();
-                        if next_page && canvas.wallpaper(route) && !canvas.opening(route, mono_ms())
+                        if next_page
+                            && canvas.interactive(route)
+                            && !canvas.opening(route, mono_ms())
                         {
                             canvas.advance(pending.route());
                         } else {
                             canvas.enter(route, pending.route(), mono_ms());
                         }
-                        if canvas.wallpaper(pending.route()) {
+                        if canvas.interactive(pending.route()) {
                             crate::wallpaper::INPUT
                                 .lock()
                                 .unwrap()

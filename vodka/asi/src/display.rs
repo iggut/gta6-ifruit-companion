@@ -91,10 +91,18 @@ impl Canvas {
 
     // TRAP reads desktop keys and physical controllers. A virtual pad
     // press can reach the phone underneath, even during folder handoff.
-    pub(crate) fn view_only(&self, route: u32, now: u64) -> bool {
+    pub(crate) fn requires_adapter(&self, route: u32, now: u64) -> bool {
         route != 0
             && ((self.route == route && self.owner == Some(Signal::Trap))
                 || (self.opening(route, now) && matches!(self.request, Some((Signal::Trap, _, _)))))
+    }
+
+    pub(crate) fn interactive(&self, route: u32) -> bool {
+        self.wallpaper(route)
+            || (route != 0
+                && self.route == route
+                && self.owner == Some(Signal::Trap)
+                && !self.trap_closed)
     }
 
     pub(crate) fn wallpaper(&self, route: u32) -> bool {
@@ -208,12 +216,13 @@ mod tests {
         watch.signal(closed, 3, 10);
         assert!(!watch.opening(3, 15));
         watch.signal(Signal::Trap, 3, 20);
-        assert!(watch.view_only(3, 21));
-        assert!(!watch.view_only(3, 2020));
-        assert!(!watch.view_only(0, 21));
+        assert!(watch.requires_adapter(3, 21));
+        assert!(!watch.requires_adapter(3, 2020));
+        assert!(!watch.requires_adapter(0, 21));
         watch.enter(3, 4, 30);
-        assert!(!watch.view_only(3, 30));
-        assert!(watch.view_only(4, 30));
+        assert!(!watch.requires_adapter(3, 30));
+        assert!(watch.requires_adapter(4, 30));
+        assert!(watch.interactive(4));
         watch.signal(active, 4, 40);
         watch.signal(closed, 3, 50);
         for t in (100..7000).step_by(50) {
@@ -230,12 +239,13 @@ mod tests {
             watch.signal(closed, 4, t);
             assert!(!watch.restored(4, t, 12));
         }
-        assert!(watch.view_only(4, 7999));
+        assert!(watch.requires_adapter(4, 7999));
+        assert!(!watch.interactive(4));
         assert!(watch.restored(4, 8000, 12));
-        assert!(!watch.view_only(4, 8001));
+        assert!(!watch.requires_adapter(4, 8001));
         watch.signal(Signal::Palmshift, 5, 8010);
         watch.enter(5, 6, 8020);
-        assert!(!watch.view_only(6, 8030));
+        assert!(!watch.requires_adapter(6, 8030));
     }
 
     #[test]

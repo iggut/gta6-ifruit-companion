@@ -26,7 +26,7 @@ extern "C" bool companion_start(uintptr_t, size_t);
 extern "C" void companion_stop();
 extern "C" void companion_phone_events(bool);
 extern "C" size_t companion_take_call(char *, size_t);
-extern "C" size_t companion_take_wallpaper(char *, size_t);
+extern "C" size_t companion_take_canvas(char *, size_t, bool *);
 extern "C" void RelayOpenSetup();
 bool graphics();
 void capture_enabled(bool);
@@ -427,8 +427,11 @@ void tick(void *, double) {
     char payload[2048];
     if (auto len = companion_take_call(payload, sizeof payload))
         phoneEvents.sendCall(h, payload, len);
-    if (auto len = companion_take_wallpaper(payload, sizeof payload))
-        phoneEvents.sendWallpaper(h, payload, len);
+    bool trap = false;
+    if (auto len = companion_take_canvas(payload, sizeof payload, &trap)) {
+        if (trap) phoneEvents.sendTrap(h, payload, len);
+        else phoneEvents.sendWallpaper(h, payload, len);
+    }
     int16_t rx = static_cast<int16_t>(std::clamp(input.x, -1.0f, 1.0f) * 32767.0f);
     int16_t ry = static_cast<int16_t>(std::clamp(input.y, -1.0f, 1.0f) * 32767.0f);
     uint8_t rt = input.key == 0xf0 ? 255 : 0;

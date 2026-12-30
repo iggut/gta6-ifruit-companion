@@ -498,25 +498,77 @@ def with_wallpaper(original):
     return result if original == data else result.replace(b"\n", b"\r\n")
 
 
+TRAP = "4722732a0b580adf1ef6b0ba76a50187f9c2a66b1ccd91775279bd6f532a343b"
+WIRED_TRAP = "d08fde0b658437a53ab6f8737682d4823e075865743199a53790ee1bee40d1ea"
+
+
+def trap_script(root):
+    folder = member(root, "scripts")
+    check(plain(folder, directory=True), "Missing VISE scripts folder.")
+    path = member(folder, "drug_menu.luau")
+    check(plain(path) and path.stat().st_nlink == 1 and path.stat().st_size <= 256 * 1024,
+          "Expected a single regular VICEHUSTLING menu script.")
+    return path
+
+
+def with_trap(original):
+    data = original.replace(b"\r\n", b"\n")
+    check(digest(data) == TRAP and original in (data, data.replace(b"\n", b"\r\n")),
+          "Unknown or modified TRAP script. Use VICEHUSTLING 1.7.1.")
+    helper = read(Path(__file__).with_name("trap_controls.txt")).replace(b"\r\n", b"\n")
+    result = data
+    for anchor, replacement in (
+        (b"-- ---- Drawing ----", helper),
+        (b"for i = first, math.min(rows, first + fit - 1) do",
+         b"if REAL and card then inbox.ifruit.list = {x=x, right=x+w, y=ry, h=rh, first=first, fit=fit} end\n"
+         b"\tfor i = first, math.min(rows, first + fit - 1) do"),
+        (b"local w = #nm * CW + 9",
+         b"local w = #nm * CW + 9\n\t\tif REAL then inbox.ifruit.tabs[i] = {tx, tx+w} end"),
+        (b"local function real_paint()",
+         b"local function real_paint()\n\tinbox.ifruit.paint, inbox.ifruit.list = nil, nil"),
+        (b"painted[i] = nil\n\tend\nend",
+         b"painted[i] = nil\n\tend\n\tinbox.ifruit.paint = inbox.ifruit.model()\nend"),
+        (b"elseif k_use or p_a then\n\t\tuse(sel)\n\tend",
+         b"elseif k_use or p_a then\n\t\tuse(sel)\n\t\treturn\n\tend\n"
+         b"\tif up or dn or hold then return end\n"
+         b"\tfor i = 1, 10 do if was[i] then return end end\n"
+         b"\tinbox.ifruit.idle = tick"),
+        (b"if not listk then\n\t\tkeys()\n\tend",
+         b"if not listk then\n\t\tkeys()\n\tend\n\tinbox.ifruit.step()"),
+    ):
+        check(result.count(anchor) == 1, "Unexpected TRAP layout.")
+        result = result.replace(anchor, replacement)
+    check(digest(result) == WIRED_TRAP, "Wrong TRAP adapter. Extract the complete ZIP.")
+    return result if original == data else result.replace(b"\n", b"\r\n")
+
+
 def manage_adapter(root, vault, action):
-    wallpaper = action.endswith("-wallpaper")
-    name = "Phone Wallpaper" if wallpaper else "PhoneComms"
-    locate = wallpaper_script if wallpaper else call_library
+    if action.endswith("-trap"):
+        name, locate, adapt = "TRAP", trap_script, with_trap
+        filename, expected, previous_digest = "trap-original.bin", TRAP, None
+        enabled = "TRAP touch enabled."
+    elif action.endswith("-wallpaper"):
+        name, locate, adapt = "Phone Wallpaper", wallpaper_script, with_wallpaper
+        filename, expected, previous_digest = "wallpaper-original.bin", WALLPAPER, PREVIOUS_WALLPAPER
+        enabled = "Wallpaper touch enabled."
+    else:
+        name, locate, adapt = "PhoneComms", call_library, with_controls
+        filename, expected, previous_digest = "phone-comms-original.bin", COMMS, PREVIOUS_CONTROLLED
+        enabled = "PhoneComms call controls enabled."
     path = locate(root)
     current = read(path)
-    backup = member(vault, "wallpaper-original.bin" if wallpaper else "phone-comms-original.bin")
+    backup = member(vault, filename)
     saved = plain(backup)
     if saved:
         check(backup.stat().st_nlink == 1 and backup.stat().st_size <= 256 * 1024,
               f"Unexpected {name} backup.")
     original = read(backup) if saved else current
-    adapted = with_wallpaper(original) if wallpaper else with_controls(original)
+    adapted = adapt(original)
     # Only upgrade the exact earlier adapter with its verified backup.
     # Mixed or externally changed line endings still count as edits.
-    previous_digest = PREVIOUS_WALLPAPER if wallpaper else PREVIOUS_CONTROLLED
     previous = saved and digest(current.replace(b"\r\n", b"\n")) == previous_digest
     if previous:
-        check(digest(original.replace(b"\r\n", b"\n")) == (WALLPAPER if wallpaper else COMMS),
+        check(digest(original.replace(b"\r\n", b"\n")) == expected,
               f"{name} backup version mismatch.")
         lf = current.replace(b"\r\n", b"\n")
         previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
@@ -543,14 +595,14 @@ def manage_adapter(root, vault, action):
         backup.unlink()
         print(f"Original {name} restored.")
     else:
-        print("Wallpaper touch enabled." if wallpaper else "PhoneComms call controls enabled.")
+        print(enabled)
 
 
 def manage(action, root):
     if action == "diagnose":
         diagnose(root)
         return
-    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"), "Unknown action.")
+    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"), "Unknown action.")
     target, vault, receipt = locations(root)
     old = read(target) if plain(target) else None
     current = digest(old) if old is not None else None
@@ -602,7 +654,7 @@ def manage(action, root):
     resume = record.operation if applied else None
     if resume == "install" and current != EXPECTED:
         resume = None
-    if action not in ("remove", "disable-calls", "disable-wallpaper"):
+    if action not in ("remove", "disable-calls", "disable-wallpaper", "disable-trap"):
         preflight(root)
     if action in ("install", "status", "setup"):
         payload = verified_package()
@@ -621,6 +673,9 @@ def manage(action, root):
                   "matches this package" if current == EXPECTED else "different managed build")
             if current in MANUAL_RELEASES:
                 print("Installed release:", MANUAL_RELEASES[current])
+        if plain(vault, directory=True) and plain(member(vault, "trap-original.bin")):
+            wired = digest(read(trap_script(root)).replace(b"\r\n", b"\n"))
+            print("TRAP touch enabled." if wired == WIRED_TRAP else "Check TRAP backup.")
         if plain(vault, directory=True) and plain(member(vault, "wallpaper-original.bin")):
             wired = digest(read(wallpaper_script(root)).replace(b"\r\n", b"\n"))
             print({WIRED_WALLPAPER: "Wallpaper touch enabled.",
@@ -653,11 +708,14 @@ def manage(action, root):
             preflight(root)
 
     finish = action == resume
-    if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"):
+    if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"):
         check(not record.operation and current == EXPECTED,
               "Install this package first or finish the interrupted operation.")
         if action.startswith("enable-"):
             verified_package()
+        if action == "enable-trap":
+            check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "drug-inv.asi")),
+                  "Install VICEHUSTLING on stock Vodka first.")
         if action == "enable-wallpaper":
             check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "phone_background.asi")),
                   "Install Phone Wallpaper on stock Vodka first.")
@@ -686,9 +744,11 @@ def manage(action, root):
             import fcntl
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         recheck()
-        if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"):
+        if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"):
             manage_adapter(root, vault, action)
             return
+        if action in ("remove", "rollback") and plain(member(vault, "trap-original.bin")):
+            manage_adapter(root, vault, "disable-trap")
         if action in ("remove", "rollback") and plain(member(vault, "wallpaper-original.bin")):
             manage_adapter(root, vault, "disable-wallpaper")
         if action in ("remove", "rollback") and plain(member(vault, "phone-comms-original.bin")):
@@ -731,7 +791,7 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
-    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"),
+    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper", "enable-trap", "disable-trap"),
                         help="diagnose reads the last VISE log, including for manual installs")
     parser.add_argument("--check-setup", action="store_true",
                         help="with diagnose, also verify the APK served on local port 18767")

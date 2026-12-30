@@ -299,7 +299,7 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
-        if topic == b"ifruit:wallpaper_v1" {
+        if matches!(topic, b"ifruit:wallpaper_v1" | b"ifruit:trap_v1") {
             #[derive(serde::Deserialize)]
             struct Page {
                 revision: u32,
@@ -309,7 +309,8 @@ unsafe extern "C" fn companion_phone_event(
                 full: bool,
             }
             if let Ok(page) = serde_json::from_slice::<Page>(payload) {
-                wallpaper::INPUT.lock().unwrap().report(
+                wallpaper::INPUT.lock().unwrap().page(
+                    topic == b"ifruit:trap_v1",
                     page.revision,
                     page.editor,
                     page.full,
@@ -389,17 +390,26 @@ fn wallpaper_ready(bridge: &server::Bridge, route: u32) -> bool {
 
 // Called synchronously from the VISE tick with a writable C++ stack buffer.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn companion_take_wallpaper(out: *mut u8, capacity: usize) -> usize {
+unsafe extern "C" fn companion_take_canvas(
+    out: *mut u8,
+    capacity: usize,
+    trap: *mut bool,
+) -> usize {
     let Some(bridge) = ifruit::INSTANCE.get() else {
         return 0;
     };
-    if out.is_null() || !bridge.app_screen.load(Ordering::Acquire) {
+    if trap.is_null() || out.is_null() || !bridge.app_screen.load(Ordering::Acquire) {
         return 0;
     }
     let route = phone_companion::capture_route(false);
-    let Some(action) = wallpaper::INPUT.lock().unwrap().take(route, mono_ms()) else {
-        return 0;
+    let (action, is_trap) = {
+        let mut input = wallpaper::INPUT.lock().unwrap();
+        let Some(action) = input.take(route, mono_ms()) else {
+            return 0;
+        };
+        (action, input.trap)
     };
+    unsafe { *trap = is_trap };
     if !wallpaper_ready(bridge, route) {
         return 0;
     }

@@ -963,7 +963,9 @@ impl Bridge {
         #[cfg(windows)]
         let menu_touch = menu_touch || wallpaper == Some(true);
         #[cfg(all(windows, not(feature = "standalone")))]
-        let canvas_view_only = app && crate::phone_companion::canvas_view_only(pending.route());
+        let canvas_view_only = app
+            && wallpaper != Some(true)
+            && crate::phone_companion::canvas_requires_adapter(pending.route());
         #[cfg(all(windows, feature = "standalone"))]
         let canvas_view_only = false;
         #[cfg(unix)]
@@ -1787,11 +1789,12 @@ impl Bridge {
         }
         #[cfg(all(windows, not(feature = "standalone")))]
         if self.app_screen.load(Ordering::Acquire) && controls.iter().any(|c| c.is_button()) {
-            if crate::phone_companion::canvas_view_only(pending.route()) {
-                return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
-            }
+            let requires_adapter = crate::phone_companion::canvas_requires_adapter(pending.route());
             let mut input = crate::wallpaper::INPUT.lock().unwrap();
             let now = crate::mono_ms();
+            if requires_adapter && input.available(pending.route(), now) != Some(true) {
+                return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
+            }
             if let Some(active) = input.available(pending.route(), now) {
                 if !active || route_id.is_none() || !crate::wallpaper_ready(self, pending.route()) {
                     return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
