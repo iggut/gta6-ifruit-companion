@@ -905,6 +905,30 @@ The gzip file holds a JSON list in take order. Each entry contains two lists.
 
 The verifier tests both assignments against every receipt. A missing assignment fails. Two valid assignments leave phone-specific relay fields blank. The gap table uses strictly more than 250,000 µs between consecutive MP4 frames. The opening preview has no timed left endpoint. For later intervals `overlap_us` measures the intersection of the two selections' time span with socket writes of at least 32,000 µs. `selected` counts intermediate selections absent from the phone log. `unsampled` counts intermediate receipts absent from the MP4. Blank fields indicate unavailable attribution. The numeric archive cannot recheck the MP4 contents or image motion.
 
+### Window limits during Camera Pro recording
+
+Replay the [build 67 study](../../docs/camera-window.md) with Python 3.11 or newer. The replay needs no network access.
+
+```sh
+set -eu
+output=$(mktemp)
+python3 scripts/benchmark/camera_window_report.py docs/camera-window.json.gz "$output"
+cmp "$output" docs/camera-window.csv
+python3 -m unittest discover -s scripts/benchmark -p 'test_camera_window.py'
+```
+
+To collect a new take, follow the [paired camera procedure](#paired-camera-delivery-on-build-65). On the Linux sender use a private RAM directory and a fresh path per take. Set the IPv4 addresses and the relay's Android TCP port for your test. Start this process **before** connecting the preview apps.
+
+```sh
+python3 scripts/benchmark/camera_window.py "$desktop" "$port" "$fold" "$redmagic" "$dir/take.gz"
+```
+
+For one device, supply just its address and append `--single Fold7` or `--single REDMAGIC`. Wait for `take.gz.ready` in that directory. The sampler checks a draining and then a stalled loopback reader. Connect, record, stop and verify both files. While the previews are still connected, create `take.gz.done` in the same directory and wait for the sampler to finish successfully before disconnecting. The sampler times out after two minutes. It uses Linux `ss` with local address, sender port and peer filters. Only run it with the intended test clients on that port. Other simultaneous transfers to the same devices can make attribution ambiguous.
+
+Add the decoded capture under `windows` in each take alongside `phones` and `reports` in the build 65 schema. Keep a single phone and report for solo takes. Sequence numbers must advance from one across the session. Each phone's `streams` list groups polls by socket. Each row holds the poll index, start and end in microseconds relative to capture start, queued bytes, acknowledged bytes, unsent bytes, retransmitted bytes, advertised window in bytes and cumulative busy, receive-window-limited and send-buffer-limited times in ms. The last poll follows the end marker. No socket identifiers or packet contents are needed for replay.
+
+The report requires a unique bulk stream per device with at least 1 MB of ACK progress. It checks for an early sample below 100 kB, continuous polls through the end marker, a worst adjacent poll span at most 250 ms, and monotonic counters. For an unambiguous match the observed span must exceed the final recorded selection time on the subscription clock. Acknowledged plus queued bytes must agree with the final relay count within 20% to allow for setup and the live tail after sampling. These checks catch incomplete captures and implausible assignments. They cannot identify a stream by content. The relay assignment uses all received pictures. Ambiguous gap-free pairs retain phone and TCP metrics with the individual subscription fields blank. Ambiguity on a pair with a gap stops the analysis.
+
 ## Native Android controls and returning game pictures
 
 This is a separate measurement from Android sharing to the game. A tap goes from the Android companion to the game and a new camera or phone route comes back. From the repository root, reproduce the [Fold7 results](../../docs/control-response.md) with Python 3.

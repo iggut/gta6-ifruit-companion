@@ -6,6 +6,8 @@ For an important shot, start with one viewer. If a second phone needs the live v
 
 [Clip results](camera-paired-65.csv) · [Individual pauses](camera-paired-65-gaps.csv) · [Numeric traces](camera-paired-65.json.gz) · [Reproduce the results](../scripts/benchmark/README.md#paired-camera-delivery-on-build-65)
 
+The [build 67 follow-up](camera-window.md) measured the desktop TCP counters during a new set of paired takes. Those counters were unavailable for the recordings below.
+
 ## Six simultaneous takes
 
 Both phones recorded the same moving game view for approximately six seconds per take. A gap is an interval strictly over 250 ms between consecutive MP4 picture timestamps. Timing uses the saved video, so it can differ from the spacing between pictures arriving at the handset.

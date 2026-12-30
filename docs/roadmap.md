@@ -49,7 +49,7 @@ Capture repeated physical folds with the release-signed app on both runners. Cal
 
 **Still to verify**
 
-Test the updated controller with live hand movement and mechanical volume keys. Check device-specific access restrictions and longer runs on additional drivers. Separate receiver and network waits during [slow writes on paired streams](camera-paired-65.md). Repeat longer signed-app takes on physical phones. The [consecutive signed-app takes](camera-signed.md#two-consecutive-long-takes-on-build-65) used emulators and leave handset hardware and Wi-Fi unverified on this build.
+Test the updated controller with live hand movement and mechanical volume keys. Check device-specific access restrictions and longer runs on additional drivers. Separate desktop scheduling, wireless delivery and phone processing during slow writes. The [build 67 test](camera-window.md) bounds one source of delay, the advertised receive window. Repeat longer signed-app takes on physical phones. The [consecutive signed-app takes](camera-signed.md#two-consecutive-long-takes-on-build-65) used emulators and leave handset hardware and Wi-Fi unverified on this build.
 
 | Area | Evidence so far |
 | --- | --- |
