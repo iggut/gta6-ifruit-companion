@@ -151,6 +151,66 @@ arm()
 check_button(111, 1, false)
 check_button(133, 3, true)
 
+-- Idle repair must recover missing pixels without erasing labels for a
+-- frame. The normal list has a band background followed by its glyphs.
+do
+    local rect, boxes, limit = Kit.rect, PICTURE.boxes, M.BOXES
+    local pixels, count = {}, 0
+    local function fill(y, h, value)
+        for i = y, y+h-1 do pixels[i] = value end
+    end
+    local function intact()
+        for i = 0, 11 do
+            assert(pixels[i] == (if i < 6 then 1 else 2), "idle repair exposed a cleared row")
+        end
+    end
+    M.BOXES = 3
+    PICTURE.boxes = function()
+        return {0,0,1,12,0,0,0, 0,0,1,12,1,0,0, 0,6,1,3,2,0,0, 0,9,1,3,2,0,0}
+    end
+    Kit.rect = function(_, y, _, h, rgb)
+        count += 1
+        assert(count <= M.BOXES and target == 321)
+        fill(y, h, rgb[1])
+    end
+    fill(0, 6, 1)
+    fill(6, 6, 2)
+    local revision = arm()
+    for cycle = 1, 2 do
+        if cycle == 2 then fill(0, 12, 0) end
+        rt.all_at = tick
+        for step = 1, 4*M.STAY do
+            count = 0
+            real_step()
+            if cycle == 1 then intact() end
+            assert(M.phone_action(menu, app, false) == nil and page.revision == revision)
+            if rt.at > #rt.boxes then break end
+        end
+        assert(rt.at > #rt.boxes and rt.all_at > tick)
+        intact()
+    end
+    -- An overfull single row cannot be divided between horizontal strips.
+    local dense = PICTURE.boxes()
+    dense[23] = 6
+    local fallback, batches = repair_strips(dense)
+    assert(fallback == dense and batches == nil)
+
+    -- Skipped frames do not count toward STAY. A new composition must not
+    -- wait for, or reuse the strip boundaries of, the old background repair.
+    rt.all_at, count, Kit.state.skipped = tick, 0, true
+    real_step()
+    assert(rt.strips and rt.at == 1 and rt.stay == 0)
+    Kit.state.skipped, count = false, 0
+    real_step()
+    assert(rt.stay == 1)
+    Kit.rect, PICTURE.boxes, M.BOXES = rect, boxes, limit
+    compose()
+    real_step()
+    assert(rt.strips == nil and rt.gen == gen and rt.stay == 1)
+    finish()
+end
+print("Contractor idle repair preserved labels and restored missing pixels")
+
 -- A complete list must reject actions that were in flight when
 -- another app replaced the display, including Back and navigation.
 for _, kind in {"tap", "back", "down", "tab_right", "accept", "scroll"} do

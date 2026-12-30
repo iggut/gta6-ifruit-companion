@@ -275,6 +275,39 @@ end"#,
         "if rt.ent ~= phone.ent then",
         "if rt.ent ~= phone.ent then\n\t\tM.phone_close()\n\t\tshown, verified = nil, false",
     )?;
+    // Preserve the mod's periodic recovery without publishing cleared rows.
+    // An idle repair may yield to a new generation between complete strips.
+    edit(
+        s,
+        "local function draw_boxes()",
+        concat!(
+            include_str!("contractor_repaint.luau"),
+            "\nlocal function draw_boxes()"
+        ),
+    )?;
+    edit(
+        s,
+        "if rt.at > #rt.boxes and (gen ~= rt.gen or tick >= rt.all_at) then",
+        r#"if rt.strips and gen ~= rt.gen then
+        rt.at, rt.stay, rt.strips = #rt.boxes + 1, 0, nil
+    end
+    if rt.at > #rt.boxes and (gen ~= rt.gen or tick >= rt.all_at) then
+        local repair = rt.gen == gen and painted == gen and shown ~= nil"#,
+    )?;
+    let boxes = "rt.boxes, rt.at, rt.stay = PICTURE.boxes(new, GLYPH, BG, true), 1, 0";
+    edit(
+        s,
+        boxes,
+        &format!(
+            "{boxes}\n        rt.strips = nil\n        if repair then rt.boxes, rt.strips = repair_strips(rt.boxes) end"
+        ),
+    )?;
+    let end = "math.min(#rt.boxes, rt.at + M.BOXES * 7 - 1)";
+    edit(
+        s,
+        end,
+        &format!("(rt.strips and rt.strips[rt.at]) or {end}"),
+    )?;
     // The painter can still be finishing an earlier generation. Back can
     // belong to the incoming page after its own first successful draw.
     // Keep its hit map private until the last batch has landed.

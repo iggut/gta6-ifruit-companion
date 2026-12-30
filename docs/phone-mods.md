@@ -9,7 +9,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
-| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. Verify payouts, physical gamepad input and garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
+| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
@@ -321,7 +321,34 @@ The [Luau replay](../pengvin/ifruit-companion/tests/contractor.luau) uses the in
 IFRUIT_LUAU=/path/to/luau IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_adapters_and_unknown_revision_fallback -- --ignored --nocapture
 ```
 
-This was one on-foot session with a virtual desktop keyboard, game audio muted and no physical gamepad input. Successful job completion, payouts, physical gamepad priority, in-car behavior and a comparison without Companion still need live checks. Both previews were removed, the game exited cleanly and all 928 protected file checksums matched.
+This was one on-foot session with a virtual desktop keyboard, game audio muted and no physical gamepad input. Successful job completion, payouts and physical gamepad priority still need live checks. Both previews were removed, the game exited cleanly and all 928 protected file checksums matched.
+
+### In-car controls and idle redraws
+
+We compared four isolated PengVIn runs starting from copies of the same save in the same vehicle. Each used the VISE and Contractor versions above with stock PandaMart and Pandakea 8.0.0 (PandaMart library SHA-256 `6aeb3ea81ac23ce045a928b3ae1d14950cf97a8f7ac49f4d6284b3988b64caa3`). The previous plugin and first candidate used both build 70 Android previews over Wi-Fi as in the on-foot test. The previous PengVIn library matched that test. The first candidate had SHA-256 `b5f8c9b458b10610fc604c73afb41af591b75e271945bd03a0fcdf9be511bfc1`.
+
+Up opened the phone grid and Q opened The Contractor's in-car list. Down highlighted **Contracts**. We sent W for 1.35 seconds, then Space for 1.7 seconds. Enter opened the list with **Hits** selected and Backspace returned to **Contracts**. We then sent S for one second and W for 0.72 seconds. A read-only VISE script sampled the player's speed and phone state in the vehicle at roughly 100 ms intervals. Each cell shows samples with the phone open / total samples and the highest speed reading in that window.
+
+| PengVIn session | W then Space | S then W |
+| --- | --- | --- |
+| Without Companion | 45/45, 10.346 | 35/35, 5.048 |
+| Previous plugin | 46/46, 10.290 | 33/33, 4.824 |
+| First candidate, both phones | 47/47, 10.302 | 33/33, 4.817 |
+| Rebuilt package, Fold7 | 46/46, 10.274 | 32/32, 4.738 |
+
+These checks establish that the vehicle moved while the phone stayed open. The mod suppresses vehicle exit and handbrake inputs while its list is open. The readings do not measure braking, steering or performance.
+
+**Why labels disappeared.** Every 900 ticks the mod redraws the screen to restore missing pixels. A band background and its text could land in different batches. We saw incomplete labels on both Android mirrors. With **Contracts** highlighted and no input, a local MJPEG observer captured three recurrences on the previous plugin. From the first incomplete image to the return of the original JPEG, they lasted 448, 340 and 360 ms. The menu route stayed the same. These intervals measure the outgoing stream, not handset display latency.
+
+**Updated behavior.** On an unchanged, fully painted page, the [PengVIn adapter](../pengvin/ifruit-companion/src/vise/contractor_repaint.luau) now redraws horizontal strips in the original layer order. Each strip includes its background and text within the mod's 320-rectangle budget. A new page can interrupt the repair. The mod's usual batching still applies to initial loads, page changes and layouts that cannot fit even one row within that budget.
+
+On the first candidate with both phones connected, all 106 JPEGs received during an 83-second observation were byte-identical and showed the complete list. The [replay](../pengvin/ifruit-companion/tests/contractor.luau) separately forced periodic repairs on a small layered picture. It reproduced a cleared row before the fix and now checks every intermediate frame, recovery after deliberate pixel loss, skipped frames, an overfull row and a new composition mid-repair.
+
+In both two-phone runs, a REDMAGIC tap on **Contracts** during S opened the list with **Hits** selected. Android Back on Fold7 during W restored **Contracts**. We checked the speed before and after each command and the resulting menu on each device.
+
+**Rebuilt package.** After Rust formatting changed the binary, two packaging runs produced identical artifacts. The PengVIn library had SHA-256 `acc9110b935601ed4846613d426712786f887a4dc0611770d85b2fba7b13a743`. On Fold7 alone we repeated the 83-second check. All 106 JPEGs matched the complete image from the first candidate byte for byte. Both touch during S and Android Back during W worked on Fold7. The REDMAGIC preview install was cancelled while Play Protect review was pending. That handset still needs a repeat with this exact package.
+
+In all four runs E left the player in the vehicle and Backspace from the home page returned to the phone grid. All four games exited cleanly, both devices matched their original iFruit package inventories and all 931 protected file checksums matched. These are PengVIn results for one menu and vehicle. They do not establish parity on Vodka or with other mods.
 
 ## Garage Lens preview checks
 
