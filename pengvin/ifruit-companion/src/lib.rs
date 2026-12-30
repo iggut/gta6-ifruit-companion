@@ -1660,6 +1660,19 @@ impl NativeMod for Companion {
             .bridge
             .update_phone_focus(ready, window && !self.host.input_ext().focus_held());
         let touch_active = visible && interactive_open && !camera_mode && !call_only && !private;
+        // Palmshift reads the physical keys directly via VISE. Keep the
+        // editor alphabet out of title shortcuts (M opens the map, P pauses).
+        // A page must renew on every draw, even when no viewer is connected.
+        if self.bridge.palmshift_search.swap(false, Ordering::AcqRel)
+            && touch_active
+            && focused
+            && !self.bridge.vise_overlay.load(Ordering::Acquire)
+        {
+            let input = self.host.input_ext();
+            for vk in (b'A'..=b'Z').chain(b'0'..=b'9').chain([0x20, 0xbd]) {
+                input.block_key(vk);
+            }
+        }
         let previous_touch = self.bridge.set_interactive(touch_active);
         if !app
             && (previous_touch != touch_active || visible != was_visible)

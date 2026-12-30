@@ -2,6 +2,7 @@
 -- The actual phone module receives probes and gestures through its listener.
 local function exercise(scenario)
     local listeners, text, held = {}, {}, {}
+    local typing = 0
     local tick, ack, pressed, physicalAction
     local confirmed, moved, cues = {}, {}, {}
     local balance, transfers, target = 150000, 0, 35
@@ -39,6 +40,11 @@ local function exercise(scenario)
         events = {
             on=function(k,f) listeners[k] = f end,
             emit=function(k,v)
+                if k == "ifruit:palmshift_search_v1" then
+                    assert(v == "active", "the editor never sends key codes or text")
+                    typing += 1
+                    return
+                end
                 if k ~= "ifruit:page_v1" then return end
                 if v.navigation then
                     assert(ack.open and ack.local_only and not ack.back_only and ack.action_receipts)
@@ -313,7 +319,17 @@ local function exercise(scenario)
     assert(not ack.swipe_pages)
     send("adjust_left",430,310) title("Catalog") expect(40,363,"Comet S2")
     tap(500,166) tap(350,filterY(7)) expect(569,filterY(4),"No")
+    assert(typing == 0, "catalog browsing blocked the game keyboard")
     tap(180,filterY(6)) title("Search")
+    local beforeTyping = typing
+    frame(3)
+    assert(typing == beforeTyping + 3, "Search did not renew keyboard protection")
+    if scenario == "replaced" then
+        target = 987
+        frame(2)
+        assert(typing == beforeTyping + 3, "another display inherited the keyboard")
+        return
+    end
     expect(38,788,"X  +     B  Delete     A  OK")
     tap(193,321) tap(463,397) tap(322,393)
     sync()
@@ -355,6 +371,9 @@ local function exercise(scenario)
     sync() queue("tap",193,321) key(69) expect(33,177,"COME")
     -- Fold7 replay at (260,763) in a 512 by 1024 frame landed on OK.
     tap(width * 260/512,1080 * 763/1024) title("Filters") expect(569,filterY(6),"COME")
+    local stopped = typing
+    frame(2)
+    assert(typing == stopped, "keyboard stayed blocked after leaving Search")
     -- Change language without reopening the app. The old OK position now
     -- falls in a gap, and the translated legend ends farther to the right.
     tap(153,filterY(9)) tap(180,filterY(6))
@@ -409,5 +428,5 @@ local function exercise(scenario)
     assert(not ack.open and target == 35 and transfers == 1)
     assert(confirmed[#confirmed]==seq, "Back was not confirmed before close")
 end
-for _, scenario in {"missing", "keys", "legacy", "restore", "attached", "underlay", "last"} do exercise(scenario) end
+for _, scenario in {"missing", "keys", "legacy", "restore", "attached", "underlay", "replaced", "last"} do exercise(scenario) end
 print("Palmshift grid, search, payment gates, input priority, physical cues, handoff and fallback passed")

@@ -324,7 +324,15 @@ end
         ),
         (
             "if not ok then error(err) end\n    warm+=1",
-            r#"    layout=pageKey()"#,
+            r#"    layout=pageKey()
+    -- Keep typed letters out of the game even without a connected viewer.
+    -- Only renew after drawing Search on our attached phone surface.
+    if layout and mode=="search" and attached and entity==e then
+        local shown=get(e)
+        if shown==rt or (not confirmed and shown==original) then
+            pcall(vise.events.emit,"ifruit:palmshift_search_v1","active")
+        end
+    end"#,
         ),
     ] {
         edit(&mut s, anchor, &format!("{anchor}\n{add}"))?;

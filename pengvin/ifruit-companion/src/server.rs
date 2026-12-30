@@ -614,6 +614,8 @@ pub struct Bridge {
     pub app_screen: AtomicBool,
     #[cfg(unix)]
     pub(crate) vise_overlay: AtomicBool,
+    #[cfg(unix)]
+    pub(crate) palmshift_search: AtomicBool,
     pub(crate) notices: notice::Notices,
     notice_support: AtomicBool,
     pub(crate) calls: Actions,
@@ -766,6 +768,8 @@ impl Bridge {
             app_screen: AtomicBool::new(false),
             #[cfg(unix)]
             vise_overlay: AtomicBool::new(false),
+            #[cfg(unix)]
+            palmshift_search: AtomicBool::new(false),
             notices: notice::Notices::default(),
             notice_support: AtomicBool::new(cfg!(unix)),
             calls: Actions::default(),

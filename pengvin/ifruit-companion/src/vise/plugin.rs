@@ -17,6 +17,7 @@ pub(super) static READY: AtomicBool = AtomicBool::new(false);
 const SOUND: &str = "ifruit:sound_v1";
 const HELP: &str = "ifruit:help_v1";
 const RING: &str = "ifruit:ring_v1";
+const SEARCH: &str = "ifruit:palmshift_search_v1";
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -134,6 +135,13 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == SEARCH {
+                bridge.palmshift_search.store(
+                    matches!(serde_json::from_str::<&str>(body), Ok("active")),
+                    Ordering::Release,
+                );
+                return;
+            }
             if topic == standby::OFFER {
                 bridge.offers.offer(body, std::time::Instant::now());
                 return;
@@ -199,6 +207,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
             listen(SOUND, sound);
             listen(RING, sound);
             listen(HELP, sound);
+            listen(SEARCH, phone_event);
             listen(standby::OFFER, phone_event);
             listen(notice::PREVIEW, phone_event);
         }
@@ -213,6 +222,7 @@ unsafe extern "C" fn stop(_: *const Api) {
         READY.store(false, Ordering::Release);
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
             bridge.vise_overlay.store(false, Ordering::Release);
+            bridge.palmshift_search.store(false, Ordering::Release);
             bridge.calls.clear();
             bridge.offers.clear();
             bridge.notices.clear();
@@ -309,6 +319,17 @@ mod tests {
         listen_native(events, &bridge);
         listen_native(events, &bridge);
         assert_eq!(LISTENERS.load(Ordering::Relaxed), 3);
+        // VISE forwards Luau strings as JSON, including their quotes.
+        let search = |body: &str| {
+            // SAFETY: both values remain live during this synchronous callback.
+            unsafe { phone_event(0, Utf8::new(SEARCH), Utf8::new(body)) };
+        };
+        for body in ["active", "true", r#""closed""#, r#"{"query":"active"}"#] {
+            search(body);
+            assert!(!bridge.palmshift_search.load(Ordering::Acquire));
+        }
+        search(r#""active""#);
+        assert!(bridge.palmshift_search.load(Ordering::Acquire));
         assert_eq!(bridge.notices.json(start)["body"], "Dock open");
         assert!(bridge.offers.version(start).is_none());
         assert!(bridge.calls.version(start).is_none());
@@ -372,6 +393,7 @@ mod tests {
         }
         assert!(!READY.load(Ordering::Acquire));
         assert!(!bridge.vise_overlay.load(Ordering::Acquire));
+        assert!(!bridge.palmshift_search.load(Ordering::Acquire));
         assert!(bridge.notices.json(start).is_null());
         let owner = Arc::downgrade(&bridge);
         drop(bridge);
