@@ -8,20 +8,8 @@ import time
 import urllib.parse
 
 import emulator
-from emulator import APP, adb, capture, push_json, shell, tap, views, wait_for
+from emulator import APP, adb, capture, posture, push_json, shell, tap, views, wait_for
 from handset_emulator import ids
-
-
-def posture(opened):
-    # The Android 36 default image reports the new hinge state while often
-    # retaining its full virtual framebuffer. Set the two windows separately.
-    command = 'unfold' if opened else 'fold'
-    assert b'OK' in adb('emu', command)
-    state = 'OPENED' if opened else 'CLOSED'
-    match = re.search(r"identifier=(\d+), name='" + state + "'", shell("cmd device_state print-states"))
-    assert match, 'Missing foldable AVD state ' + state
-    wait_for(lambda: shell('cmd device_state print-state') == match[1])
-    shell('wm size ' + ('1968x2184' if opened else '1080x2520'))
 
 
 ACTIONS = ('standbyShare', 'standbyMessages', 'standbyGallery', 'standbySetup')
@@ -244,10 +232,9 @@ def exercise(f, port, code, local, apk, *, fold=False, large_text=False):
             for i, (turn, metres, expected) in enumerate(changes):
                 opened = i % 2 == 0
                 data = dict(data, turn=turn, turn_m=metres)
-                posture(opened)
+                size = posture(opened)
                 panel('45 miles per hour. ' + expected + ' · 1.07 mi remaining',
-                      'open-' + str(i) if opened else 'closed-' + str(i),
-                      (1968, 2184) if opened else (1080, 2520))
+                      'open-' + str(i) if opened else 'closed-' + str(i), size)
                 card = drive_card()
                 assert expected in card, card
             assert all(path not in ('/api/touch', '/api/input', '/api/unlock') for path, _ in f.events[before:])

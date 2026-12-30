@@ -207,6 +207,20 @@ def wait_for(condition, timeout=8):
     raise AssertionError(f'timed out at {condition.__code__.co_firstlineno}')
 
 
+def posture(opened):
+    # The Android 36 default image reports the new hinge state while often
+    # retaining its full virtual framebuffer. Set the two windows separately.
+    command = 'unfold' if opened else 'fold'
+    assert b'OK' in adb('emu', command)
+    state = 'OPENED' if opened else 'CLOSED'
+    match = re.search(r"identifier=(\d+), name='" + state + "'", shell("cmd device_state print-states"))
+    assert match, 'Missing foldable AVD state ' + state
+    wait_for(lambda: shell('cmd device_state print-state') == match[1])
+    size = (1968, 2184) if opened else (1080, 2520)
+    shell('wm size %dx%d' % size)
+    return size
+
+
 def views():
     for attempt in range(4):
         path = f'/data/local/tmp/layout-{time.monotonic_ns()}.xml'

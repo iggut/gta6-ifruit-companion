@@ -15,14 +15,16 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw
 import emulator
-from emulator import APP, adb, capture, shell, tap, views, wait_for
+from emulator import APP, adb, capture, posture, shell, tap, views, wait_for
 
 
-def picture(route, step):
+def picture(route, step, shade=None):
     image = Image.new('RGB', (512, 1024), '#ff00ff')
     pen = ImageDraw.Draw(image)
     pen.rectangle((0, 0, 511, 255), fill='#143fb6')
     pen.rectangle((0, 256, 511, 511), fill='#12ac60')
+    if shade is not None:
+        pen.rectangle((32, 32, 95, 95), fill=(shade,) * 3)
     x = 40 + step * 18
     pen.ellipse((x, 165, x + 90, 255), fill='#ffdf25')
     buffer = io.BytesIO()
@@ -45,7 +47,7 @@ def saved():
     return set(shell('ls /sdcard/Movies/iFruit/*.mp4 2>/dev/null || true').splitlines())
 
 
-def decode(path, label):
+def decode(path, label, *, phases=()):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(os.environ.get('IFRUIT_SCREENSHOTS', tmp)) / (label + '.mp4')
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -71,13 +73,31 @@ def decode(path, label):
         size = 32 * 32 * 3
         assert len(frames) == len(stamps) * size
         seen = set()
+        segments = []
         for pos in range(0, len(frames), size):
             frame = Image.frombytes('RGB', (32, 32), frames[pos:pos+size])
             r, g, b = frame.getpixel((15, 2))
             assert b > 140 and r < 60, 'not the viewfinder'
             r, g, b = frame.getpixel((15, 30))
             assert g > 125 and r < 60, 'lower panel or wrong orientation'
-            seen.add(max(range(32), key=lambda x: frame.getpixel((x, 13))[0]))
+            # A flat yellow marker has many equally bright pixels. Compression
+            # noise can move the brightest pixel even in a still picture.
+            yellow = [x for x in range(32) if frame.getpixel((x, 13))[0] > 160]
+            assert yellow, ('missing marker', pos // size)
+            marker = (yellow[0] + yellow[-1]) // 2
+            seen.add(marker)
+            if phases:
+                rgb = frame.getpixel((4, 4))
+                matches = [n for n in phases if all(abs(c - n) < 18 for c in rgb)]
+                assert len(matches) == 1, (pos // size, rgb)
+                phase, = matches
+                if not segments or segments[-1][0] != phase:
+                    segments.append((phase, set()))
+                segments[-1][1].add(marker)
+        if phases:
+            assert tuple(n for n, _ in segments) == phases, 'missing or reordered window transition'
+            assert all(len(points) >= 3 for _, points in segments), 'frozen phase'
+            print('Marker positions per phase', [len(points) for _, points in segments])
         assert len(seen) >= 3, 'frozen clip'
         print(label, len(stamps), 'frames,', stamps[-1], 'seconds,', len(seen), 'marker positions')
         return stamps
@@ -645,6 +665,28 @@ def system_volume(f, key):
     print('Volume', key.title(), 'adjusted Android media volume', original, 'to', expected)
 
 
+def stop_during_prompt(f, button, *, long_press=False):
+    start = len(f.events)
+    shutter = time.monotonic()
+    shell('input keyevent KEYCODE_VOLUME_UP')
+    wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
+
+    # UIAutomator waits for idle, which can outlast the prompt while the
+    # timer is running. Read the Android 16 view dump instead. Hidden parents
+    # can still have visible children, so check the container as well.
+    def visible():
+        tree = shell('dumpsys activity top')
+        boxes = re.findall(r'\{\w+ V\S+ \S+ (\d+),(\d+)-(\d+),(\d+) #\w+ app:id/(\w+)\}', tree)
+        shown = {name for x, y, right, bottom, name in boxes if int(x) < int(right) and int(y) < int(bottom)}
+        return {'cameraBar', 'captureToast', 'toastSave', 'toastRetake'} <= shown
+
+    assert recording(button), 'shutter interrupted recording'
+    wait_for(visible, timeout=3)
+    capture('recording-photo')
+    shell('input keyevent ' + ('--longpress ' if long_press else '') + 'KEYCODE_VOLUME_DOWN')
+    assert time.monotonic() - shutter < 5, 'stop missed the photo prompt window'
+
+
 def shortcut_test(f, button, photos, video):
     if photos:
         requests = volume_requests()
@@ -661,14 +703,9 @@ def shortcut_test(f, button, photos, video):
         time.sleep(2)
         assert recording(button) and media_volume() == original
         if photos:
-            # Stop must still work while the post-shutter prompt is on top.
-            shutter = time.monotonic()
-            shell('input keyevent KEYCODE_VOLUME_UP')
-            wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
-            capture('recording-photo')
-        shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
-        if photos:
-            assert time.monotonic() - shutter < 5, 'stop missed the photo prompt window'
+            stop_during_prompt(f, button, long_press=True)
+        else:
+            shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
         wait_for(lambda: len(saved() - before) == 1)
         path, = saved() - before
         decode(path, 'shortcut')
@@ -684,9 +721,67 @@ def shortcut_test(f, button, photos, video):
     assert not recording(button)
 
 
+def fold_recording_test(f, buttons, frames):
+    require_avd()
+    before, original, requests = saved(), media_volume(), volume_requests()
+    # Read the bounds while the timer is idle. Its one-second accessibility
+    # updates can prevent UIAutomator from reaching idle during recording.
+    controls = {False: buttons['camRecord']}
+    posture(True)
+    wait_for(lambda: 'camRecord' in views())
+    controls[True] = views()['camRecord']
+    assert controls[True].get('bounds') != controls[False].get('bounds')
+    cover = posture(False)
+    wait_for(lambda: views().get('camRecord', {}).get('bounds') == controls[False].get('bounds'))
+    # Change a gray swatch after each window change. Check it in the
+    # rendered viewfinder and again in order throughout the saved file.
+    phases = (32, 80, 128, 176, 224)
+
+    def show_phase(size, shade):
+        frames[:] = [picture(f.frame_route, i, shade) for i in range(len(frames))]
+        width, height = size
+        side = min(width, height // 2)
+        point = ((width - side) // 2 + side // 8, height // 2 - side + side // 8)
+
+        def visible():
+            image = emulator.screenshot()
+            return image.size == (width, height) and all(abs(c - shade) < 18 for c in image.getpixel(point))
+
+        wait_for(visible)
+
+    show_phase(cover, phases[0])
+    start = len(f.events)
+    shell('input keyevent KEYCODE_VOLUME_DOWN')
+    wait_for(lambda: recording(controls[False]))
+    time.sleep(1)
+    for index, shade in enumerate(phases[1:], 1):
+        opened = index % 2 == 1
+        size = posture(opened)
+        window = 'inner' if opened else 'cover'
+        show_phase(size, shade)
+        time.sleep(1)
+        capture(f'recording-{index}-{window}')
+        assert recording(controls[opened]), 'recording stopped on ' + window
+        assert saved() == before
+        print('Active recording on', window, index)
+    stop_during_prompt(f, controls[False])
+    wait_for(lambda: len(saved() - before) == 1)
+    path, = saved() - before
+    stamps = decode(path, 'fold-recording', phases=phases)
+    print('Longest interval (ms)', round(1000 * max(b - a for a, b in zip(stamps, stamps[1:])), 2))
+    assert saved() - before == {path} and not recording(controls[False])
+    assert volume_requests() == requests and media_volume() == original
+    assert [a.get('route_id') for _, a in f.events[start:] if a.get('action') == 'take'] == [str(f.frame_route)]
+    print('Recording survived two fold cycles and stopped during the photo prompt')
+
+
 def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False,
-             publication=False, shortcuts=None, resize_stop=False):
+             publication=False, shortcuts=None, resize_stop=False, fold=False):
     shell('settings put secure immersive_mode_confirmations confirmed')
+    if fold:
+        require_avd()
+        shell('wm density 420')
+        posture(False)
     shell('wm dismiss-keyguard')
     previous = os.environ.get('IFRUIT_UPGRADE_FROM')
     adb('install', '--no-incremental', '-r', previous or apk)
@@ -782,6 +877,8 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
             return publication_test()
         if resize_stop:
             return resize_stop_test(f)
+        if fold:
+            return fold_recording_test(f, buttons, frames)
         if destination:
             return destination_test(buttons)
         if interruption:
@@ -915,6 +1012,7 @@ def checked(*args, **options):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--fold', action='store_true', help='record through opening and closing a foldable AVD')
     mode.add_argument('--resize-stop', action='store_true', help='deliver a queued volume press after viewfinder resize')
     mode.add_argument('--shortcuts', choices=('off', 'photos', 'video', 'both'),
                       help='check volume key assignments in and outside the game camera')
@@ -925,4 +1023,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if any(vars(args).values()) and os.environ.get('IFRUIT_UPGRADE_FROM'):
         parser.error('Use IFRUIT_UPGRADE_FROM with the normal camera test only')
-    emulator.main(lambda *params: checked(*params, **vars(args)))
+    emulator.main(lambda *params: checked(*params, **vars(args)),
+                  profile='pixel_9_pro_fold' if args.fold else 'pixel_6')

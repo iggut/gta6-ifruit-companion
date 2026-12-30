@@ -114,6 +114,21 @@ A separate signed upgrade from build 68 preserved pairing, Last clip, the exact 
 
 The resize test changes the viewfinder inside the app. It does not establish the cause of the [earlier Fold7 miss](#physical-button-retest). The physical keys on build 69, an actual hinge transition during recording and live gameplay still need verification.
 
+### Build 69 foldable recording
+
+The signed APK recorded one continuous clip through two open-and-close cycles in a disposable Android 16 Pixel 9 Pro Fold emulator. The [test](../android/tests/camera_emulator.py) checks the reported hinge state and sets each window size explicitly because the emulator can keep the same framebuffer after a hinge change. The cover was 1080 × 2520 and the inner window was 1968 × 2184, both at 420 dpi.
+
+The test starts recording with Volume Down on the cover. A moving target and a different gray patch identify each of the five phases, from the initial cover through the second return to the cover. After Volume Up sends a photo command, the test checks that recording is still active and that Android reports the prompt, **Save** and **Retake** as visible with nonempty bounds. It then sends Volume Down while the prompt is open. The test requires one new silent H.264 clip, a single photo command on the current camera route and no Android volume adjustments.
+
+In two fresh runs, the test decoded every frame with FFmpeg and found all five phases in order, each with 19 distinct target positions. Neither clip had a gap over 250 ms. The duration includes the last frame. The intervals below come from consecutive presentation timestamps in the file.
+
+| Run | Frames | Duration | 95th percentile interval | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 160 | 12.713 s | 80 ms | 80 ms |
+| 2 | 160 | 12.760 s | 80 ms | 86.7 ms |
+
+The moving test picture arrived over loopback at a nominal 80 ms per frame. These measurements describe saved video continuity. They cannot establish Wi-Fi latency, live game performance or what happens when a physical Fold7 changes displays or locks.
+
 ### Build 68 photo controls
 
 **Save** and **Retake** sit above the camera controls. To check the shortcut during recording, enable both settings, start recording with Volume Down and take a photo with Volume Up. Press Volume Down again while **Save** and **Retake** are visible. The timer should stop and **Last clip** should become available.
@@ -199,6 +214,7 @@ IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --interruptio
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --destination
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --publication
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --resize-stop
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --fold
 ```
 
 To check [all four volume key settings](#physical-keys), run this loop separately. Each test starts a fresh emulator on its own port so that a previous device still disconnecting from ADB cannot block the next run. Adjust the starting port if needed.
