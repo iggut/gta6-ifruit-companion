@@ -88,7 +88,7 @@ Both settings start off. Open **Setup**, choose the combination you want and tap
 | Off | On | System volume | Start or stop video |
 | On | On | Take photo | Start or stop video |
 
-A press triggers one action, even if you hold the key. Wait for a live viewfinder with no prompt covering it. If Android shows its volume slider, release the key and check that the camera has focus. You can always use the on-screen controls.
+A held shortcut triggers one action. Wait for the live viewfinder and let **Save** and **Retake** disappear before a new capture. While that prompt is visible, the keys control Android volume with one exception in build 68. If video shortcuts are enabled and a clip is recording, **Volume Down** still stops it. If the volume slider appears, release the key and check that the camera has focus. You can also tap the red **Stop** button.
 
 ### Check both shortcuts
 
@@ -96,6 +96,44 @@ A press triggers one action, even if you hold the key. Wait for a live viewfinde
 2. In the game camera, hold **Volume Up** briefly and release. Look for one **Save** and **Retake** prompt. Wait for it to disappear before using the next shortcut.
 3. Press **Volume Down** and release. Check that the red **Stop** timer advances. Move the game camera for a few seconds.
 4. Press **Volume Down** again and release. Open **Last clip** to check the recording. With the optional PC copy turned off, you should have one new silent clip. Check that media volume stayed the same.
+
+### Build 68 photo controls
+
+**Save** and **Retake** sit above the camera controls. To check the shortcut during recording, enable both settings, start recording with Volume Down and take a photo with Volume Up. Press Volume Down again while **Save** and **Retake** are visible. The timer should stop and **Last clip** should become available.
+
+On build 67 the Fold7 showed the prompt underneath the recording button. The REDMAGIC tester saw the system volume slider and reported a missed stop. The old layout positioned the prompt a fixed distance from the bottom of the screen. Its buttons overlapped the camera controls in the signed Android 16 test. The app also passed Volume Down to Android while the prompt was visible. We could not attribute every missed press to that condition.
+
+Build 68 places the prompt and the recording controls in separate rows. In the signed emulator test, tapping **Save** sent A to the current game route and **Retake** sent B. A held Volume Down stopped the recording during a photo prompt without changing system volume. The fixture checks the command delivery. It cannot verify a saved picture in the game gallery.
+
+For the handset test we replayed recorded Vodka footage at 25 fps over router Wi-Fi through the packaged relay. Separate preview installs matched the signed APK's code and resources. Android injected the key events. The Fold7 used wireless ADB and REDMAGIC used USB, with no port forwarding. Both phones sent one photo command, stopped the active recording and kept their starting media level. The transferred files matched their handset hashes and decoded with motion.
+
+| Controls during recording | Frames | Duration | Longest interval | Gaps over 250 ms |
+| --- | ---: | ---: | ---: | ---: |
+| [Fold7](images/camera-prompt-68-fold7.png) | 193 | 9.03 s | 800 ms | 1 |
+| [REDMAGIC 9 Pro](images/camera-prompt-68-redmagic.png) | 119 | 4.77 s | 57.17 ms | 0 |
+
+Screen capture and different test durations limit the timing comparison. The Fold7 gap remains unexplained. Neither replay measures live gameplay latency.
+
+#### Physical button retest
+
+The REDMAGIC tester confirmed that both controls were clear and Volume Down stopped the recording. The resulting clip decoded to 97 frames over 3.90 seconds.
+
+**On the Fold7, check that the timer stops. If it keeps counting, tap the red Stop button.** The tester reported one missed Volume Down stop after taking a photo and used the on-screen button. That clip decoded to 400 frames over 16.66 seconds. The cause of the missed press is unknown.
+
+In a separate Fold7 preview with diagnostic logging, Camera Pro received Volume Down for both start and stop. The tester confirmed that the timer stopped. The 140-frame clip lasted 5.61 seconds. The prompt had cleared before recording began, so this test leaves physical stopping during the prompt unconfirmed on the Fold7. The diagnostic logging is absent from the distributed APK. Media volume stayed unchanged in all three retests.
+
+### Build 67 shortcut checks
+
+Both handsets sent one photo command and saved one silent clip. Media volume stayed unchanged. We used isolated build 67 previews with both shortcuts enabled and PC copy off. Android injected a long press for each of the three actions. We checked the Save and Retake prompt, the photo command at the relay fixture, the red recording indicator twice during each take and the Last clip control afterward.
+
+| Handset | Frames | Duration | Median frame interval | Longest frame interval | Gaps over 250 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fold7 | 207 | 9.39 s | 40 ms | 200 ms | 0 |
+| REDMAGIC 9 Pro | 133 | 6.53 s | 40 ms | 360 ms | 2 |
+
+The packaged relay streamed the same recorded Vodka sequence at 25 fps over router Wi-Fi, one phone at a time, without ADB port mappings. We used wireless ADB on the Fold7 and USB on REDMAGIC. Both transferred files matched the handset hashes and decoded fully with motion. The two REDMAGIC gaps lasted 280 and 360 ms. These short runs included screen captures and different recording durations. They cannot identify the cause of the gaps or rank handset performance.
+
+This checks Android key handling. Mechanical button delivery, saving a photo in the game and live response time need separate checks. See the [live paired Vodka recordings](camera-window.md) for a separate investigation of frame gaps.
 
 ### Build 63 shortcut checks
 
@@ -144,6 +182,22 @@ IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --interruptio
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --destination
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --publication
 ```
+
+To check [all four volume key settings](#physical-keys), run this loop separately. Each test starts a fresh emulator on its own port so that a previous device still disconnecting from ADB cannot block the next run. Adjust the starting port if needed.
+
+```sh
+(
+    set -e
+    port=5592
+    for mode in photos both off video; do
+        IFRUIT_EMULATOR_PORT="$port" IFRUIT_TEST_BUNDLED_APK=1 \
+            python3 android/tests/camera_emulator.py --shortcuts "$mode"
+        port=$((port + 2))
+    done
+)
+```
+
+The test checks both defaults, then looks for one photo command on the current route, a single fully decoded moving clip, or an Android volume adjustment as appropriate. It checks both keys again after the game phone returns. On the Android 16 emulator a first press can open the volume panel without moving the slider. The test checks that Android received that press before trying a second one. A camera shortcut must send no volume adjustment request.
 
 The publication test builds a separate Android instrumentation APK in a temporary directory. It needs the same local test signing key as the app. Set `KEYSTORE` if your test key is outside `android/debug.keystore`. Run this test only in the disposable emulator harness. The helper is separate from the distributed APK.
 

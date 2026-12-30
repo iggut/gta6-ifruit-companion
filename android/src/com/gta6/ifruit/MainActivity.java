@@ -2096,10 +2096,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)
             return super.dispatchKeyEvent(event);
         boolean video = code == KeyEvent.KEYCODE_VOLUME_DOWN && volumeRecordEnabled;
+        // Save / Retake blocks new captures, but must not hide the way to stop an active clip.
+        boolean stopping = video && clip != null && !saving;
         boolean ready = (volumeShutterEnabled || video) && !event.isCanceled() && cameraMode
                 && hasWindowFocus() && !editing && !sleeping && liveScreen()
                 && cameraBar.isShown() && !standby.isShown() && !controls.isShown()
-                && !galleryOverlay.isOpen() && !captureToast.isShown()
+                && !galleryOverlay.isOpen() && (!captureToast.isShown() || stopping)
                 && screen.acceptsContact(event.getDownTime())
                 && VolumeShutter.ready(session, cameraRoute, event.getDownTime(), now());
         VolumeShutter.Result result = volumeKeys.key(code, event.getAction(), event.getDownTime(),

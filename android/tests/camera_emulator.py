@@ -551,25 +551,112 @@ def media_volume():
     return int(match.group(1))
 
 
-def photo_shortcut(f, button):
-    # Both shortcuts are enabled. A hold must emit a single photo on the
-    # displayed route, without starting a recording or adjusting volume.
+def photo_prompt(f, ui, choice):
+    def rect(name):
+        return tuple(map(int, re.findall(r'\d+', ui[name].get('bounds'))))
+
+    top = min(rect(name)[1] for name in ('camPhoto', 'camRecord', 'camReview'))
+    save, retake = rect('toastSave'), rect('toastRetake')
+    assert max(save[3], retake[3]) < top, (save, retake, top)
+    assert save[0] < save[2] <= retake[0] < retake[2]
+    start = len(f.events)
+    tap(ui[choice])
+    expected = 'A' if choice == 'toastSave' else 'B'
+    wait_for(lambda: any(path == '/api/input' for path, _ in f.events[start:]))
+    assert [(a.get('btn'), a.get('route_id')) for path, a in f.events[start:]
+            if path == '/api/input'] == [(expected, str(f.frame_route))]
+    print(choice, 'above the camera controls and delivered on the current route')
+
+
+def photo_shortcut(f, button, key='UP', choice=None):
+    # A hold must emit just one photo on the displayed route.
     original = media_volume()
     before = saved()
     start = len(f.events)
-    shell('input keyevent --longpress KEYCODE_VOLUME_UP')
-    wait_for(lambda: 'toastRetake' in views())
+    shell('input keyevent --longpress KEYCODE_VOLUME_' + key)
+    ui = views()
+    assert 'toastRetake' in ui
+    if choice:
+        photo_prompt(f, ui, choice)
     wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
     assert not recording(button)
     assert saved() == before and media_volume() == original
     wait_for(lambda: 'toastRetake' not in views(), timeout=10)
     photos = [(path, a.get('route_id')) for path, a in f.events[start:] if a.get('action') == 'take']
     assert photos == [('/api/camera', str(f.frame_route))], photos
-    print('Held Volume Up took one photo on the current route with both shortcuts enabled')
+    print('Held Volume', key.title(), 'took one photo on the current route')
     return original
 
 
-def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False, publication=False):
+def volume_requests():
+    # The first press can open the Android 16 volume panel without moving
+    # its slider. Check delivery to AudioService even for that first press.
+    return re.findall(r'adjustSuggestedStreamVolume\(.*?dir:ADJUST_(RAISE|LOWER)\b',
+                      shell('dumpsys audio'))
+
+
+def system_volume(f, key):
+    require_avd()
+    original = media_volume()
+    start = len(f.events)
+    before = saved()
+    expected = original + (1 if key == 'UP' else -1)
+    requests = volume_requests()
+    direction = 'RAISE' if key == 'UP' else 'LOWER'
+    shell('input keyevent KEYCODE_VOLUME_' + key)
+    wait_for(lambda: volume_requests() == requests + [direction])
+    time.sleep(.5)
+    if media_volume() == original:
+        shell('input keyevent KEYCODE_VOLUME_' + key)
+    wait_for(lambda: media_volume() == expected)
+    # Let Android dismiss the system volume panel before the next press.
+    time.sleep(3.5)
+    assert not any(a.get('action') == 'take' for _, a in f.events[start:])
+    assert saved() == before and media_volume() == expected
+    print('Volume', key.title(), 'adjusted Android media volume', original, 'to', expected)
+
+
+def shortcut_test(f, button, photos, video):
+    if photos:
+        requests = volume_requests()
+        photo_shortcut(f, button, choice='toastRetake' if video else 'toastSave')
+        assert volume_requests() == requests
+    else:
+        system_volume(f, 'UP')
+    requests = volume_requests()
+    if video:
+        original = media_volume()
+        start = len(f.events)
+        before = saved()
+        shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
+        time.sleep(2)
+        assert recording(button) and media_volume() == original
+        if photos:
+            # Stop must still work while the post-shutter prompt is on top.
+            shutter = time.monotonic()
+            shell('input keyevent KEYCODE_VOLUME_UP')
+            wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
+            capture('recording-photo')
+        shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
+        if photos:
+            assert time.monotonic() - shutter < 5, 'stop missed the photo prompt window'
+        wait_for(lambda: len(saved() - before) == 1)
+        path, = saved() - before
+        decode(path, 'shortcut')
+        assert media_volume() == original and saved() - before == {path}
+        takes = [a.get('route_id') for _, a in f.events[start:] if a.get('action') == 'take']
+        assert takes == ([str(f.frame_route)] if photos else [])
+    elif photos:
+        photo_shortcut(f, button, 'DOWN')
+    else:
+        system_volume(f, 'DOWN')
+    if video or photos:
+        assert volume_requests() == requests
+    assert not recording(button)
+
+
+def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False,
+             publication=False, shortcuts=None):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm dismiss-keyguard')
     previous = os.environ.get('IFRUIT_UPGRADE_FROM')
@@ -584,9 +671,16 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
         if 'chkVolumeRecord' in ui:
             break
         shell('input swipe 500 1770 500 950 400')
-    tap(ui['chkVolumeRecord'])
-    tap(views()['chkVolumeShutter'])
-    assert views()['chkVolumeRecord'].get('checked') == 'true'
+    photos = shortcuts in (None, 'both', 'photos')
+    video = shortcuts in (None, 'both', 'video')
+    if shortcuts:
+        # Both camera shortcuts are opt-in on a fresh installation.
+        assert ui['chkVolumeRecord'].get('checked') == ui['chkVolumeShutter'].get('checked') == 'false'
+    for name, enabled in [('chkVolumeRecord', video), ('chkVolumeShutter', photos)]:
+        if (ui[name].get('checked') == 'true') != enabled:
+            tap(ui[name])
+            ui = views()
+        assert ui[name].get('checked') == str(enabled).lower()
     for _ in range(4):
         ui = views()
         if 'connectBtn' in ui:
@@ -641,6 +735,15 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
 
     worker = threading.Thread(target=animate, daemon=True)
     worker.start()
+
+    def leave_camera():
+        done.set()
+        worker.join(2)
+        assert not worker.is_alive()
+        # Change the frame first. A different screen must never enter this movie.
+        f.image = emulator.HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000032' + emulator.HOME[2:]
+        f.frame_route, f.camera = 50, False
+
     try:
         buttons = views()
         assert buttons['camReview'].get('enabled') == 'false'
@@ -654,6 +757,15 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
             return interruption_test(f, buttons)
         if storage:
             return storage_test(buttons)
+        if shortcuts:
+            shortcut_test(f, buttons['camRecord'], photos, video)
+            leave_camera()
+            wait_for(lambda: 'handle' in views())
+            assert 'camRecord' not in views()
+            system_volume(f, 'UP')
+            system_volume(f, 'DOWN')
+            print('Camera shortcuts and return to system volume passed', shortcuts)
+            return
         original_volume = photo_shortcut(f, buttons['camRecord'])
         video_start = len(f.events)
         before = saved()
@@ -711,11 +823,7 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
         shell('input keyevent --longpress KEYCODE_VOLUME_DOWN')
         time.sleep(1.4)
         assert recording(buttons['camRecord'])
-        done.set()
-        worker.join(2)
-        # Change the frame first. A different screen must never enter this movie.
-        f.image = emulator.HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000032' + emulator.HOME[2:]
-        f.frame_route, f.camera = 50, False
+        leave_camera()
         wait_for(lambda: len(saved() - before) == 1)
         path, = saved() - before
         decode(path, 'route-change')
@@ -759,9 +867,9 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
         worker.join(2)
 
 
-def checked(*args, storage=False, interruption=False, destination=False, publication=False):
+def checked(*args, **options):
     try:
-        exercise(*args, storage=storage, interruption=interruption, destination=destination, publication=publication)
+        exercise(*args, **options)
     except Exception:
         # An offline emulator cannot provide diagnostics. Keep the original failure.
         try:
@@ -776,6 +884,8 @@ def checked(*args, storage=False, interruption=False, destination=False, publica
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--shortcuts', choices=('off', 'photos', 'video', 'both'),
+                      help='check volume key assignments in and outside the game camera')
     mode.add_argument('--interruption', action='store_true', help='force-stop during recording in the disposable emulator')
     mode.add_argument('--publication', action='store_true', help='test denied or interrupted publication in a disposable emulator')
     mode.add_argument('--destination', action='store_true', help='block the output directory in the disposable emulator')
