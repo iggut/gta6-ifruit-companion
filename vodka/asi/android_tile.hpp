@@ -48,7 +48,7 @@ struct FolderBack {
     uint32_t owner{};
     uint64_t until{};
     uint64_t pulse{};
-    bool held{};
+    bool held{}, backspace_held{};
     struct Result { bool relay, block; };
 
     // With a pad attached, VISE Apps ignores the runner's menu bindings.
@@ -58,7 +58,24 @@ struct FolderBack {
         if (!route || route != owner || !mapped || input || backspace) pulse = 0;
         else if (!held) pulse = now + 55;
         held = mapped;
+        backspace_held = backspace;
         return {now < pulse, consume(route, now, backspace || mapped || input == 27)};
+    }
+
+    // The game may still sample a physical key after the home image is
+    // restored. Only finish the original press. Never relay it on home or
+    // suppress a new one, even during the short release interval.
+    bool returning(uint32_t folder, uint64_t now, bool mapped, bool backspace) {
+        pulse = 0;
+        if (!folder || folder != owner || (mapped && !held) ||
+            (backspace && !backspace_held) || (!held && !backspace_held && now >= until)) {
+            *this = {};
+            return false;
+        }
+        if (held || backspace_held) until = now + 160;
+        held = mapped;
+        backspace_held = backspace;
+        return true;
     }
 
     bool consume(uint32_t route, uint64_t now, bool pressed) {

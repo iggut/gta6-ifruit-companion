@@ -27,12 +27,14 @@ pub(crate) fn signal(topic: &[u8], payload: &[u8]) -> Option<Signal> {
 pub(crate) struct Canvas {
     request: Option<(Signal, u32, u64)>,
     owner: Option<Signal>,
+    previous_folder: Option<u32>,
     route: u32,
     native: Option<(u64, u64, u64)>,
 }
 
 impl Canvas {
     pub(crate) fn signal(&mut self, event: Signal, route: u32, now: u64) {
+        self.previous_folder = None;
         if event == Signal::Handoff {
             if self.owner == Some(Signal::Folder) && self.route == route {
                 self.owner = None;
@@ -48,6 +50,13 @@ impl Canvas {
 
     pub(crate) fn folder(&self, route: u32) -> bool {
         route != 0 && self.route == route && self.owner == Some(Signal::Folder)
+    }
+
+    // Only the native route immediately following a confirmed folder exit
+    // can finish consuming the original key. It never owns the folder.
+    pub(crate) fn returned_folder(&self, route: u32) -> Option<u32> {
+        self.previous_folder
+            .filter(|_| route != 0 && self.route == route)
     }
 
     pub(crate) fn wallpaper(&self, route: u32) -> bool {
@@ -66,6 +75,7 @@ impl Canvas {
     }
 
     pub(crate) fn enter(&mut self, old: u32, route: u32, now: u64) {
+        self.previous_folder = None;
         self.owner = self.request.filter(|_| self.opening(old, now)).map(|r| r.0);
         self.request = None;
         self.advance(route);
@@ -90,7 +100,10 @@ impl Canvas {
         if now.saturating_sub(start) < 450 {
             return false;
         }
-        *self = Self::default();
+        *self = Self {
+            previous_folder: self.folder(route).then_some(route),
+            ..Self::default()
+        };
         true
     }
 }
@@ -98,6 +111,32 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_folder_return_can_finish_a_held_back() {
+        for owner in [Signal::Folder, Signal::Palmshift, Signal::Wallpaper] {
+            let mut canvas = Canvas::default();
+            canvas.signal(owner, 2, 10);
+            canvas.enter(2, 3, 40);
+            assert_eq!(canvas.returned_folder(3), None);
+            for t in (100..600).step_by(100) {
+                assert!(!canvas.restored(3, t, 4));
+            }
+            assert!(canvas.restored(3, 600, 4));
+            canvas.advance(4);
+            assert!(!canvas.folder(4));
+            assert_eq!(
+                canvas.returned_folder(4),
+                (owner == Signal::Folder).then_some(3)
+            );
+            assert_eq!(canvas.returned_folder(0), None);
+            assert_eq!(canvas.returned_folder(5), None);
+            canvas.signal(Signal::Palmshift, 4, 650);
+            assert_eq!(canvas.returned_folder(4), None);
+            canvas.enter(4, 5, 670);
+            assert_eq!(canvas.returned_folder(5), None);
+        }
+    }
 
     #[test]
     fn stale_open_or_unrelated_app_never_expires() {

@@ -185,6 +185,33 @@ extern "C" uint64_t android_frame(uint64_t owner, uint64_t previous, void *ctx, 
 }
 
 int main() {
+    for (bool mapped : {true, false}) {
+        ifruit::FolderBack guard;
+        guard.tick(3, 0, false, false, 0);
+        guard.tick(3, 20, mapped, !mapped, 0);
+        assert(guard.tick(3, 490, mapped, !mapped, 0).block);
+        // The same held key can reach the retail phone after the folder closes.
+        assert(guard.returning(3, 510, mapped, !mapped));
+        assert(guard.returning(3, 1240, mapped, !mapped));
+        assert(guard.returning(3, 1250, false, false));
+        assert(!guard.returning(3, 1420, false, false));
+        assert(!guard.returning(3, 1430, mapped, !mapped));
+    }
+    {
+        ifruit::FolderBack guard;
+        guard.tick(4, 10, true, false, 0);
+        assert(!guard.returning(5, 20, true, false));
+        assert(!guard.returning(4, 30, true, false));
+        guard.tick(6, 50, true, false, 0);
+        assert(guard.returning(6, 60, false, false));
+        // Even within the release window, a new Back is a separate action.
+        assert(!guard.returning(6, 80, true, false));
+        guard.tick(7, 100, false, true, 0);
+        assert(!guard.returning(7, 120, true, false));
+        guard.tick(8, 140, false, true, 0);
+        guard.tick(0, 155, false, false, 0);
+        assert(!guard.returning(8, 160, false, true));
+    }
     {
         ifruit::FolderBack guard;
         // Held across open or focus change. Release before a new press.

@@ -234,7 +234,7 @@ With the [optional Garage Lens build](../pengvin/ifruit-companion/sdk/README.md#
 | Open an app | Tap its icon. On the upright PengVIn home screen, swipe up for the next row, swipe down to return or use the arrows below the grid. |
 | Browse VISE apps on PengVIn | Open **Apps** and tap a page dot to jump to that page. Tap an icon or its name to open the app. You can also swipe left or right between pages. Start away from the left edge to avoid Back. |
 | Direct touch | Tap a visible item or drag to scroll. Gestures starting outside the picture send no input. |
-| [Apps and Palmshift on Vodka](phone-mods.md#apps-and-palmshift-on-stock-vodka) | Tap **Apps**. Swipe to move the highlight, then tap to select it. Use Android **Back** to return home. Use **Enter** and **Backspace** on the desktop. Tap and release the mapped Back key in the folder. Holding it can also stow the phone. |
+| [Apps and Palmshift on Vodka](phone-mods.md#apps-and-palmshift-on-stock-vodka) | Tap **Apps**. Swipe to move the highlight, then tap to select it. Use Android **Back** to return home. Use **Enter** and **Backspace** on the desktop. In Apps, the mapped Back key closes the folder. Press it again from home to stow the phone. |
 | Directional app | Swipe to move the highlight. Tap anywhere to select the highlighted item. Check the highlight first. |
 | Controller mode | Drag to move and hold for **X**. You can invert vertical swipes in **Setup**. |
 | Back | Tap with two fingers, swipe right from the left edge, use Android Back or tap **Back** in the sheet. |

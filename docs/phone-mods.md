@@ -77,7 +77,21 @@ The first fix brought the catalog back to home twice, but Back from the folder a
 
 **Repeated exits on the packaged plugin.** In the same game session, a new local viewer alternated five folder visits with five catalog visits. All ten returned to a fresh home image with touch enabled. We sent a directional input using each retired screen identifier after opening the folder, after entering the catalog and after returning home. All 25 attempts received HTTP 409 with `stale_route`. The local check took 506–545 ms from sending Back through observing the next home frame and confirming rejection. It polled every 40 ms and included the 450 ms confirmation period. It does not measure handset display latency.
 
-The final plugin still needs a repeat on REDMAGIC. The handset results above apply to `cc2dc60d012c`. We tested one folder entry. Search, purchases, multiple apps, a signed Android upgrade, native Windows and other runners remain unverified for this change. Other VISE apps can draw a static page just once. They retain their image until a separate transition clears it.
+### Holding Back in Apps
+
+Two cold starts of stock Vodka under Proton used separate copies of the same save and identical VISE 1.2.2, VISE Apps 0.2.0 and Palmshift 2.0.0 files. We used a local video viewer with an isolated desktop keyboard. After each key release we allowed 1.5 seconds for the phone to settle. We checked the screen, the active input route and whether the next touch reopened Apps.
+
+| Input from the folder | Home stayed open on `c16f736a9a14` | Home stayed open on `f26955bc0b37` |
+| --- | ---: | ---: |
+| R for 105 or 400 ms, Backspace for 105 ms, virtual B for 180 ms | 4/4 | 4/4 |
+| R or Backspace for 750 ms, twice per key | 0/4 | 4/4 |
+| R or Backspace for 1,300 ms, once per key | 0/2 | 2/2 |
+
+The earlier plugin returned home and then stowed the phone on every long hold. The revised plugin consumes the end of the same physical press on the immediately following home screen. It never sends another B from that screen. In two additional checks we held each key for 1,100 ms, released it, waited 250 ms and pressed it again for 105 ms. Both second presses stowed the phone normally.
+
+On the same revised build, five more folder exits and five Palmshift exits returned home. All 25 attempts to use a retired route were rejected. These are in-game desktop results. They do not cover a physical phone or controller.
+
+The revised plugin still needs a repeat on REDMAGIC. The handset results above apply to `cc2dc60d012c`. We tested one folder entry. Search, purchases, multiple apps, a signed Android upgrade, native Windows and other runners remain unverified for this change. Other VISE apps can draw a static page just once. They retain their image until a separate transition clears it.
 
 ## Phone Wallpaper on stock Vodka
 

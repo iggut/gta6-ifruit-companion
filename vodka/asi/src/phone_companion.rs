@@ -143,12 +143,19 @@ pub(crate) extern "C" fn portrait_activity() {
 static CANVAS: std::sync::LazyLock<Mutex<Canvas>> = std::sync::LazyLock::new(Default::default);
 static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn folder_route() -> u32 {
+pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
+    let canvas = CANVAS.lock().unwrap();
     let route = capture_route(false);
-    if CANVAS.lock().unwrap().folder(route) {
-        route
+    if bridge.app_screen.load(std::sync::atomic::Ordering::Acquire) {
+        if canvas.folder(route) {
+            (route, false)
+        } else {
+            (0, false)
+        }
     } else {
-        0
+        canvas
+            .returned_folder(route)
+            .map_or((0, false), |previous| (previous, true))
     }
 }
 
@@ -263,16 +270,23 @@ pub fn start_encoder() -> std::io::Result<()> {
                             || !bridge.app_screen.load(Relaxed)
                             || capture_route(false) != route
                             || CANVAS_DRAWS.load(Relaxed) != draws
-                            || !CANVAS.lock().unwrap().restored(route, mono_ms(), draws)
                         {
                             continue;
                         }
+                        // Publish the exact successor under the same lock the
+                        // script tick uses to distinguish a release from a press.
+                        let mut canvas = CANVAS.lock().unwrap();
+                        if !canvas.restored(route, mono_ms(), draws) {
+                            continue;
+                        }
                         bridge.retire_capture(&mut pending);
+                        canvas.advance(pending.route());
                         bridge
                             .app_screen
                             .store(false, std::sync::atomic::Ordering::Release);
                         crate::ifruit::PORTRAIT_ROUTE
                             .store(pending.route(), std::sync::atomic::Ordering::Release);
+                        drop(canvas);
                         drop(pending);
                         super::log("VISE canvas returned to native display");
                         // Require a new readback under the restored input route.

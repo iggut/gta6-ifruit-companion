@@ -4,7 +4,7 @@ For installation and upgrading, see [INSTALL.md](INSTALL.md). This Windows x64 p
 
 ## Build from a Linux checkout
 
-Use Bash, curl, tar, sha256sum, Python 3.11+, MinGW-w64 with GCC/G++ and recent D3D12 headers, Go 1.23+ with cgo, and Rust with the Windows GNU target. The tested toolchain used GCC 16.2, Go 1.27.5 and Rust 1.98.1. Start in the project root.
+Use Bash, curl, tar, sha256sum, Python 3.11+, a native C++20 compiler, MinGW-w64 with GCC/G++ and recent D3D12 headers, Go 1.23+ with cgo, and Rust with the Windows GNU target. The tested toolchain used GCC 16.2, Go 1.27.5 and Rust 1.98.1. Start in the project root.
 
 ```bash
 rustup target add --toolchain 1.98.1 x86_64-pc-windows-gnu
@@ -32,7 +32,7 @@ Tap a letter to jump to a contact, then tap a name to open its actions. When And
 
 Run `python3 vodka/asi/tests/installer.py` for a temporary-folder upgrade, rollback, interruption and conflict check. For a separate loopback relay, set `IFRUIT_TEST_DESKTOP_PORT` and `IFRUIT_TEST_PHONE_PORT` for the live test. Confirm both listeners belong to the disposable test instance first.
 
-After the build downloads the pinned SDK, run the host tests with a native C++20 compiler. They exercise the idle rate limit, full-frame comparison and Android tile lifecycle against a simulated VISE host.
+The packaging script runs the host tests after fetching the pinned VISE headers and before creating the ZIP. They cover frame pacing, exit detection, [Apps and Palmshift](../../docs/phone-mods.md#apps-and-palmshift-on-stock-vodka), event subscriptions and the Android tile lifecycle. To repeat them with the downloaded SDK, run the first command below.
 
 ```bash
 RUSTUP_TOOLCHAIN=1.98.1 ./vodka/asi/tests/run.sh
