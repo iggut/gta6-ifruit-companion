@@ -83,6 +83,14 @@ These settings affect the whole game and may reduce performance. The runner must
 - Windows users can run `py -3 install.py diagnose "C:\Games\Your runner"`.
 - On Linux or Proton run `python3 install.py diagnose "/path/to/runner"`.
 
+**If desktop setup does not open**, use the extracted ZIP for your version. Leave the game running and add `--check-setup` to either command above. For example, on Linux or Proton run `python3 install.py diagnose "/path/to/runner" --check-setup`.
+
+This optional check requests the Android app from the desktop setup port on this PC. It waits up to three seconds, compares the download in memory with this package and discards it. It does not change your pairing, follow redirects or contact a phone. The normal log check stays offline.
+
+- **Matching APK** means the local setup service answered. Open [desktop setup](http://127.0.0.1:18767/) on the PC. A match cannot identify the running game or tell you whether the phone can reach it.
+- **Different APK or unexpected response** means you should check which runner or application is using port 18767 before installing anything.
+- **No listener, timeout or incomplete response** means setup could not be verified. If loading is progressing, wait and try again. If both the game and setup stay unresponsive, keep a private copy of `vise.log`, close the game and retry once with the same settings. Keep your saves, pairing and cache.
+
 Check the UTC log time against your launch. For this build, look for `iFruit 1.0.0 ready` alongside the load confirmation. The report uses the latest startup header in the last 4 MiB and prints only known results. It cannot confirm a live connection. Missing, incomplete or changing logs can leave the result uncertain. Check again after loading. Guided setup and **status** include this check after the installation checks pass. Keep the game closed for those commands.
 
 - If the log ends at **phone home and grid setup**, **phone flow setup**, **phone UI readiness** or **map sprite setup**, VISE has reached a step that also occurs on successful launches. Let loading continue if you see progress. If startup stays blank and the log stops changing, keep a private copy of the log. Once the game closes, retry once with the same settings. Keep your saves, pairing and cache. The last message alone cannot identify the cause.

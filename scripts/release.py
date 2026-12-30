@@ -307,7 +307,7 @@ def verify():
         require(
             z.read("install.py") == Path("vodka/asi/install.py").read_bytes().replace(
                 b"@ASI_SHA256@", hashlib.sha256(plugin).hexdigest().encode()
-            ),
+            ).replace(b"@APK_SHA256@", hashlib.sha256(signed).hexdigest().encode()),
             "Stale VISE installer",
         )
         require(

@@ -5,6 +5,8 @@ If the window stays blank, run the following from the extracted VISE ZIP. Use th
 - On Windows run `py -3 install.py diagnose "C:\Games\Your runner"`.
 - On Linux or Proton run `python3 install.py diagnose "/path/to/runner"`.
 
+To also check whether the local service responds, see [the optional setup check](#fresh-proton-profiles-with-build-69).
+
 Compare the displayed UTC modification time with your launch. Keep the raw log private. The command prints selected results without copying game paths or arbitrary log lines into the report. Its exit code only tells you whether the command ran. **A report cannot confirm a live game, connection or pairing.**
 
 | What the last recorded launch shows | What you can do |
@@ -29,6 +31,54 @@ On the launch that stopped at phone home and grid setup, two checks of the game 
 A later stock Vodka launch stopped after VISE reported `game ui phone: ready`. The game window was still absent after 90 seconds and the log had no iFruit load entry. The same isolated profile reached gameplay on retry. **Phone UI readiness** refers to VISE finishing that setup step. Look for the separate Android tile result before testing the phone connection.
 
 The **v1.0.0-rc.1** ZIP reports only that the iFruit load is unconfirmed at these phone stages. The updated helper names the stage only when the matching line is the final complete line in the latest startup and there is no later plugin result. Run **diagnose** again after loading to check for the plugin, controls and Android tile.
+
+## Fresh Proton profiles with build 69
+
+**A loaded plugin can still leave desktop setup unresponsive.** With the revised local VISE ZIP you can check the service separately. On Windows use `py -3 install.py diagnose "C:\Games\Your runner" --check-setup`. On Linux or Proton use `python3 install.py diagnose "/path/to/runner" --check-setup`.
+
+The optional check requests the APK from `127.0.0.1:18767`, compares its SHA-256 with the APK in the package and discards the download. It waits up to three seconds. It never follows a redirect or requests a pairing code. The local endpoint is independent of the chosen runner folder. A matching result confirms a responsive setup service serving the expected APK. It cannot identify the game process, verify a pairing or prove that the phone can reach the PC. Without the option, diagnosis reads only the log.
+
+If the check times out, look at the game and the pipeline count. Let a rising count continue. If setup and loading both stop responding, save the log privately, close the game and retry once with the same settings. Leave the saves, caches and pairing files in place.
+
+### Results on six profiles
+
+Stock Vodka reached gameplay on all three first attempts. Experimental Bogdy reached gameplay on one first attempt and on both retries. All six profiles showed a moving Camera preview. Each row below follows one profile. Times for a retry start at its own launch.
+
+| Profile | First attempt | Time to gameplay on successful launch | Camera frames during the check |
+| --- | --- | ---: | ---: |
+| Stock 1 | Reached gameplay | 51.8 s | 148 |
+| Bogdy 1 | No window, before ASI load | 36.7 s on retry | 162 |
+| Stock 2 | Reached gameplay | 52.1 s | 123 |
+| Bogdy 2 | No setup response after ASI load | 41.1 s on retry | 91 |
+| Stock 3 | Reached gameplay | 115.0 s | 57 |
+| Bogdy 3 | Reached gameplay | 84.0 s | 91 |
+
+The APK check passed on both third profiles while the virtual gamepad was ready and Android tile registration was still unconfirmed. Both later registered the tile and reached gameplay. The local setup check can succeed before the phone is usable in the game.
+
+After closing the games, we used the updated installer on each played copy. Status, repeat install, removal, rollback and removal again left the checked files unchanged, including the copied saves, pairing and other plugins. We compared hashes for 286 files per stock profile and 548 per Bogdy profile, excluding caches, the iFruit plugin and the installer’s own files. We separately verified plugin removal and byte-for-byte restoration. The original installs stayed intact. After removing the test profiles, all 108 tracked save files still matched their starting hashes.
+
+### What happened on Bogdy
+
+- **Before plugin load**, the first profile stopped after `game ui phone: ready`. Four snapshots from 31.9 to 82.7 seconds showed VISE mapped, no ASI mapped and an unchanged log. No game window appeared. A monitoring script edit caused a shell error at the end of the wait. The last independent snapshot sets the lower bound. The retry reached gameplay at 36.7 seconds.
+- **After plugin load**, the second profile opened a window and reported all six plugins loaded. The desktop setup listener was present but returned no APK bytes in three-second requests starting at 53.9, 91.6 and 229.6 seconds. The game, graphics and VISE log sizes stayed unchanged across those checks. The new command reported the plugin load and the setup timeout separately. On retry, the same command confirmed the APK and gameplay was available at 41.1 seconds.
+
+Neither observation identifies a cause. We saw the same phone UI message during successful startup. A retry can also reuse cached work. Keep Bogdy experimental.
+
+### How we measured startup
+
+The [individual attempts](vise-fresh-69.csv) use milliseconds from the request to launch the game. We created a separate Proton Experimental 11.0-20261209 prefix for each profile and checked the packaged installer on isolated copies of stock Vodka 0.9.0-rc.2 and Bogdy VIctory AMD fac3da1a. Each had VISE 0.9.8, retail 1.0.2.1, a copied save and an existing game cache. Profile creation and installation time are excluded. Each retry kept the same prefix, caches, plugins and settings.
+
+We sampled the VISE log and authenticated HTTPS status roughly every 200 ms when responsive. Window detection polled about once a second. Times are first observations, so detection can lag the underlying event. A blank cell means the event was not observed. For unsuccessful attempts the wait column records the last independent process snapshot.
+
+On reaching gameplay we checked the mapped ASI against the ZIP, verified all six plugins loaded, compared the desktop APK byte for byte, left the vehicle and opened the phone. We checked the home screen and the Camera icon before tapping it. The local subscriber counted timestamped Camera frames through the end of a two-way pan. The final column is the peak mean absolute difference from the initial picture on a 64 × 64 grayscale grid. The test required a difference above 3 on a 0–255 scale.
+
+The desktop ran a private 1920 × 1080 Sway display with frame generation off. VKD3D used `single_queue` on stock and `pipeline_library_app_cache` on Bogdy. The local model was paused for the first two pairs of launches. It restarted after gameplay began on the second Bogdy retry, before the pan. That run supplies functional evidence only. The launcher wrapper ended during cleanup after the pan, so we completed cleanup separately and checked the original files. For the last pair the model remained online, other desktop work was active and the game service memory limit was 13 GiB instead of 20 GiB. These are startup checks on one host. They cannot establish runner speed rankings, failure rates, physical handset performance or native Windows compatibility.
+
+### Checking the revised ZIP
+
+The packaged ASI remained byte-for-byte identical to the one used in the games (SHA-256 prefix `c97cb2c5c73fa6e3`). The revised ZIP includes the new installer and instructions. With the packaged Linux relay stopped, the extracted installer reported no listener on both Linux and Windows Python under Wine. When the relay started on loopback, both verified the matching APK. The relay configuration stayed unchanged.
+
+The installer suite passed all 50 tests on Linux. Under Wine, Windows Python passed 47 and skipped three tests for case aliases and POSIX links. Tests cover a different APK, a short download, unexpected response lengths, a redirect, server errors, an unresponsive service and keeping the default diagnosis offline. Native Windows still needs a separate check.
 
 ## Starting with empty caches
 

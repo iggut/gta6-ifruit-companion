@@ -32,9 +32,13 @@ class ArchiveUpgrade(installer.Installer):
             previous = old.read(PLUGIN)
             payload = new.read(PLUGIN)
             self.assertNotEqual(payload, previous)
-            # Only run the local installer source with its normal checksum substitution.
+            # Run only the local source with both package checksums filled in.
+            apk = (installer.SOURCE.parents[2] /
+                   "pengvin/ifruit-companion/native/assets/iFruitCompanion.apk").read_bytes()
+            self.assertTrue(apk in payload, "Plugin does not contain the pinned APK")
             source = installer.SOURCE.read_bytes().replace(
-                b"@ASI_SHA256@", installer.digest(payload).encode("ascii"))
+                b"@ASI_SHA256@", installer.digest(payload).encode("ascii")
+            ).replace(b"@APK_SHA256@", installer.digest(apk).encode("ascii"))
             self.assertEqual(new.read("install.py"), source)
             self.script.write_bytes(source)
             self.payload.write_bytes(payload)

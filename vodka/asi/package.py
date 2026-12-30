@@ -33,14 +33,14 @@ if not all(
     raise SystemExit("Missing x64 VISE plugin exports")
 if any(dll in pe.lower() for dll in ("libstdc++", "libwinpthread", "libgcc_s")):
     raise SystemExit("ASI depends on the build machine's MinGW runtime")
-apk = root / "pengvin/ifruit-companion/native/assets/iFruitCompanion.apk"
-if apk.read_bytes() not in asi:
+apk = (root / "pengvin/ifruit-companion/native/assets/iFruitCompanion.apk").read_bytes()
+if apk not in asi:
     raise SystemExit("Plugin does not contain the pinned Android app")
 files = {
     manifest["files"][0]: asi,
     "install.py": (here / "install.py").read_bytes().replace(
         b"@ASI_SHA256@", hashlib.sha256(asi).hexdigest().encode()
-    ),
+    ).replace(b"@APK_SHA256@", hashlib.sha256(apk).hexdigest().encode()),
     "INSTALL.md": (here / "INSTALL.md").read_bytes(),
     "LICENSE": (root / "LICENSE").read_bytes(),
 }

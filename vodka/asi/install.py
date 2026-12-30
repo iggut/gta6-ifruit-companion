@@ -14,6 +14,9 @@ import tempfile
 from typing import NamedTuple, Optional
 
 EXPECTED = "@ASI_SHA256@"
+EXPECTED_APK = "@APK_SHA256@"
+SETUP_TIMEOUT = 3
+SETUP_TIMEOUT_MESSAGE = "Desktop setup timed out on port 18767. Check for loading progress and retry."
 # SHA-256 of plugins/ifruit-companion.asi inside the original VISE releases.
 # This identifies the build only. The user must opt into taking over a manual copy.
 MANUAL_080 = "aa9a56dc1a61594c78073f68f2513dd6a138e391048082d541dc40d454ad2214"
@@ -200,6 +203,48 @@ def startup_report(lines):
     elif pad_ready:
         report.append("Android tile registration unconfirmed. Check the in-game phone in Story Mode.")
     return report
+
+
+def setup_response():
+    """Check only the fixed loopback download. No proxies, redirects, pairing or file writes."""
+    from http.client import HTTPConnection, HTTPException
+    from socket import timeout as socket_timeout
+
+    conn = HTTPConnection("127.0.0.1", 18767, timeout=SETUP_TIMEOUT)
+    try:
+        conn.request("GET", "/iFruitCompanion.apk", headers={"Connection": "close"})
+        with conn.getresponse() as response:
+            if (response.status != 200
+                    or response.headers.get_content_type() != "application/vnd.android.package-archive"
+                    or response.length is None or not 0 < response.length <= 16 * 1024 * 1024):
+                return "Unexpected response on port 18767. Check which application is using the port."
+            if digest(response.read()) != EXPECTED_APK:
+                return "Desktop setup served a different APK. Check which runner and package are active."
+            return ("Desktop setup responded with the APK from this package. "
+                    "This does not confirm which game is running or whether a phone is paired.")
+    except ConnectionRefusedError:
+        return "No listener on desktop setup port 18767. Check the game and relay startup."
+    except (TimeoutError, socket_timeout):
+        return SETUP_TIMEOUT_MESSAGE
+    except (OSError, HTTPException, ValueError):
+        return "Could not read the complete desktop setup response on port 18767."
+    finally:
+        conn.close()
+
+
+def check_setup():
+    # A socket timeout only limits individual reads. Also bound the total
+    # wait if a different application on the port trickles a response.
+    from threading import Thread
+
+    if not re.fullmatch("[0-9a-f]{64}", EXPECTED_APK):
+        print("Use install.py from the extracted VISE ZIP to check desktop setup.")
+        return
+    results = []
+    worker = Thread(target=lambda: results.append(setup_response()), daemon=True)
+    worker.start()
+    worker.join(SETUP_TIMEOUT)
+    print(results[0] if results else SETUP_TIMEOUT_MESSAGE)
 
 
 def diagnose(root, target=None):
@@ -496,7 +541,9 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
     parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove"),
-                        help="diagnose reads only the last VISE log, including for manual installs")
+                        help="diagnose reads the last VISE log, including for manual installs")
+    parser.add_argument("--check-setup", action="store_true",
+                        help="with diagnose, also verify the APK served on local port 18767")
     parser.add_argument("folder", type=Path, help="Folder containing the runner EXE and VISE")
     try:
         if len(sys.argv) == 1:
@@ -509,7 +556,11 @@ if __name__ == "__main__":
                 manage("setup", Path(folder).expanduser().absolute())
         else:
             args = parser.parse_args()
+            if args.check_setup and args.action != "diagnose":
+                parser.error("--check-setup requires diagnose")
             manage(args.action, args.folder.absolute())
+            if args.check_setup:
+                check_setup()
     except EOFError:
         print("Setup cancelled. No files changed.")
     except KeyboardInterrupt:

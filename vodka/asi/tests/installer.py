@@ -60,7 +60,8 @@ class Installer(unittest.TestCase):
 
     def package(self, data):
         self.payload.write_bytes(data)
-        self.script.write_text(SOURCE.read_text().replace("@ASI_SHA256@", digest(data)))
+        self.script.write_text(SOURCE.read_text().replace("@ASI_SHA256@", digest(data))
+                               .replace("@APK_SHA256@", digest(b"test")))
 
     def invoke(self, action, success=True):
         result = subprocess.run([sys.executable, self.script, action, self.root],
@@ -74,6 +75,68 @@ class Installer(unittest.TestCase):
         lines = ("vise_core bootstrap started; version=0.9.8; root=PRIVATE",) + lines
         path.write_bytes(b"".join(b"[INFO] " + line.encode() + b"\r\n" for line in lines))
         return path
+
+    def test_setup_checks_only_local_apk_without_pairing_or_redirects(self):
+        check = runpy.run_path(str(self.script))["setup_response"]
+        for status, headers, body, expected in [
+            (200, b"Content-Length: 4", b"test", "APK from this package"),
+            (200, b"Content-Length: 4", b"nope", "different APK"),
+            (200, b"Content-Length: 4", b"no", "complete desktop setup response"),
+            (200, b"Content-Length: 20000000", b"", "Unexpected response"),
+            (200, b"Connection: close", b"test", "Unexpected response"),
+            (302, b"Location: http://PRIVATE/", b"", "Unexpected response"),
+            (500, b"Content-Length: 7", b"PRIVATE", "Unexpected response"),
+        ]:
+            with self.subTest(status=status, expected=expected), patch("socket.create_connection") as connect:
+                response = (b"HTTP/1.1 %d test\r\nContent-Type: application/vnd.android.package-archive\r\n"
+                            % status + headers + b"\r\n\r\n" + body)
+                client = connect.return_value
+                client.makefile.return_value = io.BytesIO(response)
+                report = check()
+                self.assertIn(expected, report)
+                self.assertNotIn("PRIVATE", report)
+                self.assertEqual(connect.call_count, 1)
+                self.assertEqual(connect.call_args.args[:2], (("127.0.0.1", 18767), 3))
+                client.sendall.assert_called_once()
+                request = client.sendall.call_args.args[0]
+                self.assertTrue(request.startswith(b"GET /iFruitCompanion.apk HTTP/1.1\r\n"))
+                self.assertNotIn(b"Authorization", request)
+                self.assertNotIn(b"Cookie", request)
+
+    def test_setup_unavailable_and_deadline(self):
+        installer = runpy.run_path(str(self.script))
+        for error, message in [(ConnectionRefusedError(), "No listener"), (TimeoutError(), "timed out"),
+                               (OSError("PRIVATE"), "Could not read")]:
+            with patch("socket.create_connection", side_effect=error):
+                report = installer["setup_response"]()
+                self.assertIn(message, report)
+                self.assertNotIn("PRIVATE", report)
+        output = io.StringIO()
+        with patch("threading.Thread") as thread, contextlib.redirect_stdout(output):
+            installer["check_setup"]()
+        thread.return_value.join.assert_called_once_with(3)
+        self.assertIn("timed out", output.getvalue())
+
+    def test_setup_check_is_opt_in_and_independent_of_the_log(self):
+        self.log("loaded plugin 'ifruit-companion.asi'", "Android tile registered")
+        for options in ([], ["--check-setup"]):
+            output = io.StringIO()
+            with patch.object(sys, "argv", [str(self.script), "diagnose", str(self.root), *options]), \
+                    patch("socket.create_connection", side_effect=ConnectionRefusedError) as connect, \
+                    contextlib.redirect_stdout(output):
+                runpy.run_path(str(self.script), run_name="__main__")
+            self.assertIn("Android tile registered", output.getvalue())
+            self.assertEqual(connect.call_count, len(options))
+            self.assertEqual("No listener" in output.getvalue(), bool(options))
+        self.assertFalse(self.vault.exists())
+
+    def test_setup_probe_requires_diagnose(self):
+        result = subprocess.run([sys.executable, self.script, "install", self.root, "--check-setup"],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("requires diagnose", result.stderr)
+        self.assertFalse(self.vault.exists())
+        self.assertFalse(self.target.exists())
 
     def test_diagnose_manual_install_and_last_launch_only(self):
         self.target.write_bytes(b"manual")

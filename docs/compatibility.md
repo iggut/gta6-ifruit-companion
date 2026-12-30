@@ -74,6 +74,8 @@ The [guided setup and interruption tests](installer-recovery.md) used two manage
 
 The [mixed-case installer checks](installer-recovery.md#windows-names-and-redirected-output) covered the extracted ZIP in Linux Python and Windows Python under Wine. All 12 interrupted file changes across the four test profiles resumed. The [repeat packaging check](releasing.md#check-repeat-packaging) matched all nine asset checksums.
 
+[Build 69 on fresh Proton profiles](vise-startup.md#fresh-proton-profiles-with-build-69) reached gameplay and a moving Camera view on three stock profiles on the first attempt. Two of three Bogdy profiles needed a retry. One stalled before any ASI was mapped and one after all six loaded. The revised local VISE installer can check whether desktop setup is responding with the expected APK. Bogdy remains experimental.
+
 The [startup check](vise-startup.md) distinguishes plugin loading, touch support, gamepad readiness and Android tile registration. The two earlier stalls did not recur in 16 warm starts. In [four further launches](vise-startup.md#starting-with-empty-caches), stock Vodka and Bogdy reached gameplay in about seven minutes each with empty caches. Repeat launches took 88 and 37 seconds respectively. Linux and Windows Python under Wine agreed on all 28 saved log snapshots.
 
 The [installer tests](../vodka/asi/tests/installer.py) cover interrupted swaps, unrecognized plugins, changed files, corruption, symlinks, conflicting mods, unsupported hosts and retail image mismatch. Repeat with `python3 vodka/asi/tests/installer.py`.
