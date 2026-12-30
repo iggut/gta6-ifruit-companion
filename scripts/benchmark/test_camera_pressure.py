@@ -1,3 +1,5 @@
+import csv
+import gzip
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +51,50 @@ class PressureTest(unittest.TestCase):
         self.assertEqual(r['limit_events']['high'], 2)
         self.frames.pop()
         self.assertIsNone(self.run_analysis()['over_250_ms']['median_title_memory_full_pct'])
+
+    def test_pressure_inside_arrivals_excludes_shared_boundary_samples(self):
+        # The first interval ends at 260000, at the start of a read at
+        # 260000..260100. Neither interval can count the preceding increase.
+        for i, sample in enumerate(self.samples):
+            sample['full'] = min(5, max(0, i - 1)) * 20_000
+            if i >= 13:
+                sample['full'] += 12_000
+            sample['full'] += min(100_001, max(0, i - 13) * 20_000)
+        r = self.run_analysis()
+        self.assertEqual(r['title_memory_full_ms'], 212.001)
+        first, second = r['other'], r['over_250_ms']
+        self.assertEqual(first['interior_memory_full_ms'], 100)
+        self.assertEqual(first['interior_over_100_ms'], 0)
+        self.assertEqual(second['interior_memory_full_ms'], 100.001)
+        self.assertEqual(second['interior_over_100_ms'], 1)
+        self.assertEqual(second['interior_intervals'], 1)
+
+    def test_short_arrivals_have_no_interior_estimate(self):
+        samples = load_samples(self.samples)
+        frames = [(10000, 1), (18000, 300001), (39000, 300002)]
+        result = analyze(samples, frames)
+        for name in ('over_250_ms', 'other'):
+            self.assertEqual(result[name]['intervals'], 1)
+            self.assertEqual(result[name]['interior_intervals'], 0)
+            self.assertIsNone(result[name]['interior_memory_full_ms'])
+            self.assertEqual(result[name]['interior_over_100_ms'], 0)
+
+    def test_redmagic_without_renderer_helper(self):
+        docs = Path(__file__).resolve().parents[2] / 'docs'
+        with gzip.open(docs / 'pengvin-pressure-73.csv.gz', 'rt') as stream:
+            samples = load_samples(csv.DictReader(stream))
+        with gzip.open(docs / 'pengvin-frames-73.csv.gz', 'rt') as stream:
+            frames = frames_for_route(csv.DictReader(stream), 33, 15_000_000, 225_000_000)
+        result = analyze(samples, frames)
+        self.assertEqual(result['publications'], 3764)
+        self.assertEqual(result['title_memory_full_ms'], 40460.216)
+        gaps = result['over_250_ms']
+        self.assertEqual(gaps['intervals'], 108)
+        self.assertEqual(gaps['interior_intervals'], 108)
+        self.assertEqual(gaps['interior_over_100_ms'], 108)
+        self.assertEqual(gaps['interior_memory_full_ms'], 35412.608)
+        self.assertEqual(result['other']['interior_intervals'], 2899)
+        self.assertEqual(result['other']['interior_over_100_ms'], 15)
 
     def test_reject_lost_coverage(self):
         for bad in [self.samples[1:], self.samples[:-6], self.samples[:5]+self.samples[10:]]:

@@ -721,7 +721,11 @@ We used the Linux archive `ee8160fd88ef` with the local PengVIn unstable build `
 
 On a REDMAGIC 9 Pro over Wi-Fi, the separate build 73 preview opened **Apps → Palmshift RT → Filters → Search**. Tapping C, O and M narrowed 164 cars to Comet S2 and ’88 Comet. We restarted the preview. The same catalog returned without another pairing and the two screenshots matched byte for byte. Tapping ’88 Comet opened its details. Android Back returned to the catalog and then home. Desktop Enter reopened Apps. Tapping TRAP opened Orders and Android Back returned home. We placed no orders and bought no cars.
 
-This checks the integrated renderer with this mod combination. The [recording test](long-recording.md#redmagic-build-73-on-both-runners) used the same session. The desktop keyboard and call tests below used earlier packages.
+**Without the renderer helper.** We repeated the same steps on the matching unmodified PengVIn unstable build `d0ee89f12dca-f6fc5f24` (executable SHA-256 prefix `88c794277bbf`). We verified that all four loaded mod libraries matched the previous run. The two cars returned after reconnect, the unselected ’88 Comet opened and TRAP returned to the native grid. Across 17 REDMAGIC screenshots, the RGB pixels in rows 360 through 2109 matched the corresponding screenshots from the renderer-enabled session. The comparison excludes the status area and the bottom edge. It covers these VISE pages only. Apps that rely on the renderer to capture a later drawing pass still need the helper.
+
+The [long recording on the unmodified build](long-recording.md#four-minutes-without-the-renderer-helper) had pauses. Check the [renderer instructions](../pengvin/ifruit-companion/README.md#pengvin-renderer-patch) before comparing Camera Pro on your setup. The desktop keyboard and call tests below used earlier packages.
+
+**Android tile.** After the recording, we woke the phone and tapped Android on the grid. The desktop showed **Ready to share**. Pressing Enter in the game produced a QR code that decoded to a pairing link for the expected HTTPS listener. While it was displayed, REDMAGIC stayed on **Use the in-game phone**. Its screenshots before and during the code matched byte for byte. The plugin reported view-only mode. Desktop Backspace restored the phone grid, and a tap reopened Apps with TRAP still selected. We used the preview’s direct pairing link to connect initially. This checks the in-game code and handoff only. We did not scan with the handset camera or share the Android screen.
 
 ## Palmshift Search with TRAP installed
 

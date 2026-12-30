@@ -79,6 +79,36 @@ The [title pressure sampler](../scripts/benchmark/README.md#pengvin-memory-limit
 python3 scripts/benchmark/clip_publication.py docs/camera-publications-73.json.gz
 ```
 
+### Four minutes without the renderer helper
+
+The same [REDMAGIC menu checks](phone-mods.md#pengvin-search-on-build-73) passed on the matching unmodified PengVIn build. **Camera Pro paused frequently on this run.** The Linux host used the same packaged mod and relay, a fresh copy of the save, the same four mod libraries, a local viewer and the same replay script. The phone received the game over router Wi-Fi.
+
+The desktop replay process exited with status 143 after the 231-second sample. We stopped recording with the on-screen button. We cannot verify all 40 movement sections. The 270.73-second file includes a stationary tail. Its SHA-256 matched the handset copy, and all 4,519 frames decoded. The preview reported zero queue overflows. The median frame interval was 43.99 ms and the 95th percentile was 91.78 ms.
+
+| Time in recording | Frames | Gaps over 250 ms | Longest interval (ms) |
+| --- | ---: | ---: | ---: |
+| 0–60 s | 1,049 | 25 | 1,009.53 |
+| 60–120 s | 1,024 | 31 | 925.89 |
+| 120–180 s | 998 | 34 | 989.49 |
+| 180–240 s | 953 | 35 | 852.33 |
+| 240 s to end | 495 | 12 | 819.38 |
+| **Total** | **4,519** | **137** | **1,009.53** |
+
+**Where the desktop slowed.** The local viewer observed 3,764 distinct game publication times from 15 to 225 seconds after its first frame. We chose this 210-second window inside the replay, away from setup and the interrupted stop. The viewer saw 108 gaps over 250 ms before the Wi-Fi hop. All 108 contained more than 100 ms of full memory stalls in the game’s Linux process group. The same held for 15 of the 2,899 shorter intervals with enough readings. Another 756 shorter intervals had too few readings to tell.
+
+The game group accumulated 40.46 seconds of full memory stalls. Of those, 35.41 seconds fell inside the long gaps, counting only changes between reads that both fit within each pair of arrivals. Peak sampled memory use was 6.76 GB under a 16.14 GB limit with no recorded limit events. This points to desktop memory pressure as a factor worth investigating. The two runs differed in system pressure, scene and instrumentation. We also sampled thread waits and system memory activity partway through this run. These results cannot isolate the effect of [reusing the camera buffer](../pengvin/ifruit-companion/README.md#pengvin-renderer-patch).
+
+The phone and desktop totals cover different time spans. Only 2,283 of 4,518 phone timestamps matched at a single offset, with 1,946 votes for a second offset. The clock check failed. We cannot assign individual phone pauses to the desktop or to Wi-Fi.
+
+To reproduce the desktop comparison, use Bash and Python 3.11 or later from the repository root. The [pressure readings](pengvin-pressure-73.csv.gz) and [frame timestamps](pengvin-frames-73.csv.gz) use relative times and counter changes. Neither file contains game images or pairing data. See the [measurement definitions](../scripts/benchmark/README.md#pengvin-memory-limits-during-camera-pro).
+
+```bash
+python3 scripts/benchmark/camera_pressure.py \
+  <(gzip -dc docs/pengvin-pressure-73.csv.gz) \
+  <(gzip -dc docs/pengvin-frames-73.csv.gz) \
+  --route 33 --start-us 15000000 --stop-us 225000000
+```
+
 ## How we checked the recordings
 
 For the earlier build 57 and 58 tests, we launched stock Vodka twice under Proton Experimental on Linux on December 29, 2026. Both launches used a private display, a copy of the same story save, a character on foot, frame generation off and the normal camera stream. The desktop and phones used router Wi-Fi without ADB port mappings. The Fold7 used wireless ADB and REDMAGIC used USB. Diagnostic screenshots over wireless ADB could add traffic on the Fold7. The local model service was paused during gameplay.

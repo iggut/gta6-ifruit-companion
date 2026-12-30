@@ -75,7 +75,14 @@ def analyze(samples, frames):
         l, r = samples[left(start)], samples[right(stop)]
         stalled = r['full'] - l['full']
         pct = 100 * stalled / (r['end'] - l['start'])
-        groups['over_250_ms' if b - a > 250_000 else 'other'].append(pct)
+        # Outer brackets can share a read across neighboring intervals.
+        # For additive totals, use only reads wholly inside the arrivals.
+        # Fewer than two complete reads cannot establish a counter delta.
+        first_inside, last_inside = right(start), left(stop)
+        inside = None
+        if first_inside < last_inside:
+            inside = samples[last_inside]['full'] - samples[first_inside]['full']
+        groups['over_250_ms' if b - a > 250_000 else 'other'].append((pct, inside))
     result = {
         'publications': len(frames),
         'longest_ms': max(b[1] - a[1] for a, b in pairwise(frames)) / 1000,
@@ -89,8 +96,15 @@ def analyze(samples, frames):
         'limit_events': {k: last[k] - first[k] for k in ('high', 'max', 'oom', 'killed')},
     }
     for name, values in groups.items():
-        result[name] = dict(intervals=len(values),
-                            median_title_memory_full_pct=round(median(values), 3) if values else None)
+        percentages = [pct for pct, _ in values]
+        measured = [us for _, us in values if us is not None]
+        result[name] = dict(
+            intervals=len(values),
+            median_title_memory_full_pct=round(median(percentages), 3) if values else None,
+            interior_intervals=len(measured),
+            interior_memory_full_ms=sum(measured) / 1000 if measured else None,
+            interior_over_100_ms=sum(us > 100_000 for us in measured),
+        )
     return result
 
 
