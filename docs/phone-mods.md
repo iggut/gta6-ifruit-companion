@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. An [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) remains open. Verify the Apps folder and individual mods. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). One REDMAGIC standby call needed a second End tap. Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. An [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -19,6 +19,34 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## PengVIn PhoneComms calls
+
+We used [a scripted contact](../pengvin/ifruit-companion/VISE.md#repeat-calls-in-one-session) in the running game with VISE 1.2.2-pengvin.2, The Contractor 2.0.0-beta.9.1-pengvin.4, PandaMart and Pandakea 8.0.0. Each launch used an isolated profile, a copy of the same save and one Android viewer. The build 69 preview connected to the packaged listener over HTTPS on router Wi-Fi. ADB drove Android controls and captured screens over USB on REDMAGIC 9 Pro and wireless debugging on Fold7. We used no port forwarding or reverse tunnels.
+
+| Test | Observed on the Fold7 cover display and REDMAGIC |
+| --- | --- |
+| Incoming call over live iFruit | Answer followed by End produced one answer and one hangup. Decline on the next call produced one decline callback and the matching end reason. |
+| Outgoing call over live iFruit | Cancel ended the first attempt. A six-second press on Cancel spanned the second connection. Releasing it left the timer running until a separate End tap. |
+| Return to the game | The Android screen showed the native grid again after each of the four calls. The desktop reported a viewer and new frames each time. |
+| Standby | End and Decline left the viewer off. One End needed a second tap. The final unanswered call timed out after eight seconds and showed **Missed call**. |
+
+**Four launches, 28 calls.** Each handset completed the seven-call sequence twice. The grid returned automatically after all 16 calls that began over live video. All 12 standby calls ended on standby. Each script callback occurred once in the expected order. In the first REDMAGIC run, the desktop test driver stopped during the fourth call. The game and handset remained connected. We resumed the test on the same call and confirmed that a separate End tap restored video.
+
+**Open issue on REDMAGIC.** Eleven of twelve End actions worked on the first tap. In the second REDMAGIC session the fifth call stayed connected after an automated tap at the center of End. We verified the same contact and connected screen before tapping again about 16 seconds later. Only the second attempt produced a hangup callback. The first tap coincided with a change in native phone visibility. The Fold7 also accepted a tap during a similar change. A [host regression test](../pengvin/ifruit-companion/src/ws.rs) checks that a visibility cycle preserves the call ID and delivers one queued hangup. The live test did not trace Android dispatch or socket delivery, so the cause is unknown. Track this separately from the [Vodka miss](#live-call-handoff-after-upgrading).
+
+The first Fold7 run checked the banner alone on timeout. The second Fold7 run and both REDMAGIC runs also checked the PhoneComms thread. Each contained one incoming message with the expected text and exactly one unread item. A separate Luau replay checked that disabling the follow-up still shows the missed-call banner without adding a message. With the follow-up enabled, a late Answer did not reopen the call or generate an extra banner.
+
+These checks cover PhoneComms callbacks and the Android display. They do not establish audio quality, real job conversations, native SMS rendering, simultaneous viewers or hinge transitions during a call.
+
+| Component | SHA-256 |
+| --- | --- |
+| PengVIn `8462b442ba75-13205930-ifruit-40befe5ada15` | `7a533b25edd713f04255a40d823f435c020c605627bbd69f147df48afffd0613` |
+| Loaded Companion library | `33a5dcd6260b09cac7e464c1e087f8b431ad3b0a8f1bc17b34c9e21ef31616f7` |
+| PhoneComms before staging | `26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a` |
+| PhoneComms with the adapter | `1548f32438cdaf7f646239809cd94b8fc0f6860c6408da4178761960166194fd` |
+
+The VISE, Contractor and preview hashes match the [shop test table](#two-phones-on-vise-122). Both previews were removed. The original iFruit package paths and the checked game, mod and save hashes matched their pre-test values.
 
 ## Vodka PhoneComms banners
 
@@ -209,7 +237,7 @@ The temporary APK used build 69 sources and resources with a separate package na
 | REDMAGIC opened The Contractor. Fold7 swiped up 15% of its screen height. | Both showed Record, two rows below Story Mode. A 5% downward swipe on each phone stayed put. An 8% downward swipe on REDMAGIC moved to Contracts and another on Fold7 moved to Story Mode. These match the [6.7% row step](../pengvin/ifruit-companion/src/vise/session.rs) measured against the displayed frame. Android Back on Fold7 returned both to the phone grid. |
 | We force-stopped the REDMAGIC preview. Fold7 reopened PandaMart and sorted Cars by price. | REDMAGIC reconnected without pairing again and showed the live price order. It opened the first listing. Both showed Asterope GZ at $1,650. Android Back on REDMAGIC returned through the list and categories to the phone grid. |
 
-The VISE adapter suite passed 80 regular tests and four additional tests with local mod files. The latter included Luau replays of the folder and PhoneComms. Live calls, audio, job actions, hinge changes and payment confirmation remain separate checks.
+The VISE adapter suite passed 80 regular tests and four additional tests with local mod files. The latter included Luau replays of the folder and PhoneComms. See the [separate call tests](#pengvin-phonecomms-calls). The shop runs did not check audio, job actions, hinge changes or payment confirmation.
 
 | Component | SHA-256 |
 | --- | --- |

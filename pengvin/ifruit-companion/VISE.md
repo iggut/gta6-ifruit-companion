@@ -258,6 +258,22 @@ To test with a copied save and a disposable VISE profile, copy [phone-actions.lu
 
 To check both directions, use [phone-outgoing.luau](tests/phone-outgoing.luau) by itself in the same disposable setup. Leave the native iFruit screen open for five seconds. Tap **Cancel** on the first attempt. On the second attempt, press and hold **Cancel** until **End call** appears. Release, confirm the timer advances, then tap **End call**. Once the picture returns, put iFruit away and wait for the incoming call. Answer it, then hang up. Check the VISE log for one cancellation, two hangups and an answer only on the incoming call.
 
+### Repeat calls in one session
+
+Use [phone-session.luau](tests/phone-session.luau) as the only test script in the disposable profile above. Connect one Android viewer and leave the native iFruit grid open for 13 seconds. Check for **Companion QA** before tapping. After each of the first four calls the live grid should return for at least four seconds of game time.
+
+| Call | Action | Expected `CALL_QA` entries in the VISE log, in order |
+| --- | --- | --- |
+| 1 | Answer, then end the call. | `incoming answered hangup` |
+| 2 | Decline. | `incoming declined decline` |
+| 3 | Cancel while dialing. | `outgoing cancel` |
+| 4 | Hold Cancel across the connection at seven seconds. Release, check that the timer advances and tap End call. | `outgoing hangup` |
+| 5 | Stow iFruit after the grid returns. Keep Android on standby. Answer and end the call. | `incoming answered hangup` |
+| 6 | Decline from standby. | `incoming declined decline` |
+| 7 | Wait eight seconds without tapping. Check for **Missed call** on standby. | `incoming timeout unread` |
+
+Expect one log line per entry. A duplicate, `watchdog` or `mismatch` fails the check. The final `unread` means the script found exactly one incoming message with the expected text and one unread item in the PhoneComms thread. The silent follow-up text should not replace the missed-call banner. Check the handset separately for the four video returns and the final banner.
+
 ## Standby previews
 
 If you use PhoneComms, its ordinary notifications already reach the handset. For a custom phone notification, send a [read-only preview](sdk/README.md#standby-previews) once the game displays it.

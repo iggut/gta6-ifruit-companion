@@ -963,6 +963,48 @@ mod tests {
         assert!(tap(&connected, "hangup").is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn connected_hangup_survives_a_native_visibility_cycle_without_a_viewer() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let socket = server::TouchSession::new(&bridge);
+        bridge.set_visible(true);
+        bridge.calls.report(
+            &json!({"name":"Harbor","owner":43,"phase":"connected","revision":2}).to_string(),
+            &bridge.notices,
+            std::time::Instant::now(),
+        );
+        bridge.protect_call(true);
+        let shown = bridge.status_json();
+        let id = shown["phone_call"]["id"].as_u64().unwrap();
+        // The game can put the native phone away and raise it again while
+        // Android stays on the same connected standby card.
+        bridge.set_visible(false);
+        let hidden = bridge.status_json();
+        assert_ne!(hidden["route_id"], shown["route_id"]);
+        assert_eq!(hidden["phone_call"]["id"], id);
+        let end = json!({"t":"phone_call","call_id":id,"revision":2,"action":"hangup"});
+        assert!(handle_command(&bridge, &socket, &end.to_string()).is_none());
+        bridge.set_visible(true);
+        let restored = bridge.status_json();
+        assert_ne!(restored["route_id"], hidden["route_id"]);
+        assert_eq!(restored["phone_call"]["id"], id);
+
+        let take = || {
+            bridge
+                .calls
+                .take(bridge.call_available(), std::time::Instant::now())
+        };
+        let event: Value = serde_json::from_str(&take().unwrap()).unwrap();
+        assert_eq!(event["name"], "ifruit:call_input_v1");
+        assert_eq!(event["payload"]["owner"], 43);
+        assert_eq!(event["payload"]["action"], "hangup");
+        assert!(take().is_none());
+        assert_eq!(bridge.pop_command(), None);
+    }
+
     #[test]
     fn phone_call_commands_require_a_live_phase_and_cannot_enter_the_input_queue() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));

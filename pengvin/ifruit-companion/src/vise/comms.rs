@@ -382,11 +382,28 @@ command(last("ringing"), "answer")
 tick(0.01)
 last("closed") -- synchronous callbacks cannot resurrect a call
 assert(contact:call_info() == nil)
+local unread, messages, banners = contact:unread_count(), #contact:get_thread(), #notices
 assert(contact:call_incoming({timeout_ms=50, missed_text=false}))
 command(last("ringing"), "answer")
 tick(0.06)
 last("closed") -- the original timeout wins over a queued tap
 assert(contact:call_info() == nil)
+
+assert(#contact:get_thread() == messages and contact:unread_count() == unread)
+assert(#notices == banners + 1 and notices[#notices].body == "Missed call")
+
+-- The optional follow-up belongs in the thread, without a second banner.
+assert(contact:call_incoming({timeout_ms=50, missed_text="Call me after the test."}))
+local expired = last("ringing")
+tick(0.06)
+last("closed")
+command(expired, "answer")
+tick(0.01)
+assert(contact:call_info() == nil)
+local thread = contact:get_thread()
+assert(#thread == messages + 1 and contact:unread_count() == unread + 1)
+assert(thread[#thread].from == "contact" and thread[#thread].text == "Call me after the test.")
+assert(#notices == banners + 2 and notices[#notices].body == "Missed call")
 
 -- At 6 FPS the bus can deliver a tap just after poll_keys renewed
 -- the same call. It still belongs to the next physical-input poll.
