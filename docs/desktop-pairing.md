@@ -2,6 +2,12 @@
 
 For instructions, see [Pair Android without a camera](guide.md#pair-android-without-a-camera).
 
+## Keyboard recovery
+
+When a code expires, is replaced or is accepted, the private link controls disappear. If one of them had focus, the desktop page returns focus to **Pair Android securely**. The page leaves focus alone if you moved to another control. Switching away hides the link. On return you can choose **Show private link** again while the code is valid.
+
+In the December 29 build 67 package check, Chromium lost focus on replacement before the fix. With the rebuilt Linux relay, pressing Enter after replacement and again after a real 61-second wait issued a fresh QR each time. The old codes were refused. The browser unit tests also cover switching tabs and moving focus while a link request is pending. These are keyboard and document focus checks. Screen reader announcements, native Windows and the in-game tile need separate checks.
+
 ## What changed
 
 Previously, desktop setup checked the last Android or browser code issued by the relay. A second tab could replace a code while the first tab still showed its old QR image. Pairing on the second tab could then show a success message on both.

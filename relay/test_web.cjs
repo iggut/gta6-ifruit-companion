@@ -1220,7 +1220,11 @@ test('desktop private links require explicit reveal and reject late responses an
     }
   });
   const input=fields['#pair-url'], result=fields['#link-result'];
-  input.focus=()=>{}; input.select=()=>{};
+  const reveal=fields['#reveal'], secure=fields['#secure'], copyButton=fields['#copy-link'];
+  for(const button of [reveal,secure,copyButton,input,fields['#new']]){
+    button.focus=()=>{document.activeElement=button;};
+  }
+  input.select=()=>{};
   await fields['#secure'].onclick();
   assert.equal(finish,undefined);
   const late=fields['#reveal'].onclick();
@@ -1230,25 +1234,53 @@ test('desktop private links require explicit reveal and reject late responses an
   assert.equal(fields['#pair-link'].hidden,true);
   await fields['#secure'].onclick();
   const show=async()=>{
-    const p=fields['#reveal'].onclick();
+    reveal.focus();
+    const p=reveal.onclick();
     finish();await p;
     assert.equal(input.value,link);
+    assert.equal(document.activeElement,input);
   };
   await show();
   assert.equal(writes,0);
-  await fields['#copy-link'].onclick();
+  copyButton.focus();
+  await copyButton.onclick();
   assert.match(result.textContent,/Copy blocked/);
+  assert.equal(document.activeElement,input);
   document.hidden=true;document.onvisibilitychange();
   assert.equal(input.value,'');
+  assert.equal(document.activeElement,reveal);
   document.hidden=false;
   await show();
-  const copy=fields['#copy-link'].onclick();
+  copyButton.focus();
+  const copy=copyButton.onclick();
   replaced=true;await tick();
   pendingCopy();await copy;
   assert.equal(result.textContent,'');
   assert.equal(input.value,'');
   assert.equal(fields['#qr'].hidden,true);
   assert.match(fields['#status'].textContent,/replaced/);
+  assert.equal(document.activeElement,secure);
+
+  replaced=false;
+  await secure.onclick();
+  reveal.focus();
+  const loading=reveal.onclick();
+  assert.equal(reveal.ariaDisabled,'true');
+  fields['#new'].focus();
+  finish();await loading;
+  assert.equal(reveal.ariaDisabled,'false');
+  assert.equal(document.activeElement,fields['#new']);
+  replaced=true;await tick();
+  assert.equal(document.activeElement,fields['#new']);
+
+  replaced=false;
+  await secure.onclick();
+  reveal.focus();
+  const delayed=reveal.onclick();
+  replaced=true;await tick();
+  finish();await delayed;
+  assert.equal(input.value,'');
+  assert.equal(document.activeElement,secure);
 });
 
 const trip = {vehicle:true,remaining_ms:2800,vehicle_mps:20,ground_mps:4,distance:1200,bearing:-75,

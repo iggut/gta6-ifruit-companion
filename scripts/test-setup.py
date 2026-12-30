@@ -112,8 +112,8 @@ def check(request, local, public, android, blocked, expiry):
         with HTTP.open(local + '/state', timeout=3) as response:
             return json.load(response)
 
-    def activate_after_two_tabs():
-        keys = [{'type': action, 'value': key} for key in ('\ue004', '\ue004', '\ue007')
+    def activate(tabs=0):
+        keys = [{'type': action, 'value': key} for key in ('\ue004',) * tabs + ('\ue007',)
                 for action in ('keyDown', 'keyUp')]
         request('/actions', {'actions': [{'type': 'key', 'id': 'keyboard', 'actions': keys}]})
 
@@ -127,14 +127,14 @@ def check(request, local, public, android, blocked, expiry):
     assert install == public + '/setup' and state()['seconds'] == 0
     if not blocked:
         # Reach encrypted pairing with Tab, Tab, Enter.
-        activate_after_two_tabs()
+        activate(tabs=2)
         assert evaluate('document.activeElement.id') == 'secure'
         secure = urlsplit(qr('One-time encrypted Android pairing'))
         params = parse_qs(secure.query)
         assert (secure.scheme, secure.netloc) == ('ifruit', 'pair')
         assert params['host'] == ['https://127.0.0.1:' + android] and len(params['cert'][0]) == 64
         assert evaluate('!document.querySelector("#pair-url").value')
-        activate_after_two_tabs()
+        activate(tabs=2)
         wait_for(lambda: evaluate('document.activeElement.id === "pair-url"'))
         assert evaluate('document.activeElement.value') == secure.geturl()
         assert evaluate('document.activeElement.selectionEnd === document.activeElement.value.length')
@@ -154,7 +154,11 @@ def check(request, local, public, android, blocked, expiry):
             assert response.status == 200
         wait_for(link_cleared)
         assert evaluate('document.querySelector("#status").textContent.includes("replaced")')
+        assert evaluate('document.activeElement.id') == 'secure', 'Focus lost after replacement'
         check_expired_code(android, params)
+        activate()
+        renewed = parse_qs(urlsplit(qr('One-time encrypted Android pairing')).query)
+        assert renewed['code'] != params['code']
         print('Keyboard reveal matched QR, copy succeeded and replacement cleared both')
     request(element('new') + '/click', {})
     link = qr('One-time browser pairing')
@@ -167,8 +171,9 @@ def check(request, local, public, android, blocked, expiry):
         time.sleep(61)
         wait_for(link_cleared)
         wait_for(lambda: evaluate('qr.hidden && document.querySelector("#status").textContent.includes("expired")'))
+        assert evaluate('document.activeElement.id') == 'secure', 'Focus lost after expiry'
         check_expired_code(android, previous)
-        request(element('secure') + '/click', {})
+        activate()
         fresh = parse_qs(urlsplit(qr('One-time encrypted Android pairing')).query)
         assert previous['code'] != fresh['code']
         print('Expired Android code hidden, refused and replaced')

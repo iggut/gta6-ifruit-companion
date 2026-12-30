@@ -110,7 +110,7 @@ Each pairing code pairs one client. Scanning and downloading the APK leave the c
 3. Transfer the link privately to your own phone. Paste it into **PC address or pairing link** and tap **Review pairing link**. Match the address and port to **Android app** on the PC before tapping **Pair this phone**.
 4. Clear the link from your clipboard and any clipboard history on both devices. Avoid public chats, screenshots and shared documents. Anyone with the unused link who can reach the PC can pair.
 
-The link and QR share a single 60-second timer. Copying the link leaves the timer running. Hiding the link clears the field and leaves the QR valid. If time runs out or another tab or the game replaces your code, choose **Pair Android securely** again. For a second phone, finish pairing the first one before requesting the next code.
+The link and QR share a single 60-second timer. Copying the link leaves the timer running. Hiding the link clears the field and leaves the QR valid. If time runs out or another tab or the game replaces your code, choose **Pair Android securely** again. If you were using the private link controls, focus returns to that button. Press **Enter** for a fresh code. For a second phone, finish pairing the first one before requesting the next code.
 
 ### If Android pairing times out
 

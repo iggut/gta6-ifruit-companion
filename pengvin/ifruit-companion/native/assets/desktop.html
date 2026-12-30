@@ -277,16 +277,19 @@ const linkBox=document.querySelector('#pair-link'),reveal=document.querySelector
 const linkRow=document.querySelector('#private-link'),linkInput=document.querySelector('#pair-url');
 const result=document.querySelector('#link-result'),copy=document.querySelector('#copy-link');
 let ticket='',linkRequest=0;
-function hideLink(){
+function hideLink(next=reveal){
+ const focused=document.activeElement;
  linkRequest++;linkInput.value='';linkRow.hidden=true;result.textContent='';
- reveal.disabled=false;reveal.ariaExpanded='false';reveal.textContent='Show private link';
+ reveal.ariaDisabled='false';reveal.ariaExpanded='false';reveal.textContent='Show private link';
+ if(focused===linkInput||focused===copy||(focused===reveal&&next!==reveal))next.focus();
 }
 document.onvisibilitychange=()=>{if(document.hidden)hideLink();else check();};
 reveal.onclick=async()=>{
- if(!active||!secure||!ticket||reveal.disabled)return;
+ if(!active||!secure||!ticket||reveal.ariaDisabled==='true')return;
  if(!linkRow.hidden){hideLink();return;}
  const request=++linkRequest;
- reveal.disabled=true;result.textContent='Checking link…';
+ // Keep keyboard focus while waiting. A disabled button would lose it.
+ reveal.ariaDisabled='true';result.textContent='Checking link…';
  try{
   const response=await fetch('/android-link',{method:'POST',redirect:'error',
    headers:{'X-iFruit-Setup':'1','X-iFruit-Ticket':ticket}});
@@ -297,12 +300,12 @@ reveal.onclick=async()=>{
   linkInput.value=link;linkRow.hidden=false;
   reveal.ariaExpanded='true';reveal.textContent='Hide link';
   result.textContent='Paste into PC address or pairing link, then tap Review pairing link.';
-  linkInput.focus();linkInput.select();
+  if(document.activeElement===reveal){linkInput.focus();linkInput.select();}
  }catch{
   if(request!==linkRequest)return;
   result.textContent='Link unavailable. Choose Pair Android securely for a fresh code.';
   await check();
- }finally{if(request===linkRequest)reveal.disabled=false;}
+ }finally{if(request===linkRequest)reveal.ariaDisabled='false';}
 };
 copy.onclick=async()=>{
  if(!linkInput.value||linkRow.hidden)return;
@@ -312,12 +315,12 @@ copy.onclick=async()=>{
   if(request===linkRequest)result.textContent='Copied. Paste into Setup on your phone and review the address.';
  }catch{
   if(request!==linkRequest)return;
-  linkInput.focus();linkInput.select();
-  result.textContent='Copy blocked. Use your keyboard or context menu to copy the selected link.';
+  if(document.activeElement===copy){linkInput.focus();linkInput.select();}
+  result.textContent='Copy blocked. Select the private link and copy it with your keyboard or context menu.';
  }
 };
 function invalidate(){
- ticket='';hideLink();linkBox.hidden=true;
+ ticket='';hideLink(modes.android.button);linkBox.hidden=true;
  generation++;active=false;qr.hidden=true;timer.textContent='';
 }
 async function issue(name){
