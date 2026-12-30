@@ -133,7 +133,7 @@ In The Contractor’s Controls menu, `key_capture` together with `back_only` mea
 
 On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
 
-The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12, 0.9.10, 1.1.0, 1.2.1-pengvin.1 and 1.2.2-pengvin.2, ViceGarage 0.5.0-pengvin.1 and 0.4.5-pengvin.2, ViceGarage Boats 0.2.0-pengvin.1 and 0.1.4-pengvin.2, ViceGarage Pics 0.3.3-pengvin.1 and 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.
+The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12, 0.9.10, 1.1.0, 1.2.1-pengvin.1 and 1.2.2-pengvin.2, ViceGarage 0.6.0-pengvin.1, 0.5.0-pengvin.1 and 0.4.5-pengvin.2, ViceGarage Boats 0.4.0-pengvin.1, 0.2.0-pengvin.1 and 0.1.4-pengvin.2, ViceGarage Pics 0.4.0-pengvin.1, 0.3.3-pengvin.1 and 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. If water delivery changes to trailer delivery or vice versa, review the updated request and tap again. Help Me keeps native touch and receives a Back notification to release its 911 screen.
 
 The same version checks apply to these additional menus.
 

@@ -3,7 +3,8 @@
 use super::edit;
 use sha2::{Digest, Sha256};
 
-// The three providers share build 10. ViceGarage 0.5 adds the Cars tab in build 12.
+// All three providers ship builds 10 and 13. Only ViceGarage 0.5 shipped
+// build 12, which introduced Cars. Build 13 updates the UI kit notice.
 // Preserve those lines: the script uses MOD to elect the active provider.
 fn shared_body<'a>(path: &str, source: &'a str) -> Option<&'a str> {
     let name = match path {
@@ -24,9 +25,11 @@ fn shared_body<'a>(path: &str, source: &'a str) -> Option<&'a str> {
 fn build(path: &str, source: &str) -> Option<u8> {
     const BUILD_10: &str = "94a78c9461e9082a2c70991d7f3cb5e742ad8a0f32825dadf647cef565817f6b";
     const BUILD_12: &str = "beb4e27f7383e1e3d579ee2c046d8d4de4cb2b1ff1e64a3c905d022ef76ac44c";
+    const BUILD_13: &str = "c1e7e9653604c7d81687ef8ddd33181735882c6011d974644af7e230e7412a85";
     let body = shared_body(path, source)?;
     match format!("{:x}", Sha256::digest(body.as_bytes())).as_str() {
         BUILD_10 => Some(10),
+        BUILD_13 => Some(13),
         BUILD_12 if path == "vicegarage_app_vicegarage.luau" => Some(12),
         _ => None,
     }
@@ -357,7 +360,7 @@ local function start(dt: number)"#,
         handset.navigation("move")
     end"#,
     )?;
-    if version == 12 {
+    if version >= 12 {
         let jump = r#"at[tab] = math.clamp(at[tab] + (if side == "right" then 8 else -8), 1, math.max(1, #s.rows))"#;
         edit(
             &mut s,

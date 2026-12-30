@@ -127,7 +127,7 @@ local function run(mode)
         sync()
         assert(tab == MOD and not reply.swipe_pages)
         if mode == "cars" then
-            if BUILD ~= 12 then return end
+            if BUILD == 10 then return end
             local cars = "ViceGarageCars"
             local function showCars(page, title, rows, focus)
                 callbacks["vicegarage.app.section"]({v=1, mod=cars, order=-1, pages=true,

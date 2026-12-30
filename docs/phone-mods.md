@@ -4,12 +4,12 @@
 
 ## Starting inventory
 
-The starting list combines the [documented integrations](../README.md#phone-mods), installed PengVIn manifests and the local PengVIn community catalog at revision `0f156c3`. It is incomplete. The versions identify test targets and known differences. They are not a ranking or a claim about the latest available versions. Check current PengVIn, VISE and aVIary listings, downloads, issue reports and active mod collections before each release. Include mods that use a contact or a text as their entry point even when their catalog category is unrelated to the phone.
+See the [December 30 catalog review](#december-30-catalog-review) for new versions and additional test targets. The starting list combines the [documented integrations](../README.md#phone-mods), installed PengVIn manifests and the local PengVIn community catalog at revision `0f156c3`. It is incomplete. The versions identify test targets and known differences. They are not a ranking or a claim about the latest available versions. Check current PengVIn, VISE and aVIary listings, downloads, issue reports and active mod collections before each release. Include mods that use a contact or a text as their entry point even when their catalog category is unrelated to the phone.
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
-| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
+| ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
@@ -19,6 +19,57 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## December 30 catalog review
+
+We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-community/pengvin-community-mods/src/commit/674a586f9862bf3a91a8e19b49a81423c0321396/catalog.json) (116 repository entries and 50 linked entries) and [aVIary at 6e96782](https://github.com/CrumbleCode/aVIary-registry/tree/6e9678279a8df2c3a4c7f3819fd7f40cc9c92a3d/mods) (648 manifests). The tables below identify additional tests from the listings. Popularity, active installations and third-party reports still need independent review. Keep previous results tied to their original versions.
+
+### PengVIn changes to check
+
+- **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. Do Not Disturb 0.1.0 holds calls. Check silence while enabled and one notification per released call. Heist Hotline 0.4.1 needs a contact and dial check.
+- **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0, Flatbed Bros 2026.12.29-5.pengvin.1 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
+- **New versions.** FruitBridge 0.3.2 has a different launcher script from 0.2.2. Keep the old adapter restricted to its known script. Check the new Wi-Fi provider and call controls separately. Recheck ViceNet 2.3.2-pengvin.1 and Real Florida Overhaul 3.2.1.
+- **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
+
+### Vodka and LarpCity targets
+
+The aVIary manifests mark both builds **untested** for the following versions unless indicated. These are candidates for a runner test. A PengVIn adapter does not establish support on either build.
+
+| Interaction | Versions to test | What to observe |
+| --- | --- | --- |
+| App owners | VISE Apps 0.2.0, phone-kit 0.3.0 with enRAGE VI 0.1.0-alpha.6 | Folder registration, competing launchers, focus and Back. Respect the phone-kit conflict with Leonida Registry. |
+| Shared garage and vehicle menus | ViceGarage 0.6.0, Boats and Pics 0.4.0, Garage Lens 0.6.1, Real Garages VI 0.25.0, Flatbed Bros 2026.12.27 | One elected menu, accurate row selection, no stale orders or duplicate charges. |
+| Touch and confirmation | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.9-alpha.1, Trailer Hoes 0.4.4, Help Me 1.1.0 | Search, physical priority, holds and cancellation. Check The Contractor 2.0-beta.9.1 and PandaMart 8 on Vodka separately. |
+| Input, overlays and mirroring | JF PC Native Controls 1.5.3, Vice Phone 0.4.6-dev.8, GTAndroid Link 1.2.9 | Compare input and display ownership in isolation before combining. Keep Phone2D 0.6.4 disabled for Companion installs on Vodka. |
+| Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
+
+Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## ViceGarage 0.6.0 and Boats and Pics 0.4.0
+
+**PengVIn.** We built all three `-pengvin.1` ports from the December 30 catalog revision above. Each ships build 13 of the shared menu. All three scripts and the separate Boat Hoes delivery script were outside the previous adapter’s version checks. Both installed-source tests failed on the first provider before the update. Support now requires the exact shared body and the matching provider name, icon and splash paths. The separate delivery tile has its own script check.
+
+**Installation matters.** Compiling the libraries and copying the scripts alone left the tile missing without Companion. VISE logged `no icon: invalid_arg` and only Palmshift appeared in Apps. Use the catalog installer or include each entry's asset mappings. After checking all three upstream archives against the catalog sizes and SHA-256 values and installing the 43 mapped files, we saw exactly three tiles in both runs. ViceGarage, Boats and Pics shared one ViceGarage tile. Boat Hoes had its own tile beside Palmshift RT.
+
+### Game comparison on Fold7
+
+The runs used separate copies of the same save in the same vehicle, VISE 1.2.2-pengvin.2 and Palmshift 2.0.0-pengvin.1. We verified the loaded libraries and runner hashes. We used a virtual desktop keyboard without Companion, then the packaged PengVIn plugin and a separate build 70 preview on the Fold7 cover display. The preview used router Wi-Fi and LAN HTTPS with no ADB forwarding. Android input events drove taps, swipes and Back.
+
+| Action | Observed in both runs |
+| --- | --- |
+| Open ViceGarage and select Cars. Open 7th Avenue Garage and go back. | All four tabs were present. The garage contained one empty slot. Back restored the list with that garage selected. |
+| Switch to Pictures, then Boats. | Pictures showed 100% and four cars. Boats showed 100% registration and fuel on. Back returned to the phone grid. |
+| Reopen Apps and select Boat Hoes. | The delivery splash gave way to **My Boats** with no registered boats. Back restored the grid. |
+
+On the Fold7 a swipe moved the selection two rows. We opened Port Gellhorn Station Garage, selected its Dominator, then cancelled **Move the Dominator** with Android Back. The car was still in its original slot. The on-screen arrow restored focus to that garage. Tapping the empty boat list did nothing. Reopening ViceGarage, pressing Q on the desktop and tapping Atlantic Court on the handset opened the right garage. Desktop Backspace restored its selection and Android Back returned to the grid.
+
+The packaged plugin had SHA-256 `5a3e1faf59e2200af80a341171480d209a69620822d925b483d48126d10f7726`. All three sessions including the missing-artwork run exited cleanly. After removing the temporary preview, the original package inventory and all 931 protected file checksums matched.
+
+### Boat delivery regression
+
+Boats 0.4.0 can switch between water and trailer delivery without changing the boat or price. In a [Luau replay](../pengvin/ifruit-companion/src/vise/boat.rs) a queued tap initially ordered the changed delivery. The adapter now treats the delivery method as part of the displayed request. A queued tap and a late tap against the old screen both failed safely. A new tap survived an identical refresh and dispatched one simulated order. The [garage replay](../pengvin/ifruit-companion/tests/garage.luau) also exercises the Cars pages and swap confirmation on builds 12 and 13. Builds 10, 12 and 13 passed their applicable checks. We also replaced one provider at a time in the older three-mod set. All three combinations passed staging and individual script replays. Live election with mixed versions remains untested.
+
+No live boat order, car transfer, swap, purchase or settings change was attempted. Test those with an appropriate disposable save. REDMAGIC and other runners still need their own checks.
 
 ## PengVIn PhoneComms calls
 

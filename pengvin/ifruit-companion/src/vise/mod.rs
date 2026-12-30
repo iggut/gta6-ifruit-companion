@@ -75,7 +75,12 @@ fn supported(path: &str, source: &str) -> bool {
             "630ca43af3e818f151d338968dbd1f93d5e53d34ee76d043fae9bd88d9da4e5a"
         }
         "vicegarageboats_hoes.luau" => {
-            "28f58c70ad28b1b597be1ac852c8ba2adb477ccf8b2c192d6d7298382ebfa5f6"
+            // Boats 0.4.0 adds the trailer delivery notice.
+            return matches!(
+                format!("{:x}", Sha256::digest(source.as_bytes())).as_str(),
+                "28f58c70ad28b1b597be1ac852c8ba2adb477ccf8b2c192d6d7298382ebfa5f6"
+                    | "41a8a553be90e9d2d7bab314a8b09277a24e38c1c76edeea83ec25e6ea73a887"
+            );
         }
         "contractor.luau" => "3bd80ddecbc50d7d58b166401ef08c5db7d491ceb2b01860e647f08c1915946e",
         "lib/contractor_screen.luau" => {

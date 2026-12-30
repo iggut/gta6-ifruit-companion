@@ -30,8 +30,8 @@ local function giveBack()
         if handset then
             local parts = { tostring(p.price) }
             for _, b in ipairs(p.boats) do
-                table.insert(parts, string.format("%q%q%q%q%q", tostring(b.id), tostring(b.name),
-                    tostring(b.place), tostring(b.why), tostring(b.marina)))
+                table.insert(parts, string.format("%q%q%q%q%q%q", tostring(b.id), tostring(b.name),
+                    tostring(b.place), tostring(b.why), tostring(b.marina), if b.road then "road" else "water"))
             end
             local key = table.concat(parts, "\0")
             if key ~= snapshot then snapshot, version = key, version + 1 end
@@ -248,9 +248,9 @@ local function run(mode)
         if k == NATIVE.shown then return display end
     end
     local tick, dispatch = handlers.tick, handlers["ifruit:handset_v1"]
-    local function boats()
+    local function boats(road)
         handlers["vicegarage.boathoes.state"]({v=1, price="$50",
-            boats={{id="01", name="Test", place="Dock", marina=true},
+            boats={{id="01", name="Test", place="Dock", marina=true, road=road},
                    {id="02", name="Other", place="Pier", marina=true}}})
     end
     local function probe()
@@ -335,7 +335,7 @@ local function run(mode)
         tick(.01)
         assert(open and not page and ack.open and not ack.back_only and ack.revision ~= firstPage.revision,
             "stale splash Back reached the already populated list")
-    elseif mode == "loading" or mode == "list" then
+    elseif mode == "loading" or mode == "list" or mode == "delivery" then
         press("back")
         tick(1.6)
         tick(.01)
@@ -344,7 +344,7 @@ local function run(mode)
         press("back", firstPage)
         tick(.01)
         assert(open, "stale splash Back reached loading")
-        if mode == "list" then
+        if mode ~= "loading" then
             press("back")
             boats()
             tick(.01)
@@ -369,6 +369,27 @@ local function run(mode)
             tick(.01)
             assert(#confirmed == 1 and confirmed[1].action_seq == seq)
             assert(page and at == 1 and requests == 0, "fresh card tap should only open details")
+            if mode == "delivery" then
+                -- A trailer can replace water delivery without a change of boat
+                -- or price. Neither a queued tap nor a late one may order it.
+                local water = ack
+                press("tap")
+                boats(true)
+                tick(.01)
+                tick(.01) -- reacquire the repainted page before probing
+                probe()
+                tick(.01)
+                assert(page and row == 1 and requests == 0, "ordered after the delivery method changed")
+                assert(ack.open and ack.revision ~= water.revision and #confirmed == 1)
+                press("tap", water)
+                tick(.01)
+                assert(page and requests == 0 and #confirmed == 1)
+                press("tap")
+                boats(true)
+                tick(.01)
+                assert(not page and requests == 1 and #confirmed == 2, "fresh request lost on identical update")
+                return
+            end
             press("scroll", ack, 2)
             press("accept")
             tick(.01)
@@ -407,6 +428,6 @@ local function run(mode)
     assert(#confirmed == count + 1 and confirmed[#confirmed].action_seq == seq)
     assert(not open and not ack.open and display == 35 and requests == 0, "Back must restore the phone")
 end
-for _, mode in {"splash", "early", "loading", "list", "physical", "lost", "failed", "keys", "stolen"} do run(mode) end
-print("Boat Hoes local cues, early Back, list handoff, physical input, ownership and failed paint passed")
+for _, mode in {"splash", "early", "loading", "list", "delivery", "physical", "lost", "failed", "keys", "stolen"} do run(mode) end
+print("Boat Hoes delivery changes, local cues, early Back, list handoff, physical input, ownership and failed paint passed")
 "#;
