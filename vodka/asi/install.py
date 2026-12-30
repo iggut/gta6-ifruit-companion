@@ -247,6 +247,23 @@ def check_setup():
     print(results[0] if results else SETUP_TIMEOUT_MESSAGE)
 
 
+def plugin_notice(root, target, log_mtime_ns):
+    """Compare timestamps without requiring an installer receipt or opening a live ASI."""
+    try:
+        if target is None:
+            # A copied log can be inspected in a folder without a VISE installation.
+            folder = member(root, "plugins")
+            if not plain(folder, directory=True):
+                return
+            target = member(folder, PLUGIN)
+        if not plain(target):
+            print("No installed plugin found here. The log may describe an earlier installation.")
+        elif log_mtime_ns < target.lstat().st_mtime_ns:
+            print("This log predates the installed plugin file. Launch again to check the current build.")
+    except (OSError, ValueError):
+        print("Plugin file could not be checked. Look for access problems, duplicate names or links.")
+
+
 def diagnose(root, target=None):
     # Diagnostics are advisory. Missing, busy or rotated logs must never block
     # status, repair or removal. Do not follow links or guess between aliases.
@@ -272,11 +289,7 @@ def diagnose(root, target=None):
             return
         stamp = datetime.fromtimestamp(info.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         print(f"VISE log last modified {stamp}. Historical evidence only. Check the time against your launch.")
-        if target is not None:
-            if not plain(target):
-                print("No installed plugin. Any previous load belongs to an earlier installation.")
-            elif info.st_mtime_ns < target.stat().st_mtime_ns:
-                print("This log predates the installed plugin file. Launch again to check the current build.")
+        plugin_notice(root, target, info.st_mtime_ns)
         if data and not data.endswith(b"\n"):
             print("Incomplete VISE log line. Check again after startup.")
             return

@@ -297,6 +297,59 @@ class Installer(unittest.TestCase):
         os.utime(path, (1500000000, 1500000000))
         self.assertIn("predates", self.invoke("status"))
 
+    def test_diagnose_after_removal_and_reinstall(self):
+        self.invoke("install")
+        path = self.log("iFruit host: victory-amd.exe", "iFruit 1.0.0 ready",
+                        "loaded plugin 'ifruit-companion.asi'", "Android tile registered")
+        before = path.read_bytes()
+        self.invoke("remove")
+        report = self.invoke("diagnose")
+        self.assertIn("No installed plugin", report)
+        self.assertLess(report.index("No installed plugin"), report.index("VISE loaded"))
+        self.assertIn("Android tile registered", report)
+        self.assertFalse(self.target.exists())
+        self.invoke("rollback")
+        os.utime(path, (1500000000, 1500000000))
+        plugin = self.target.rename(self.plugins / "IFruit-Companion.ASI")
+        folder = self.plugins.rename(self.root / "Plugins")
+        report = self.invoke("diagnose")
+        self.assertIn("predates", report)
+        self.assertNotIn("No installed plugin", report)
+        self.assertEqual((folder / plugin.name).read_bytes(), b"one")
+        self.assertEqual(path.read_bytes(), before)
+        folder.rename(self.plugins)
+
+    def test_diagnose_log_copy_and_invalid_plugin(self):
+        self.log("iFruit host: vodka.exe", "loaded plugin 'ifruit-companion.asi'")
+        self.target.mkdir()
+        report = self.invoke("diagnose")
+        self.assertIn("Plugin file could not be checked", report)
+        self.assertNotIn(str(self.root), report)
+        self.assertIn("VISE loaded", report)
+        self.plugins.rename(self.root / "offline")
+        try:
+            report = self.invoke("diagnose")
+            self.assertIn("VISE loaded", report)
+            self.assertNotIn("No installed plugin", report)
+            self.assertNotIn("predates", report)
+            self.assertFalse(self.plugins.exists())
+        finally:
+            (self.root / "offline").rename(self.plugins)
+
+    @unittest.skipIf(os.name == "nt", "POSIX aliases and symbolic links")
+    def test_diagnose_does_not_follow_plugin_folder_link(self):
+        self.log("iFruit host: vodka.exe", "loaded plugin 'ifruit-companion.asi'")
+        offline = self.plugins.rename(self.root / "offline")
+        self.plugins.symlink_to(offline, target_is_directory=True)
+        try:
+            report = self.invoke("diagnose")
+            self.assertIn("Plugin file could not be checked", report)
+            self.assertNotIn("No installed plugin", report)
+            self.assertIn("VISE loaded", report)
+        finally:
+            self.plugins.unlink()
+            offline.rename(self.plugins)
+
     def test_diagnose_truncated_unrelated_and_overlong(self):
         path = self.log("iFruit host: vodka.exe", "loaded plugin 'ifruit-companion.asi'")
         previous = path.read_bytes()

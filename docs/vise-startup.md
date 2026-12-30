@@ -20,7 +20,7 @@ Compare the displayed UTC modification time with your launch. Keep the raw log p
 | Android tile registered | The game accepted the tile. Open the in-game phone to find it. Check pairing and sharing separately. |
 | No usable log or incomplete startup | Check the folder and log level, then retry after loading finishes. A missing marker alone does not establish a failure. |
 
-Only the last startup header within the final 4 MiB of a regular log file is used. A newer iFruit host entry supersedes earlier readiness messages. A changing file, missing header, incomplete line, duplicate name or link can prevent diagnosis. The installer also shows the report during **status** and guided setup after the installation checks succeed. Close the game for those commands. They warn about old logs when the plugin is absent or newer than the log. File times alone cannot identify which build ran.
+Only the last startup header within the final 4 MiB of a regular log file is used. A newer iFruit host entry supersedes earlier readiness messages. A changing file, missing header, incomplete line, duplicate name or link can prevent diagnosis. The installer also shows the report during **status** and guided setup after the installation checks succeed. Close the game for those commands. When a plugins folder is present, **diagnose** also checks for a missing plugin or a log older than the plugin. A copied log without a plugins folder still works for historical review. File times alone cannot identify which build ran. Close the game and use **status** to check the installed file against the ZIP.
 
 ## When startup stops during phone setup
 
@@ -36,7 +36,7 @@ The **v1.0.0-rc.1** ZIP reports only that the iFruit load is unconfirmed at thes
 
 **A loaded plugin can still leave desktop setup unresponsive.** With the revised local VISE ZIP you can check the service separately. On Windows use `py -3 install.py diagnose "C:\Games\Your runner" --check-setup`. On Linux or Proton use `python3 install.py diagnose "/path/to/runner" --check-setup`.
 
-The optional check requests the APK from `127.0.0.1:18767`, compares its SHA-256 with the APK in the package and discards the download. It waits up to three seconds. It never follows a redirect or requests a pairing code. The local endpoint is independent of the chosen runner folder. A matching result confirms a responsive setup service serving the expected APK. It cannot identify the game process, verify a pairing or prove that the phone can reach the PC. Without the option, diagnosis reads only the log.
+The optional check requests the APK from `127.0.0.1:18767`, compares its SHA-256 with the APK in the package and discards the download. It waits up to three seconds. It never follows a redirect or requests a pairing code. The local endpoint is independent of the chosen runner folder. A matching result confirms a responsive setup service serving the expected APK. It cannot identify the game process, verify a pairing or prove that the phone can reach the PC. Without the option, diagnosis stays offline.
 
 If the check times out, look at the game and the pipeline count. Let a rising count continue. If setup and loading both stop responding, save the log privately, close the game and retry once with the same settings. Leave the saves, caches and pairing files in place.
 
@@ -79,6 +79,39 @@ The desktop ran a private 1920 × 1080 Sway display with frame generation off. V
 The packaged ASI remained byte-for-byte identical to the one used in the games (SHA-256 prefix `c97cb2c5c73fa6e3`). The revised ZIP includes the new installer and instructions. With the packaged Linux relay stopped, the extracted installer reported no listener on both Linux and Windows Python under Wine. When the relay started on loopback, both verified the matching APK. The relay configuration stayed unchanged.
 
 The installer suite passed all 50 tests on Linux. Under Wine, Windows Python passed 47 and skipped three tests for case aliases and POSIX links. Tests cover a different APK, a short download, unexpected response lengths, a redirect, server errors, an unresponsive service and keeping the default diagnosis offline. Native Windows still needs a separate check.
+
+## Bogdy controls with and without iFruit
+
+**Neither earlier stall recurred in four fresh launches.** The two launches with iFruit returned the expected APK and reported gamepad readiness. Both controls got through the same rendering checkpoint with iFruit removed. This small sample leaves the cause open. Bogdy remains experimental.
+
+| Launch order | iFruit | Plugins loaded | Swapchain presentation message | First present timing summary | Render phases built |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Removed | 5 | 3.66 s | 8.99 s | 18.94 s |
+| 2 | Installed | 6 | 3.85 s | 9.60 s | 19.73 s |
+| 3 | Installed | 6 | 4.49 s | 10.20 s | 19.58 s |
+| 4 | Removed | 5 | 3.85 s | 9.03 s | 19.54 s |
+
+The [startup observations](vise-bogdy-69.csv) use separate Proton Experimental 11.0-20261209 prefixes for Bogdy VIctory AMD fac3da1a, VISE 0.9.8 and retail 1.0.2.1. Each had the same copied save and populated Bogdy cache, a private 1920 × 1080 display, frame generation off and the same five other plugins. We used the build 69 ZIP, removed iFruit with its installer for the controls and confirmed the mapped plugin count twice per process. The local model stayed online and the game memory limit was 13 GiB. The game services reported zero peak swap use.
+
+Times start at the launch request and mark observations of log messages, sampled about every 190 ms. The measured swapchain message announces presentation to a window. The later timing summary covers multiple presents. Neither measures when pixels first became visible. We sent Enter to the private game window about 10 and 20 seconds after detecting it. We checked desktop setup after the render checkpoint, with no startup video subscriber or continuous status requests. These short runs ended before testing gameplay or connecting phones.
+
+### Comparing the two stalls
+
+In the earlier failed attempts, neither engine log reached the swapchain presentation message. Linux process snapshots showed the following differences.
+
+- Before the plugin scan, 33 of 53 threads were waiting in `anon_pipe_read` in all four snapshots between 31.9 and 82.7 seconds.
+- After all six plugins loaded, 89 of 109 threads were in that wait in all eight snapshots between 19.6 and 229.6 seconds. They included the main thread and the iFruit HTTP, JPEG and frame workers.
+- In the four new launches, zero to two threads out of 168–191 were in that wait at each snapshot. We sampled around 14 seconds and again around 24 seconds. The CSV gives the first snapshot per run.
+
+A single pipe wait also occurred in a working HTTP worker. The counts describe a widespread wait across game threads during the stalls. They cannot identify which operation held up the process or prove a deadlock. The trials also differ in startup monitoring and background load. On a recurrence, capture the Wine server and game process together before retrying.
+
+### Detecting an old log after removal
+
+After removing iFruit from the second test profile, the previous standalone **diagnose** still showed the earlier load and gamepad readiness. Only **status** warned that the file was gone. The revised helper checks plugin metadata before showing those log results. It leaves the log usable when a plugin path is ambiguous or inaccessible and skips the file comparison for a standalone log copy.
+
+We reproduced the missing-file and older-log warnings with the extracted ZIP on Linux and Windows Python under Wine. The installer suite passed 53 tests on Linux and 49 under Wine with four filesystem-specific skips. Installation, removal, rollback and a final removal preserved all 545 checked files in each control and all 547 in each enabled profile, excluding caches, installer state and the plugin itself. The ASI matched the one used in the game launches byte for byte. Native Windows remains untested.
+
+The [packaged upgrade tests](releasing.md#check-an-upgrade-from-a-manual-copy) also passed on 12 disposable Linux profiles using the build 69 PengVIn archive and revised VISE ZIP. For each of PengVIn, stock Vodka and Bogdy, we upgraded three manual installs (0.8.0, 0.9.0 and RC1) and one installer-managed RC1. Each test included rollback, reinstallation, removal and restoration. These checks used installer fixtures without gameplay.
 
 ## Starting with empty caches
 
