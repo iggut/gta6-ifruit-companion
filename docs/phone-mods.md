@@ -48,9 +48,34 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Shared garage and vehicle menus | ViceGarage 0.6.0, Boats and Pics 0.4.0, Garage Lens 0.6.1, Real Garages VI 0.25.0, Flatbed Bros 2026.12.27 | One elected menu, accurate row selection, no stale orders or duplicate charges. |
 | Touch and confirmation | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.9-alpha.1, Trailer Hoes 0.4.4, Help Me 1.1.0 | Search, physical priority, holds and cancellation. Check The Contractor 2.0-beta.9.1 and PandaMart 8 on Vodka separately. |
 | Input, overlays and mirroring | JF PC Native Controls 1.5.3, Vice Phone 0.4.6-dev.8, GTAndroid Link 1.2.9 | Compare input and display ownership in isolation before combining. Keep Phone2D 0.6.4 disabled for Companion installs on Vodka. |
-| Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. [Companion Gallery passed on both phones](compatibility.md#snapmatic-gallery-on-fold7-and-redmagic). [Gallery Exporter 1 on stock Vodka under Proton](compatibility.md#gallery-downloads-and-gallery-exporter) needs the optional storage link for default profiles. Windows remains unverified. |
+| Appearance and media | Real iPhone 1.3.3, [Phone Wallpaper 1.0.0](#phone-wallpaper-on-stock-vodka), Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. [Companion Gallery passed on both phones](compatibility.md#snapmatic-gallery-on-fold7-and-redmagic). [Gallery Exporter 1 on stock Vodka under Proton](compatibility.md#gallery-downloads-and-gallery-exporter) needs the optional storage link for default profiles. Windows remains unverified. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## Phone Wallpaper on stock Vodka
+
+The local Windows installer accepts [VISE 1.2.1](https://github.com/letilav0/VISE/releases/tag/v1.2.1) on stock Vodka with the retail 1.0.2.1 x64 bundle and XInput proxy. The optional call controls check the original and patched PhoneComms files against separate hashes for 0.9.8 and 1.2.1. Run **disable-calls** before replacing VISE. Keep Bogdy on its tested 0.9.8 bundle.
+
+With [Phone Wallpaper 1.0.0](https://github.com/CodeChrisB/PhoneWallpaperMod) alone on Vodka 0.9.0-rc.2 under Proton, **Settings → Wallpaper → Select from Camera Roll** showed **No Photos**. The isolated profile contained five GA811 and five GA411 records. The mod scans GA8 records under a Roaming AppData folder by default. This runner stores them in Local AppData.
+
+The [packaged ASI](../vodka/asi/INSTALL.md#phone-wallpaper) supplies the game's data directory to the mod for the current process when both mod files and the title storage exist. It respects an explicit `PHONE_ROLL_DIR`. Host tests cover portable, local and custom game storage, missing files, an existing override and a different runner.
+
+**Why the editor stayed on screen.** The mod draws a 690 × 1206 canvas while the game continues to draw Settings underneath. The previous capture logic retained the last canvas after Save on REDMAGIC and Back on Fold7. The entity render target reported the same ID with the menu open and closed. That signal could not establish when the mod finished.
+
+The new logic matches Phone Wallpaper’s opening event to the current screen. It waits for 450 ms of continuing native frames without another canvas draw before returning control to the game. A rendering stall restarts the check. Unrelated VISE screens can remain still indefinitely. Closing the overlay discards queued button presses and waits for a new game frame.
+
+**December 30 live checks.** We used the local packaged ASI `a5fdbd686cb7`, isolated Android build 73 previews, router Wi-Fi and no ADB tunnels. The game ran on Proton. The preview used automated taps and swipes on each physical phone.
+
+| Check | Fold7 cover screen | REDMAGIC 9 Pro |
+| --- | --- | --- |
+| Settings → Wallpaper → Camera Roll | Five thumbnails, also after reopening | Same five, also after reopening |
+| Back from the roll, then Back from Wallpaper | Settings returned and the next tap reopened Wallpaper | Same |
+| Save from editor | First photo applied. Back from Settings showed it on the grid. | Swiped down to photo four. Saved and saw that photo on the grid. Settings had moved its highlight to Ringtone. |
+| One synthetic incoming PhoneComms call after Save | Answer, End call and live video resumed | Same |
+
+VISE recorded four native display returns and exactly two sequences of incoming, answered and hangup. Removing Companion restored the original PhoneComms file. Both preview packages were removed. All ten source photo records in the test profile and 1,008 monitored files in the real installations and saves matched their starting hashes.
+
+**Remaining limits.** Swipe to move the highlight and tap to confirm. In the earlier REDMAGIC test, tapping thumbnail three while photo one was highlighted opened photo one. Direct thumbnail targeting and focus isolation remain open. We did not test File Explorer, rotation, zoom, folding during editing, third-party callers, other phone replacements or Windows outside Proton. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
 
 ## Heist Hotline and Contacts on PengVIn
 

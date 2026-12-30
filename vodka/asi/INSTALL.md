@@ -4,7 +4,7 @@ Use the in-game phone on Android or in a browser. The game stays in third person
 
 ## Setup
 
-1. Close the game. Use the stock Windows x64 `vodka.exe` with SDL3 gamepad support, retail Series X 1.0.2.1 and VISE 0.9.8 or newer. The tested runner is Vodka 0.9.0-rc.2. Keep the normal runner and saves.
+1. Close the game. Use the stock Windows x64 `vodka.exe` with SDL3 gamepad support, retail Series X 1.0.2.1 and VISE 0.9.8 or 1.2.1. The tested runner is Vodka 0.9.0-rc.2. Keep the normal runner and saves.
 2. If upgrading, disable FruitBowl's companion, Phone2D and other phone camera plugins, including the old `ifruit-thirdperson.asi` and `ifruit_companion_helper.luau`. FruitBowl uses the same ASI filename. Back up manual installations outside the active plugin folder first. Stop old companion relays. Set `VODKA_IFRUIT=0` in the old launcher or select the stock runner in place of any old launch wrapper.
 3. Choose one method. Use the guided checks below, install with your manager, or copy only `plugins/ifruit-companion.asi` to VISE's plugins directory. Start the game. The ASI runs its own relay in the game process.
 4. Open [desktop setup](http://127.0.0.1:18767/) on your PC if it does not open automatically. Select a trusted private address. Choose **Pair a browser** and scan to use the web companion. For Android, scan **Install Android app** to download the included signed Android 1.0.0 app. Install the signed update over the previous app to retain your pairing. To pair the installed app, click **Pair Android securely** on the PC, scan the new QR within 60 seconds, confirm the address in the app and tap **Pair this phone**. Return focus to the game.
@@ -53,11 +53,15 @@ python3 install.py install "/path/to/runner"
 
 The manual upgrade checks the entire plugin against the published builds listed above. It saves and verifies the original before replacing it. **Rollback** restores your original file byte for byte. The installer continues to manage that copy, so use **install** for later upgrades. If interrupted, check **status**. A recorded upgrade appears as an interrupted **install**. Repeating `upgrade-manual` with the same package can also finish a pending upgrade. If setup now reports a VIper store, keep the receipt and backups and check the installation through your manager. Leave the store file in place.
 
+### Phone Wallpaper
+
+With Phone Wallpaper 1.0.0 installed on stock Vodka, Companion points **Select from Camera Roll** at the active game data folder for this process. It looks for the title’s storage under `LARP_DATA_DIR`, portable `data` or `%LOCALAPPDATA%\larp\data`, in that order. It leaves an existing `PHONE_ROLL_DIR` alone. To set that variable yourself, choose the absolute folder **containing** `7952987A`. Use a path shorter than 260 characters. The mod looks for GA8 photos, so a GA411 photo can appear in Companion only.
+
 ### Optional Android call controls
 
 A standard install leaves PhoneComms unchanged. To control calls made by mods that use the shared library, close the game. Use the same extracted ZIP you used for the checked install. On Windows replace `python3` with `py -3`.
 
-1. Run `python3 install.py enable-calls "/path/to/runner"`. This updates **scripts/lib/phone_comms.luau** for every script that imports it. It requires the matching managed plugin and the recognized VISE 0.9.8 library. Custom versions and separate copies stay untouched. If **status** reports older controls after a plugin upgrade, run **enable-calls** again to update the adapter. It keeps the original backup.
+1. Run `python3 install.py enable-calls "/path/to/runner"`. This updates **scripts/lib/phone_comms.luau** for every script that imports it. It requires the matching managed plugin and the original VISE 0.9.8 or 1.2.1 library. Before upgrading VISE, run **disable-calls** with your existing package, then re-enable controls after the upgrade. Custom versions and separate copies stay untouched. If **status** reports older controls after a plugin upgrade, run **enable-calls** again to update the adapter. It keeps the original backup.
 2. Restart the game and pair Android. Put iFruit away and leave Companion open with the game focused. Tap **Answer** or **Decline** while ringing, **Cancel** while dialing, or **End call** once connected. A call can connect before you see Cancel. If the controls disappear, use the game. A late press cannot act on a new call phase. Check that the timer stops. We saw one missed End call tap on REDMAGIC after switching from live video.
 3. To undo this change, close the game and run `python3 install.py disable-calls "/path/to/runner"` before updating VISE. The installer restores the exact original from `.ifruit-companion/phone-comms-original.bin` and retires that backup after verification. Removal and rollback also restore the original. If either file changed, keep both copies and resolve the difference before retrying.
 

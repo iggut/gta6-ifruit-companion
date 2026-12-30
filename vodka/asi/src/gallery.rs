@@ -97,20 +97,8 @@ pub(crate) fn profile_roots(
     app: Option<&Path>,
     local: Option<PathBuf>,
 ) -> Vec<PathBuf> {
-    // Vodka rc.2 picks the data directory before appending the title ID.
-    // Snapmatic writes ASAV records under storage, a sibling of saves.
-    let storage = |root: PathBuf| root.join("7952987A").join("storage");
-    if let Some(root) = data {
-        return vec![storage(root)];
-    }
-    if let Some(portable) = app.map(|p| p.join("data")).filter(|p| p.is_dir()) {
-        return vec![storage(portable)];
-    }
-    if let Some(base) = &local {
-        let root = base.join("larp").join("data");
-        if root.is_dir() {
-            return vec![storage(root)];
-        }
+    if let Some(root) = title_data_root(data, app, local.as_deref()) {
+        return vec![root.join("7952987A").join("storage")];
     }
     // Older runners store loose photos directly under a saves directory.
     let mut roots = Vec::new();
@@ -123,6 +111,79 @@ pub(crate) fn profile_roots(
         }
     }
     roots
+}
+
+// Vodka chooses the data directory before appending the title ID.
+#[cfg(not(feature = "standalone"))]
+fn title_data_root(
+    data: Option<PathBuf>,
+    app: Option<&Path>,
+    local: Option<&Path>,
+) -> Option<PathBuf> {
+    data.or_else(|| app.map(|p| p.join("data")).filter(|p| p.is_dir()))
+        .or_else(|| {
+            local
+                .map(|p| p.join("larp").join("data"))
+                .filter(|p| p.is_dir())
+        })
+}
+
+// Phone Wallpaper 1.0 expects the parent of the title directory, not a
+// Companion gallery override or the older loose-photo saves directory.
+#[cfg(all(not(feature = "standalone"), any(test, windows)))]
+pub(crate) fn wallpaper_root(
+    exe: &Path,
+    configured: bool,
+    data: Option<PathBuf>,
+    local: Option<&Path>,
+) -> Option<PathBuf> {
+    let app = exe.parent()?;
+    if configured
+        || !exe.file_name()?.eq_ignore_ascii_case("vodka.exe")
+        || !app.join("plugins/phone_background.asi").is_file()
+        || !app.join("scripts/phone_background.luau").is_file()
+    {
+        return None;
+    }
+    let root = title_data_root(data, Some(app), local)?;
+    root.join("7952987A")
+        .join("storage")
+        .is_dir()
+        .then_some(root)
+}
+
+#[cfg(all(windows, not(feature = "standalone")))]
+pub(crate) fn configure_wallpaper() -> bool {
+    use std::{env, os::windows::ffi::OsStrExt};
+    let Ok(exe) = env::current_exe() else {
+        return false;
+    };
+    let dir = |key| {
+        env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let Some(root) = wallpaper_root(
+        &exe,
+        env::var_os("PHONE_ROLL_DIR").is_some(),
+        dir("LARP_DATA_DIR"),
+        dir("LOCALAPPDATA").as_deref(),
+    ) else {
+        return false;
+    };
+    // The plugin reads into a MAX_PATH buffer. Avoid relative paths that
+    // could change when another plugin opens a file dialog.
+    if !root.is_absolute() || root.as_os_str().encode_wide().count() >= 260 {
+        return false;
+    }
+    let value: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: Both NUL-terminated UTF-16 strings live through this call.
+    unsafe {
+        windows_sys::Win32::System::Environment::SetEnvironmentVariableW(
+            windows_sys::core::w!("PHONE_ROLL_DIR"),
+            value.as_ptr(),
+        ) != 0
+    }
 }
 
 fn walk_dir(dir: &Path, depth: usize, out: &mut Vec<PhotoEntry>) {

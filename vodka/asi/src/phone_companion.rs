@@ -136,8 +136,18 @@ pub(crate) extern "C" fn capture_route(camera: bool) -> u32 {
 pub(crate) extern "C" fn portrait_activity() {
     CADENCE.reset();
 }
+static WALLPAPER_OPEN: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn wallpaper_opened() {
+    *WALLPAPER_OPEN.lock().unwrap() = Some((capture_route(false), mono_ms()));
+}
+
 #[unsafe(no_mangle)]
-pub(super) extern "C" fn portrait_seen() {
+pub(super) extern "C" fn portrait_seen(app: bool) {
+    if app {
+        CANVAS_DRAWS.fetch_add(1, Relaxed);
+    }
     let now = mono_ms();
     if now.saturating_sub(LAST.swap(now, Relaxed)) > 300 {
         REFRESH.store(true, Relaxed);
@@ -162,6 +172,7 @@ pub fn start_encoder() -> std::io::Result<()> {
             let mut last = vec![0; rgba.len()];
             let mut quality = 0;
             let mut previous_route = 0;
+            let mut wallpaper = super::display::Wallpaper::default();
             while !STOP.load(Relaxed) {
                 let mut route = 0;
                 let frame = unsafe { read_frame(rgba.as_mut_ptr(), &mut route) };
@@ -197,10 +208,37 @@ pub fn start_encoder() -> std::io::Result<()> {
                         bridge
                             .app_screen
                             .store(true, std::sync::atomic::Ordering::Release);
+                        wallpaper.enter(
+                            WALLPAPER_OPEN.lock().unwrap().take(),
+                            route,
+                            pending.route(),
+                            mono_ms(),
+                        );
                         route = pending.route();
                         crate::ifruit::PORTRAIT_ROUTE
                             .store(route, std::sync::atomic::Ordering::Release);
                     } else if frame != 2 && bridge.app_screen.load(Relaxed) {
+                        let draws = CANVAS_DRAWS.load(Relaxed);
+                        if !wallpaper.restored(route, mono_ms(), draws) {
+                            continue;
+                        }
+                        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+                        if pending.route() != route
+                            || !bridge.app_screen.load(Relaxed)
+                            || capture_route(false) != route
+                            || CANVAS_DRAWS.load(Relaxed) != draws
+                        {
+                            continue;
+                        }
+                        bridge.retire_capture(&mut pending);
+                        bridge
+                            .app_screen
+                            .store(false, std::sync::atomic::Ordering::Release);
+                        crate::ifruit::PORTRAIT_ROUTE
+                            .store(pending.route(), std::sync::atomic::Ordering::Release);
+                        drop(pending);
+                        super::log("Phone Wallpaper returned to native display");
+                        // Require a new readback under the restored input route.
                         continue;
                     }
                 }

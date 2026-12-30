@@ -62,3 +62,34 @@ fn check_profiles(root: std::path::PathBuf) {
     }
     assert!(gallery::api_read_jpeg("../other").is_none());
 }
+
+#[test]
+fn wallpaper_follows_stock_vodka_without_overriding_user_settings() {
+    let app = env::temp_dir().join(format!("ifruit-wallpaper-{}", std::process::id()));
+    fs::create_dir(&app).unwrap();
+    let exe = app.join("Vodka.exe");
+    let local = app.join("local");
+    let default = local.join("larp/data");
+    let portable = app.join("data");
+    let custom = app.join("custom");
+    let resolve = |exe: &std::path::Path, explicit, data| {
+        gallery::wallpaper_root(exe, explicit, data, Some(&local))
+    };
+    for dir in ["plugins", "scripts"] {
+        fs::create_dir(app.join(dir)).unwrap();
+    }
+    fs::create_dir_all(default.join("7952987A/storage")).unwrap();
+    assert_eq!(resolve(&exe, false, None), None);
+    fs::write(app.join("plugins/phone_background.asi"), []).unwrap();
+    assert_eq!(resolve(&exe, false, None), None);
+    fs::write(app.join("scripts/phone_background.luau"), []).unwrap();
+    assert_eq!(resolve(&exe, false, None), Some(default));
+    assert_eq!(resolve(&app.join("larp.exe"), false, None), None);
+    assert_eq!(resolve(&exe, true, None), None);
+    fs::create_dir_all(portable.join("7952987A/storage")).unwrap();
+    assert_eq!(resolve(&exe, false, None), Some(portable));
+    assert_eq!(resolve(&exe, false, Some(custom.clone())), None);
+    fs::create_dir_all(custom.join("7952987A/storage")).unwrap();
+    assert_eq!(resolve(&exe, false, Some(custom.clone())), Some(custom));
+    fs::remove_dir_all(app).unwrap();
+}

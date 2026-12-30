@@ -36,7 +36,7 @@ pub(super) fn tick(playable: bool) -> bool {
         // During the bypass use GameUI's validated phone state instead of
         // inferring visibility from forward render-target transitions.
         if android_presenting() {
-            phone_companion::portrait_seen();
+            phone_companion::portrait_seen(false);
         }
         PRIVATE.store(true, Ordering::Release);
     } else if PRIVATE.load(Ordering::Acquire) {

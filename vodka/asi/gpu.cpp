@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <cstring>
 using Microsoft::WRL::ComPtr;
-extern "C" void portrait_seen();
+extern "C" void portrait_seen(bool app);
 extern "C" bool android_presenting();
 extern "C" uint64_t android_frame(uint64_t, uint64_t, void *, bool (*)(void *, const uint8_t *, size_t));
 extern "C" unsigned stream_mode();
@@ -111,7 +111,7 @@ void copy(List *list, Resource *src, bool camera, const Barrier *barrier, D3D12_
     if (!camera) {
         if (!app && (d.Width != 512 || d.Height != 1024))
             return;
-        portrait_seen();
+        portrait_seen(app);
     } else if (d.Width < d.Height || d.Height < 360 || d.Height > 4320)
         return;
     const unsigned mode = stream_mode();

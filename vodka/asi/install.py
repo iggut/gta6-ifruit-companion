@@ -90,13 +90,16 @@ def preflight(root):
     check(len(matches) == 1, "Choose a folder containing exactly one of " + ", ".join(RUNNERS))
     bundle = json.loads(read(member(root, "vise-bundle.json")))
     version = bundle.get("version", "") if isinstance(bundle, dict) else ""
-    check(isinstance(version, str) and re.fullmatch(r"0\.\d+\.\d+", version)
-          and tuple(map(int, version.split("."))) >= (0, 9, 8)
+    legacy = (isinstance(version, str) and re.fullmatch(r"0\.\d+\.\d+", version)
+              and tuple(map(int, version.split("."))) >= (0, 9, 8))
+    stock_121 = (version == "1.2.1" and matches[0].name.casefold() == "vodka.exe"
+                 and bundle.get("schema") == "vise.bundle_manifest.v1")
+    check((legacy or stock_121)
           and bundle.get("target_build") == "1.0.2.1"
           and bundle.get("platform") == "windows-x64"
           and bundle.get("entry_proxy") == "xinput1_4.dll"
           and bundle.get("core_library") == "vise_core.dll",
-          "Use the x64 VISE 0.9.8 bundle for retail 1.0.2.1 with the XInput proxy.")
+          "Use x64 VISE 0.9.8 or, on stock Vodka, 1.2.1 for retail 1.0.2.1 with the XInput proxy.")
     x64(matches[0])
     for name in ("SDL3.dll", "vise_core.dll", "xinput1_4.dll"):
         x64(member(root, name))
@@ -395,11 +398,20 @@ def verified_package():
     return payload
 
 
-# Only the checked VISE 0.9.8 library is supported. Preserve line endings and
+# Only adapt exact original libraries. Preserve line endings and
 # keep a byte-for-byte original outside the scripts tree, including on retry.
 COMMS = "843f04a13a14cce2f59d864b6f6c7dfc2521ad511a81316375e1858bf880796b"
 PREVIOUS_CONTROLLED = "3863947093259cfe7b56f7e3015663cadc9e00f07bf0ece0eb61fd9082ac16ef"
 CONTROLLED = "0ff03ee37d67d2cdeed5fa2d55ca9bdfc957d9b78ceab45ee252ad4b1779d75f"
+
+
+# VISE 1.2.1 adds UTF-8-safe preview truncation. Never substitute another
+# bundle's library or accept the old adapter against a 1.2.1 backup.
+CALL_ADAPTERS = {
+    COMMS: CONTROLLED,
+    "26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a":
+        "0acb825f23a8597ea755e9fd147ec6a2ed8249bd6fdb330e5353a73a6da8e5af",
+}
 
 
 def call_library(root):
@@ -415,7 +427,8 @@ def call_library(root):
 
 def with_controls(original):
     data = original.replace(b"\r\n", b"\n")
-    check(digest(data) == COMMS and (original == data or original == data.replace(b"\n", b"\r\n")),
+    expected = CALL_ADAPTERS.get(digest(data))
+    check(expected and (original == data or original == data.replace(b"\n", b"\r\n")),
           "Unknown or modified PhoneComms library. Left the file unchanged.")
     source = data.decode()
     helper = read(Path(__file__).with_name("phone_controls.txt")).decode().replace("\r\n", "\n")
@@ -442,7 +455,7 @@ def with_controls(original):
     remote.token, remote.pending = nil, nil
     if token and type(bus.off) == "function" then pcall(bus.off, token) end''')
     result = source.encode()
-    check(digest(result) == CONTROLLED, "Wrong call adapter. Extract the complete matching ZIP.")
+    check(digest(result) == expected, "Wrong call adapter. Extract the complete matching ZIP.")
     return result if data == original else result.replace(b"\n", b"\r\n")
 
 
@@ -460,6 +473,7 @@ def manage_calls(root, vault, action):
     # Mixed or externally changed line endings still count as edits.
     previous = saved and digest(current.replace(b"\r\n", b"\n")) == PREVIOUS_CONTROLLED
     if previous:
+        check(digest(original.replace(b"\r\n", b"\n")) == COMMS, "PhoneComms backup version mismatch.")
         lf = current.replace(b"\r\n", b"\n")
         previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
     check(previous or current in (original, adapted), "PhoneComms changed. Preserved the library and backup.")
@@ -565,10 +579,10 @@ def manage(action, root):
                 print("Installed release:", MANUAL_RELEASES[current])
         if plain(vault, directory=True) and plain(member(vault, "phone-comms-original.bin")):
             library = read(call_library(root)).replace(b"\r\n", b"\n")
-            print("PhoneComms:", {CONTROLLED: "call controls enabled",
-                                 PREVIOUS_CONTROLLED: "older controls, run enable-calls to update",
-                                 COMMS: "original library"}.get(
-                digest(library), "changed externally"))
+            known = {pin: "original library" for pin in CALL_ADAPTERS}
+            known.update({pin: "call controls enabled" for pin in CALL_ADAPTERS.values()})
+            known[PREVIOUS_CONTROLLED] = "older controls, run enable-calls to update"
+            print("PhoneComms:", known.get(digest(library), "changed externally"))
         if previous in MANUAL_RELEASES:
             print("Rollback would restore:", MANUAL_RELEASES[previous])
         diagnose(root, target)

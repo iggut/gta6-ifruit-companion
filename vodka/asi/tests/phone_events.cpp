@@ -68,10 +68,10 @@ int main() {
     fail.clear();
     entries.clear();
     assert(events.start(&api));
-    assert(entries.size() == 4);
+    assert(entries.size() == 5);
     assert(!events.start(&api));
     std::set<std::string> expected{"vise.phone.notify", "ifruit:notice_v1",
-                                   "vise.phone.call_started", "vise.phone.call_ended"};
+                                   "vise.phone.call_started", "vise.phone.call_ended", "phone_background"};
     for (const auto &e : entries) assert(expected.erase(e.name) == 1);
     assert(expected.empty());
     const auto &e = entries.front();
@@ -92,15 +92,21 @@ int main() {
     assert(!events.sendCall(&api, "{}", 2));
     api.emit_event = emit;
     entries.clear();
+    fail = "phone_background";
+    assert(events.start(&api));
+    assert(entries.size() == 5 && entries.back().name == "ifruit:call_v1");
+    events.stop(&api);
+    for (const auto &entry : entries) assert(entry.removed);
+    entries.clear();
     fail = "ifruit:call_v1";
     assert(events.start(&api)); // Banners survive an unavailable optional channel.
-    assert(entries.size() == 4);
+    assert(entries.size() == 5);
     assert(!events.sendCall(&api, "{}", 2));
     events.stop(&api);
     entries.clear();
     fail.clear();
     assert(events.start(&api));
-    assert(entries.size() == 5);
+    assert(entries.size() == 6);
     const auto &call = entries.back();
     expectCall = true;
     const vise_str_view_t topic{call.name.data(), call.name.size()};

@@ -14,7 +14,7 @@ class PhoneEvents {
         "vise.phone.notify", "ifruit:notice_v1", "vise.phone.call_ended", "vise.phone.call_started"
     };
     std::array<vise_handle_t, topics.size()> handles{};
-    vise_handle_t calls{};
+    vise_handle_t calls{}, wallpaper{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -39,6 +39,12 @@ public:
             }
             handles[i] = handle;
         }
+        // Optional. A host without Phone Wallpaper still supports calls.
+        constexpr std::string_view background = "phone_background";
+        vise_handle_t screen{};
+        if (h->subscribe_event(h->ctx, {background.data(), background.size()}, receive,
+                               this, &screen) == VISE_OK)
+            wallpaper = screen;
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -59,6 +65,10 @@ public:
 
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
+        if (vise_handle_valid(wallpaper)) {
+            h->unsubscribe_event(h->ctx, wallpaper);
+            wallpaper = {};
+        }
         if (controls.exchange(false)) {
             h->unsubscribe_event(h->ctx, calls);
             calls = {};

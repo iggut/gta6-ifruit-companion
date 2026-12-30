@@ -25,6 +25,7 @@ mod server;
 mod ws;
 include!(concat!(env!("OUT_DIR"), "/runtime_mod.rs"));
 mod android_tile;
+mod display;
 mod exit;
 mod pacing;
 mod phone_companion;
@@ -253,6 +254,10 @@ extern "C" fn companion_start(base: usize, image_size: usize) -> bool {
     match ifruit::start_for_verified_title(base) {
         Ok(Some(s)) => {
             *SESSION.lock().unwrap() = Some(s);
+            #[cfg(all(windows, feature = "gallery"))]
+            if gallery::configure_wallpaper() {
+                log("Phone Wallpaper using Vodka title storage");
+            }
             log(if phone_touch::available() {
                 "Positional touch ready"
             } else {
@@ -293,6 +298,12 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
+        if topic == b"phone_background" {
+            if payload == br#"{"kind":"press"}"# && bridge.has_viewer() {
+                phone_companion::wallpaper_opened();
+            }
+            return;
+        }
         bridge.phone_event(
             topic,
             payload,

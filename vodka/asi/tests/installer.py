@@ -86,6 +86,52 @@ class Installer(unittest.TestCase):
         (self.base / "phone_controls.txt").write_bytes(helper.read_bytes())
         return library
 
+    def test_vise_121_only_for_matching_stock_vodka_bundle(self):
+        manifest = json.loads(self.bundle.read_text())
+        manifest.update(schema="vise.bundle_manifest.v1", version="1.2.1")
+        for key, value in (("version", "1.2.0"), ("version", "1.2.2"), ("version", "2.0.0"),
+                           ("schema", "other"), ("target_build", "1.0.2.2")):
+            self.bundle.write_text(json.dumps({**manifest, key: value}))
+            self.invoke("install", False)
+            self.assertFalse(self.target.exists())
+        self.bundle.write_text(json.dumps(manifest))
+        stock = self.root / "vodka.exe"
+        other = stock.rename(self.root / "victory-amd.exe")
+        self.invoke("install", False)
+        other.rename(stock)
+        self.assertIn("VISE 1.2.1", self.invoke("install"))
+        self.assertIn("matches this package", self.invoke("status"))
+        self.invoke("remove")
+
+    def test_vise_121_call_controls_keep_utf8_preview_and_restore(self):
+        fixture = os.environ.get("IFRUIT_PHONE_COMMS_121")
+        if not fixture:
+            self.skipTest("set IFRUIT_PHONE_COMMS_121 to the VISE 1.2.1 bundle library")
+        source = Path(fixture).read_bytes().replace(b"\r\n", b"\n")
+        replacement = "while cut > 0 do"
+        self.assertEqual(digest(source), '26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a')
+        self.bundle.write_text(json.dumps({**json.loads(self.bundle.read_text()),
+            "schema": "vise.bundle_manifest.v1", "version": "1.2.1"}))
+        library = self.call_fixture(source)
+        self.invoke("install")
+        for data in (source, source.replace(b"\n", b"\r\n")):
+            library.write_bytes(data)
+            self.invoke("enable-calls")
+            controlled = library.read_bytes()
+            self.assertIn(replacement.encode(), controlled.replace(b"\r\n", b"\n"))
+            self.assertIn("call controls enabled", self.invoke("status"))
+            self.invoke("enable-calls")
+            self.assertEqual(library.read_bytes(), controlled)
+            library.write_bytes(controlled + b" ")
+            self.invoke("disable-calls", False)
+            self.assertEqual(library.read_bytes(), controlled + b" ")
+            library.write_bytes(controlled)
+            self.invoke("disable-calls")
+            self.assertEqual(library.read_bytes(), data)
+        self.invoke("enable-calls")
+        self.invoke("remove")
+        self.assertEqual(library.read_bytes(), data)
+
     def test_calls_refuse_unknown_libraries_and_unmanaged_plugins(self):
         library = self.call_fixture(b"custom script")
         self.target.write_bytes(b"one")
