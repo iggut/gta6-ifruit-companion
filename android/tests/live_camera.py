@@ -186,7 +186,9 @@ def verify(scratch, remote, label):
     stats, packets = decoded(path)
     stats['changes'] = movement(path, stats['frames'])
     print(json.dumps(stats))
-    assert stats['seconds'] > 2 and stats['changes'] > 0
+    assert stats['seconds'] > 2, f'{label} ended within two seconds'
+    assert stats['changes'] > 0, (f'No motion detected in {label}. Check the pan and try '
+                                  'a brighter scene with detail away from the vehicle.')
     return digest, [t / 1e6 for t, _ in packets]
 
 

@@ -71,6 +71,38 @@ python3 android/tests/live_upgrade.py --isolated-game https://192.168.1.20:9768 
     --current-apk /path/to/newer/iFruitCompanion.apk --long
 ```
 
-Each launch must produce a moving Android recording and a PC copy. The test fully decodes both videos and checks the file list and SHA-256 digests again after each change. With `--long`, it also pans for over 70 seconds after the update. That take must have motion after 60 seconds and save only the Android video. Omit the option for a shorter six-file test. The emulator and its recordings are temporary. The script never changes the installed desktop plugin itself.
+Each launch must produce a moving Android recording and a PC copy. The test fully decodes both videos and checks the file list and SHA-256 digests again after each change. The emulator and its recordings are temporary. The script never changes the installed desktop plugin itself.
+
+- Omit `--long` for a six-file test. Use `--long` for one additional pan after the update or `--long 2` for two consecutive pans without restarting the app. Each extra take must run past 70 seconds and save only the Android video.
+- Keep a well-lit landmark in view. The script checks for motion in each of the first seven ten-second intervals, including the one after the PC copy deadline. It counts adjacent 32 × 32 grayscale thumbnails that differ by more than three levels on average. Both frames must fall within the same interval.
+- A dark vehicle door can fail even when the camera moves. Keep that result, check that the game responds to a swipe and try again facing a lit sign or building. Passing this check rules out entire static intervals. It cannot rule out shorter pauses. Inspect the reported longest frame interval and number of gaps above 250 ms as well.
 
 A failure leaves the desktop at the last step you performed. Close the isolated game before using the [installer recovery instructions](installer-recovery.md#upgrading-from-rc1). This procedure exercises an Android update. Downgrading the APK or clearing app data would invalidate the test.
+
+## Two consecutive long takes on build 65
+
+On December 29, 2026, we ran `--long 2` with the signed local build 65 APK. **All four videos showed motion in every ten-second interval we checked.** Each saved just the Android recording past the [PC limit](long-recording.md). Every file decoded as silent 512 × 512 H.264. No frame interval exceeded 250 ms.
+
+| Game | Take | Duration (s) | Frames | Frame interval p95 (ms) | Longest interval (ms) | Fewest changed pairs in a ten-second interval |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PengVIn | 1 | 73.30 | 1,340 | 76.89 | 189.80 | 44 |
+| PengVIn | 2 | 73.44 | 1,331 | 78.69 | 187.98 | 36 |
+| Stock Vodka | 1 | 74.71 | 1,888 | 60.37 | 75.16 | 87 |
+| Stock Vodka | 2 | 74.59 | 1,899 | 58.76 | 89.32 | 71 |
+
+We opened the game camera on foot and used automated horizontal swipes. A second local subscriber watched during each run. Each runner had its own disposable Android 16 emulator. The two takes ran in the same app session after an in-place upgrade from signed build 63. We used copied saves with frame generation off and paused the local model to reduce memory use. The shots, game conditions and memory pressure differed. This checks recording continuity on these setups. It cannot rank the runners or predict physical handset performance over Wi-Fi.
+
+### What went wrong on PengVIn
+
+- During an initial RC1 trial, 119 frames decoded in 5.95 seconds, but no adjacent pair passed the motion threshold. The view faced a dark vehicle door. We kept the failed result and repeated setup in another disposable emulator with a lit billboard in view. The passing RC1 original and PC copy each had 28 changed pairs. We kept the same threshold. See also the [earlier dark-scene trial](camera-timeline.md#pengvin-and-memory-pressure).
+- After the [desktop rollback](pengvin-setup.md#manual-rc1-upgrade-in-gameplay), Android reconnected without another QR. The test process ended with status 143 before verifying the last two files. We restarted the same emulator disk. Both files were already present. We verified all six earlier hashes, decoded both rollback files and independently reproduced all eight sets of video measurements. This was a recovered verification run. The cause of the process exit is unknown.
+
+### Stock Vodka on a fresh Proton prefix
+
+We created an empty prefix with Proton Experimental 11.0 (20261209), then copied the game profile, saved game and populated cache into the isolated environment. VISE 0.9.8 loaded the [expected plugin](installer-recovery.md#playing-after-an-rc1-upgrade) each time. The game reported its connection at 52.92, 52.76 and 54.97 seconds from launch on RC1, the update and the rollback respectively. This single prefix reached gameplay on the first attempt. It does not resolve the [earlier intermittent startup issue](vise-startup.md) or test a cold shader cache.
+
+### Recording evidence
+
+[Download the measurements](live-upgrade-65.csv). The table includes the failed dark trial. Each runner then contributed eight verified videos from three launches. The `windows` column lists changed pairs for 0–10, 10–20 and subsequent ten-second intervals through 60–70 seconds. A blank entry means the clip was a short take. The `changes` column covers the whole video, including the partial interval after 70 seconds and comparisons spanning interval boundaries.
+
+Both games served the original build 63 APK again after desktop rollback. The updated Android app stayed installed and connected with saved pairing. Both sets of earlier videos retained their hashes. All 108 files in the two original save inventories and the original desktop plugins matched their baseline hashes after testing. We used the QR data directly, injected input on emulated Android and tested actual game rendering. The [physical-phone Wi-Fi recordings](camera-rc1.md) cover a different build and environment.

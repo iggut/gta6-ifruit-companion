@@ -7,7 +7,7 @@ import time
 from camera_emulator import recording, require_avd, saved
 from emulator import APP, adb, disposable_avd, shell, tap, views, wait_for
 from live_camera import bundled_apk, check_installed, check_target, connect, record, verify
-from clips import video_deltas
+from clips import MOTION_THRESHOLD, video_deltas
 
 
 def check_files(clips):
@@ -32,14 +32,23 @@ def long_pan():
 
 
 def check_long(path, stamps):
-    if stamps[-1] < 70:
+    # A clip can have a full duration, then change just once near the end.
+    # Check every complete ten-second window of the planned 70-second pan.
+    windows = [0] * 7
+    if stamps[-1] - stamps[0] < 70:
         raise AssertionError('Long recording ended early')
     deltas = video_deltas(path, len(stamps))
-    changes = sum(t > 60 and delta > 3 * 1024
-                  for t, delta in zip(stamps[1:], deltas, strict=True))
-    if not changes:
-        raise AssertionError('No motion detected after the PC limit')
-    print('Changed frames after 60 seconds', changes)
+    for previous, current, delta in zip(stamps[:-1], stamps[1:], deltas, strict=True):
+        index = int((previous - stamps[0]) // 10)
+        if index >= len(windows):
+            continue
+        if current - stamps[0] < (index + 1) * 10 and delta > MOTION_THRESHOLD:
+            windows[index] += 1
+    for index, changes in enumerate(windows):
+        if not changes:
+            raise AssertionError(f'No motion detected in seconds {10 * index} to {10 * (index + 1)}. '
+                                 'Check the pan and try a brighter, detailed scene.')
+    print('Changed frames per ten seconds', windows)
 
 
 def capture(scratch, clips, stage, *, long=False):
@@ -61,7 +70,7 @@ def capture(scratch, clips, stage, *, long=False):
     check_files(clips)
 
 
-def exercise(scratch, local, origin, previous, current, long):
+def exercise(scratch, local, origin, previous, current, long_takes):
     clips = {}
     check_target(local, origin)
     connect(scratch, local, origin, pinned=previous)
@@ -82,8 +91,10 @@ def exercise(scratch, local, origin, previous, current, long):
         wait_for(lambda: 'camRecord' in views(), 25)
         print('Reconnected with saved pairing after', stage)
         capture(scratch, clips, stage)
-        if long and stage == 'upgrade':
-            capture(scratch, clips, 'long', long=True)
+        if stage == 'upgrade':
+            for take in range(long_takes):
+                label = 'long' if long_takes == 1 else f'long{take + 1}'
+                capture(scratch, clips, label, long=True)
     print('Verified', len(clips), 'recordings across all three launches')
 
 
@@ -93,8 +104,11 @@ if __name__ == '__main__':
     parser.add_argument('--desktop-port', type=int, default=18767)
     parser.add_argument('--previous-apk', required=True, type=Path)
     parser.add_argument('--current-apk', required=True, type=Path)
-    parser.add_argument('--long', action='store_true', help='Also record past the PC copy limit')
+    parser.add_argument('--long', type=int, nargs='?', const=1, default=0, metavar='TAKES',
+                        help='Also record past the PC copy limit after upgrade (default one take)')
     args = parser.parse_args()
+    if args.long < 0:
+        parser.error('Number of long takes cannot be negative')
     if not __debug__:
         parser.error('Run with Python checks enabled')
     if args.previous_apk.read_bytes() == args.current_apk.read_bytes():

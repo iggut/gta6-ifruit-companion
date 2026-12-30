@@ -5,7 +5,7 @@ import gzip
 import json
 from pathlib import Path
 
-from clips import decoded, video_deltas
+from clips import MOTION_THRESHOLD, decoded, video_deltas
 
 MINUTE = 60_000_000
 
@@ -69,7 +69,7 @@ def analyze(data):
             # Attribute a gap to the picture ending it. Only count motion
             # wholly within the interval so a boundary jump cannot pass.
             gaps = [b - a for a, b in zip(pts, pts[1:]) if start <= b < end]
-            changes = sum(d > 3 * 1024 for a, b, d in zip(pts, pts[1:], delta)
+            changes = sum(d > MOTION_THRESHOLD for a, b, d in zip(pts, pts[1:], delta)
                           if start <= a and b < end)
             if not gaps or not changes:
                 raise ValueError(f'{label}: no confirmed movement in interval {minute + 1}')

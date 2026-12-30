@@ -70,9 +70,13 @@ def match_recovery(original, recovered):
             raise ValueError(f"Decoded picture differs at frame {index}")
 
 
+# A change must exceed three gray levels per pixel on average.
+MOTION_THRESHOLD = 3 * 32 * 32
+
+
 def motion_pairs(stream, frames):
     """Count changes larger than three grayscale levels in 32x32 thumbnails."""
-    return sum(delta > 3 * 1024 for delta in thumbnail_deltas(stream, frames))
+    return sum(delta > MOTION_THRESHOLD for delta in thumbnail_deltas(stream, frames))
 
 
 def thumbnail_deltas(stream, frames):
@@ -90,7 +94,7 @@ def thumbnail_deltas(stream, frames):
 
 
 def movement(path, frames):
-    return sum(delta > 3 * 1024 for delta in video_deltas(path, frames))
+    return sum(delta > MOTION_THRESHOLD for delta in video_deltas(path, frames))
 
 
 def video_deltas(path, frames):

@@ -66,25 +66,50 @@ class HostUpgrade(unittest.TestCase):
         download = scratch / 'iFruitCompanion.apk'
         mocks['bundled_apk'].return_value = download
         with patch.multiple(live_upgrade, **mocks), patch('builtins.input'), patch('builtins.print'):
-            live_upgrade.exercise(scratch, 'local', 'origin', previous, current, True)
+            live_upgrade.exercise(scratch, 'local', 'origin', previous, current, 2)
         mocks['connect'].assert_called_once_with(scratch, 'local', 'origin', pinned=previous)
         self.assertEqual(mocks['bundled_apk'].call_args_list, [
             call(scratch, 'local', current), call(scratch, 'local', previous)])
         mocks['adb'].assert_called_once_with('install', '--no-incremental', '-r', download)
         self.assertEqual([c.args[2] for c in mocks['capture'].call_args_list],
-                         ['previous', 'upgrade', 'long', 'rollback'])
+                         ['previous', 'upgrade', 'long1', 'long2', 'rollback'])
         digest = hashlib.sha256(current.read_bytes()).hexdigest()
         self.assertEqual(mocks['check_installed'].call_args_list, [call(digest), call(digest)])
 
     @patch('live_upgrade.video_deltas')
-    def test_long_clip_needs_motion_after_deadline(self, deltas):
+    def test_long_clip_needs_motion_in_every_window(self, deltas):
         with self.assertRaisesRegex(AssertionError, 'ended early'):
             live_upgrade.check_long(Path('clip'), [0, 59])
-        deltas.return_value = [4000, 3072]
-        with self.assertRaisesRegex(AssertionError, 'No motion'):
-            live_upgrade.check_long(Path('clip'), [0, 60, 72])
-        deltas.return_value = [0, 3073]
-        live_upgrade.check_long(Path('clip'), [0, 60, 72])
+        stamps = list(range(5, 76, 5))
+        deltas.return_value = [3073, 0] * 7
+        live_upgrade.check_long(Path('clip'), stamps)
+        for index in (0, 3, 6):
+            with self.subTest(window=index):
+                # Even a big change across the window boundary cannot mask
+                # a static window, including one before the copy deadline.
+                values = [4000] * 14
+                values[2 * index] = 3072
+                deltas.return_value = values
+                with self.assertRaisesRegex(AssertionError, f'No motion.*seconds {10*index} to'):
+                    live_upgrade.check_long(Path('clip'), stamps)
+
+
+    @patch('live_camera.movement', return_value=0)
+    @patch('live_camera.decoded')
+    @patch('live_camera.shell')
+    @patch('live_camera.adb')
+    def test_dark_clip_does_not_pass_based_on_duration(self, adb, shell, decoded, movement):
+        remote = '/sdcard/Movies/iFruit/iFruit-123.mp4'
+        payload = b'clip'
+        shell.return_value = hashlib.sha256(payload).hexdigest() + '  ' + remote
+        decoded.return_value = ({'seconds': 5.95, 'frames': 119}, [])
+        with tempfile.TemporaryDirectory() as root, patch('builtins.print'):
+            path = Path(root) / 'dark.mp4'
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(AssertionError, 'No motion detected in dark.*brighter'):
+                live_camera.verify(Path(root), remote, 'dark')
+            adb.assert_called_once_with('pull', remote, path)
+            movement.assert_called_once_with(path, 119)
 
 
 class ScreenCapture(unittest.TestCase):
