@@ -681,6 +681,7 @@ impl Target {
             d.width as usize,
             d.height as usize,
             self.route,
+            first == Err(screen),
         );
     }
 }
@@ -1315,6 +1316,51 @@ mod tests {
             .unwrap();
         assert_eq!(stamp.route, 2);
         assert!(pixels.iter().all(|v| *v == 2));
+    }
+
+    #[test]
+    fn known_target_releases_a_new_page_without_a_second_title_tick() {
+        use std::time::{Duration, Instant};
+        let latest = Arc::new(LatestRgba::new());
+        let watcher = |route, screen| Target {
+            route,
+            display: Display {
+                id: 36,
+                generation: 7,
+                width: 2,
+                height: 4,
+                readable: true,
+            },
+            latest: latest.clone(),
+            screen: AtomicU64::new(screen),
+        };
+        let mut pixels = vec![0; RGBA_BYTES];
+        let tick = Instant::now() - Duration::from_secs(1);
+        let first = watcher(1, 0);
+        latest.update_display(Some(7), 60, tick);
+        first.frame(10, &[1; 32]);
+        // A new GPU image still needs the normal attachment check.
+        assert!(latest.take_into(&mut pixels, Duration::ZERO).is_none());
+        latest.update_display(Some(7), 60, tick);
+        latest.take_into(&mut pixels, Duration::ZERO).unwrap();
+
+        latest.route.store(2, Ordering::Release);
+        let next = watcher(2, 10);
+        first.frame(10, &[9; 32]);
+        assert!(latest.take_into(&mut pixels, Duration::ZERO).is_none());
+        next.frame(10, &[2; 32]);
+        let (_, stamp) = latest.take_into(&mut pixels, Duration::ZERO).unwrap();
+        assert_eq!(stamp.route, 2);
+        assert!(pixels.iter().all(|v| *v == 2));
+        assert!(latest.current(stamp));
+
+        next.frame(10, &[3; 32]);
+        assert!(latest.take_into(&mut pixels, Duration::ZERO).is_none());
+        // An ambiguous image must also invalidate a JPEG already being encoded.
+        next.frame(20, &[4; 32]);
+        assert!(!latest.current(stamp));
+        latest.update_display(Some(7), 60, Instant::now() + Duration::from_secs(1));
+        assert!(latest.take_into(&mut pixels, Duration::ZERO).is_none());
     }
 
     #[test]

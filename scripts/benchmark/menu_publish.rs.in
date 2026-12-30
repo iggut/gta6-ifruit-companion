@@ -1,0 +1,74 @@
+#[test]
+fn menu_publish_replay() {
+    use crate::{FrameEncoder, FrameResult, LatestRgba, RGBA_BYTES};
+    let input = image::open(std::env::var("IFRUIT_FRAME").unwrap()).unwrap();
+    let pixels = input
+        .resize_exact(690, 1206, image::imageops::FilterType::Nearest)
+        .to_rgba8();
+    let mut encoder = FrameEncoder::new();
+    let mut rgba = vec![0; RGBA_BYTES];
+    let display = crate::phone_display::Display {
+        id: 11,
+        generation: 7,
+        width: 690,
+        height: 1206,
+        readable: true,
+    };
+    for iteration in 0..16 {
+        for delay in [8, 24, 75] {
+            let bridge = native_phone();
+            let _viewer = bridge.latest.subscribe();
+            bridge.switch_route(Route::Attached(display));
+            let latest = Arc::new(LatestRgba::with_route(bridge.capture_route()));
+            let now = Instant::now();
+            let last = now - Duration::from_secs(1);
+            latest.update_display(Some(7), 60, last);
+            let original = bridge.status_snapshot().route_id;
+            crate::mirror::replay_read(&latest, display, original, &pixels, 0);
+            latest.update_display(Some(7), 60, last);
+            let (_, old) = latest.take_into(&mut rgba, Duration::ZERO).unwrap();
+            assert_eq!(
+                encoder.encode_if(&bridge, &mut rgba, old.route, || latest.current(old)),
+                FrameResult::Sent
+            );
+            let probe = bridge.handset_event(Some(display), Instant::now()).unwrap();
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"sunshine","target":11,"challenge":probe["challenge"],
+                    "revision":1,"open":true,"tap_select":true
+                }))
+                .unwrap(),
+            );
+            let current = bridge.status_snapshot().route_id;
+            assert_ne!(current, original);
+            assert!(!bridge.status_snapshot().menu_touch);
+            crate::mirror::replay_read(&latest, display, original, &pixels, 10);
+            assert!(latest.take_into(&mut rgba, Duration::ZERO).is_none());
+            let before = Instant::now();
+            crate::mirror::replay_read(&latest, display, current, &pixels, 10);
+            let callback = Instant::now();
+            let mut result = latest.take_into(&mut rgba, Duration::from_millis(delay));
+            let early = result.is_some();
+            if !early {
+                latest.update_display(Some(7), 60, Instant::now());
+                result = latest.take_into(&mut rgba, Duration::ZERO);
+            }
+            let (_, fresh) = result.unwrap();
+            assert_eq!(fresh.route, current);
+            assert!(!bridge.status_snapshot().menu_touch);
+            assert_eq!(
+                encoder.encode_if(&bridge, &mut rgba, fresh.route, || latest.current(fresh)),
+                FrameResult::Sent
+            );
+            assert!(bridge.status_snapshot().menu_touch);
+            let press = [Control::Button(0x0d, Duration::ZERO)];
+            assert!(bridge.try_routed(&press, true, Some(original)).is_err());
+            assert!(bridge.try_routed(&press, true, Some(current)).is_ok());
+            println!(
+                "sample,{iteration},{delay},{early},{},{}",
+                before.elapsed().as_micros(),
+                callback.elapsed().as_micros()
+            );
+        }
+    }
+}

@@ -4923,17 +4923,14 @@ mod tests {
         let now = Instant::now();
         let tick = || bridge.handset_event(Some(screen), now);
         let first = bridge.status_snapshot().route_id;
-        let capture = |route, ms| {
-            mailbox.publish_on_route(&pixels, screen.generation, 690, 1206, route);
-            mailbox.update_display(Some(screen.generation), 60, now + Duration::from_millis(ms));
-        };
         let publish = |stamp: crate::FrameStamp| {
             bridge.publish_if(&[0xff, 0xd8, 0xff, 0xd9], stamp.route, || {
                 mailbox.current(stamp)
             })
         };
         assert_eq!(tick().unwrap()["kind"], "repaint");
-        capture(first, 0);
+        mailbox.publish_on_route(&pixels, screen.generation, 690, 1206, first, false);
+        mailbox.update_display(Some(screen.generation), 60, now - Duration::from_secs(1));
         let (_, opening) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
         assert!(publish(opening));
         let probe = tick().unwrap();
@@ -4957,10 +4954,14 @@ mod tests {
         // Exercise the dequeue guard independently of HTTP/WS admission.
         assert!(bridge.handset.lock().unwrap().buttons(&press, true));
         assert!(tick().is_none());
-        capture(first, 30);
+        mailbox.publish_on_route(&pixels, screen.generation, 690, 1206, first, true);
         assert!(mailbox.take_into(&mut frame, Duration::ZERO).is_none());
         assert!(!bridge.status_snapshot().menu_touch);
-        capture(active, 40);
+        // No intervening game tick. Only a new capture on the bound GPU
+        // image may release the page, and only after the JPEG is published.
+        mailbox.publish_on_route(&pixels, screen.generation, 690, 1206, active, true);
+        assert!(!bridge.status_snapshot().menu_touch);
+        assert!(bridge.try_routed(&press, true, Some(active)).is_err());
         let (_, fresh) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
         assert!(publish(fresh));
         assert!(bridge.status_snapshot().menu_touch);
@@ -6218,8 +6219,10 @@ mod tests {
         let now = Instant::now();
         mailbox.update_display(Some(8), 60, now);
         mailbox.publish_app(&pixels, 8, 512, 1024);
-        bridge.switch_route(Route::Protected);
+        // Arm this image before the switch. Unscheduled old pages are
+        // discarded at update_display, before they can reach take_into.
         mailbox.update_display(Some(8), 60, now);
+        bridge.switch_route(Route::Protected);
         let (_, stale) = mailbox.take_into(&mut pixels, Duration::ZERO).unwrap();
         assert_eq!(stale.route, 1);
         assert!(!mailbox.current(stale));

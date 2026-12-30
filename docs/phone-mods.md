@@ -72,6 +72,33 @@ python3 scripts/benchmark/menu_availability.py direct /tmp/sunshine-direct.csv \
 
 The subsequent documentation rebuild changed only the README and its entry in the file manifest.
 
+## PengVIn menu publication replay
+
+The next PengVIn candidate can send the first image of a new menu page to the JPEG encoder as soon as the GPU read completes on a previously identified screen. The first attachment still waits for the normal game check. The frame-rate cap still applies. A competing image invalidates pending encoding. Input stays disabled until the matching image has been published.
+
+**This change needs an in-game retest.** It addresses part of the wait after a route change. It cannot explain the three direct-touch interruptions above where the route stayed the same. The previous game results apply to the earlier package.
+
+A controlled Linux replay compared `00d1a98` with the candidate. The test used a saved Settings JPEG as input for a 690 × 1206 screen callback. It simulated the same GPU image on a new route, with the previous frame old enough to allow another at 60 FPS. The replay waited up to the stated delay for a queued frame before simulating the next game tick. It then encoded the JPEG, published it, verified the old route was rejected and admitted Select on the new route.
+
+| Simulated wait until next tick | Earlier build, median | Candidate, median | Frames available before tick, earlier → candidate |
+| --- | ---: | ---: | ---: |
+| 8 ms | 23.73 ms | 11.18 ms | 0/32 → 32/32 |
+| 24 ms | 38.39 ms | 11.68 ms | 0/32 → 32/32 |
+| 75 ms | 91.74 ms | 11.20 ms | 0/32 → 32/32 |
+
+Timing starts at callback entry and ends after the input checks. The delays are test inputs. The debug builds ran on a busy desktop. These numbers exclude game rendering, GPU readback, network transit and handset display. They cannot predict a player’s latency or the fraction of missed inputs.
+
+Recalculate from [192 samples](sunshine-publish.csv) with `python3 scripts/benchmark/menu_publish.py`. The first and fourth runs used the earlier build. The middle runs used the candidate. Each run included 16 iterations per delay.
+
+To replay locally, provide a JPEG and use the same toolchain and cached dependencies as the PengVIn tests. The [helper](../scripts/benchmark/menu_publish.py) puts the [replay](../scripts/benchmark/menu_publish.rs.in) into a separate test crate. Use `--source /path/to/earlier/pengvin/ifruit-companion` and a new destination to compare another checkout.
+
+```sh
+work=$(mktemp -d)
+python3 scripts/benchmark/menu_publish.py --prepare "$work/probe"
+IFRUIT_FRAME=/path/to/settings.jpg cargo test --offline --locked \
+  --manifest-path "$work/probe/Cargo.toml" menu_publish_replay -- --nocapture
+```
+
 ## Reproducing the PengVIn checks
 
 Run the [mod replays](development.md#replay-pengvin-phone-mods) with complete copies of the installed scripts. A catalog checkout alone can omit libraries that a mod installs at build time. The Sunshine harness needs its matching input and button libraries. Mixing revisions makes the result unreliable.

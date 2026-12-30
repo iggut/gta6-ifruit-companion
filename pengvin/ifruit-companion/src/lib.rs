@@ -152,7 +152,8 @@ struct RgbaSlots {
     app_buf: Vec<u8>,
     app_ready: bool,
     attached: Option<u64>,
-    last_app: Option<Instant>,
+    last_app: Option<(Instant, u32)>,
+    app_interval: Duration,
     ready_buf: Vec<u8>,
     pending: FrameKind,
     stopped: bool,
@@ -194,6 +195,7 @@ impl LatestRgba {
                 app_ready: false,
                 attached: None,
                 last_app: None,
+                app_interval: Duration::ZERO,
                 ready_buf: vec![0u8; RGBA_BYTES],
                 pending: FrameKind::None,
                 stopped: false,
@@ -262,6 +264,11 @@ impl LatestRgba {
 
     fn reject(&self, generation: u64) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if slots.attached == Some(generation) && slots.rejected != Some(generation) {
+            // A read can already be encoding when a second GPU image
+            // reveals that this attachment is ambiguous.
+            self.epoch.fetch_add(1, Ordering::Release);
+        }
         slots.rejected = Some(generation);
         if slots.buffered_app == Some(generation) {
             slots.buffered_app = None;
@@ -279,6 +286,7 @@ impl LatestRgba {
             width,
             height,
             self.route.load(Ordering::Acquire),
+            false,
         );
     }
 
@@ -289,6 +297,7 @@ impl LatestRgba {
         width: usize,
         height: usize,
         route: u32,
+        known_target: bool,
     ) {
         let mut slots = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if slots.rejected == Some(generation) || slots.attached.is_some_and(|id| id != generation) {
@@ -326,6 +335,12 @@ impl LatestRgba {
         }
         slots.buffered_app = Some(generation);
         slots.app_ready = true;
+        // A page change suspends input until we publish its own pixels.
+        // A route-bound read of the same GPU image need not wait for
+        // another title tick. Keep first attachments on the normal path.
+        if known_target && slots.last_app.is_some_and(|(_, old)| old != route) {
+            self.schedule_app(&mut slots, Instant::now());
+        }
     }
 
     fn update_display(&self, attached: Option<u64>, fps: u32, now: Instant) -> bool {
@@ -340,21 +355,26 @@ impl LatestRgba {
             // allocation generation prevents reusing a closed folder's frame.
             slots.app_ready = attached.is_some() && slots.buffered_app == attached;
         }
-        if attached.is_some()
-            && slots.buffered_app == attached
+        slots.app_interval = Duration::from_millis(frame_interval_ms(fps).max(15).into());
+        self.schedule_app(&mut slots, now);
+        // Block native frames as soon as a custom surface attaches.
+        attached.is_some()
+    }
+
+    fn schedule_app(&self, slots: &mut RgbaSlots, now: Instant) {
+        if slots.attached.is_some()
+            && slots.buffered_app == slots.attached
             && slots.app_ready
-            && slots.last_app.is_none_or(|last| {
-                now.duration_since(last)
-                    >= Duration::from_millis(frame_interval_ms(fps).max(15).into())
-            })
+            && slots.app_route == self.route.load(Ordering::Acquire)
+            && slots
+                .last_app
+                .is_none_or(|(last, _)| now.duration_since(last) >= slots.app_interval)
         {
             slots.pending = FrameKind::App;
             slots.app_ready = false;
-            slots.last_app = Some(now);
+            slots.last_app = Some((now, slots.app_route));
             self.notify.notify_one();
         }
-        // Block native frames as soon as a custom surface attaches.
-        attached.is_some()
     }
 
     fn publish_camera(&self, rgba: Vec<u8>, side: usize) {
@@ -2292,6 +2312,45 @@ mod tests {
         // replaying the last page just because the title reused a target ID.
         assert!(mailbox.update_display(Some(2), 60, now));
         assert!(mailbox.take_into(&mut out, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn stale_buffer_cannot_spend_the_next_menu_pages_frame_budget() {
+        let mailbox = LatestRgba::new();
+        let mut frame = vec![0; RGBA_BYTES];
+        let tick = Instant::now() - Duration::from_secs(1);
+        mailbox.update_display(Some(7), 10, tick);
+        mailbox.publish_on_route(&[1; 32], 7, 2, 4, 1, false);
+        mailbox.update_display(Some(7), 10, tick);
+        mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        mailbox.publish_on_route(&[2; 32], 7, 2, 4, 1, true);
+        mailbox.route.store(2, Ordering::Release);
+        mailbox.update_display(Some(7), 10, Instant::now());
+        assert!(mailbox.take_into(&mut frame, Duration::ZERO).is_none());
+        mailbox.publish_on_route(&[3; 32], 7, 2, 4, 2, true);
+        let (_, stamp) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        assert_eq!(stamp.route, 2);
+        assert!(frame.iter().all(|v| *v == 3));
+    }
+
+    #[test]
+    fn route_changes_still_obey_the_configured_menu_rate() {
+        let mailbox = LatestRgba::new();
+        let mut frame = vec![0; RGBA_BYTES];
+        // Use a future clock origin to keep the callback inside the rate
+        // limit regardless of how long the test worker is descheduled.
+        let tick = Instant::now() + Duration::from_secs(60);
+        mailbox.update_display(Some(7), 10, tick);
+        mailbox.publish_on_route(&[1; 32], 7, 2, 4, 1, false);
+        mailbox.update_display(Some(7), 10, tick);
+        mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        mailbox.route.store(2, Ordering::Release);
+        mailbox.publish_on_route(&[2; 32], 7, 2, 4, 2, true);
+        mailbox.update_display(Some(7), 10, tick + Duration::from_millis(97));
+        assert!(mailbox.take_into(&mut frame, Duration::ZERO).is_none());
+        mailbox.update_display(Some(7), 10, tick + Duration::from_millis(98));
+        let (_, stamp) = mailbox.take_into(&mut frame, Duration::ZERO).unwrap();
+        assert_eq!(stamp.route, 2);
     }
 
     #[test]
