@@ -12,6 +12,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
+| Flatbed Bros 2026.12.29-5.pengvin.1 | [Fold7 in PengVIn](#flatbed-bros-on-pengvin) opened vehicles, garages and ads. Game controls handle orders, renames and the Scooter Bros switch. | The separate Flatbed Bros 2026.12.27 build is unverified. |
 | FruitBridge 0.3.2 and 0.2.2 | [Fold7 launcher and simulated call in PengVIn](#fruitbridge-032) on 0.3.2. Both versions passed script replays. Live provider pairing and calls remain open. | Verify port availability and input ownership. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
@@ -29,7 +30,7 @@ We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-commun
 ### PengVIn changes to check
 
 - **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. [Do Not Disturb 0.1.0](#do-not-disturb-010) held the synthetic calls until release on Fold7. Check the same behavior on REDMAGIC. Heist Hotline 0.4.1 needs a contact and dial check.
-- **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0, Flatbed Bros 2026.12.29-5.pengvin.1 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
+- **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
 - **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. See the [ViceNet 2.3.2 comparison](#vicenet-232). Recheck Real Florida Overhaul 3.2.1.
 - **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
 
@@ -46,6 +47,22 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## Flatbed Bros on PengVIn
+
+**Test setup.** Disposable profiles used the same PengVIn, VISE 1.2.2-pengvin.2, Palmshift RT 2.0.0-pengvin.1 and Flatbed Bros 2026.12.29-5.pengvin.1 from catalog revision `674a586`. Companion recognizes the exact Flatbed app script and adapts only its staged copy. The native worker and the separate notices script stay unchanged.
+
+**Keyboard baseline.** Without Companion the Apps folder showed Flatbed Bros and Palmshift RT. The first Enter on Flatbed opened TV ads. The second launch opened Vehicles. Garages opened Port Gellhorn Station and Back returned through Garages to the home screen with Apps highlighted.
+
+**What changed.** The first Companion test displayed Vehicles but remained view-only. Flatbed normally skips identical draws, so it never supplied the fresh picture required for touch. One requested redraw fixed that. The next run had brief input gaps and one Android Back press left the detail screen open. Changing just the depot clock reproduced the loss of input in a replay. The adapter now ignores the unused top-level clock when comparing snapshots and waits for a complete picture before accepting input.
+
+**Fold7 over Wi-Fi.** The final local package used a separate build 71 preview over LAN HTTPS with no ADB forwarding. Tapping the Flatbed tile opened Vehicles. We opened the Dominator and returned with Android Back, switched to Garages, opened Port Gellhorn Station and used its Back arrow. One upward swipe moved the highlight from the station to Port Gellhorn Motel. The TV ads list switched from Daily Limit to Driver Safety. Its Back row returned to Vehicles. Android Back exited with Apps highlighted. After reopening with the game keyboard we repeated the Dominator and exit checks successfully.
+
+The game reported touch ready on all 468 samples over 12 seconds on Vehicles and 312 over eight seconds on Garages. Each idle interval kept one route ID. These samples measure input availability while stationary. They do not measure latency or guarantee that every gesture will land during gameplay.
+
+**Limits.** Some vehicle statistics show long decimals in this port. The session did not book a move, spend money, change settings or exercise delivery notifications. Verify those flows separately with a disposable save, along with REDMAGIC, more crowded folders and the separate Vodka build.
+
+**Replay coverage.** The installed Luau script and Companion SDK ran against a simulated depot. The test checks an Enter press on the launch tick, a list of 18 garages, clipping at the footer, controller priority, a changed destination ID behind the same name, handset loss, target changes and a stalled tick. It also checks keyboard fallback when the helper is missing. It also checks that touch cannot confirm a repair, type into Rename or toggle Scooter Bros. Only state queries reached the simulated worker.
 
 ## Do Not Disturb 0.1.0
 

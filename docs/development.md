@@ -85,7 +85,7 @@ IFRUIT_LUAU=/path/to/luau \
 ./scripts/check.sh --mod-replays
 ```
 
-Use a copy of the [supported VISE scripts](../pengvin/ifruit-companion/VISE.md#compatibility-checks) in their original `<mod>/scripts` directories. Include VISE, ViceGarage, its Boats and Pics add-ons, Help Me, The Contractor, Palmshift, FruitBridge, VI-Stance, Real Garages VI, VISE Trailer and ViceHustling. The catalog must contain the [three pinned ViceNet revisions](../pengvin/ifruit-companion/sdk/README.md) for 2.2.3, 2.2.40 and 2.3.2. A shallow checkout may lack one revision. The tests read local Git objects without updating the checkout. Use a Luau interpreter that executes scripts.
+Use a copy of the [supported VISE scripts](../pengvin/ifruit-companion/VISE.md#compatibility-checks) in their original `<mod>/scripts` directories. Include VISE, ViceGarage, its Boats and Pics add-ons, Help Me, The Contractor, Palmshift, Flatbed Bros, FruitBridge, VI-Stance, Real Garages VI, VISE Trailer and ViceHustling. The catalog must contain the [three pinned ViceNet revisions](../pengvin/ifruit-companion/sdk/README.md) for 2.2.3, 2.2.40 and 2.3.2. A shallow checkout may lack one revision. The tests read local Git objects without updating the checkout. Use a Luau interpreter that executes scripts.
 
 The mod checks also run the [VISE phone protocol replay](../pengvin/ifruit-companion/tests/test-vise-protocol.sh). To check the SDK and Palmshift message timer without installing the game or any mods, run the replay alone from the repository root. It uses a simulated clock and a test contact. Verify the preview, keyboard focus and sound separately on a handset.
 

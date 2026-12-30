@@ -3,6 +3,7 @@
 mod boat;
 mod comms;
 mod contractor;
+mod flatbed;
 mod folder;
 mod fruitbridge;
 mod garage;
@@ -117,6 +118,7 @@ type Adapter = fn(&str, &str) -> Option<String>;
 const APPS: &[(&str, &str, Adapter)] = &[
     ("vise", "lib/phone_comms.luau", comms::adapt),
     ("palmshift", "palmshift_rt.luau", palmshift::adapt),
+    ("flatbed-bros", "flatbed_bros.luau", flatbed::adapt),
     ("fruitbridge", "fruitbridge.luau", fruitbridge::adapt),
     ("vi-stance", "lib/vise_stance_app.luau", stance::adapt),
     (
@@ -724,6 +726,7 @@ mod tests {
             let harness = match id {
                 "vise" => Some(comms::HARNESS),
                 "vise-trailer" => Some(include_str!("../../tests/trailer.luau")),
+                "flatbed-bros" => Some(include_str!("../../tests/flatbed.luau")),
                 "fruitbridge" => Some(include_str!("../../tests/fruitbridge.luau")),
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
