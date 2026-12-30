@@ -17,7 +17,11 @@ cc=x86_64-w64-mingw32-gcc
 cxx=x86_64-w64-mingw32-g++
 out=$PWD/target
 (cd ../../pengvin/ifruit-companion/native
- CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC="$cc" go build -mod=readonly -trimpath -buildvcs=false -tags ifruit_asi -buildmode=c-archive -o "$out/relay.a" .)
+ # Go interrupts long-running goroutines by suspending their thread and changing its registers. On Apple silicon,
+ # where the x86-64 code is translated, that crashed about one start in three. Without it Go still switches at calls.
+ export CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC="$cc"
+ godebug=$(go list -mod=readonly -tags ifruit_asi -f '{{.DefaultGODEBUG}}' .)
+ go build -mod=readonly -trimpath -buildvcs=false -tags ifruit_asi -ldflags "-X=runtime.godebugDefault=${godebug:+$godebug,}asyncpreemptoff=1" -buildmode=c-archive -o "$out/relay.a" .)
 (
     source ../../scripts/rust-paths.sh
     ifruit_remap_build_paths "$(realpath ../..)" "$out"
