@@ -727,6 +727,8 @@ The [long recording on the unmodified build](long-recording.md#four-minutes-with
 
 **Android tile.** After the recording, we woke the phone and tapped Android on the grid. The desktop showed **Ready to share**. Pressing Enter in the game produced a QR code that decoded to a pairing link for the expected HTTPS listener. While it was displayed, REDMAGIC stayed on **Use the in-game phone**. Its screenshots before and during the code matched byte for byte. The plugin reported view-only mode. Desktop Backspace restored the phone grid, and a tap reopened Apps with TRAP still selected. We used the preview’s direct pairing link to connect initially. This checks the in-game code and handoff only. We did not scan with the handset camera or share the Android screen.
 
+**Updated helper.** We repeated Search, reconnect, ’88 Comet and TRAP twice on [the rebuilt renderer](camera-readback.md#current-pengvin-helper-on-build-73) with the same libraries. With camera buffer reuse disabled, all 17 central screenshot regions matched. With reuse enabled, 16 matched on the first check. The first TRAP screenshot lacked part of the player summary. A later screenshot matched without another tap. The delay between samples does not measure how long the row took to fill in.
+
 ## Palmshift Search with TRAP installed
 
 **PengVIn.** We loaded Palmshift 2.0.0-pengvin.1 and VICEHUSTLING 1.7.1-pengvin.1 together with VISE 1.2.2-pengvin.2. Each run started in the same vehicle from a new copy of the same save. We checked the loaded libraries and the two entries in the Apps folder. The first four sessions used a virtual desktop keyboard and a local viewer on the packaged plugin's Unix socket. The [Fold7 session](#fold7-search-and-message-previews) followed separately.

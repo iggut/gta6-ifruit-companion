@@ -183,6 +183,42 @@ class RendererUpdates(unittest.TestCase):
             return [s for s in data.splitlines() if s.startswith((b"+", b"-"))]
         self.assertEqual(changes(old), changes(updated))
 
+    def test_public_picture_module_keeps_host_visibility(self):
+        src = self.stock / "source"
+        vk = src / "crates/pengvin-vk/src"
+        vk.mkdir(parents=True)
+        (vk / "screens.rs").touch()
+        (vk / "texture_layers.rs").touch()
+        path = src / "crates/pengvin-runtime/src/phone/mod.rs"
+        path.parent.mkdir(parents=True)
+        original = (Path(renderer.__file__).parent / renderer.POST_PAINT).read_bytes()
+        path.write_text("mod penguins;\nmod picture;\nmod places;\nmod screen;\n")
+        before = renderer.post_paint_patch(src, original)
+        path.write_text("mod penguins;\npub(crate) mod picture;\nmod places;\nmod screen;\n")
+        after = renderer.post_paint_patch(src, original)
+        self.assertIn(b" pub(crate) mod picture;\n mod places;\n-mod screen;", after)
+        self.assertEqual(after.replace(b" pub(crate) mod picture;", b" mod picture;"), before)
+        self.assertEqual(renderer.post_paint_patch(src, after), after)
+
+    def test_readback_supports_preallocated_capture_thread(self):
+        src = self.stock / "source"
+        path = src / "crates/pengvin-gpu/src/d3d12x/capture.rs"
+        path.parent.mkdir(parents=True)
+        original = (Path(renderer.__file__).parent / renderer.CAMERA_READBACK).read_bytes()
+        channel = b"    let (hand, taken) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);"
+        worker = (b'    pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Background, '
+                  b'"pengvin capture", 0, move || {')
+        path.write_bytes(b"\n".join([channel, worker, b"        if let Ok(finish) = taken.recv() {"]))
+        updated = renderer.readback_patch(src, original)
+        self.assertIn(b"\n " + channel + b"\n " + worker, updated)
+        self.assertEqual(renderer.readback_patch(src, updated), updated)
+        self.assertEqual([s for s in original.splitlines() if s.startswith((b"+", b"-"))],
+                         [s for s in updated.splitlines() if s.startswith((b"+", b"-"))])
+        path.write_bytes(channel + b"\n    different_worker();")
+        self.assertEqual(renderer.readback_patch(src, original), original)
+        path.unlink()
+        self.assertEqual(renderer.readback_patch(src, original), original)
+
     def test_split_renderer_applies_once_and_keeps_the_packaged_patch_intact(self):
         src = self.stock / "source"
         vk = src / "crates/pengvin-vk/src"

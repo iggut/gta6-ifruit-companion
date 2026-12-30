@@ -12,6 +12,27 @@ A compatible renderer keeps one square image and its mapped buffer available for
 
 There is no change to pairing or the Android app. To compare with fresh allocation, launch the patched game with `IFRUIT_CAMERA_READBACK=0` in its environment. Remove the variable and relaunch to restore reuse. With `IFRUIT_CAMERA_TRACE=1` the renderer logs the allocation and reuse counts at idle. The per-picture benchmark probe is separate from the packaged patch.
 
+## Current PengVIn helper on build 73
+
+**Check the actual executable.** An older version of the renderer helper selected `d0ee89f12dca-f6fc5f24-ifruit-40befe5ada15` on this machine. That binary (`f89f3c62dfa8`) contained the page capture and phone view changes. It lacked the camera reuse and post-paint patches. This includes the [previous smooth repeat](long-recording.md#four-minute-pengvin-repeat). The version suffix alone did not tell us which patches applied.
+
+On PengVIn unstable `d0ee89f12dca`, the upstream launcher now makes its phone picture module visible within its crate and starts a capture worker before submitting GPU work. The previous patch context no longer matched. The updated helper preserves both changes. The [helper commands](../pengvin/ifruit-companion/README.md#automatic-updates-on-linux) let you check for camera reuse markers, activate the helper and switch back to stock.
+
+We built the new executable (`60066029abc4`) from a private copy of the same unmodified source with all four packaged patches. The helper selected the new build, kept it selected on a second sync and restored the unmodified executable in a disposable profile. The same patches also applied, were recognized on the second check and reversed cleanly on copies of `921253f5`, `0c69f3a9`, `d99fc845`, `ea4357c8` and `8462b442`. On `772690b0` only page capture and camera readback applied. Those older revisions received source checks only in this comparison.
+
+We tested the same executable twice on Linux, first with `IFRUIT_CAMERA_READBACK=0`, then with `IFRUIT_CAMERA_READBACK=1`. Both processes had `IFRUIT_CAMERA_TRACE=1`, the same copied save, VISE, Palmshift, VICEHUSTLING and Companion libraries, frame generation off, 1920 × 1080 output and a 15,391 MiB memory limit. The desktop issued the same recorded REDMAGIC movement over 20 alternating six-second sections in each run. The separate REDMAGIC build 73 preview received game video over router Wi-Fi. A local viewer logged game publication times before Wi-Fi delivery. Both recordings include setup and stop time outside the 120-second replay.
+
+| Buffer reuse | Desktop publications | Longest desktop interval | Decoded frames | Phone p95 interval | Longest phone interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 2,967 | 76.32 ms | 2,850 | 64.04 ms | 93.08 ms |
+| On | 3,020 | 77.15 ms | 2,957 | 60.17 ms | 90.50 ms |
+
+Both runs sent all 6,280 commands. Both 122.45-second MP4s matched the phone hashes, decoded fully and had zero intervals over 250 ms. The idle trace for the entire reuse session counted one allocation and 7,119 reuses, including time outside the replay. These are intervals on two independent clocks. They cannot measure touch latency.
+
+The earlier [stalls](long-recording.md#four-minutes-without-the-renderer-helper) did not recur. Full memory stalls for the game totaled 0.94 ms with reuse off and 0.24 ms with it on, while system-wide totals were 6.48 and 6.27 seconds. We excluded a first attempt interrupted by button presses. Warm-up time and camera paths differed, and we ran each setting once. These results confirm the helper worked. They cannot establish a speedup or rule out stalls under pressure.
+
+**Physical controls.** In a separate live check with reuse on, the REDMAGIC tester confirmed that the view moved and settled with a slow turn, Volume Up showed Save and Retake and Volume Down stopped recording. The phone trace showed the photo controls and recording in separate samples. It did not resolve the precise timing of the button presses. The 9.12-second clip matched its on-device hash and decoded 218 frames with motion. The longest interval was 88.75 ms. The media volume overlay appeared during the session and the level measured 11 out of 15 before and after. This was the separate preview app. The signed production APK has its own emulator upgrade check.
+
 ## Eight recordings on December 29, 2026
 
 We used two disposable PengVIn 0.3.3 sessions on Linux, each starting from a copy of the same save. The instrumented runner was built from `921253f5386f` with the existing renderer changes. The packaged companion plugin ran at 1080p with frame generation off. The local model service was paused during each game. No desktop kernel or router settings changed.

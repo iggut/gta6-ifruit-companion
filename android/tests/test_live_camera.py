@@ -14,6 +14,24 @@ import live_camera
 import live_upgrade
 
 
+class DisposableEmulator(unittest.TestCase):
+    def test_preflight_checks_only_the_selected_local_ports(self):
+        with patch('emulator.socket.socket') as sock, patch('emulator.subprocess.run') as process:
+            emulator.check_emulator_ports()
+            self.assertEqual(sock.return_value.__enter__.return_value.bind.call_args_list,
+                             [call(('127.0.0.1', p)) for p in (emulator.PORT, emulator.PORT + 1)])
+            process.assert_not_called()
+
+    def test_occupied_emulator_or_debug_port_aborts_before_launch(self):
+        for failure in ([OSError()], [None, OSError()]):
+            with patch('emulator.socket.socket') as sock, patch('emulator.subprocess.run') as process:
+                sock.return_value.__enter__.return_value.bind.side_effect = failure
+                with self.assertRaisesRegex(SystemExit, 'IFRUIT_EMULATOR_PORT'):
+                    with emulator.disposable_avd():
+                        self.fail('occupied emulator accepted')
+                process.assert_not_called()
+
+
 class PairingTarget(unittest.TestCase):
     @patch('live_camera.urllib.request.urlopen')
     def test_require_matching_secure_listener(self, request):

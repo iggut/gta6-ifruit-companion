@@ -2345,12 +2345,23 @@ def test_app(f, port, code, local, apk):
         shell("setprop log.tag.iFruitAudio ''")
 
 
+def check_emulator_ports():
+    # Probe the local console and ADB port without listing other devices.
+    # The AVD name below is still required in case another process wins the race.
+    if PORT % 2 or not 5554 <= PORT <= 5682:
+        raise SystemExit('Set IFRUIT_EMULATOR_PORT to an even port from 5554 to 5682.')
+    for port in (PORT, PORT + 1):
+        try:
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', port))
+        except OSError as error:
+            raise SystemExit(f'Port {port} unavailable. Set IFRUIT_EMULATOR_PORT to another free even port.') from error
+
+
 @contextmanager
 def disposable_avd(profile='pixel_6'):
     """Yield private scratch storage while a verified, temporary AVD is running."""
-    # Never install or send input to an existing emulator or physical phone.
-    if SERIAL in subprocess.check_output([ADB, 'devices']).decode():
-        raise SystemExit('Test port in use. Set IFRUIT_EMULATOR_PORT to another free even port.')
+    check_emulator_ports()
     with tempfile.TemporaryDirectory() as avds:
         env = dict(os.environ, ANDROID_HOME=str(SDK), ANDROID_AVD_HOME=avds)
         subprocess.run([SDK / 'cmdline-tools/latest/bin/avdmanager', 'create', 'avd', '-n', NAME,
@@ -2361,9 +2372,11 @@ def disposable_avd(profile='pixel_6'):
                               env=env, stdout=subprocess.DEVNULL) as emulator:
             try:
                 adb('wait-for-device', timeout=90)
-                wait_for(lambda: shell('getprop sys.boot_completed') == '1', timeout=90)
                 if NAME not in adb('emu', 'avd', 'name').decode().splitlines():
                     raise RuntimeError('Unexpected AVD')
+                if emulator.poll() is not None:
+                    raise RuntimeError('Disposable emulator exited during startup')
+                wait_for(lambda: shell('getprop sys.boot_completed') == '1', timeout=90)
                 yield Path(avds)
             finally:
                 emulator.terminate()

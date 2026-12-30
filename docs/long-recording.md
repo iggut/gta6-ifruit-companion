@@ -58,6 +58,8 @@ Both silent 512 × 512 H.264 files matched their handset SHA-256 digests and dec
 
 ### Four-minute PengVIn repeat
 
+**Renderer correction.** We later checked the executable used here. The helper applied page capture and phone view changes, but this build lacked camera buffer reuse and post-paint capture. The smooth repeat cannot be attributed to reuse. See the [controlled comparison on the rebuilt renderer](camera-readback.md#current-pengvin-helper-on-build-73).
+
 **The prior slowdown did not repeat.** We used the same PengVIn executable, packaged library, mods, save copy and REDMAGIC build 73 preview. The phone again reconnected in Search and opened ’88 Comet and TRAP. We replayed 40 alternating six-second sections over router Wi-Fi, sending 12,560 look commands locally. A second viewer read the plugin's Unix socket into a timing log in RAM. It observed the frames available from the game before the relay and Wi-Fi connection.
 
 The 242.44-second phone recording matched its handset SHA-256 and decoded all 5,511 frames. Its 95th percentile interval was 65.30 ms. The longest was 148.44 ms. None exceeded 250 ms. The desktop observer saw 5,726 distinct publication times during the 240-second replay. None were more than 148.45 ms apart.

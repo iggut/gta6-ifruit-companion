@@ -135,6 +135,9 @@ def post_paint_patch(source, data):
     phone = source / "crates/pengvin-runtime/src/phone/mod.rs"
     if phone.is_file() and not phone.is_symlink():
         host = phone.read_bytes()
+        if host.count(b"mod penguins;\npub(crate) mod picture;\nmod places;") == 1:
+            data = data.replace(b" mod penguins;\n mod picture;\n mod places;",
+                                b" mod penguins;\n pub(crate) mod picture;\n mod places;", 1)
         rotation = (b"// It stays so once the app is closed, if the home can be turned too.\n"
                     b"                    open_apps(|o| o.hold(landscape && extras()));")
         edits = (b"let edits = if extras() { SECOND } else { 0 };\n"
@@ -151,6 +154,25 @@ def post_paint_patch(source, data):
     return data
 
 
+def readback_patch(source, data):
+    # d0ee89f1 starts the completion thread before submitting GPU work.
+    # Match its existing context without moving or changing that thread.
+    capture = source / "crates/pengvin-gpu/src/d3d12x/capture.rs"
+    if not capture.is_file() or capture.is_symlink():
+        return data
+    worker = (b"    let (hand, taken) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);\n"
+              b'    pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Background, '
+              b'"pengvin capture", 0, move || {\n'
+              b"        if let Ok(finish) = taken.recv() {")
+    if capture.read_bytes().count(worker) != 1:
+        return data
+    return data.replace(
+        b"     let job = ctx.send_once(ctx.graphics_queue(), waits, &[], |cmd| {\n"
+        b"         let layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;\n"
+        b"         let (image, view) = canvas.target();",
+        b" " + worker.replace(b"\n", b"\n "), 1)
+
+
 def needed_patches(source, files):
     def applies(data, *flags):
         return subprocess.run(["git", "apply", "--check", *flags], input=data,
@@ -162,6 +184,8 @@ def needed_patches(source, files):
     for name, data in files.items():
         if name == POST_PAINT:
             data = post_paint_patch(source, data)
+        elif name == CAMERA_READBACK:
+            data = readback_patch(source, data)
         if applies(data, "--reverse"):
             print(f"This renderer already includes {name}.")
         # Each optional patch must work on stock and alongside the patches
