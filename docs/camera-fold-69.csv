@@ -1,0 +1,4 @@
+clip,frames,seconds,fps,median_ms,p95_ms,max_ms,over250,excess250_ms,opening_step,longest_run,ties,repeats,jumps,worst_mean_error
+cover-shortcut,213,8.5242,24.99,40.0,40.0,50.87,0,0.0,2,212,0,0,1,0.443
+cover-repeat,81,3.238589,25.01,40.0,40.0,45.26,0,0.0,2,80,0,0,1,0.43
+cover-to-inner,686,27.445311,25.0,40.0,40.0,51.98,0,0.0,2,685,0,0,1,0.449

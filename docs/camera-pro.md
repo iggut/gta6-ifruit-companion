@@ -112,7 +112,7 @@ We tested both signed APKs with a moving picture in a disposable Android 16 emul
 
 A separate signed upgrade from build 68 preserved pairing, Last clip, the exact video bytes and the recording details. The upgraded app passed delayed-frame recovery, a camera route change and saving when moved to the background.
 
-The resize test changes the viewfinder inside the app. It does not establish the cause of the [earlier Fold7 miss](#physical-button-retest). The physical keys on build 69, an actual hinge transition during recording and live gameplay still need verification.
+The resize test changes the viewfinder inside the app. It does not establish the cause of the [earlier Fold7 miss](#physical-button-retest). A [physical Fold7 replay](#build-69-on-a-physical-fold7) checked the shortcut and display change in separate recordings.
 
 ### Build 69 foldable recording
 
@@ -128,6 +128,26 @@ In two fresh runs, the test decoded every frame with FFmpeg and found all five p
 | 2 | 160 | 12.760 s | 80 ms | 86.7 ms |
 
 The moving test picture arrived over loopback at a nominal 80 ms per frame. These measurements describe saved video continuity. They cannot establish Wi-Fi latency, live game performance or what happens when a physical Fold7 changes displays or locks.
+
+### Build 69 on a physical Fold7
+
+**Volume Down stopped a recording while Save and Retake were visible on the cover screen.** In a separate take, the Fold7 kept recording as it opened and saved one moving clip on the inner display. We have yet to combine the shortcut and display change in one live game recording.
+
+We replayed 300 recorded Vodka camera pictures in a loop at 25 fps through the packaged relay over router Wi-Fi. The temporary preview matched the signed build 69 APK's code and resources. Its package identity and signature differed. Both volume shortcuts were enabled and PC copy was off. Wireless ADB handled setup, observation and file transfer. There was no port forwarding or automated input during the takes.
+
+| [Recording](camera-fold-69.csv) | Frames | Duration | Longest interval | Longest run of consecutive source matches |
+| --- | ---: | ---: | ---: | ---: |
+| Cover, confirmed Volume Down stop | 213 | 8.524 s | 50.87 ms | 212 |
+| Cover, stop input unknown | 81 | 3.239 s | 45.26 ms | 80 |
+| Cover to inner display | 686 | 27.445 s | 51.98 ms | 685 |
+
+Both cover recordings sent one photo command each. Android showed the recording indicator turn off before the prompt cleared in both. The tester confirmed the first stop. Media volume was unchanged after that stop and one step lower at cleanup. The tester reported extra volume presses. We left the volume as found at cleanup.
+
+In the third take, Android reported the change from closed to fully open about 14 seconds after the first active recording sample. The display changed from 1080 × 2520 to 1968 × 2184 in the same app process. Recording continued for about 13 more seconds. The next close happened after Stop. These times come from polling and cannot measure the exact instant of a button press or hinge movement.
+
+All three files matched their phone SHA-256 hashes and decoded completely as silent 512 × 512 H.264. After the opening interval, every frame interval was 40 ms in all three files. The [picture comparison](../scripts/benchmark/README.md#native-camera-replay-order) found one skipped source position between the opening still and the second frame of each file. The recorder [starts with the displayed still](camera-start.md). Every subsequent match advanced by one, including all 100 frames from 12 to 16 seconds around the display change. This checks the saved video. A brief interruption on the phone display or a stall during live gameplay could still occur.
+
+We removed the preview and the three test files from the phone. The package and movie inventories matched their starting state.
 
 ### Build 68 photo controls
 
@@ -152,7 +172,7 @@ The REDMAGIC tester confirmed that both controls were clear and Volume Down stop
 
 **On the Fold7, check that the timer stops. If it keeps counting, tap the red Stop button.** The tester reported one missed Volume Down stop after taking a photo and used the on-screen button. That clip decoded to 400 frames over 16.66 seconds. The cause of the missed press is unknown.
 
-In a separate Fold7 preview with diagnostic logging, Camera Pro received Volume Down for both start and stop. The tester confirmed that the timer stopped. The 140-frame clip lasted 5.61 seconds. The prompt had cleared before recording began, so this test leaves physical stopping during the prompt unconfirmed on the Fold7. The diagnostic logging is absent from the distributed APK. Media volume stayed unchanged in all three retests.
+In a separate Fold7 preview with diagnostic logging, Camera Pro received Volume Down for both start and stop. The tester confirmed that the timer stopped. The 140-frame clip lasted 5.61 seconds. The prompt had cleared before recording began, so that run did not exercise a stop during the prompt. The [build 69 cover test](#build-69-on-a-physical-fold7) did. The diagnostic logging is absent from the distributed APK. Media volume stayed unchanged in all three retests.
 
 ### Build 67 shortcut checks
 

@@ -223,6 +223,20 @@ OPENBLAS_NUM_THREADS=1 python3 scripts/benchmark/clip_motion.py input.mp4 record
 
 The report includes [clip cadence](clips.py) and comparison against decoded 32 × 32 RGB reference thumbnails. `nearest_positions` counts distinct best matches by squared pixel distance. Similar source pictures can share a match. `max_mean_error` is the worst mean absolute per-channel discrepancy with the nearest match on a 0–255 scale. `visible_steps` counts transitions where mean absolute change reaches one intensity level. These checks help identify wrong pictures and frozen output. They cannot prove perfect frame identity.
 
+### Native camera replay order
+
+For short clips recorded with `clip_source.py --native`, keep the numbered source JPEGs and run the following command with the same folder. Use moving footage with visually distinct frames.
+
+```sh
+python3 scripts/benchmark/clip_sequence.py native-folder recordings/*.mp4
+```
+
+The [sequence check](clip_sequence.py) validates the 300 timed JPEGs, crops their top camera squares and compares each decoded recording frame to all 300 positions using 48 × 48 grayscale thumbnails. It reports [file timing](clips.py) and the following estimates.
+
+* `opening_step` measures the advance between the first two nearest matches modulo 300. A blank means a tie. The recorder can start on a displayed still and skip an earlier publication.
+* `longest_run` counts consecutive uniquely matched frames, including 299 → 0. A repeat, jump or tie breaks the run. `ties` counts ambiguous frames. `repeats` and `jumps` count adjacent unique matches that stayed at the same position or advanced by a value other than zero or one, including the opening step.
+* `worst_mean_error` is the largest mean absolute pixel difference from the nearest reference on a 0–255 scale. Similar pictures or compression can produce a wrong nearest match. Inspect the error and the frame intervals alongside the run length. A whole loop lost between pictures is invisible to the position check.
+
 ### Live Camera Pro recording
 
 Open the in-game camera. Use a separate desktop viewer on the relay host to observe the same native stream as the phones. Have an authenticated client request `/stream` with `X-iFruit-Camera-Timing: 1` and pipe the unbuffered multipart response body to the observer. Keep credentials and pictures out of logs. Only the desktop viewer should use a local connection. Verify the phones have LAN connections to the relay's HTTPS port, with no ADB port mappings.
