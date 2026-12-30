@@ -1,28 +1,28 @@
 //! FruitBridge's own tile and microphone picker. Android's picture has no
 //! hit targets here. Remote activation uses a second tap on the confirmed
-//! row and the app's original handler. USB requires physical confirmation.
+//! row and the app's original handler. Physical Android requires confirmation in game.
 use super::edit;
 use sha2::{Digest, Sha256};
 
-pub(super) fn supported(path: &str, source: &str) -> bool {
-    path == "fruitbridge.luau"
-        && format!("{:x}", Sha256::digest(source.as_bytes()))
-            == "ce849821fa7dc9da8e27f5f691a61c20e8f49576b26b83d4c503fd98e9539494"
-}
-
 pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
-    if !supported(path, source) {
+    if path != "fruitbridge.luau" {
         return None;
     }
+    let wireless = match format!("{:x}", Sha256::digest(source.as_bytes())).as_str() {
+        // 0.2.2 and 0.3.2 have different provider input loops.
+        "ce849821fa7dc9da8e27f5f691a61c20e8f49576b26b83d4c503fd98e9539494" => false,
+        "32d7bf5ca569f09fd49df4fbca169840b27601f4254a388b66318b303b2a0dcd" => true,
+        _ => return None,
+    };
     let mut s = source.to_owned();
     edit(
         &mut s,
         "local function close(reason)",
-        r#"local bound, remote, rows = pcall(function()
+        r#"local sdkReady, remote, rows = pcall(function()
     local sdk = require("ifruit_phone")
     return sdk.bind("fruitbridge", {poll_receipts=true}), sdk.layout()
 end)
-if not bound then remote, rows = nil, nil end
+if not sdkReady then remote, rows = nil, nil end
 local prompt, painted, paintedMics, firstMic, lastTick
 local function revoke()
     prompt, painted, paintedMics = nil, nil, nil
@@ -40,7 +40,7 @@ local function close(reason)
         .. (if prompt then ":confirm" else "")
 end
 local function localOnly(s)
-    -- The USB device could be this companion. Changing a live virtual
+    -- The physical device could be this companion. Changing a live virtual
     -- microphone can cycle it off and on in FruitBridge's original plugin.
     if s.picking then return provider == "virtual" or live.mic > 0 end
     return options[selected].provider ~= "virtual"
@@ -139,6 +139,11 @@ end
 local function drawMenu(s, w)
     if rows then rows.begin(w, 1080) end"#,
     )?;
+    let physical = if wireless {
+        "Connect physical Android?"
+    } else {
+        "Connect USB Android?"
+    };
     let title = r#"Draw.text("FruitBridge", left, 112, {size=48, face="bold", color=ink, max_width=width})"#;
     edit(
         &mut s,
@@ -146,7 +151,7 @@ local function drawMenu(s, w)
         &format!(
             r#"if prompt then
         local label = if s.picking then "Use microphone " .. prompt.row .. "?"
-            elseif prompt.localOnly then "Connect USB Android?" else "Start Virtual Android?"
+            elseif prompt.localOnly then "{physical}" else "Start Virtual Android?"
         local hint = if prompt.localOnly then "Press Enter in game. Back cancels." else "Tap the same row again. Back cancels."
         Draw.text(label, left, 98, {{size=32, face="bold", color=ink, max_width=width}})
         Draw.text(hint, left, 146, {{size=22, color=muted, max_width=width}})
@@ -155,6 +160,22 @@ local function drawMenu(s, w)
     end"#
         ),
     )?;
+    if wireless {
+        // Script-handled controller chords bypass both the plugin key
+        // queue and hit(). A call takes priority over a pending launch.
+        edit(
+            &mut s,
+            "local pad = shoulder.read(dt)",
+            "local pad = shoulder.read(dt)\n        if pad then hotkey = true end",
+        )?;
+        // The pairing screen has its own physical input loop. Retire the
+        // provider's page and its queued Back before entering that loop.
+        edit(
+            &mut s,
+            "        s.pairing = newPairing()",
+            "        revoke()\n        s.pairing = newPairing()",
+        )?;
+    }
     // Picker navigation normally recentres the list. Keep the row in its
     // original place between the first tap and the confirmation.
     edit(
@@ -201,17 +222,24 @@ local function drawMenu(s, w)
     )?;
     // Keep the original if/elseif priority. Compare the actual row and
     // mode after the launcher handles a key, including its end stops.
+    let dispatch = if wireless {
+        "    if s.attached and s.pairing then"
+    } else {
+        "    if s.attached and s.showing then"
+    };
     edit(
         &mut s,
-        "    if s.attached and s.showing then",
-        r#"    local play, at, picking
+        dispatch,
+        &format!(
+            r#"    local play, at, picking
     if s.attached and not s.showing then
         local closed
         closed, play = remoteInput(s, pressed, hotkey)
         if closed then return end
         at, picking = s.picking or selected, s.picking
     end
-    if s.attached and s.showing then"#,
+{dispatch}"#
+        ),
     )?;
     edit(
         &mut s,

@@ -16,6 +16,8 @@ local function exercise(noRemote, interrupt)
     local Draw = {
         begin_frame=nop, end_frame=nop, set_screen=nop, rect=nop, round_rect=nop, image=nop, native_call=nop,
         backend=function() return "game" end, width=function() return width end, height=function() return 1080 end,
+        count=function() return 0 end, measure=function(text) return #text * 10 end,
+        shape=nop, set_alpha=nop,
         text=function(text,x,y,style) w.draw[text] = {x=x,y=y,style=style} end,
     }
     local function call(name,_,a,b,c)
@@ -33,7 +35,7 @@ local function exercise(noRemote, interrupt)
         log=nop, joaat=function() return 1 end,
         time={clock=function() return w.t end},
         input={is_key_down=function(vk) return w.key==vk end,is_down=function(k) return w.key==k end,
-            pad_is_down=function(button) return w.pad==button end,pad_connected=function() return false end,
+            pad_is_down=function(button) return w.pad==button or w.modifier==button end,pad_connected=function() return false end,
             just_pressed=function(k) return false end},
         native={available=yes,call=call,handle_valid=function(e) return e~=nil and (e~="phone" or w.valid) end},
         gameui={available=yes,phone=phone,picture_load=function() return "icon" end},
@@ -52,6 +54,8 @@ local function exercise(noRemote, interrupt)
               elseif name=="fruitbridge.microphone.pick" then table.insert(w.events,"pick "..p.s)
               elseif name=="fruitbridge.screen.close" then table.insert(w.events,"close")
               elseif name=="fruitbridge.microphones" then table.insert(w.events,"list")
+              elseif name=="fruitbridge.tile" or name=="fruitbridge.body" then return
+              elseif name=="fruitbridge.answer" then table.insert(w.events,"answer "..p.s)
               elseif name=="fruitbridge.paused" or name=="fruitbridge.handset" then return
               else error("unexpected external action "..name) end
            end
@@ -70,6 +74,7 @@ local function exercise(noRemote, interrupt)
 -- INSERT SCRIPT
     end
     install()
+    local wireless = w.handlers["fruitbridge.paired"] ~= nil
     local function run(n)
         for i=1,n or 1 do
             w.t+=.02
@@ -132,6 +137,66 @@ local function exercise(noRemote, interrupt)
         return
     end
     assert(w.page.open and w.page.app=="fruitbridge" and w.page.action_receipts, "missing launcher receipts")
+    if interrupt=="pairing" or interrupt=="ring" or interrupt=="chord" then
+        if not wireless then return end
+        shown("USB or Wi-Fi")
+        tap(230)
+        feedback(true)
+        shown("Connect physical Android?")
+        run(35)
+        tap(230)
+        feedback(false)
+        expect("")
+        w.key="ENTER" run()
+        w.key=nil run(8)
+        expect("open physical")
+        if interrupt=="pairing" then
+            local before=w.page
+            send("back")
+            w.key="ENTER" run()
+            w.key=nil run(6)
+            shown("Pair over Wi-Fi")
+            assert(not w.page.open,"provider controls still active while pairing")
+            send("accept",nil,before)
+            send("back",nil,before)
+            run(5)
+            shown("Pair over Wi-Fi")
+            expect("")
+            feedback(false)
+            w.key="TAB" run()
+            w.key=nil run(10)
+            assert(not w.draw["Pair over Wi-Fi"] and w.page.open)
+            key("back") feedback(true)
+            expect("close")
+            shown("FruitBridge")
+            return
+        end
+        key("back") feedback(true)
+        expect("close")
+        run(7)
+        w.handlers["fruitbridge.keys"]({s="buttons=script\nanswer=PAGEUP\ndecline=PAGEDOWN\nanswer#=33:0:0\ndecline#=34:0:0"})
+        -- The fixture only draws the mod's synthetic call, without a receiver.
+        w.handlers["fruitbridge.ring"]({s="70416e6e610a48656c6c6f"})
+        run(10)
+        shown("ANSWER") shown("DECLINE")
+        tap(340) feedback(true)
+        run(35)
+        send("tap",340)
+        if interrupt=="chord" then
+            w.modifier,w.pad="LB","DPAD_RIGHT"
+            run()
+            w.modifier,w.pad=nil,nil
+            run(4)
+            expect("answer accept")
+        else
+            w.handlers["fruitbridge.key"]({s="decline"})
+            run(5)
+            expect("answer decline")
+        end
+        shown("FruitBridge")
+        feedback(false)
+        return
+    end
     if interrupt=="lost" then
         w.seen=27
         w.key="DOWN"
@@ -209,11 +274,11 @@ local function exercise(noRemote, interrupt)
     assert(w.draw["Virtual Android"].style.face=="bold")
     key("up") feedback(true)
     key("accept") feedback(true)
-    shown("Connect USB Android?")
+    shown(if wireless then "Connect physical Android?" else "Connect USB Android?")
     shown("Press Enter in game. Back cancels.")
     run(35)
     tap(230) feedback(false)
-    expect("") -- no remote USB connection
+    expect("") -- no remote physical connection
     key("back") feedback(true) run(6)
     shown("FruitBridge")
     tap(330) feedback(true)
@@ -314,5 +379,5 @@ exercise(true)
 exercise(false,"physical")
 exercise(false,"lost")
 exercise(false)
-for _,reason in {"mic","key","hand","target","stall","unload"} do exercise(false,reason) end
-print("FruitBridge launcher, confirmations, USB protection, microphone changes and provider isolation passed")
+for _,reason in {"mic","key","hand","target","stall","unload","pairing","ring","chord"} do exercise(false,reason) end
+print("FruitBridge launcher, confirmations, physical device protection, microphone changes and provider isolation passed")
