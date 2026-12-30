@@ -5,27 +5,60 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 vodka_src="${VODKA_SRC:-}"
 emulator=false
+mod_replays=false
 python="${PYTHON:-python3}"
 while (( $# > 0 )); do
     case "$1" in
+        --mod-replays)
+            mod_replays=true
+            shift
+            ;;
         --emulator)
             emulator=true
             shift
             ;;
         --vodka)
             if (( $# < 2 )); then
-                echo "Usage: $0 [--emulator] [--vodka <vodka-checkout>]" >&2
+                echo "Usage: $0 [--mod-replays] [--emulator] [--vodka <vodka-checkout>]" >&2
                 exit 2
             fi
             vodka_src="$2"
             shift 2
             ;;
         *)
-            echo "Usage: $0 [--emulator] [--vodka <vodka-checkout>]" >&2
+            echo "Usage: $0 [--mod-replays] [--emulator] [--vodka <vodka-checkout>]" >&2
             exit 2
             ;;
     esac
 done
+
+if [[ "$mod_replays" == true ]]; then
+    # Cargo runs in the crate directory. Resolve caller-relative paths once.
+    for name in IFRUIT_VISE_TEST_MODS IFRUIT_VICENET_CATALOG IFRUIT_LUAU; do
+        path=${!name:-}
+        if [[ $name == IFRUIT_LUAU ]]; then
+            if [[ ! -f $path || ! -x $path ]]; then
+                echo "Set IFRUIT_LUAU to the Luau interpreter executable." >&2
+                exit 2
+            fi
+        elif [[ ! -d $path ]]; then
+            echo "Set $name to a local directory. See docs/development.md." >&2
+            exit 2
+        fi
+        path=$(realpath -e -- "$path")
+        export "$name=$path"
+    done
+    # A successful exit alone would let a compiler or no-op stand in for Luau.
+    (
+        probe=$(mktemp --suffix=.luau)
+        trap 'rm -f -- "$probe"' EXIT
+        echo 'local n: number = 6; print(n * 7)' > "$probe"
+        if ! answer=$("$IFRUIT_LUAU" "$probe") || [[ $answer != 42 ]]; then
+            echo "IFRUIT_LUAU could not execute the Luau check." >&2
+            exit 2
+        fi
+    )
+fi
 
 cd -- "$repo"
 
@@ -61,6 +94,14 @@ cargo clippy --locked --manifest-path pengvin/ifruit-companion/Cargo.toml -p pen
 
 echo "==> Running PengVIn unit tests (-D warnings)"
 RUSTFLAGS="-D warnings" cargo test --manifest-path pengvin/ifruit-companion/Cargo.toml
+
+if [[ "$mod_replays" == true ]]; then
+    # The normal suites also consume these fixtures for both ViceNet versions
+    # and the generated notice writer. Only the installed VISE cases are ignored.
+    echo "==> Replaying VISE phone mods with Luau"
+    RUSTFLAGS="-D warnings" cargo test --offline --locked --manifest-path pengvin/ifruit-companion/Cargo.toml \
+        vise:: -- --ignored --nocapture
+fi
 
 echo "==> Checking direct taps in registered PengVIn apps"
 targets=pengvin/ifruit-companion/tests/phone-targets/Cargo.toml
