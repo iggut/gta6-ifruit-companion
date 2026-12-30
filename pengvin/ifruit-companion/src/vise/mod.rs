@@ -164,6 +164,18 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             files.push((path, s));
         }
     }
+    if files.iter().any(|(path, _)| *path == "palmshift_rt.luau") {
+        if let Some((_, orders)) = files.iter_mut().find(|(path, _)| *path == trap_offer::PATH)
+            && let Some(guarded) = trap_offer::search_orders(orders.clone())
+        {
+            *orders = guarded;
+        }
+        if let Some(script) =
+            original("vicehustling", trap_offer::DROPOFF).and_then(trap_offer::search_dropoff)
+        {
+            files.push((trap_offer::DROPOFF, script));
+        }
+    }
     let known = |id: &str, path: &str| original(id, path).filter(|s| supported(path, s));
     for (id, path, adapt) in [
         (
@@ -373,7 +385,7 @@ fn remove_stage(temp: &Path) {
         .iter()
         .map(|(_, path, _)| *path)
         .chain(marv::OUTPUTS)
-        .chain([estate::PATH])
+        .chain([estate::PATH, trap_offer::DROPOFF])
         .chain(extra)
     {
         if path.starts_with("lib/") && !real_lib {
@@ -790,14 +802,57 @@ mod tests {
         for &(id, path, _) in APPS {
             fs::copy(mods.join(id).join("scripts").join(path), stage.join(path)).unwrap();
         }
+        let dropoff = trap_offer::DROPOFF;
+        let src = mods.join("vicehustling/scripts").join(dropoff);
+        fs::copy(&src, stage.join(dropoff)).unwrap();
         let together = overlays(&mods, &stage);
-        assert_eq!(together.len(), APPS.len() + mail_count);
+        assert_eq!(together.len(), APPS.len() + mail_count + 1);
+        let (_, delivery) = together.iter().find(|(path, _)| *path == dropoff).unwrap();
+        // Without the supported Search producer neither consumer should
+        // change its normal keyboard handling, even with TRAP installed.
+        fs::remove_file(stage.join("palmshift_rt.luau")).unwrap();
+        let standalone = overlays(&mods, &stage);
+        assert!(!standalone.iter().any(|(path, _)| *path == dropoff));
+        assert!(standalone.iter().any(|(path, script)| {
+            *path == trap_offer::PATH && !script.contains("ifruit:palmshift_search_v1")
+        }));
+        fs::copy(
+            mods.join("palmshift/scripts/palmshift_rt.luau"),
+            stage.join("palmshift_rt.luau"),
+        )
+        .unwrap();
+        let custom = read(&src).unwrap() + "\n-- private";
+        assert!(trap_offer::search_dropoff(custom.clone()).is_none());
+        fs::write(stage.join(dropoff), custom).unwrap();
+        assert!(
+            !overlays(&mods, &stage)
+                .iter()
+                .any(|(path, _)| *path == dropoff)
+        );
         let (_, palm) = together
             .iter()
             .find(|(path, _)| *path == "palmshift_rt.luau")
             .unwrap();
         assert!(!palm.contains("0xDB,") && !palm.contains(",219}"));
         if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
+            let delivery_keys = include_str!("../../tests/trap-shortcuts.luau")
+                .replace(
+                    "-- INSERT LISTENERS",
+                    &delivery[delivery.find("local pv_drop_hits").unwrap()
+                        ..delivery.find("vise.log(TAG .. \"loaded\")").unwrap()],
+                )
+                .replace(
+                    "-- INSERT DISPATCH",
+                    &delivery[delivery.find("local act = want").unwrap()
+                        ..delivery.find("if (arrest ~= nil or taken ~= nil)").unwrap()],
+                );
+            let (_, orders) = together
+                .iter()
+                .find(|(path, _)| *path == trap_offer::PATH)
+                .unwrap();
+            let replies = include_str!("../../tests/trap-offer.luau")
+                .replace("-- INSERT SDK", MODULE)
+                .replace("-- INSERT SCRIPT", orders);
             let exercise = include_str!("../../tests/palmshift.luau")
                 .replace("-- INSERT SDK", MODULE)
                 .replace("-- INSERT SCRIPT", palm);
@@ -805,7 +860,7 @@ mod tests {
             let scaled = palm.contains("local basePrices,pricePercent=");
             fs::write(
                 &file,
-                format!("local scaled, sharedKeys = {scaled}, true\n{exercise}"),
+                format!("local scaled, sharedKeys = {scaled}, true\n{exercise}\n{replies}\n{delivery_keys}"),
             )
             .unwrap();
             assert!(

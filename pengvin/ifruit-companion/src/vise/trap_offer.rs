@@ -62,3 +62,47 @@ end
     );
     Some(s)
 }
+
+pub(super) const DROPOFF: &str = "drug_dropoff.luau";
+
+// PengVIn emits action IDs independently of the game's input mask. Drain
+// both consumers' private shortcut buffers when Palmshift drew Search.
+// Sample at consumption, not in the event callback (either event can arrive
+// first). The marker expires on the same tick, even if Palmshift unloads.
+// Leave explicit menu commands in 'want' and the original timers alone.
+fn guard(mut s: String, hits: &str, anchor: &str) -> Option<String> {
+    let declaration = format!("local {hits} = {{}}");
+    edit(
+        &mut s,
+        &declaration,
+        &format!(
+            r#"{declaration}
+pcall(vise.events.on, "ifruit:palmshift_search_v1", function(state)
+    if state == "active" then {hits}.ifruit_search = true end
+end)"#
+        ),
+    )?;
+    edit(
+        &mut s,
+        anchor,
+        &format!("if {hits}.ifruit_search then table.clear({hits}) end\n    {anchor}"),
+    )?;
+    Some(s)
+}
+
+pub(super) fn search_orders(orders: String) -> Option<String> {
+    guard(orders, "pv_order_hits", "local hit_deal = take_pv_order")
+}
+
+pub(super) fn search_dropoff(source: String) -> Option<String> {
+    if format!("{:x}", Sha256::digest(source.as_bytes()))
+        != "2fcd0fd6d9c38fe918218268ac932e3b3b46fea1fe730b35fb84e34e66b29e50"
+    {
+        return None;
+    }
+    guard(
+        source,
+        "pv_drop_hits",
+        r#"if pv_drop_hits["order_accept"] then"#,
+    )
+}

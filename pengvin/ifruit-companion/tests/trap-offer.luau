@@ -145,7 +145,37 @@ local function replay(scenario)
         assert(last.owner == first.owner and last.phase == "closed" and last.seconds == 0)
         assert(last.name == first.name and last.body == first.body and last.revision > first.revision)
     end
-    if scenario == "expiry" then
+    if scenario == "search_menu" then
+        emit("vicehustling:action", {id="order_accept"})
+        emit("ifruit:palmshift_search_v1", "active")
+        emit("drug_cmd", "o|no")
+        frame(2)
+        closed()
+        assert(not storage.queue and storage.line:match("|3|0|"))
+    elseif scenario == "search" then
+        -- Both event orders occur across scripts. Do not save a suppressed
+        -- shortcut for a later tick or restart the offer when Search ends.
+        for _, id in {"order_decline", "order_later", "order_accept", "toggle_dealing"} do
+            for _, early in {true, false} do
+                if early then emit("ifruit:palmshift_search_v1", "active") end
+                emit("vicehustling:action", {id=id})
+                if not early then emit("ifruit:palmshift_search_v1", "active") end
+                frame(2)
+                assert(text ~= "O|" and not storage.queue and reports[#reports].owner == first.owner
+                    and reports[#reports].phase == "open", "Search leaked " .. id)
+            end
+        end
+        for _ = 1, 2 * 43 do
+            emit("ifruit:palmshift_search_v1", "active")
+            frame()
+        end
+        assert(reports[#reports].seconds < first.seconds, "Search paused the countdown")
+        emit("ifruit:palmshift_search_v1", "other")
+        emit("vicehustling:action", {id="order_decline"})
+        frame(2)
+        closed()
+        assert(not storage.queue and storage.line:match("|3|0|"))
+    elseif scenario == "expiry" then
         frame(45 * 43)
         closed()
         assert(text == "O|" and not storage.queue and rings == 4)
@@ -190,6 +220,10 @@ local function replay(scenario)
         if scenario == "decline" then assert(not storage.queue and storage.line:match("|3|0|"))
         else assert(storage.queue:match(if scenario=="later" then "|120$" else "|0$")) end
     end
+end
+if sharedKeys then
+    replay("search")
+    replay("search_menu")
 end
 for _, scenario in {"sdk", "missing", "full", "accept", "later", "decline", "menu",
     "physical", "quiet", "withdraw", "expiry", "unload"} do replay(scenario) end

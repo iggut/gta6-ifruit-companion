@@ -123,6 +123,8 @@ end
 
 The handset sends one replacement of up to 20 uppercase ASCII letters, digits, spaces or hyphens. An empty string clears the filter. Keep the search page open and let the player choose when to continue. Keep the original controls available for older clients and for players who prefer them.
 
+**Shared keyboard on PengVIn.** Each successful draw of the attached Palmshift Search page emits `ifruit:palmshift_search_v1` with the string `active`. PengVIn's game input mask alone cannot stop shortcuts that a VISE plugin publishes independently. With the supported scripts installed together, the VICEHUSTLING order and delivery handlers discard pending shortcuts at their next dispatch. They keep explicit menu commands and the original timer. The marker lasts for one dispatch, so closing Search or unloading Palmshift needs no separate unlock event.
+
 To check message delivery while typing, put [catalog-notice.luau](tests/catalog-notice.luau) in a disposable profile’s `.pengvin/data/vise/user-scripts` directory with PhoneComms and Palmshift enabled. Open **Filters → Search**, tap the field and type `comet`. Wait for Marina’s message about six seconds after entering Search. With phone sounds on, expect one chime, a preview above the editor and the draft still focused. Submit from the keyboard and check the filter. Remove the script after testing.
 
 ## Scrolling a list

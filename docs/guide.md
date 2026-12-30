@@ -291,6 +291,8 @@ On standby, tap a message or call preview without buttons to dismiss it locally.
 
 On PengVIn, leave the paired Android app open with iFruit put away. When a supported mod sends a request, the card shows the app, sender, message and time left. Scroll to read longer messages. Tap **Accept**, **Later** or **Decline** to send your choice to the mod. In TRAP, **Later** uses VICEHUSTLING’s configured delay.
 
+If a TRAP request arrives while you’re typing in **Palmshift → Filters → Search** on PengVIn, the timer keeps running. With the [supported mod versions](phone-mods.md#typing-during-live-trap-requests), desktop **N**, **H** and **Y** type letters in Search. To answer on Android, leave Search and put iFruit away. The request will appear on standby if there’s still time. The desktop shortcuts work again outside Search.
+
 Incoming calls take priority. If the request is still open after the call, you can reply then. The mod’s timer keeps running during the call. You can also tap the wallpaper to open iFruit and use the normal menus.
 
 ### Phone sounds
