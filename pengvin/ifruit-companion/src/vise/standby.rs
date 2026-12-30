@@ -102,12 +102,18 @@ impl Report {
     }
 }
 
+// Both offsets are sampled by the host at authenticated socket receipt.
+// A renewal never rewrites the handset revision or restarts the tap clock.
+enum Admission {
+    Current(u32),
+    Previous(u32),
+    Text,
+}
+
 struct Request {
     socket: u64,
     revision: u32,
-    // Offset from the original call report, sampled on the host when the
-    // authenticated tap arrives. No Android clock or client-supplied age.
-    received_ms: Option<u32>,
+    admission: Admission,
     action: &'static str,
     at: Instant,
 }
@@ -374,11 +380,20 @@ impl Actions {
                 (Phase::Connected, "hangup") => "hangup",
                 _ => return false,
             };
+            let offset = now.saturating_duration_since(c.updated).as_millis() as u32;
+            let admission = if c.report.offer.is_some() {
+                Admission::Text
+            } else if revision == c.report.revision {
+                Admission::Current(offset)
+            } else if revision.checked_add(1) == Some(c.report.revision) {
+                Admission::Previous(offset)
+            } else {
+                return false;
+            };
             c.pending = Some(Request {
                 socket,
                 revision,
-                received_ms: (c.report.offer.is_none() && c.report.revision == revision)
-                    .then(|| now.saturating_duration_since(c.updated).as_millis() as u32),
+                admission,
                 action,
                 at: now,
             });
@@ -404,14 +419,13 @@ impl Actions {
     fn take_payload(&self, enabled: bool, now: Instant) -> Option<(&'static str, Value)> {
         self.with_live(now, |c| {
             let p = c.pending.take()?;
-            // A new heartbeat of the same phase must not turn the wait
-            // for the script thread into network delay. Previous-revision
-            // taps and text offers keep their original grace period.
-            let current = if p.received_ms.is_some() {
-                c.report.revision == p.revision
-                    || p.revision.checked_add(1) == Some(c.report.revision)
-            } else {
-                c.accepts(p.revision, now)
+            // Allow at most one heartbeat since the displayed revision.
+            // A tap admitted in GRACE already spent that renewal.
+            let previous = p.revision.checked_add(1) == Some(c.report.revision);
+            let current = match p.admission {
+                Admission::Current(_) => c.report.revision == p.revision || previous,
+                Admission::Previous(_) => previous,
+                Admission::Text => c.accepts(p.revision, now),
             };
             if !enabled || !current || now.saturating_duration_since(p.at) > TAP {
                 return None;
@@ -426,8 +440,10 @@ impl Actions {
                 if let Some(token) = c.report.dialer {
                     data["dialer"] = json!(token);
                 }
-                if let Some(offset) = p.received_ms {
-                    data["received_ms"] = json!(offset);
+                match p.admission {
+                    Admission::Current(ms) => data["received_ms"] = json!(ms),
+                    Admission::Previous(ms) => data["renewed_ms"] = json!(ms),
+                    Admission::Text => return None,
                 }
                 "ifruit:call_input_v1"
             };
@@ -608,11 +624,50 @@ mod tests {
         report(&calls, 42, 4, "ringing", at(1200));
         assert!(!calls.queue(3, id, 2, "answer", at(1200)));
         assert!(calls.queue(3, id, 3, "answer", at(1210)));
+        calls.disconnect(3);
         assert!(calls.take(true, at(1301)).is_none());
         assert!(!calls.queue(3, id, 3, "answer", at(1301)));
         assert!(calls.queue(3, id, 4, "decline", at(1301)));
         assert!(calls.take(true, at(1552)).is_none());
         assert!(!calls.queue(3, id, 4, "decline", at(1701)));
+    }
+
+    #[test]
+    fn call_grace_is_checked_at_receipt_even_when_the_next_frame_is_late() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (dispatch, renew, valid) in [
+            (615, false, true),
+            (750, false, true),
+            (751, false, false),
+            (615, true, false),
+        ] {
+            let calls = Actions::default();
+            report(&calls, 42, 1, "connected", start);
+            let id = calls.version(start).unwrap().0;
+            report(&calls, 42, 2, "connected", at(400));
+            assert!(calls.queue(7, id, 1, "hangup", at(500)));
+            if renew {
+                report(&calls, 42, 3, "connected", at(600));
+            }
+            let event = calls.take(true, at(dispatch));
+            assert_eq!(event.is_some(), valid);
+            if let Some(body) = event {
+                let event: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(
+                    event["payload"],
+                    json!({"owner":42, "revision":1,
+                    "phase":"connected", "action":"hangup", "renewed_ms":100})
+                );
+            }
+            assert!(calls.take(true, at(dispatch)).is_none());
+        }
+        let offers = Actions::default();
+        offers.offer(&text_offer(41, 1, 15).to_string(), start);
+        let id = offers.version(start).unwrap().0;
+        offers.offer(&text_offer(41, 2, 14).to_string(), at(400));
+        assert!(offers.queue(7, id, 1, "accept", at(499)));
+        assert!(offers.take(true, at(501)).is_none());
     }
 
     #[test]

@@ -398,7 +398,8 @@ def verified_package():
 # Only the checked VISE 0.9.8 library is supported. Preserve line endings and
 # keep a byte-for-byte original outside the scripts tree, including on retry.
 COMMS = "843f04a13a14cce2f59d864b6f6c7dfc2521ad511a81316375e1858bf880796b"
-CONTROLLED = "3863947093259cfe7b56f7e3015663cadc9e00f07bf0ece0eb61fd9082ac16ef"
+PREVIOUS_CONTROLLED = "3863947093259cfe7b56f7e3015663cadc9e00f07bf0ece0eb61fd9082ac16ef"
+CONTROLLED = "0ff03ee37d67d2cdeed5fa2d55ca9bdfc957d9b78ceab45ee252ad4b1779d75f"
 
 
 def call_library(root):
@@ -455,7 +456,13 @@ def manage_calls(root, vault, action):
               "Unexpected PhoneComms backup.")
     original = read(backup) if saved else current
     adapted = with_controls(original)
-    check(current in (original, adapted), "PhoneComms changed. Preserved the library and backup.")
+    # Only upgrade the exact earlier adapter with its verified backup.
+    # Mixed or externally changed line endings still count as edits.
+    previous = saved and digest(current.replace(b"\r\n", b"\n")) == PREVIOUS_CONTROLLED
+    if previous:
+        lf = current.replace(b"\r\n", b"\n")
+        previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
+    check(previous or current in (original, adapted), "PhoneComms changed. Preserved the library and backup.")
     if action == "enable-calls":
         if not saved:
             with backup.open("xb") as file:
@@ -558,7 +565,9 @@ def manage(action, root):
                 print("Installed release:", MANUAL_RELEASES[current])
         if plain(vault, directory=True) and plain(member(vault, "phone-comms-original.bin")):
             library = read(call_library(root)).replace(b"\r\n", b"\n")
-            print("PhoneComms:", {CONTROLLED: "call controls enabled", COMMS: "original library"}.get(
+            print("PhoneComms:", {CONTROLLED: "call controls enabled",
+                                 PREVIOUS_CONTROLLED: "older controls, run enable-calls to update",
+                                 COMMS: "original library"}.get(
                 digest(library), "changed externally"))
         if previous in MANUAL_RELEASES:
             print("Rollback would restore:", MANUAL_RELEASES[previous])

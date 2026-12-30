@@ -98,7 +98,7 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(library.read_bytes(), b"custom script")
 
-    def test_scoped_calls_reversible_and_tamper_safe(self):
+    def call_source(self):
         if "IFRUIT_PHONE_COMMS" in os.environ:
             source = Path(os.environ["IFRUIT_PHONE_COMMS"]).read_bytes()
         else:
@@ -106,6 +106,37 @@ class Installer(unittest.TestCase):
             if len(libraries) != 1:
                 self.skipTest("build the pinned VISE SDK or provide IFRUIT_PHONE_COMMS")
             source = libraries[0].read_bytes()
+        return source
+
+    def test_call_upgrade_requires_pinned_bytes_matching_endings_and_backup(self):
+        source = self.call_source().replace(b"\r\n", b"\n")
+        library = self.call_fixture(source)
+        backup = self.vault / "phone-comms-original.bin"
+        self.invoke("install")
+        self.invoke("enable-calls")
+        adapted = library.read_bytes()
+        # Simulate an earlier pinned adapter without vendoring the SDK.
+        previous = adapted + b"-- earlier controls\n"
+        pin = runpy.run_path(str(self.script))["PREVIOUS_CONTROLLED"]
+        self.script.write_text(self.script.read_text().replace(pin, digest(previous)))
+        for changed in (previous + b" ", previous.replace(b"\n", b"\r\n", 1)):
+            library.write_bytes(changed)
+            self.invoke("enable-calls", False)
+            self.assertEqual(library.read_bytes(), changed)
+        library.write_bytes(previous)
+        self.assertIn("older controls", self.invoke("status"))
+        self.invoke("enable-calls")
+        self.assertEqual(library.read_bytes(), adapted)
+        self.assertEqual(backup.read_bytes(), source)
+        library.write_bytes(previous)
+        self.invoke("disable-calls")
+        self.assertEqual(library.read_bytes(), source)
+        library.write_bytes(previous)
+        self.invoke("enable-calls", False)
+        self.assertFalse(backup.exists())
+
+    def test_scoped_calls_reversible_and_tamper_safe(self):
+        source = self.call_source()
         library = self.call_fixture(source)
         backup = self.vault / "phone-comms-original.bin"
         self.invoke("install")

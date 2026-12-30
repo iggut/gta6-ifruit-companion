@@ -81,6 +81,15 @@ local function matches_call(p, t)
     if age < 0 then return false end
     local current = p.revision == remote.revision
     local previous = remote.previousAt and p.revision == remote.revision - 1
+    -- Already one revision behind at host receipt. Measure the 100 ms
+    -- grace from the renewal, then bound game delivery independently.
+    if p.renewed_ms ~= nil then
+        local ms = p.renewed_ms
+        if not previous or p.received_ms ~= nil or remote.at - remote.previousAt > 0.5
+            or type(ms) ~= "number" or ms % 1 ~= 0 or ms < 0 or ms > 100 then return false end
+        local delay = age - ms / 1000
+        return delay >= 0 and delay < 0.251
+    end
     if p.received_ms == nil then
         return (current and age <= 0.5)
             or (previous and age <= 0.1 and remote.at - remote.previousAt <= 0.5)

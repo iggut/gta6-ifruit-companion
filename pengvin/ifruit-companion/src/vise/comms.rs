@@ -487,6 +487,33 @@ tick(0.14)
 last("closed")
 assert(contact:call_info().phase == "ringing" and contact:decline())
 
+-- A previous-revision tap reached the host within 100 ms of renewal.
+-- Only the delay from host receipt to game delivery can exceed that grace.
+local function renewed(p, ms, received)
+    listener({owner=p.owner, phase=p.phase, revision=p.revision, action="answer",
+        renewed_ms=ms, received_ms=received})
+end
+previous = slow_call()
+clock += 0.14
+renewed(previous, 88)
+tick(0.12)
+assert(contact:call_info().phase == "connected", "lost tap admitted just after renewal")
+assert(contact:hangup())
+previous = slow_call()
+clock += 0.06
+renewed(previous, 99) -- future
+renewed(last("ringing"), 30) -- current, not previous
+renewed(previous, 30, 390) -- ambiguous
+for _, bad in {false, "20", -1, 101, 20.5, 0/0} do
+    renewed(previous, bad)
+end
+tick(0.12)
+assert(contact:call_info().phase == "ringing")
+clock += 0.10
+renewed(previous, 20) -- delayed by 260 ms
+tick(0.1)
+assert(contact:call_info().phase == "ringing" and contact:decline())
+
 -- A different script can replace the one native slot without reporting
 -- to iFruit. Only our remote offer closes. The mod still owns local keys.
 assert(contact:call_incoming())
