@@ -107,7 +107,6 @@ impl Report {
 enum Admission {
     Current(u32),
     Previous(u32),
-    Text,
 }
 
 struct Request {
@@ -381,9 +380,7 @@ impl Actions {
                 _ => return false,
             };
             let offset = now.saturating_duration_since(c.updated).as_millis() as u32;
-            let admission = if c.report.offer.is_some() {
-                Admission::Text
-            } else if revision == c.report.revision {
+            let admission = if revision == c.report.revision {
                 Admission::Current(offset)
             } else if revision.checked_add(1) == Some(c.report.revision) {
                 Admission::Previous(offset)
@@ -425,13 +422,16 @@ impl Actions {
             let current = match p.admission {
                 Admission::Current(_) => c.report.revision == p.revision || previous,
                 Admission::Previous(_) => previous,
-                Admission::Text => c.accepts(p.revision, now),
             };
             if !enabled || !current || now.saturating_duration_since(p.at) > TAP {
                 return None;
             }
             c.sent = Some(now);
             let mut data = json!({"owner":c.report.owner,"revision":p.revision,"action":p.action});
+            match p.admission {
+                Admission::Current(ms) => data["received_ms"] = json!(ms),
+                Admission::Previous(ms) => data["renewed_ms"] = json!(ms),
+            }
             let topic = if let Some(app) = c.report.app() {
                 data["app"] = json!(app);
                 "ifruit:offer_input_v1"
@@ -439,11 +439,6 @@ impl Actions {
                 data["phase"] = json!(c.report.phase);
                 if let Some(token) = c.report.dialer {
                     data["dialer"] = json!(token);
-                }
-                match p.admission {
-                    Admission::Current(ms) => data["received_ms"] = json!(ms),
-                    Admission::Previous(ms) => data["renewed_ms"] = json!(ms),
-                    Admission::Text => return None,
                 }
                 "ifruit:call_input_v1"
             };
@@ -662,12 +657,44 @@ mod tests {
             }
             assert!(calls.take(true, at(dispatch)).is_none());
         }
+    }
+
+    #[test]
+    fn timed_reply_keeps_socket_receipt_across_at_most_one_refresh() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (receipt, dispatch, renew, valid) in [
+            (499, 501, false, true),
+            (500, 750, false, true),
+            (499, 750, false, false),
+            (499, 710, true, false),
+        ] {
+            let offers = Actions::default();
+            let report = |rev, ms| offers.offer(&text_offer(41, rev, 14).to_string(), at(ms));
+            report(1, 0);
+            let id = offers.version(start).unwrap().0;
+            report(2, 400);
+            assert!(offers.queue(7, id, 1, "accept", at(receipt)));
+            if renew {
+                report(3, 700);
+            }
+            let sent = offers.take(true, at(dispatch));
+            assert_eq!(sent.is_some(), valid);
+            if let Some(body) = sent {
+                let event: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(
+                    event["payload"],
+                    json!({"owner":41, "app":"TRAP",
+                    "revision":1, "action":"accept", "renewed_ms":receipt-400})
+                );
+            }
+            assert!(offers.take(true, at(dispatch)).is_none());
+        }
         let offers = Actions::default();
         offers.offer(&text_offer(41, 1, 15).to_string(), start);
         let id = offers.version(start).unwrap().0;
         offers.offer(&text_offer(41, 2, 14).to_string(), at(400));
-        assert!(offers.queue(7, id, 1, "accept", at(499)));
-        assert!(offers.take(true, at(501)).is_none());
+        assert!(!offers.queue(7, id, 1, "accept", at(501)));
     }
 
     #[test]

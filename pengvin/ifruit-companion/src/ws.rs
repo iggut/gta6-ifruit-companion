@@ -1109,7 +1109,9 @@ mod tests {
         assert!(send(&second, old, 2, "later").is_some());
         assert!(send(&second, current(), 2, "decline").is_none());
         announce(3);
-        let event: Value = serde_json::from_str(&take().unwrap()).unwrap();
+        let mut event: Value = serde_json::from_str(&take().unwrap()).unwrap();
+        let payload = event["payload"].as_object_mut().unwrap();
+        assert!(payload.remove("received_ms").unwrap().as_u64().unwrap() <= 500);
         assert_eq!(
             event,
             json!({"name":"ifruit:offer_input_v1","payload":{"app":"TRAP","owner":92,"revision":2,"action":"decline"}})

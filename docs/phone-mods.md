@@ -10,7 +10,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
-| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. [REDMAGIC search and PhoneComms interruptions on both phones](#redmagic-search-and-call-interruptions) passed. [Typing during live TRAP requests](#typing-during-live-trap-requests) and [Accept and Later](#trap-bookings-and-active-jobs) passed on both phones. [Delivery navigation](#trap-delivery-navigation) respected player pins on both phones while parked. | Check input and alerts on supported versions. |
+| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. [REDMAGIC search and PhoneComms interruptions on both phones](#redmagic-search-and-call-interruptions) passed. [Typing during live TRAP requests](#typing-during-live-trap-requests) and [Accept and Later](#trap-bookings-and-active-jobs) passed on both phones. [Delivery navigation](#trap-delivery-navigation) respected player pins. [Moving deliveries and payment](#moving-deliveries-and-payment) showed a missed first tap. Both phones accepted on the first tap in the [Wi-Fi retest](#moving-delivery-retest-over-wi-fi). | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
 | Contacts and native calls | [Fold7 with Heist Hotline loaded](#heist-hotline-and-contacts-on-pengvin) | [Fold7 and REDMAGIC on stock Vodka with VISE](#contacts-and-native-calls-on-vodka) passed navigation, outgoing call protection and a synthetic PhoneComms handoff. |
 | Heist Hotline 0.4.1 | [Contacts and outgoing calls on Fold7](#heist-hotline-and-contacts-on-pengvin) passed with the mod loaded. Yasmani was locked. | No port verified here. |
@@ -395,7 +395,7 @@ The [optional adapter](../vodka/asi/INSTALL.md#optional-android-call-controls) s
 
 VISE gives each mod its own script environment. The adapter runs inside the owning script. A press carries the current call and phase. The game thread checks the owner again before acting. Normal game keys take priority. A delayed press, conflicting owners or loss of focus can discard the action. Check the call screen before tapping again.
 
-**Taps during a call update.** PhoneComms normally refreshes the same call every 400 ms. If a tap refers to the immediately preceding update, the PC must receive it within 100 ms of the refresh. Earlier builds checked that deadline again when the game thread ran. A tap arriving 88 ms after a refresh could be lost if the game handled it at 140 ms. The [host queue](../pengvin/ifruit-companion/src/vise/standby.rs) now reports when the tap arrived. The [call script](../pengvin/ifruit-companion/src/vise/phone_controls.luau) checks that offset and allows up to 250 ms for delivery. It still rejects another refresh, a changed phase or a different owner. A final check at the input poll gives local controls priority. Text offers keep their existing deadlines.
+**Taps during a call update.** PhoneComms normally refreshes the same call every 400 ms. If a tap refers to the immediately preceding update, the PC must receive it within 100 ms of the refresh. Earlier builds checked that deadline again when the game thread ran. A tap arriving 88 ms after a refresh could be lost if the game handled it at 140 ms. The [host queue](../pengvin/ifruit-companion/src/vise/standby.rs) now reports when the tap arrived. The [call script](../pengvin/ifruit-companion/src/vise/phone_controls.luau) checks that offset and allows up to 250 ms for delivery. It still rejects another refresh, a changed phase or a different owner. A final check at the input poll gives local controls priority. The [text offer update](#replies-during-a-request-refresh) followed separately.
 
 **Desktop checks.** We ran separate private Proton profiles of stock Vodka 0.9.0-rc.2 and experimental Bogdy VIctory AMD fac3da1a. Both used ASI `62078857044603aeec1242ccae218946d7309448d67d4679b11f957347347dc9`. An authenticated WebSocket client stayed on standby without first opening the phone. In the initial implementation the call rang in the game and timed out before the client saw controls. The corrected build keeps ordinary wake blocked during a first call and checks gameplay and focus independently for scoped input.
 
@@ -705,9 +705,55 @@ We repeated the test with the packaged library (`a50f15eb4bd1`), VISE 1.2.2-peng
 | Fold7 cover, set a pin during a 210 m delivery | The pin took priority. After clearing it, the game no longer showed the road path. The phone showed a direct bearing and 152 m straight-line distance, with no stale turn. |
 | Fold7 cover, repeat with a different delivery | The 549 m road route returned after clearing the pin and was still visible 20 seconds later. We set the pin again and cancelled the job. The 1.1 km pin survived. Clearing it returned the dashboard to **Set a waypoint**. |
 
-The vehicle stayed parked, so these checks cover destination changes and cancellation. Driving through turns and rerouting remain unverified. The [script replay](../pengvin/ifruit-companion/tests/trap-shortcuts.luau) checks walk-ups, job end and script unload. The [host tests](../pengvin/ifruit-companion/src/vise/trap_route.rs) check invalid reports and expiry after three seconds without an update. The game exited cleanly. Both phone package lists and all 1,008 protected file checksums matched their starting values.
+The vehicle stayed parked, so these checks cover destination changes and cancellation. The [moving tests](#moving-deliveries-and-payment) followed separately. The [script replay](../pengvin/ifruit-companion/tests/trap-shortcuts.luau) checks walk-ups, job end and script unload. The [host tests](../pengvin/ifruit-companion/src/vise/trap_route.rs) check invalid reports and expiry after three seconds without an update. The game exited cleanly. Both phone package lists and all 1,008 protected file checksums matched their starting values.
 
-**Still open.** Check completed deliveries and payouts, physical controllers, audible chimes, the Fold7 inner display, other mod combinations and ports on other runners. The PhoneComms interruption checks above used one vehicle and test contacts.
+### Moving deliveries and payment
+
+**PengVIn, December 30.** We kept the same game and mod versions, packaged library (`a50f15eb4bd1`) and build 73 previews. We accepted two requests from the real mod in a disposable game profile over router Wi-Fi. A test script used VISE’s driving task to steer the player’s vehicle toward each destination. We compared screenshots of the game and phones with host samples taken about every 280 ms. The counts include repeated readings. They measure neither frame rate nor latency.
+
+| Phone | Host readings during the delivery | What we saw | Game wallet |
+| --- | --- | --- | --- |
+| REDMAGIC | 433 over 121 s | The 458 m route began with a left turn. The driver took another path. The phone switched to a U-turn, then a right turn with 669 m to go. It showed **Arrived** at the stop, 2.8 m from the destination. | $0 → $55 |
+| Fold7 cover | 813 over 228 s | The 841 m route began with a U-turn in 216 m. The dashboard changed as the route changed. At a traffic light the phone showed zero speed with a left turn ahead. It showed **Arrived** at the stop, 3.0 m from the destination. | $55 → $65 |
+
+On both phones another incoming request temporarily replaced the directions. After it expired the dashboard returned without a tap. **Arrived** indicates proximity only. We waited for the mod to report the customer seated, with no other offer open. One desktop Y press in the isolated game triggered each handover. We recorded one inventory deduction event, one cash event and one completed sale per job. The change in the game wallet matched each order. Both screens returned to **Set a waypoint**. The game exited cleanly. Both previews were removed, both iFruit package inventories matched and all 1,008 protected file checksums were unchanged.
+
+The first automated **Accept** tap on REDMAGIC left the card open. We confirmed that the mod had received no reply, then tapped again on the same offer. That produced one reply and one job. The first Fold7 tap worked. The logs cannot pinpoint where the first REDMAGIC tap was lost.
+
+### Replies during a request refresh
+
+**PengVIn.** We reproduced a separate timing problem in the [host queue](../pengvin/ifruit-companion/src/vise/standby.rs) and [offer replay](../pengvin/ifruit-companion/tests/trap-offer.luau). A reply on the preceding revision reached the host 99 ms after refresh. The old deadline was checked again at 101 ms and the reply was discarded. We cannot tell whether that explains the missed REDMAGIC tap above.
+
+The host now records the time of receipt. The [helper](../pengvin/ifruit-companion/src/vise/ifruit_phone.luau) checks that time against the same request and allows a bounded delay before the mod polls. The [timing rules](../pengvin/ifruit-companion/VISE.md#standby-requests) preserve the 100 ms limit for receiving a tap on the preceding revision. They also preserve the mod’s own expiry and local input priority.
+
+**Live game retest.** Two rebuilds produced identical archives. We loaded the new library (`9738956a2769`) in a separate game and used an authenticated local WebSocket client to control when each reply reached the host. A disposable VISE app issued 18 requests through the packaged helper. Each had a new owner. We delayed the next input poll by at least 50 ms after the callback and repeated the following six cases three times.
+
+| Trial | Observed result |
+| --- | --- |
+| Accept, Later and Decline on the preceding revision | All nine replies reached the host 71–88 ms after refresh. The mod polled at 141–170 ms and received each choice once. |
+| Later on the current revision | All three replies were delivered once. |
+| Accept with a local action pending at the poll | All three local actions took priority. |
+| Accept on the preceding revision, deliberately sent 115 ms after seeing the refresh | No callback reached the helper. All three requests expired. |
+
+We then used the installed TRAP handler. One **Accept** reached the host 83 ms after refresh and started one job. We cancelled it after checking the start. The game exited cleanly and all 1,008 protected file checksums matched. The timing retest covered the game and helper locally.
+
+### Moving delivery retest over Wi-Fi
+
+**PengVIn, December 30.** We verified the loaded library against the new package (`9738956a2769`). We repeated the [moving test](#moving-deliveries-and-payment) on the signed build 73 previews over router Wi-Fi with no ADB tunnels. Both automated **Accept** taps worked on the first attempt. These two observations cannot establish a first-tap success rate.
+
+| Phone | Host receipt | Delivery and handover |
+| --- | --- | --- |
+| REDMAGIC | Preceding revision, 47 ms after refresh | The 291 m route initially called for a left turn, then changed to a right. One completed sale raised the game wallet from $0 to $17. |
+| Fold7 cover | Current revision, 202 ms after its report | The phone showed a 493 m route and counted down to a right turn. One completed sale raised the game wallet from $17 to $82. |
+
+Both phones showed arrival before the customer was ready. Wait for the game’s handover prompt. After payment both returned to **Set a waypoint**. We removed the previews, verified both iFruit package inventories and checked all 1,008 protected files after a clean exit.
+
+The [Android replay](../android/tests/DriveTraceTest.java) compares [31 observations](drive-trap-screens.csv) with [829 local status samples](drive-trap-pg.csv.gz). Each observation matched at least one sample in its own capture window. The windows span screenshot capture or an accessibility read, so they cannot establish display latency. The timestamps are relative to the first host sample, rounded to 10 ms for host polling.
+
+- We transcribed 10 REDMAGIC and 14 Fold7 screenshots into the same wording as the dashboard labels. The rows marked `crop` check the displayed speed and instructions.
+- Three REDMAGIC and four Fold7 accessibility reads returned labels at arrival or after payment. Two earlier recorder calls failed to import an image library and five moving reads returned no usable UI hierarchy. They are excluded. Moving accessibility announcements and audible screen-reader output remain unverified.
+
+**Still open.** Check manual driving, on-foot handovers, physical controllers, audible chimes, the Fold7 inner display, other mod combinations and ports on other runners. The PhoneComms interruption checks above used one vehicle and test contacts.
 
 ## Garage Lens preview checks
 

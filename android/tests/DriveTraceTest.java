@@ -103,6 +103,11 @@ public class DriveTraceTest {
     }
 
     private static void replay(String run, String game, int labels, int crops) throws IOException {
+        replay(run, game, labels, crops, labels, crops);
+    }
+
+    private static void replay(String run, String game, int foldLabels, int foldCrops,
+                               int redLabels, int redCrops) throws IOException {
         List<String> observations = Files.readAllLines(DOCS.resolve("drive-" + run + "-screens.csv"));
         var trace = readings(run + "-" + game);
         boolean hasUnits = observations.get(0).endsWith(",units,dashboard");
@@ -146,6 +151,8 @@ public class DriveTraceTest {
                 }
             }
             int expected = run.equals("fold") ? (device.equals("REDMAGIC") ? 2 : 1) : 0;
+            int labels = device.equals("Fold7") ? foldLabels : redLabels;
+            int crops = device.equals("Fold7") ? foldCrops : redCrops;
             if (descriptions != labels || images != crops || mismatches != expected)
                 throw new AssertionError("Incomplete observations for " + run + " " + game + " " + device);
         }
@@ -157,6 +164,7 @@ public class DriveTraceTest {
         replay("fold", "pg", 24, 3);
         replay("wait", "pg", 10, 0);
         replay("wait", "vod", 52, 0);
-        System.out.println("Drive replay verified 235 in-window matches and 3 documented differences");
+        replay("trap", "pg", 4, 14, 3, 10);
+        System.out.println("Drive replay verified 266 in-window matches and 3 documented differences");
     }
 }

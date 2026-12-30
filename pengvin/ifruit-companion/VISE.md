@@ -331,6 +331,8 @@ Use an app name of 1–24 ASCII letters, digits, spaces, hyphens or underscores 
 
 The helper refreshes a live request every 400 ms. The host hides controls after 1.4 seconds without a refresh. It only accepts fresh taps on the same request with the game focused and iFruit put away. Conflicting requests, a call or changing the text invalidate pending taps. A notification by itself never enables these buttons.
 
+The host checks the tap when it arrives. It accepts the current revision for up to 500 ms, or the immediately preceding revision within 100 ms of a refresh. A reply that arrives in time has up to 250 ms to reach the helper. The mod must still poll within 100 ms of delivery. The same request must remain eligible throughout, and the tap cannot cross a second refresh. Older hosts omit the receipt time, so the helper checks freshness again when the mod polls. These limits never extend the mod’s countdown.
+
 To try it, copy [phone-offers.luau](tests/phone-offers.luau) into a disposable profile's `.pengvin/data/vise/user-scripts` directory with PhoneComms enabled. Open iFruit and stow it. Wait for a call to interrupt the first request, decline the call and choose **Later** on the returning card. Accept the second request and decline the third. Check the VISE log for one reply to each.
 
 ## Phone sounds

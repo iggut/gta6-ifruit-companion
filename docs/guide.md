@@ -295,6 +295,8 @@ If a TRAP request arrives while you’re typing in **Palmshift → Filters → S
 
 For a [supported TRAP delivery on PengVIn](phone-mods.md#trap-delivery-navigation), get in a vehicle and put iFruit away to see directions on Android. Your map pin takes priority. Clear it in the game to follow the active delivery again. If the game has no matching road route, **Direct to pin** shows the direction and straight-line distance. Walk-ups and future bookings don’t set a destination.
 
+**Arrived** means you’re within 35 m. Wait for the in-game handover prompt before completing the delivery. If you’re using the car, give the customer time to get in. The dashboard clears the delivery route when the job ends.
+
 Incoming calls take priority. If the request is still open after the call, you can reply then. The mod’s timer keeps running during the call. You can also tap the wallpaper to open iFruit and use the normal menus.
 
 ### Phone sounds

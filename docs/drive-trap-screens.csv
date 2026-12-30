@@ -1,0 +1,32 @@
+runner,trial,device,source,start_ms,end_ms,units,dashboard
+pg,rideai,REDMAGIC,accessibility,85087,87348,km,0 kilometres per hour. At waypoint
+pg,arrived,REDMAGIC,accessibility,94090,96335,km,0 kilometres per hour. At waypoint
+pg,paid,REDMAGIC,accessibility,105698,108006,km,0 kilometres per hour. Set a waypoint
+pg,rideag,Fold7,accessibility,201799,204011,km,0 kilometres per hour. At waypoint
+pg,rideai,Fold7,accessibility,209314,211472,km,0 kilometres per hour. At waypoint
+pg,arrived,Fold7,accessibility,214154,216338,km,0 kilometres per hour. At waypoint
+pg,paid,Fold7,accessibility,225583,227758,km,0 kilometres per hour. Set a waypoint
+pg,rideaa-screen,REDMAGIC,crop,39516,40346,km,0 kilometres per hour. Turn left in 61 m · 291 m remaining
+pg,rideab-screen,REDMAGIC,crop,40660,41484,km,0 kilometres per hour. Turn left in 61 m · 291 m remaining
+pg,rideac-screen,REDMAGIC,crop,44707,45554,km,7 kilometres per hour. Turn right in 55 m · 266 m remaining
+pg,ridead-screen,REDMAGIC,crop,45882,46673,km,8 kilometres per hour. Turn right in 56 m · 268 m remaining
+pg,rideae-screen,REDMAGIC,crop,49854,50720,km,0 kilometres per hour. Turn right in 58 m · 269 m remaining
+pg,rideaf-screen,REDMAGIC,crop,62435,63288,km,0 kilometres per hour. Turn right in 2 m · 214 m remaining
+pg,rideag-screen,REDMAGIC,crop,66496,67305,km,32 kilometres per hour. Turn right in 140 m · 195 m remaining
+pg,rideah-screen,REDMAGIC,crop,79746,80560,km,13 kilometres per hour. At waypoint
+pg,rideai-screen,REDMAGIC,crop,83838,84690,km,0 kilometres per hour. At waypoint
+pg,rideaj-screen,REDMAGIC,crop,87466,88300,km,0 kilometres per hour. At waypoint
+pg,rideaa-screen,Fold7,crop,149536,150833,km,0 kilometres per hour. Turn right in 481 m · 493 m remaining
+pg,ridexa-screen,Fold7,crop,160384,161232,km,41 kilometres per hour. Turn right in 404 m · 416 m remaining
+pg,rideab-screen,Fold7,crop,162493,163491,km,41 kilometres per hour. Turn right in 383 m · 395 m remaining
+pg,ridexb-screen,Fold7,crop,163432,164549,km,41 kilometres per hour. Turn right in 372 m · 385 m remaining
+pg,rideac-screen,Fold7,crop,166682,167699,km,41 kilometres per hour. Turn right in 336 m · 348 m remaining
+pg,ridexc-screen,Fold7,crop,166747,167433,km,41 kilometres per hour. Turn right in 336 m · 348 m remaining
+pg,ridexd-screen,Fold7,crop,169643,170729,km,41 kilometres per hour. Turn right in 299 m · 312 m remaining
+pg,ridexe-screen,Fold7,crop,172934,173728,km,40 kilometres per hour. Turn right in 264 m · 276 m remaining
+pg,ridead-screen,Fold7,crop,179643,180533,km,41 kilometres per hour. Turn right in 187 m · 200 m remaining
+pg,rideae-screen,Fold7,crop,183740,184553,km,41 kilometres per hour. Turn right in 147 m · 159 m remaining
+pg,rideaf-screen,Fold7,crop,196472,197349,km,25 kilometres per hour. At waypoint
+pg,rideag-screen,Fold7,crop,200583,201415,km,0 kilometres per hour. At waypoint
+pg,rideah-screen,Fold7,crop,204129,204853,km,0 kilometres per hour. At waypoint
+pg,rideai-screen,Fold7,crop,208128,208924,km,0 kilometres per hour. At waypoint

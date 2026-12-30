@@ -332,15 +332,38 @@ function API.offer(app)
         if not t or t < c.seen then return false end
         local age = t - c.at
         return age <= 0.5 and (revision == c.revision
-            or (age <= 0.1 and c.previous ~= nil and revision == c.previous))
+            or (age <= 0.1 and c.previousAt ~= nil and revision == c.revision - 1))
+    end
+    -- The host checks the revision on socket receipt. Reconstruct that
+    -- instant against this exact report, never against a newer request.
+    local function admitted(c, d, t)
+        if not t or t < c.seen then return false end
+        local renewed = d.renewed_ms ~= nil
+        local ms = if renewed then d.renewed_ms else d.received_ms
+        if ms == nil then return fresh(c, d.revision, t) end -- older host
+        if type(ms) ~= "number" or ms % 1 ~= 0 or ms < 0 then return false end
+        local previous = c.previousAt and d.revision == c.revision - 1
+        local at = c.at
+        if renewed then
+            if not previous or d.received_ms ~= nil or ms > 100 then return false end
+        else
+            if ms > 500 then return false end
+            if previous then
+                at = c.previousAt
+                if at + ms / 1000 > c.at then return false end
+            elseif d.revision ~= c.revision then return false end
+        end
+        local delay = t - at - ms / 1000
+        return delay >= 0 and delay < 0.251 -- host rounds down to milliseconds
     end
     local function receive(d)
         local c = current
         if not c or c.pending or type(d) ~= "table" or d.app ~= app or d.owner ~= c.owner
             or (d.action ~= "accept" and d.action ~= "later" and d.action ~= "decline") then return end
         local t = now()
-        if fresh(c, d.revision, t) then
-            c.pending = { action=d.action, revision=d.revision, at=t }
+        if admitted(c, d, t) then
+            local timed = d.received_ms ~= nil or d.renewed_ms ~= nil
+            c.pending = { action=d.action, revision=d.revision, at=t, timed=timed }
         end
     end
     local start = now()
@@ -384,12 +407,12 @@ function API.offer(app)
         c.seen = t
         local p = c.pending
         c.pending = nil
-        if p and t >= p.at and t - p.at <= 0.1 and fresh(c, p.revision, t) then
+        if p and t >= p.at and t - p.at <= 0.1 and (p.timed or fresh(c, p.revision, t)) then
             close()
             return p.action
         end
         if t - c.at >= 0.4 then
-            c.previous = if t - c.at <= 0.5 then c.revision else nil
+            c.previousAt = if t - c.at <= 0.5 then c.at else nil
             c.at = t
             report(c, seconds)
         end

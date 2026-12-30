@@ -108,6 +108,42 @@ local function replay(scenario)
         send(original, "accept")
         send(reports[11], "decline")
         assert(step() == "decline" and reports[12].phase == "closed")
+        -- Freeze the host receipt offset. Polling after the handover window
+        -- must not discard a timely reply or resurrect an expired request.
+        local function delayed(offset, after, want, options)
+            local opts = options or {}
+            clock = 0
+            phone = assert(sdk().offer(app))
+            assert(step() == nil)
+            local r = reports[#reports]
+            clock = 0.41
+            assert(step() == nil)
+            local event = {app=app, owner=r.owner, revision=r.revision, action="later",
+                renewed_ms=offset, received_ms=opts.received}
+            clock = after
+            handlers["ifruit:offer_input_v1"](event)
+            clock += opts.wait or 0.01
+            if opts.replace then item = {} end
+            local result = phone.step(item, name, body, opts.seconds or 9, opts.busy or false)
+            assert(result == want, "unexpected handover at " .. tostring(after) .. " offset " .. tostring(offset))
+            assert(step() == nil)
+            phone.close()
+        end
+        delayed(99, 0.511, "later")
+        delayed(100, 0.72, "later")
+        delayed(nil, 0.61, "later", {received=398})
+        delayed(nil, 0.61, nil)
+        delayed(101, 0.49, nil)
+        delayed(80, 0.48, nil)
+        delayed(80, 0.55, nil, {received=0})
+        delayed(80, 0.75, nil)
+        delayed(80, 0.55, nil, {seconds=0})
+        delayed(80, 0.55, nil, {busy=true})
+        delayed(80, 0.55, nil, {replace=true})
+        delayed(80, 0.55, nil, {wait=0.11})
+        delayed(nil, 0.55, nil, {received=420})
+        delayed("80", 0.55, nil)
+        delayed(1.5, 0.55, nil)
         vise.time = nil
         assert(api.offer(app) == nil)
         return
