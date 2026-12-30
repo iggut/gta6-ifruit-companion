@@ -434,6 +434,7 @@ void tick(void *, double) {
         case 0: phoneEvents.sendWallpaper(h, payload, len); break;
         case 1: phoneEvents.sendTrap(h, payload, len); break;
         case 2: phoneEvents.sendFolder(h, payload, len); break;
+        case 3: phoneEvents.sendPalmshift(h, payload, len); break;
         }
     }
     int16_t rx = static_cast<int16_t>(std::clamp(input.x, -1.0f, 1.0f) * 32767.0f);

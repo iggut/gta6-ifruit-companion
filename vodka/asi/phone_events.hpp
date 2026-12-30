@@ -15,7 +15,7 @@ class PhoneEvents {
     };
     std::array<vise_handle_t, topics.size()> handles{};
     vise_handle_t calls{}, wallpaper{}, page{};
-    vise_handle_t handoff{}, folder{}, folder_controls{}, palmshift{}, trap_page{}, trap_open{}, trap_controls{};
+    vise_handle_t handoff{}, folder{}, folder_controls{}, palmshift{}, palm_controls{}, trap_page{}, trap_open{}, trap_controls{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -65,6 +65,8 @@ public:
         if (vise_handle_valid(folder) && h->emit_event)
             observe("ifruit:folder_v1", folder_controls);
         observe("Palmshift.Inventory9.command", palmshift);
+        if (vise_handle_valid(palmshift) && h->emit_event)
+            observe("ifruit:palmshift_v1", palm_controls);
         observe("drug_menu", trap_page);
         if (vise_handle_valid(trap_page)) observe("drug_menu_open", trap_open);
         if (vise_handle_valid(trap_open) && h->emit_event)
@@ -99,6 +101,12 @@ public:
                h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
     }
 
+    bool sendPalmshift(const vise_host_api_v1 *h, const char *json, size_t len) const {
+        constexpr std::string_view topic = "ifruit:palmshift_input_v1";
+        return active.load() && vise_handle_valid(palm_controls) && json && len && len <= 2048 &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
+    }
+
     bool sendFolder(const vise_host_api_v1 *h, const char *json, size_t len) const {
         constexpr std::string_view topic = "ifruit:folder_input_v1";
         return active.load() && vise_handle_valid(folder_controls) && json && len && len <= 2048 &&
@@ -107,7 +115,7 @@ public:
 
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
-        for (auto *entry : {&folder_controls, &folder, &handoff, &palmshift, &trap_controls, &trap_open, &trap_page}) {
+        for (auto *entry : {&folder_controls, &folder, &handoff, &palm_controls, &palmshift, &trap_controls, &trap_open, &trap_page}) {
             if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
             *entry = {};
         }

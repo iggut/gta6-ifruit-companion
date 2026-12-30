@@ -163,6 +163,38 @@ pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
     }
 }
 
+pub(super) fn canvas_page(
+    bridge: &crate::server::Bridge,
+    channel: crate::canvas_input::Channel,
+    revision: u32,
+    editor: bool,
+    full: bool,
+) {
+    use crate::canvas_input::{Channel, INPUT};
+    use std::sync::atomic::Ordering::Acquire;
+    if revision == 0 {
+        return;
+    }
+    let owner = match channel {
+        Channel::Palmshift => Some(Signal::Palmshift),
+        Channel::Folder => Some(Signal::Folder),
+        _ => None,
+    };
+    let now = mono_ms();
+    let mut canvas = CANVAS.lock().unwrap();
+    let mut input = INPUT.lock().unwrap();
+    if let Some(owner) = owner
+        && bridge.app_screen.load(Acquire)
+        && bridge.has_viewer()
+        && bridge.visible.load(Acquire)
+        && !bridge.camera_active.load(Acquire)
+        && canvas.resume_menu(owner, capture_route(false), now)
+    {
+        input.start(channel);
+    }
+    input.page(channel, revision, editor, full, now);
+}
+
 pub(super) fn canvas_event(event: Signal) {
     let mut canvas = CANVAS.lock().unwrap();
     let route = capture_route(false);
@@ -170,6 +202,7 @@ pub(super) fn canvas_event(event: Signal) {
     match event {
         Signal::Wallpaper => INPUT.lock().unwrap().start(Channel::Wallpaper),
         Signal::Folder => INPUT.lock().unwrap().start(Channel::Folder),
+        Signal::Palmshift => INPUT.lock().unwrap().start(Channel::Palmshift),
         Signal::Trap => INPUT.lock().unwrap().start(Channel::Trap),
         Signal::TrapClosed
             if canvas.requires_adapter(route, mono_ms()) && canvas.interactive(route) =>

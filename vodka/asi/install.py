@@ -550,6 +550,99 @@ def with_trap(original):
     return result if original == data else result.replace(b"\n", b"\r\n")
 
 
+PALMSHIFT = "90cf41e7214cc7dfac0a69b6afe6b10c04eb1fda9db4695b1905b6b098cc5841"
+WIRED_PALMSHIFT = "a5c337003f12df27637f0c04c825e6e715053970ccc84609a4cab942cfde1aa7"
+
+
+def palmshift_script(root):
+    folder = member(root, "scripts")
+    check(plain(folder, directory=True), "Missing VISE scripts folder.")
+    path = member(folder, "palmshift_rt.luau")
+    check(plain(path) and path.stat().st_nlink == 1 and path.stat().st_size <= 256 * 1024,
+          "Expected a single regular Palmshift RT script.")
+    return path
+
+
+def with_palmshift(original):
+    data = original.replace(b"\r\n", b"\n")
+    check(digest(data) == PALMSHIFT and original in (data, data.replace(b"\n", b"\r\n")),
+          "Unknown or modified Palmshift RT script. Use Palmshift RT 2.0.0.")
+    helper = read(Path(__file__).with_name("palmshift_controls.txt")).replace(b"\r\n", b"\n")
+    result = data
+
+    def replace(anchor, value, count=1):
+        nonlocal result
+        check(result.count(anchor) == count, "Unexpected Palmshift RT layout.")
+        result = result.replace(anchor, value)
+
+    replace(b"local function clean()", b'''local touch={boxes={},revision=0}
+local function forget_touch()
+    touch.page,touch.sent,touch.pending=nil,nil,nil
+end
+local function clean()
+    forget_touch()''')
+    replace(b"local function stop(reason)", b"local function stop(reason)\n    forget_touch()")
+    replace(b"local function input()", helper + b"\nlocal function input()")
+    replace(b'press(88,"X")', b'shortcut', 4)
+    replace(b'press(0xDB,"X")', b'shortcut')
+    gate = b"    if registration and registration.sent then return end"
+    replace(gate, gate + b'''
+    -- VICEHUSTLING treats even polling [ as a request to mask game controls.
+    -- Keep the X pad edge and the alphabet loop for physical typing.
+    local shortcut=if mode=="search" then padEdges.X
+        elseif mode=="registered" or mode=="fleet" or mode=="grid" or mode=="details" then press(88,"X") else false
+    if back or yes or dx~=0 or dy~=0 or shortcut then
+        touch.pending=nil
+    else
+        local key,index=read_touch()
+        if index then
+            if mode=="grid" then
+                focus=if index>0 then 0 else -1
+                if index>0 then pos=index end
+            else row=index end
+        end
+        if key=="A" then yes=true
+        elseif key=="B" then back=true
+        elseif key=="X" then shortcut=true
+        elseif key=="up" then dy=-1
+        elseif key=="down" then dy=1
+        elseif key=="left" then dx=-1
+        elseif key=="right" then dx=1 end
+    end''')
+    # Register targets while drawing. Disabled buttons and gaps stay inert.
+    for anchor, after in (
+        (b'local function page()', b'    table.clear(touch.boxes)'),
+        (b'local function button(i,y,label,value,h,selected)', b'''    if mode=="registered" then
+        hit(28,y,562,h or 78,if i==1 then "X" else "B")
+    elseif not (mode=="nativeBuy" and i==1 and registration and not registration.ready) then
+        hit(28,y,562,h or 78,"A",i)
+    end'''),
+        (b'local selected=(j==1)==native', b'        if not selected then hit(28+(j-1)*285,137,277,55,if j==1 then "left" else "right") end'),
+        (b'local on=index==row', b'        hit(28,y,562,163,"A",index)'),
+        (b'    tabs(true)', b'    hit(340,968,250,48,"X")'),
+        (b'D.rect(28,135,562,55,if focus==-1 then mint else card)', b'''        hit(28,135,52,55,"left",-1)
+        hit(80,135,207,55,"right",-1)
+        hit(287,135,303,55,"A",-1)'''),
+        (b'local on=focus==0 and j==pos', b'            hit(x,y,275,220,"A",j)'),
+        (b'D.rect(28,901,562,61,if focus==1 then mint else card)', b'        hit(28,901,562,61,"X")'),
+        (b'D.rect(x,y,61,72,if j==row then mint else card)', b'            hit(x,y,61,72,"X",j)'),
+        (b'D.round_rect(28,y,562,311,19,if row==j then mint else card)', b'            hit(28,y,562,311,"A",j)'),
+        (b'if not owned() then footer="< >  Palmshift" end', b'            if msg=="" and not issue then hit(28,1012,562,68,if owned() then "X" else "right") end'),
+        (b'if not ok then error(err) end\n    warm+=1', b'    publish()'),
+    ):
+        replace(anchor, anchor + b"\n" + after)
+    replace(b'text("X  +     B  "..T("delete").."     A  OK",38,788,26,ink,551)', b'''for j,label in {"X  +","B  "..T("delete"),"A  OK"} do
+            local x=36+(j-1)*189
+            D.rect(x,765,172,76,card)
+            text(label,x+12,788,26,ink,148)
+            hit(x,765,172,76,if j==1 then "X" elseif j==2 then "B" else "A")
+        end''')
+    replace(b'if not refreshAccount(dt) and attached and age>0.25 then input() end',
+            b'if refreshAccount(dt) then forget_touch() elseif attached and age>0.25 then input() else touch.pending=nil end')
+    check(digest(result) == WIRED_PALMSHIFT, "Wrong Palmshift adapter. Extract the complete ZIP.")
+    return result if original == data else result.replace(b"\n", b"\r\n")
+
+
 APPS = "9b3f2e2bac99d8c7a708e5988442f93fa9795cc7958f5f4d459569893e90edb8"
 WIRED_APPS = "11cae8a49e62a93c2836b26a6bc2ff7b0b4d9bd832c2ff46a58240d11e592cc2"
 
@@ -579,12 +672,16 @@ def with_apps(original):
     return result if original == data else result.replace(b"\n", b"\r\n")
 
 
-ADAPTERS = ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper",
+ADAPTERS = ("enable-palmshift", "disable-palmshift", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper",
             "enable-trap", "disable-trap", "enable-apps", "disable-apps")
 
 
 def manage_adapter(root, vault, action):
-    if action.endswith("-apps"):
+    if action.endswith("-palmshift"):
+        name, locate, adapt = "Palmshift", palmshift_script, with_palmshift
+        filename, expected, previous_digest = "palmshift-original.bin", PALMSHIFT, None
+        enabled = "Palmshift touch enabled."
+    elif action.endswith("-apps"):
         name, locate, adapt = "VISE Apps", folder_library, with_apps
         filename, expected, previous_digest = "apps-original.bin", APPS, None
         enabled = "Apps touch enabled."
@@ -718,6 +815,9 @@ def manage(action, root):
                   "matches this package" if current == EXPECTED else "different managed build")
             if current in MANUAL_RELEASES:
                 print("Installed release:", MANUAL_RELEASES[current])
+        if plain(vault, directory=True) and plain(member(vault, "palmshift-original.bin")):
+            wired = digest(read(palmshift_script(root)).replace(b"\r\n", b"\n"))
+            print("Palmshift touch enabled." if wired == WIRED_PALMSHIFT else "Check Palmshift backup.")
         if plain(vault, directory=True) and plain(member(vault, "apps-original.bin")):
             wired = digest(read(folder_library(root)).replace(b"\r\n", b"\n"))
             print("Apps touch enabled." if wired == WIRED_APPS else "Check Apps backup.")
@@ -761,6 +861,9 @@ def manage(action, root):
               "Install this package first or finish the interrupted operation.")
         if action.startswith("enable-"):
             verified_package()
+        if action == "enable-palmshift":
+            check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "PalmshiftInventory.asi")),
+                  "Install Palmshift RT on stock Vodka first.")
         if action == "enable-apps":
             check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "vise-phone-folder.asi")),
                   "Install VISE Apps on stock Vodka first.")
@@ -798,6 +901,8 @@ def manage(action, root):
         if action in ADAPTERS:
             manage_adapter(root, vault, action)
             return
+        if action in ("remove", "rollback") and plain(member(vault, "palmshift-original.bin")):
+            manage_adapter(root, vault, "disable-palmshift")
         if action in ("remove", "rollback") and plain(member(vault, "apps-original.bin")):
             manage_adapter(root, vault, "disable-apps")
         if action in ("remove", "rollback") and plain(member(vault, "trap-original.bin")):

@@ -309,12 +309,12 @@ unsafe extern "C" fn companion_phone_event(
                 full: bool,
             }
             if let Ok(page) = serde_json::from_slice::<Page>(payload) {
-                canvas_input::INPUT.lock().unwrap().page(
+                phone_companion::canvas_page(
+                    bridge,
                     channel,
                     page.revision,
                     page.editor,
                     page.full,
-                    mono_ms(),
                 );
             }
             return;

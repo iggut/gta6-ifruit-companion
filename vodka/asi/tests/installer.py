@@ -193,6 +193,56 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(script.read_bytes(), original)
 
+    def palmshift_fixture(self, source):
+        script = self.root / "Scripts" / "PalmShift_RT.luau"
+        script.parent.mkdir(exist_ok=True)
+        script.write_bytes(source)
+        (self.plugins / "PalmshiftInventory.asi").write_bytes(PE)
+        (self.base / "palmshift_controls.txt").write_bytes(
+            SOURCE.with_name("palmshift_controls.luau").read_bytes())
+        self.invoke("install")
+        return script
+
+    def test_palmshift_rejects_unknown_and_linked_scripts(self):
+        script = self.palmshift_fixture(b"custom")
+        self.assertIn("Unknown or modified", self.invoke("enable-palmshift", False))
+        script.with_suffix(".original").hardlink_to(script)
+        self.assertIn("regular", self.invoke("enable-palmshift", False))
+        self.assertFalse((self.vault / "palmshift-original.bin").exists())
+        self.assertEqual(script.read_bytes(), b"custom")
+
+    @unittest.skipUnless(os.environ.get("IFRUIT_PALMSHIFT"), "provide Palmshift RT 2.0.0")
+    def test_palmshift_round_trip(self):
+        data = Path(os.environ["IFRUIT_PALMSHIFT"]).read_bytes().replace(b"\r\n", b"\n")
+        script = self.palmshift_fixture(data)
+        backup = self.vault / "palmshift-original.bin"
+        for original in (data, data.replace(b"\n", b"\r\n")):
+            script.write_bytes(original)
+            self.invoke("enable-palmshift")
+            wired = script.read_bytes()
+            self.assertIn(b"ifruit:palmshift_v1", wired)
+            self.assertEqual(b"\r" in original, b"\r" in wired)
+            self.assertEqual(backup.read_bytes(), original)
+            self.invoke("enable-palmshift")
+            self.assertEqual(script.read_bytes(), wired)
+            self.assertIn("Palmshift touch enabled", self.invoke("status"))
+            if os.environ.get("IFRUIT_LUAU"):
+                replay = self.base / "palmshift.luau"
+                harness = Path(__file__).with_name("palmshift.luau").read_bytes()
+                replay.write_bytes(harness.replace(b"-- INSERT_LOCAL_SCRIPT", wired))
+                subprocess.run([os.environ["IFRUIT_LUAU"], replay], check=True, timeout=10)
+            script.write_bytes(wired + b" ")
+            self.invoke("remove", False)
+            self.assertTrue(self.target.exists())
+            self.assertEqual(script.read_bytes(), wired + b" ")
+            script.write_bytes(wired)
+            self.invoke("disable-palmshift")
+            self.assertEqual(script.read_bytes(), original)
+            self.assertFalse(backup.exists())
+        self.invoke("enable-palmshift")
+        self.invoke("remove")
+        self.assertEqual(script.read_bytes(), original)
+
     def trap_fixture(self, source):
         script = self.root / "Scripts" / "Drug_Menu.luau"
         script.parent.mkdir(exist_ok=True)

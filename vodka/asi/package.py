@@ -41,6 +41,7 @@ files = {
     "install.py": (here / "install.py").read_bytes().replace(
         b"@ASI_SHA256@", hashlib.sha256(asi).hexdigest().encode()
     ).replace(b"@APK_SHA256@", hashlib.sha256(apk).hexdigest().encode()),
+    "palmshift_controls.txt": (here / "palmshift_controls.luau").read_bytes(),
     "folder_controls.txt": (here / "folder_controls.luau").read_bytes(),
     "trap_controls.txt": (here / "trap_controls.luau").read_bytes(),
     "wallpaper_controls.txt": (here / "wallpaper_controls.luau").read_bytes(),
@@ -125,7 +126,7 @@ entry = {
             "install": [{"from": manifest["files"][0], "to": "{exe}/plugins/"}],
             "keep_on_update": [],
             "changelog": {
-                "en": "Driving directions, Camera Pro and VISE Apps support. Install the bundled Android update. The manager installs only the plugin. The optional Apps and TRAP touch helpers require the separate checked installer."
+                "en": "Driving directions, Camera Pro and VISE Apps support. Install the bundled Android update. The manager installs only the plugin. The optional Apps, Palmshift and TRAP touch helpers require the separate checked installer."
             },
         }
     ],

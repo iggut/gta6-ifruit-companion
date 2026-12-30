@@ -100,6 +100,7 @@ impl Canvas {
     pub(crate) fn interactive(&self, route: u32) -> bool {
         self.folder(route)
             || self.wallpaper(route)
+            || (route != 0 && self.route == route && self.owner == Some(Signal::Palmshift))
             || (route != 0
                 && self.route == route
                 && self.owner == Some(Signal::Trap)
@@ -119,6 +120,22 @@ impl Canvas {
         self.request.is_some_and(|(_, expected, at)| {
             expected == route && route != 0 && now.saturating_sub(at) < 2000
         })
+    }
+
+    // A viewer can reconnect while the menu keeps drawing. Its original open
+    // event won't repeat. Only a new page report on an unclaimed app surface
+    // can request a rebind. enter() still waits for a fresh canvas readback.
+    pub(crate) fn resume_menu(&mut self, owner: Signal, route: u32, now: u64) -> bool {
+        if !matches!(owner, Signal::Palmshift | Signal::Folder)
+            || route == 0
+            || self.route != route
+            || self.owner.is_some()
+            || self.opening(route, now)
+        {
+            return false;
+        }
+        self.signal(owner, route, now);
+        true
     }
 
     pub(crate) fn enter(&mut self, old: u32, route: u32, now: u64) {
@@ -163,6 +180,32 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_menu_waits_for_a_new_capture_and_cannot_take_another_app() {
+        let mut c = Canvas::default();
+        c.signal(Signal::Palmshift, 2, 10);
+        c.enter(2, 3, 15);
+        assert!(!c.resume_menu(Signal::Palmshift, 3, 20));
+        // The previous display was retired while the script kept drawing.
+        c.enter(6, 7, 500);
+        assert!(!c.interactive(7));
+        assert!(!c.resume_menu(Signal::Palmshift, 3, 510));
+        assert!(!c.resume_menu(Signal::Trap, 7, 520));
+        assert!(c.resume_menu(Signal::Palmshift, 7, 530));
+        assert!(!c.interactive(7));
+        assert!(!c.resume_menu(Signal::Folder, 7, 535));
+        c.enter(7, 8, 540);
+        assert!(c.interactive(8));
+        assert!(!c.folder(8));
+        c.signal(Signal::Trap, 8, 550);
+        c.enter(8, 9, 560);
+        assert!(!c.resume_menu(Signal::Palmshift, 9, 580));
+        c.enter(11, 12, 700);
+        assert!(c.resume_menu(Signal::Folder, 12, 710));
+        c.enter(12, 13, 720);
+        assert!(c.folder(13));
+    }
 
     #[test]
     fn only_a_confirmed_folder_return_can_finish_a_held_back() {
@@ -320,6 +363,7 @@ mod tests {
         assert!(!watch.opening(5, 120));
         assert!(!watch.wallpaper(5));
         assert!(!watch.folder(5));
+        assert!(watch.interactive(5));
         for now in (150..800).step_by(50) {
             assert!(!watch.restored(5, now, now / 50));
         }

@@ -59,8 +59,18 @@ By default, **Apps** works like a controller. Swipe toward an icon, then tap to 
 
 1. Run `python3 install.py enable-apps "/path/to/runner"` from the same extracted ZIP. The installer backs up the original `scripts/lib/vise_phone_folder_app.luau` and checks the exact version. It leaves custom versions alone.
 2. Run `python3 install.py status "/path/to/runner"` and check for **Apps touch enabled**. Start the game, connect the phone and open **Apps**.
-3. Tap an unlocked icon or its label to open that app. You can still swipe to move the highlight or use Back to leave. Blank space does nothing. Each app has its own controls. Enable TRAP separately below if you want direct taps inside it too.
+3. Tap an unlocked icon or its label to open that app. You can still swipe to move the highlight or use Back to leave. Blank space does nothing. Each app has its own controls. Enable Palmshift or TRAP separately below if you want direct taps inside it too.
 4. Before updating VISE Apps, close the game and run `python3 install.py disable-apps "/path/to/runner"`. Removing or rolling back Companion also restores the original library. If the library changed, back up your edits before restoring it.
+
+### Tap cars in Palmshift RT
+
+By default on stock Vodka, swipe to move and tap to select the highlighted item. For direct taps inside Palmshift RT 2.0.0, use the checked Companion installer. You can enable this independently of Apps touch. Close the game and run these commands from the same extracted ZIP. Use `py -3` instead of `python3` on Windows.
+
+1. Run `python3 install.py enable-palmshift "/path/to/runner"`. This backs up the recognized `scripts/palmshift_rt.luau` before adding touch. The installer leaves customized scripts alone.
+2. Run `python3 install.py status "/path/to/runner"` and look for **Palmshift touch enabled**.
+3. Start the game. Tap a car to open its details. Tap **Filters → Search**, tap letters on the game keyboard, then **OK → Results**. Back deletes one character at a time in Search. Use **Garage** to view your vehicles. In Search, use the gamepad X button or tap a letter. The adapter skips the desktop `[` shortcut because polling it can leave VICEHUSTLING blocking game controls.
+4. Read the price and destination before tapping a confirmation. **A tap on Confirm acts immediately.** If the account or selection changes, wait for the screen to refresh before trying again.
+5. Before updating Palmshift, close the game and run `python3 install.py disable-palmshift "/path/to/runner"`. Removal and rollback also restore the original script. If the file changed, preserve your edits before restoring it.
 
 ### TRAP in VICEHUSTLING
 

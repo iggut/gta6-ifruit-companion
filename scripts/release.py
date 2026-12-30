@@ -370,6 +370,11 @@ def verify():
             "Stale VISE Apps adapter",
         )
         require(
+            z.namelist().count("palmshift_controls.txt") == 1
+            and z.read("palmshift_controls.txt") == Path("vodka/asi/palmshift_controls.luau").read_bytes(),
+            "Stale Palmshift adapter",
+        )
+        require(
             z.namelist().count("trap_controls.txt") == 1
             and z.read("trap_controls.txt") == Path("vodka/asi/trap_controls.luau").read_bytes(),
             "Stale TRAP adapter",

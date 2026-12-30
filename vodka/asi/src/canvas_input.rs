@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional touch for VISE Apps, Phone Wallpaper and TRAP. A script revision is usable only after
+//! Optional touch for VISE Apps, Palmshift, Phone Wallpaper and TRAP. A script revision is usable only after
 //! its own canvas has been captured. Never replay input across pages.
 
 #[cfg(windows)]
@@ -26,6 +26,7 @@ pub(crate) enum Channel {
     Wallpaper = 0,
     Trap = 1,
     Folder = 2,
+    Palmshift = 3,
 }
 
 impl Channel {
@@ -34,6 +35,7 @@ impl Channel {
             b"ifruit:wallpaper_v1" => Some(Self::Wallpaper),
             b"ifruit:trap_v1" => Some(Self::Trap),
             b"ifruit:folder_v1" => Some(Self::Folder),
+            b"ifruit:palmshift_v1" => Some(Self::Palmshift),
             _ => None,
         }
     }
@@ -275,6 +277,26 @@ mod tests {
         input.page(Channel::Trap, 4, false, false, 890);
         input.bind(8, 891);
         assert_eq!(input.available(8, 892), None);
+    }
+
+    #[test]
+    fn resumed_palmshift_drops_old_fingers_and_waits_for_a_current_page() {
+        let mut i = Input::default();
+        let channel = Channel::from_topic(b"ifruit:palmshift_v1").unwrap();
+        i.start(channel);
+        i.page(channel, 4, true, true, 12);
+        i.bind(2, 13);
+        assert_eq!(i.photo_rows(2, 14), 0);
+        i.contact(2, (0.5, 0.7, true), 15);
+        i.start(channel);
+        i.page(channel, 4, false, false, 100);
+        assert_eq!(i.available(3, 101), None);
+        i.bind(4, 102);
+        i.contact(4, (0.5, 0.7, false), 103);
+        assert!(i.take(4, 104).is_none());
+        i.contact(4, (0.5, 0.7, true), 105);
+        i.contact(4, (0.5, 0.7, false), 106);
+        assert_eq!(i.take(4, 107).unwrap().key, "tap");
     }
 
     #[test]

@@ -16,9 +16,10 @@ std::vector<Entry> entries;
 std::string fail;
 unsigned received;
 unsigned sent;
-bool expectCall, expectTrap, expectFolder;
+bool expectCall, expectTrap, expectFolder, expectPalm;
 vise_status_t VISE_CALL emit(void *, vise_str_view_t topic, vise_str_view_t payload, uint32_t flags) {
     assert(std::string_view(topic.data, topic.len) == (expectCall ? "ifruit:call_input_v1" :
+            expectPalm ? "ifruit:palmshift_input_v1" :
             expectFolder ? "ifruit:folder_input_v1" : expectTrap ? "ifruit:trap_input_v1" : "ifruit:wallpaper_input_v1"));
     assert(std::string_view(payload.data, payload.len) == "{}");
     assert(flags == 0);
@@ -95,6 +96,12 @@ int main() {
     assert(!events.sendCall(&api, "{}", 2));
     api.emit_event = emit;
     entries.clear();
+    fail = "Palmshift.Inventory9.command";
+    assert(events.start(&api));
+    assert(!events.sendPalmshift(&api, "{}", 2));
+    events.stop(&api);
+    for (const auto &entry : entries) assert(entry.removed);
+    entries.clear();
     fail = "ifruit:folder_v1";
     assert(events.start(&api));
     assert(!events.sendFolder(&api, "{}", 2));
@@ -120,21 +127,25 @@ int main() {
     entries.clear();
     fail = "phone_background";
     assert(events.start(&api));
-    assert(entries.size() == 12 && entries.back().name == "ifruit:call_v1");
+    assert(entries.size() == 13 && entries.back().name == "ifruit:call_v1");
     events.stop(&api);
     for (const auto &entry : entries) assert(entry.removed);
     entries.clear();
     fail = "ifruit:call_v1";
     assert(events.start(&api)); // Banners survive an unavailable optional channel.
-    assert(entries.size() == 13);
+    assert(entries.size() == 14);
     assert(!events.sendCall(&api, "{}", 2));
     events.stop(&api);
     entries.clear();
     fail.clear();
     assert(events.start(&api));
-    assert(entries.size() == 14);
+    assert(entries.size() == 15);
     const auto &call = entries.back();
     assert(events.sendWallpaper(&api, "{}", 2));
+    expectPalm = true;
+    assert(events.sendPalmshift(&api, "{}", 2));
+    assert(!events.sendPalmshift(&api, "{}", 2049));
+    expectPalm = false;
     expectFolder = true;
     assert(events.sendFolder(&api, "{}", 2));
     assert(!events.sendFolder(&api, "{}", 2049));
@@ -155,6 +166,7 @@ int main() {
     assert(!events.sendWallpaper(&api, "{}", 2));
     assert(!events.sendTrap(&api, "{}", 2));
     assert(!events.sendFolder(&api, "{}", 2));
-    assert(received == 2 && sent == 5);
+    assert(!events.sendPalmshift(&api, "{}", 2));
+    assert(received == 2 && sent == 6);
     for (const auto &entry : entries) assert(entry.removed);
 }

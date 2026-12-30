@@ -136,7 +136,7 @@ These checks used disposable profiles. The next section covers gameplay. Native 
 
 ### Local package checks on December 30, 2026
 
-We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `ee8160fd88ef` and the VISE archive with `05e2cf114d5d`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `ee8160fd88ef` and the VISE archive with `5a9aeaf19d23`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
 
 On disposable Linux profiles, the [packaged upgrade test](../scripts/test_packaged_upgrade.py) verified the installed payload and unrelated files through upgrade, rollback, reinstall, removal and restore.
 
@@ -180,8 +180,8 @@ Both long pans saved only the Android recording, as [expected after the PC limit
 
 We used the same archives as in the [local package checks](#local-package-checks-on-december-30-2026). All profiles and catalog changes were disposable.
 
-- **aVIary.** We added the 1.0.0 entry to registry snapshot `6e96782` and revised the setup warning about competing plugins. The archive check from `13f9a9d` passed. The registry's pinned tools at `298476f` accepted the community entry and built an index containing all nine prior versions, four screenshots and the new version. The install list contains just the ASI. Apps and TRAP touch remain optional.
-- **VIper.** We used the [manager test](../vodka/asi/tests/viper.rs) with `9909168` on Linux for a clean install and upgrades from 0.9.0 and RC1. All three installed the exact packaged plugin, disabled it, restored it on re-enable and removed it.
+- **aVIary.** We added the 1.0.0 entry to registry snapshot `6e96782` and revised the setup warning about competing plugins. The archive check from `13f9a9d` passed. The registry's pinned tools at `298476f` accepted the community entry and built an index containing all nine prior versions, four screenshots and the new version. The install list contains just the ASI. Apps, Palmshift and TRAP touch remain optional.
+- **VIper.** We used the [manager test](../vodka/asi/tests/viper.rs) with `9909168` on Linux for a clean install and upgrades from 0.9.0 and RC1. All three installed the exact packaged plugin, disabled it, restored it on re-enable and removed it. In a separate manual RC1 upgrade on a copied VISE 1.2.2 profile, we enabled Apps, Palmshift and TRAP touch together. Rolling back restored all three scripts and the RC1 plugin byte for byte.
 - **PengVIn.** We simulated the stable tag and publication time with the local package. Replacing the 0.9.0 linked entry in a saved catalog preserved its original listing date and left 153 unique IDs, names and library names. We checked the source path, build manifests, archive digest and size. The packaged mod defaults to disabled. The library resolved its dependencies locally, required at most GLIBC 2.35 and exported `pengvin_mod_entry` and the existing `ifruit_phone_v1` SDK entry point.
 
 These checks used saved snapshots. The [release workflow](releasing.md#catalog-updates-after-rc1) still requires a published stable tag, public download checks and verification of the live listings. Manager UI updates and native Windows installations need separate testing.
