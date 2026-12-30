@@ -2,6 +2,9 @@ import csv
 import gzip
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from clip_publication import compare
@@ -49,6 +52,50 @@ class PublicationTests(unittest.TestCase):
     def test_first_picture_cannot_anchor_a_pause(self):
         with self.assertRaisesRegex(ValueError, 'endpoint'):
             compare(self.source, [0] + self.movie[10:])
+
+    def test_long_track_matches_across_a_pause_and_split_clock_offsets(self):
+        # A 390 ms pause from source frame 1099 to 1109. The movie skips
+        # nine publications. Both ends of the +/-8 us rounding window count.
+        source = [i * 28_000 + 5 * i * i for i in range(2201)]
+        movie = [0] + [t + (8 if i % 2 else -8) for i, t in enumerate(source)
+                       if i and not 1100 <= i <= 1108]
+        result = compare(source, movie)
+        self.assertEqual(result['matched'], 2191)
+        pause, = result['pauses']
+        self.assertEqual(pause['between'], 9)
+        self.assertEqual(pause['duration_us'], 390_400)
+        self.assertEqual(pause['max_source_us'], 39_085)
+
+    def test_long_replay_cannot_hide_a_distant_second_match(self):
+        source = [i * 34_000 + 7 * i * i for i in range(1600)]
+        repeated = source + [t + 150_000_000 for t in source]
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            compare(repeated, source)
+
+    def test_long_redmagic_track_reports_insufficient_coverage(self):
+        # A clean recording does not guarantee an unambiguous time match.
+        path = Path(__file__).resolve().parents[2] / 'docs' / 'camera-publications-73.json.gz'
+        run = json.loads(gzip.decompress(path.read_bytes()))['PengVIn']
+        with self.assertRaisesRegex(ValueError, '4564/5510.*alternative 851'):
+            compare(run['published_us'], run['tracks']['REDMAGIC'])
+
+    def test_long_comparison_bounds_work_before_scoring(self):
+        source = list(range(0, 200_040_000, 20_000))
+        with self.assertRaisesRegex(ValueError, 'Too many frame pairs'):
+            compare(source, source)
+
+    def test_cli_identifies_rejected_track_without_reporting_pauses(self):
+        source = list(range(0, 3_000_000, 40_000))
+        payload = {'Title': {'published_us': source, 'tracks': {'Handset': source}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'timing.json.gz'
+            path.write_bytes(gzip.compress(json.dumps(payload).encode()))
+            cmd = [sys.executable, Path(__file__).with_name('clip_publication.py'), path]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Title Handset: Weak or ambiguous', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual(result.stdout, '')
 
     def test_live_results_match_the_handset_exports(self):
         docs = Path(__file__).resolve().parents[2] / 'docs'

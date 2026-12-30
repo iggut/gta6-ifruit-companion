@@ -56,6 +56,29 @@ We counted intervals between consecutive frames with presentation timestamps bel
 
 Both silent 512 × 512 H.264 files matched their handset SHA-256 digests and decoded completely. The [per-minute results](recording-73.csv) count intervals by the later frame's timestamp. A changed pair means the mean absolute difference between consecutive 32 × 32 grayscale thumbnails exceeded three levels. These runs did not compare PC copies, measure live display latency or test hand motion or physical buttons.
 
+### Four-minute PengVIn repeat
+
+**The prior slowdown did not repeat.** We used the same PengVIn executable, packaged library, mods, save copy and REDMAGIC build 73 preview. The phone again reconnected in Search and opened ’88 Comet and TRAP. We replayed 40 alternating six-second sections over router Wi-Fi, sending 12,560 look commands locally. A second viewer read the plugin's Unix socket into a timing log in RAM. It observed the frames available from the game before the relay and Wi-Fi connection.
+
+The 242.44-second phone recording matched its handset SHA-256 and decoded all 5,511 frames. Its 95th percentile interval was 65.30 ms. The longest was 148.44 ms. None exceeded 250 ms. The desktop observer saw 5,726 distinct publication times during the 240-second replay. None were more than 148.45 ms apart.
+
+| Minute | Desktop publications | Longest desktop interval (ms) | Phone frames | Longest phone interval (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,416 | 148.45 | 1,369 | 148.44 |
+| 2 | 1,436 | 95.49 | 1,379 | 95.49 |
+| 3 | 1,449 | 78.24 | 1,364 | 95.00 |
+| 4 | 1,425 | 82.72 | 1,343 | 102.82 |
+
+Desktop minutes start at the first replay command. Phone minutes start at the first MP4 frame and exclude the final 56 frames beyond four minutes. These columns describe separate clocks. The recording queue samples the stream, so a difference in counts cannot establish packet loss.
+
+The [title pressure sampler](../scripts/benchmark/README.md#pengvin-memory-limits-during-camera-pro) measured 182 ms of full memory stalls in the game scope and 13.28 seconds across the system during the replay. The game stayed below its memory ceiling, with no swap usage or memory limit events in that scope. The earlier run had no equivalent pressure log. This repeat used an extra reader and a different camera path through the scene. It cannot isolate the cause of the earlier stalls.
+
+**Clock check.** The [publication matcher](../scripts/benchmark/clip_publication.py) now scores up to 100 million timestamp pairs in batches. We kept the [original clock criteria](camera-seek-54.md). The best single offset matched 4,564 of 5,510 post-start timestamps within 8 µs. That falls below 90%, so we cannot identify individual phone frames with their corresponding game frames. For this [relative timing file](camera-publications-73.json.gz), the command below should reject the comparison with those vote counts and 851 votes for the strongest alternative. It needs Python and NumPy.
+
+```sh
+python3 scripts/benchmark/clip_publication.py docs/camera-publications-73.json.gz
+```
+
 ## How we checked the recordings
 
 For the earlier build 57 and 58 tests, we launched stock Vodka twice under Proton Experimental on Linux on December 29, 2026. Both launches used a private display, a copy of the same story save, a character on foot, frame generation off and the normal camera stream. The desktop and phones used router Wi-Fi without ADB port mappings. The Fold7 used wireless ADB and REDMAGIC used USB. Diagnostic screenshots over wireless ADB could add traffic on the Fold7. The local model service was paused during gameplay.
