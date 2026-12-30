@@ -175,7 +175,7 @@ pub(crate) fn correct_photo(rgba: &mut [u8], rows: usize) {
         std::array::from_fn(|i| ((i as f32 / 255.0).powf(1.0 / 2.2) * 255.0).round() as u8)
     });
     let table = &*DISPLAY;
-    for pixel in rgba[..rows * 512 * 4].chunks_exact_mut(4) {
+    for pixel in rgba[..rows * 512 * 4].as_chunks_mut::<4>().0 {
         for channel in &mut pixel[..3] {
             *channel = table[*channel as usize];
         }

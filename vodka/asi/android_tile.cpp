@@ -22,6 +22,26 @@ static ifruit::BackLetters vodka_back_letters() {
 // Only the script tick calls GameUI. Plugin shutdown runs on a different
 // thread, where VISE rejects all game natives. This ASI is process-pinned.
 extern "C" const vise_host_api_v1 *android_host();
+extern "C" bool folder_back(uint32_t route, uint8_t input) {
+    static ifruit::FolderBack guard;
+    static ifruit::BackLetters letters;
+    if (route && route != guard.owner) letters = vodka_back_letters();
+    const auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    const auto result = guard.tick(route, GetTickCount64(), route && letters.held(held),
+                                   route && held(VK_BACK), input);
+    if (!result.block) return false;
+    const auto host = android_host();
+    if (!host) return false;
+    ifruit::NativeInvoker game;
+    game.bind(host);
+    // Only the three cancel actions from the folder's own block list.
+    // Leave pause, navigation and the raw controller state alone.
+    for (auto action : {0x308588E6u, 0x22A3B800u, 0x156F7119u})
+        if (!game.invoke_void(vise::natives::PAD::DISABLE_CONTROL_ACTION, 0, action, false))
+            return false;
+    return result.relay;
+}
+
 extern "C" bool android_tick(bool playable) {
     static ifruit::AndroidTile tile;
     const auto host = android_host();

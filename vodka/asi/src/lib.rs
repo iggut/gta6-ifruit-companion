@@ -318,10 +318,17 @@ unsafe extern "C" fn companion_phone_event(
             }
             return;
         }
-        if topic == b"phone_background" {
-            if payload == br#"{"kind":"press"}"# && bridge.has_viewer() {
-                phone_companion::wallpaper_opened();
+        if let Some(event) = display::signal(topic, payload) {
+            if bridge.has_viewer()
+                && bridge.visible.load(Ordering::Acquire)
+                && !bridge.camera_active.load(Ordering::Acquire)
+                && (event != display::Signal::Folder || !bridge.app_screen.load(Ordering::Acquire))
+            {
+                phone_companion::canvas_event(event);
             }
+            return;
+        }
+        if topic == b"Palmshift.Inventory9.command" || topic == b"vise-phone-folder:ask" {
             return;
         }
         bridge.phone_event(
@@ -426,11 +433,28 @@ extern "C" fn companion_tick(menu: bool) -> State {
         phone_touch::observer::mobile_state(&invoke)
             .is_some_and(phone_touch::observer::game_call_state)
     });
-    if input.key != 0 {
+    let folder = ifruit::INSTANCE
+        .get()
+        .filter(|bridge| {
+            focused
+                && play
+                && !private
+                && bridge.app_screen.load(Ordering::Acquire)
+                && bridge.visible.load(Ordering::Acquire)
+                && bridge.window_focused.load(Ordering::Acquire)
+                && bridge.ready.load(Ordering::Acquire)
+                && !bridge.stow_active.load(Ordering::Acquire)
+                && !bridge.camera_active.load(Ordering::Acquire)
+                && bridge.has_viewer()
+        })
+        .map_or(0, |_| phone_companion::folder_route());
+    // SAFETY: script tick only. Passing zero cancels any pending release.
+    let back = unsafe { folder_back(folder, input.key) };
+    if back || input.key != 0 {
         phone_companion::portrait_activity();
     }
     State {
-        key: input.key.into(),
+        key: if back { 0x1b } else { input.key.into() },
         x: input.aim[0],
         y: input.aim[1],
     }
@@ -450,5 +474,6 @@ mod scan_tests {
 }
 
 unsafe extern "C" {
+    fn folder_back(route: u32, input: u8) -> bool;
     fn companion_read_native(hash: u64, args: *const u64, n: usize, result: *mut u64) -> bool;
 }

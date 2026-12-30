@@ -42,6 +42,35 @@ constexpr uint32_t back[] = {
     joaat32("INPUT_FRONTEND_PAUSE"), joaat32("INPUT_FRONTEND_PAUSE_ALTERNATE"),
 };
 
+// The Apps folder reads the pad itself. After it closes, the game can
+// still see the tail of the same Back press. Never carry it to a new page.
+struct FolderBack {
+    uint32_t owner{};
+    uint64_t until{};
+    uint64_t pulse{};
+    bool held{};
+    struct Result { bool relay, block; };
+
+    // With a pad attached, VISE Apps ignores the runner's menu bindings.
+    // Reflect only a new mapped Back press into the existing virtual pad.
+    // Never repeat a held letter or carry a press across focus or routes.
+    Result tick(uint32_t route, uint64_t now, bool mapped, bool backspace, uint8_t input) {
+        if (!route || route != owner || !mapped || input || backspace) pulse = 0;
+        else if (!held) pulse = now + 55;
+        held = mapped;
+        return {now < pulse, consume(route, now, backspace || mapped || input == 27)};
+    }
+
+    bool consume(uint32_t route, uint64_t now, bool pressed) {
+        if (!route || route != owner) {
+            until = 0;
+            owner = route;
+        }
+        if (route && pressed) until = now + 160;
+        return now < until;
+    }
+};
+
 // Vodka can map a letter directly to B without reporting a menu action
 // to VISE. Only consider explicit single letters on the B line.
 struct BackLetters {

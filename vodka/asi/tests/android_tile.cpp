@@ -186,6 +186,38 @@ extern "C" uint64_t android_frame(uint64_t owner, uint64_t previous, void *ctx, 
 
 int main() {
     {
+        ifruit::FolderBack guard;
+        // Held across open or focus change. Release before a new press.
+        assert(!guard.tick(4, 1, true, false, 0).relay);
+        assert(!guard.tick(4, 5, false, false, 0).relay);
+        auto mapped = guard.tick(4, 12, true, false, 0);
+        assert(mapped.relay && mapped.block);
+        assert(guard.tick(4, 45, true, false, 0).relay);
+        assert(!guard.tick(4, 98, true, false, 0).relay);
+        assert(!guard.tick(5, 100, true, false, 0).relay);
+        assert(!guard.tick(5, 120, false, false, 0).relay);
+        // Simultaneous Select must never turn into Back on the next tick.
+        assert(!guard.tick(5, 140, true, false, 13).relay);
+        assert(!guard.tick(5, 150, true, false, 0).relay);
+        assert(!guard.tick(0, 152, true, false, 27).block);
+        assert(guard.tick(7, 160, false, true, 0).block);
+        assert(guard.tick(7, 330, false, false, 27).block);
+    }
+    {
+        ifruit::FolderBack guard;
+        assert(!guard.consume(0, 1, true));
+        assert(!guard.consume(3, 10, false));
+        assert(guard.consume(3, 20, true));
+        assert(guard.consume(3, 40, true));
+        assert(guard.consume(3, 199, false));
+        assert(!guard.consume(3, 200, false));
+        assert(guard.consume(3, 210, true));
+        assert(!guard.consume(4, 220, false));
+        assert(guard.consume(4, 230, true));
+        assert(!guard.consume(0, 240, true));
+        assert(!guard.consume(4, 250, false));
+    }
+    {
         using ifruit::back_letters;
         const auto r = [](int key) { return key == 'R'; };
         assert(back_letters("# Example\r\nA = Shift, Enter\r\nB = R, Backspace\r\n").held(r));

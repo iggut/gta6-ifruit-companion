@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One completed GPU readback at a time. Never encode on the rendering thread.
-use super::{mono_ms, pacing::Cadence};
+use super::{
+    display::{Canvas, Signal},
+    mono_ms,
+    pacing::Cadence,
+};
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
@@ -136,12 +140,26 @@ pub(crate) extern "C" fn capture_route(camera: bool) -> u32 {
 pub(crate) extern "C" fn portrait_activity() {
     CADENCE.reset();
 }
-static WALLPAPER_OPEN: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+static CANVAS: std::sync::LazyLock<Mutex<Canvas>> = std::sync::LazyLock::new(Default::default);
 static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn wallpaper_opened() {
-    *crate::wallpaper::INPUT.lock().unwrap() = Default::default();
-    *WALLPAPER_OPEN.lock().unwrap() = Some((capture_route(false), mono_ms()));
+pub(super) fn folder_route() -> u32 {
+    let route = capture_route(false);
+    if CANVAS.lock().unwrap().folder(route) {
+        route
+    } else {
+        0
+    }
+}
+
+pub(super) fn canvas_event(event: Signal) {
+    if event == Signal::Wallpaper {
+        *crate::wallpaper::INPUT.lock().unwrap() = Default::default();
+    }
+    CANVAS
+        .lock()
+        .unwrap()
+        .signal(event, capture_route(false), mono_ms());
 }
 
 #[unsafe(no_mangle)]
@@ -175,7 +193,6 @@ pub fn start_encoder() -> std::io::Result<()> {
             let mut previous_rows = 0;
             let mut quality = 0;
             let mut previous_route = 0;
-            let mut wallpaper = super::display::Wallpaper::default();
             while !STOP.load(Relaxed) {
                 let mut route = 0;
                 let frame = unsafe { read_frame(rgba.as_mut_ptr(), &mut route) };
@@ -199,10 +216,14 @@ pub fn start_encoder() -> std::io::Result<()> {
                 if !camera {
                     // Bind each interactive page to a fresh GPU capture. A tap on
                     // the old photo grid must never become a Save in the editor.
-                    let next_page = frame == 2
-                        && wallpaper.owns(route)
-                        && crate::wallpaper::INPUT.lock().unwrap().changed(route);
-                    if frame == 2 && (!bridge.app_screen.load(Relaxed) || next_page) {
+                    let in_app = bridge.app_screen.load(Relaxed);
+                    let next_page = frame == 2 && in_app && {
+                        let canvas = CANVAS.lock().unwrap();
+                        canvas.opening(route, mono_ms())
+                            || (canvas.wallpaper(route)
+                                && crate::wallpaper::INPUT.lock().unwrap().changed(route))
+                    };
+                    if frame == 2 && (!in_app || next_page) {
                         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
                         if pending.route() != route
                             || !bridge.visible.load(Relaxed)
@@ -216,17 +237,14 @@ pub fn start_encoder() -> std::io::Result<()> {
                         bridge
                             .app_screen
                             .store(true, std::sync::atomic::Ordering::Release);
-                        if next_page {
-                            wallpaper.advance(pending.route());
+                        let mut canvas = CANVAS.lock().unwrap();
+                        if next_page && canvas.wallpaper(route) && !canvas.opening(route, mono_ms())
+                        {
+                            canvas.advance(pending.route());
                         } else {
-                            wallpaper.enter(
-                                WALLPAPER_OPEN.lock().unwrap().take(),
-                                route,
-                                pending.route(),
-                                mono_ms(),
-                            );
+                            canvas.enter(route, pending.route(), mono_ms());
                         }
-                        if wallpaper.owns(pending.route()) {
+                        if canvas.wallpaper(pending.route()) {
                             crate::wallpaper::INPUT
                                 .lock()
                                 .unwrap()
@@ -240,14 +258,12 @@ pub fn start_encoder() -> std::io::Result<()> {
                         }
                     } else if frame != 2 && bridge.app_screen.load(Relaxed) {
                         let draws = CANVAS_DRAWS.load(Relaxed);
-                        if !wallpaper.restored(route, mono_ms(), draws) {
-                            continue;
-                        }
                         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
                         if pending.route() != route
                             || !bridge.app_screen.load(Relaxed)
                             || capture_route(false) != route
                             || CANVAS_DRAWS.load(Relaxed) != draws
+                            || !CANVAS.lock().unwrap().restored(route, mono_ms(), draws)
                         {
                             continue;
                         }
@@ -258,12 +274,12 @@ pub fn start_encoder() -> std::io::Result<()> {
                         crate::ifruit::PORTRAIT_ROUTE
                             .store(pending.route(), std::sync::atomic::Ordering::Release);
                         drop(pending);
-                        super::log("Phone Wallpaper returned to native display");
+                        super::log("VISE canvas returned to native display");
                         // Require a new readback under the restored input route.
                         continue;
                     }
                 }
-                let rows = if frame == 2 && wallpaper.owns(route) {
+                let rows = if frame == 2 && CANVAS.lock().unwrap().wallpaper(route) {
                     crate::wallpaper::INPUT
                         .lock()
                         .unwrap()

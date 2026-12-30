@@ -136,7 +136,7 @@ These checks used disposable profiles. The next section covers gameplay. Native 
 
 ### Local package checks on December 30, 2026
 
-We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `a780821ef214` and the VISE archive with `2bef4a4214b6`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `a780821ef214` and the VISE archive with `4dbe65e2756e`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
 
 On disposable Linux profiles, the [packaged upgrade test](../scripts/test_packaged_upgrade.py) verified the installed payload and unrelated files through upgrade, rollback, reinstall, removal and restore.
 

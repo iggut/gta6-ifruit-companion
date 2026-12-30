@@ -15,6 +15,7 @@ class PhoneEvents {
     };
     std::array<vise_handle_t, topics.size()> handles{};
     vise_handle_t calls{}, wallpaper{}, page{};
+    vise_handle_t handoff{}, folder{}, palmshift{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -51,6 +52,17 @@ public:
             if (h->subscribe_event(h->ctx, {touch.data(), touch.size()}, receive, this, &view) == VISE_OK)
                 page = view;
         }
+        // Observe only the page lifecycle. Without the handoff, an app
+        // opened from the folder could inherit the folder's close rule.
+        auto observe = [&](std::string_view name, vise_handle_t &dest) {
+            vise_handle_t found{};
+            if (h->subscribe_event(h->ctx, {name.data(), name.size()}, receive,
+                                   this, &found) == VISE_OK && vise_handle_valid(found))
+                dest = found;
+        };
+        observe("vise-phone-folder:open", handoff);
+        if (vise_handle_valid(handoff)) observe("vise-phone-folder:ask", folder);
+        observe("Palmshift.Inventory9.command", palmshift);
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -77,6 +89,10 @@ public:
 
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
+        for (auto *entry : {&folder, &handoff, &palmshift}) {
+            if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
+            *entry = {};
+        }
         if (vise_handle_valid(page)) {
             h->unsubscribe_event(h->ctx, page);
             page = {};

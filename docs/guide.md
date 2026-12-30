@@ -232,8 +232,9 @@ With the [optional Garage Lens build](../pengvin/ifruit-companion/sdk/README.md#
 | Action | Gesture or button |
 | --- | --- |
 | Open an app | Tap its icon. On the upright PengVIn home screen, swipe up for the next row, swipe down to return or use the arrows below the grid. |
-| Browse VISE apps | Open **Apps** and tap a page dot to jump to that page. Tap an icon or its name to open the app. You can also swipe left or right between pages. Start away from the left edge to avoid Back. |
+| Browse VISE apps on PengVIn | Open **Apps** and tap a page dot to jump to that page. Tap an icon or its name to open the app. You can also swipe left or right between pages. Start away from the left edge to avoid Back. |
 | Direct touch | Tap a visible item or drag to scroll. Gestures starting outside the picture send no input. |
+| [Apps and Palmshift on Vodka](phone-mods.md#apps-and-palmshift-on-stock-vodka) | Tap **Apps**. Swipe to move the highlight, then tap to select it. Use Android **Back** to return home. Use **Enter** and **Backspace** on the desktop. Tap and release the mapped Back key in the folder. Holding it can also stow the phone. |
 | Directional app | Swipe to move the highlight. Tap anywhere to select the highlighted item. Check the highlight first. |
 | Controller mode | Drag to move and hold for **X**. You can invert vertical swipes in **Setup**. |
 | Back | Tap with two fingers, swipe right from the left edge, use Android Back or tap **Back** in the sheet. |
@@ -247,13 +248,13 @@ In PengVIn **Gallery**, open **My Photos** and tap a thumbnail. Swipe left acros
 
 On older builds that show only a photo card, tap the card for a full-screen view. Tap again or use **Back** to return to the card. You can swipe in either view. This browser stops at the first and last photos.
 
-In **Apps**, **TRAP**, the **Palmshift** catalog and a **ViceGarage** list with several tabs, swipe left for the next page or right for the previous one. Lift your finger to switch one page. Slide back to your starting point before lifting to cancel. You can also tap the bottom handle and choose **Previous** or **Next**. Those labels disappear when you leave the paged list.
+On PengVIn, swipe left for the next page or right for the previous one. This works in **Apps**, **TRAP**, the **Palmshift** catalog and **ViceGarage** lists with several tabs. Lift your finger to switch one page. Slide back to your starting point before lifting to cancel. You can also tap the bottom handle and choose **Previous** or **Next**. Those labels disappear when you leave the paged list.
 
 In **ViceGarage**, drag left or right on a price slider or a setting with arrows and lift to change it by one step. The row where you start the drag wins, even when a different button is highlighted. To switch tabs, swipe across the tab bar, a lot or an empty area. Dragging across a purchase button leaves the value alone.
 
 In **ViceGarage 0.5**, tap **Cars** and choose a garage. Inside a garage, swipe left to jump forward eight spaces or right to go back eight. Tap a car to choose its destination garage, then tap the space you want. **An empty destination moves the car immediately.** For an occupied space, review the swap and choose Yes or No. The arrow in the upper left goes back one page. Wait for the garage to update after each choice.
 
-In **Palmshift**, swipe across the car photos to change pages. Drag across the category name at the top to change categories. In **Filters**, drag left or right on Category, Make, Sort, Favorites, Budget or Language to adjust that row. Palmshift 2.0.0-pengvin.1 also has a **Prices** row. Drag right to raise catalog prices by 10 percentage points or left to lower them. The setting ranges from 10% to 500%. Swipe up or down to move the highlight in the catalog or filters. Tap a car to inspect it.
+In **Palmshift** on PengVIn, swipe across the car photos to change pages. Drag across the category name at the top to change categories. In **Filters**, drag left or right on Category, Make, Sort, Favorites, Budget or Language to adjust that row. Palmshift 2.0.0-pengvin.1 also has a **Prices** row. Drag right to raise catalog prices by 10 percentage points or left to lower them. The setting ranges from 10% to 500%. Swipe up or down to move the highlight in the catalog or filters. Tap a car to inspect it.
 
 In **Palmshift → Filters → Search**, tap the search box above the letter grid to type on Android. Enter up to 20 letters (A–Z), digits, spaces or hyphens. **Search** replaces the filter. **Clear** removes it. **Cancel** keeps your previous search. Incoming messages can chime and appear above the keyboard while you type. If desktop input changes the page or filter, Android drops the unsent draft and closes the keyboard. Tap **OK** in Palmshift to return to Filters. You can still use the letter grid or desktop keyboard. Use only vehicle keywords because other VISE scripts can see the submitted text.
 
