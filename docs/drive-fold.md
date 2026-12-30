@@ -1,8 +1,46 @@
 # Driving across a physical Fold7 display change
 
-**December 28, 2026 · Local 1.0.0 preview.** With build 48 on the Fold7, the dashboard showed **47 km/h, keep left in 140 m, 1.2 km remaining** before opening, on the inner display and again after closing. The game host was simulated. These checks exercised Android and the native relay over router Wi-Fi. For driving in the games see the [vehicle switch tests](vehicle-switch.md).
+## Live navigation on PengVIn with build 65
+
+**December 29, 2026.** During one physical fold cycle the owner saw guidance on both screens. On the cover and the inner screen, the Fold7 and the REDMAGIC both read **Turn left in 61 m · 977 m remaining**. The driver moved during the transition. Closing the Fold7 triggered the Android lock screen. After a normal unlock the route was still active in the same app process.
+
+| Stage | Fold7 display sampled before the read | Observations from both phones |
+| --- | --- | --- |
+| Before opening, samples 1–4 | 1080 × 2520 | Left in 61 m, 977 m remaining |
+| Open, 5–6 | 1968 × 2184 | Left in 61 m, 977 m remaining |
+| Moving, 7 | Started at 1968 × 2184 | Left in 23 m, 940 m remaining. The read took seven seconds and could span the close. |
+| Closed, 8–12 | 1080 × 2520 | No usable paired readings during the lock and unlock interval |
+| After unlocking, 13–14 | 1080 × 2520 | Left in 34 m, 951 m remaining |
+
+The trace cannot rule out a brief blank frame or establish continuous display while locked. The Fold7 used wireless ADB and the REDMAGIC used USB for inspection. Companion traffic used router Wi-Fi with no ADB port mappings. Both temporary build 65 apps kept the screen awake during testing, used separate application IDs from the regular installs and had notifications denied. This checks the packaged PengVIn plugin with a preview client. It leaves the signed APK, repeated cycles and a live Vodka fold to verify.
+
+### Longer route and recovery
+
+Changing the waypoint gave **2.4 km**, then **5.2 km** of road guidance. The latter was 3.85 km in a straight line. We stopped and relaunched each preview separately. Each launch opened the game phone. Stowing it restored **left in 34 m · 5.2 km remaining** on both devices without pairing again. Driving off course with the same pin changed both displays to **right in 277 m · 4.7 km remaining**. We did not complete the trip or interrupt the network.
+
+Removing a new pin returned both panels to **Set a waypoint** with the map open and again in play. Leaving the vehicle hid both panels and re-entering restored them.
+
+### What matched the host
+
+The [screen observations](drive-fold-screens.csv) contain 48 accessibility reads and six cropped speed readings transcribed into the same format. The [JVM replay](../android/tests/DriveTraceTest.java) uses the production dashboard formatter on the [2,632 host polls](drive-fold-pg.csv.gz). It requires a matching value within each capture interval. **46 of 48 accessibility reads and five of six crops matched.** Two-second or longer accessibility reads can span multiple updates. A match gives no frame age or guarantee that every intermediate maneuver appeared.
+
+* Both initial reads during pairing had no panel. The map was open, the host reported a vehicle at rest and game phone controls were unavailable. A fresh launch can show a waiting screen while it tries to open the game phone. [PhoneSession](../android/src/com/gta6/ifruit/PhoneSession.java) requires available controls for its automatic return to standby. We did not log the client's exact state during these two reads. Once in standby, both phones displayed updates even with controls unavailable.
+* During acceleration both screens showed 27 km/h. The next crops showed 35 on the Fold7 and 32 on REDMAGIC. The last poll before the REDMAGIC capture showed 32 at 468,127 ms. Its first in-window poll showed 35 at 468,310 ms. Both later showed 8. The captures were asynchronous. The replay retains this discrepancy and does not extend the matching window.
+
+Across 107 moving intervals the absolute difference between mean vehicle speed and planar displacement per second was **0.196 m/s median, 2.637 m/s p95 and 9.012 m/s maximum**. The largest difference occurred as vehicle speed dropped from 25.18 to 3.33 m/s. Both inputs came from the game, so independent speed calibration is still open.
+
+Run from the repository root.
+
+```sh
+bash android/tests/run.sh
+python3 scripts/benchmark/drive_trace.py docs/drive-fold-pg.csv.gz
+```
+
+The game used a copied profile. After removing the previews we checked the existing app inventories, recording lists, 108 original save hashes, runner and plugin hashes and distribution checksums.
 
 ## What the handset showed
+
+**December 28, 2026 · Local 1.0.0 preview.** With build 48 on the Fold7, the dashboard showed **47 km/h, keep left in 140 m, 1.2 km remaining** before opening, on the inner display and again after closing. The game host was simulated. These checks exercised Android and the native relay over router Wi-Fi. For driving in the games see the [vehicle switch tests](vehicle-switch.md).
 
 ![Fold7 cover showing the speed, keep-left arrow, turn distance and remaining road distance](images/drive-48-cover.png)
 
@@ -73,8 +111,8 @@ Build 48 passed all three short-window cases and the foreground recovery check. 
 
 The signed build 46 to 49 upgrade also kept pairing, notification denial and miles. All three compact sizes passed after the upgrade. We observed timeouts in earlier emulator attempts, including a host emulator process exit with a crash dump. We repeated the foreground and compact runs in fresh emulators and ran the final upgrade and compact check alone. Only the completed runs count as passes. The cause of the emulator failures is unresolved.
 
-## Limits of this check
+## Limits of the controlled checks
 
-Both physical phones used temporary application IDs. Their Android bytecode and compiled resources matched the signed APK for the corresponding build. The relay used QR pairing and pinned TLS. The Fold7 used wireless ADB and the REDMAGIC used USB for inspection and setup. There were no ADB port mappings on the phones. Notifications stayed disabled. We removed the previews, compared the existing package paths and versions and stopped the test listeners.
+For the earlier controlled comparison, both physical phones used temporary application IDs. Their Android bytecode and compiled resources matched the signed APK for the corresponding build. The relay used QR pairing and pinned TLS. The Fold7 used wireless ADB and the REDMAGIC used USB for inspection and setup. There were no ADB port mappings on the phones. Notifications stayed disabled. We removed the previews, compared the existing package paths and versions and stopped the test listeners.
 
 The physical comparison covers one settled return on build 48 with controlled guidance and a landscape inner display. It does not establish reliability over repeated hinge cycles, a portrait inner display, live junctions or every device's lock and cover-screen policy. The emulators use local test connections and synthetic readings.

@@ -34,7 +34,7 @@ Measure energy with a calibrated instrument and time physical contact to a visib
 
 **Still to verify**
 
-Repeat the physical fold transition during gameplay, calibrate speed independently and compare longer routes through reroutes and reconnects.
+Repeat physical folds with the signed app on both runners, including live Vodka navigation. Calibrate speed independently and follow a longer route to completion through a network interruption.
 
 | Area | Evidence so far |
 | --- | --- |
@@ -42,7 +42,7 @@ Repeat the physical fold transition during gameplay, calibrate speed independent
 | Vehicle changes | The [vehicle switch checks](vehicle-switch.md) covered pickup-to-semi changes and waypoint replacement on both runners, 182 additional moving intervals and a replay of 60 handset observations. |
 | Standby | The [browser dashboard](web-driving.md) brings vehicle speed and route guidance to web standby. The [build 42 dashboard](standby-drive.md) showed live guidance on both phones in PengVIn and Vodka with notifications denied. Both cleared the route on exit and restored it on re-entry. |
 | Screen sizes | Build 22 passed simulated posture and window changes on Android 16. The Fold7 cover and REDMAGIC passed a Wi-Fi replay and restart. [Build 31](driving.md#large-text-and-folding-in-build-31) passed the signed foldable and large-text checks plus Wi-Fi replay on both phones. |
-| Physical Fold7 | [Build 48 on a physical Fold7](drive-fold.md) kept controlled guidance across a cover-to-inner-to-cover transition. Both phones recovered after a failed video wake. |
+| Physical Fold7 | [Build 48 on a physical Fold7](drive-fold.md) kept controlled guidance across a cover-to-inner-to-cover transition. Both phones recovered after a failed video wake. [Build 65 on live PengVIn](drive-fold.md#live-navigation-on-pengvin-with-build-65) covered a physical fold, unlock, detour and two app restarts. The replay found 51 matches in 54 readings. |
 
 ## Camera Pro
 

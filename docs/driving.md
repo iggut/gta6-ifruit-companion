@@ -8,6 +8,8 @@
 4. Tap the dashboard to switch between kilometres and miles. The app remembers this preference on each phone. The optional navigation notification uses the same units and omits speed.
 5. Change or remove the pin on the game map. The dashboard updates after play resumes. Leaving the vehicle or disconnecting clears the panel.
 
+**If the panel is missing after pairing or restarting the app**, close the game map and return to play. The app may open the in-game phone. Put it away and leave iFruit on **Tap to wake**. If closing a foldable locks Android, unlock it normally. See the [live Fold7 check](drive-fold.md#live-navigation-on-pengvin-with-build-65).
+
 ### Browser standby
 
 Choose **Pair a browser** in [desktop setup](guide.md#scan-the-qr), then **Use the web companion** on your phone. Keep the tab visible and stow the in-game phone. The dashboard appears automatically when the game reports a vehicle. If you see **Waiting for phone controls**, the game can still send fresh directions while the in-game phone is unavailable.

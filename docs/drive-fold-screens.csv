@@ -1,0 +1,55 @@
+runner,trial,device,source,start_ms,end_ms,dashboard
+pg,pairing-map,Fold7,accessibility,25162,27203,
+pg,pairing-map,REDMAGIC,accessibility,25031,27163,
+pg,cover,Fold7,accessibility,49993,52015,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,cover,REDMAGIC,accessibility,49964,52104,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-1,Fold7,accessibility,56941,58981,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-1,REDMAGIC,accessibility,56957,59126,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-2,Fold7,accessibility,60001,62029,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-2,REDMAGIC,accessibility,59983,62140,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-3,Fold7,accessibility,62983,64997,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-3,REDMAGIC,accessibility,62979,65146,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-4,Fold7,accessibility,65976,67998,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-4,REDMAGIC,accessibility,65963,68114,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-5,Fold7,accessibility,68851,70897,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-5,REDMAGIC,accessibility,68950,71098,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-6,Fold7,accessibility,71916,73920,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-6,REDMAGIC,accessibility,71985,74119,0 kilometres per hour. Turn left in 61 m · 977 m remaining
+pg,fold-7,Fold7,accessibility,74963,81968,0 kilometres per hour. Turn left in 23 m · 940 m remaining
+pg,fold-7,REDMAGIC,accessibility,74983,81998,0 kilometres per hour. Turn left in 23 m · 940 m remaining
+pg,fold-13,Fold7,accessibility,104806,106828,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,fold-13,REDMAGIC,accessibility,104854,106955,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,fold-14,Fold7,accessibility,107760,109797,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,fold-14,REDMAGIC,accessibility,107747,109876,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,closed,Fold7,accessibility,111311,113362,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,closed,REDMAGIC,accessibility,111250,113381,0 kilometres per hour. Turn left in 34 m · 951 m remaining
+pg,map-east,Fold7,accessibility,134267,136309,0 kilometres per hour. Turn left in 34 m · 2.4 km remaining
+pg,map-east,REDMAGIC,accessibility,134195,136339,0 kilometres per hour. Turn left in 34 m · 2.4 km remaining
+pg,long-east,Fold7,accessibility,158255,160301,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,long-east,REDMAGIC,accessibility,158246,160371,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,restow-fold,Fold7,accessibility,179217,181231,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,restow-fold,REDMAGIC,accessibility,179172,181257,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,restow-redmagic,Fold7,accessibility,200496,202519,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,restow-redmagic,REDMAGIC,accessibility,200456,202574,0 kilometres per hour. Turn left in 34 m · 5.2 km remaining
+pg,reverse,Fold7,accessibility,217698,219724,0 kilometres per hour. Turn left in 115 m · 5.3 km remaining
+pg,reverse,REDMAGIC,accessibility,217590,219733,0 kilometres per hour. Turn left in 115 m · 5.3 km remaining
+pg,detour,Fold7,accessibility,269608,271656,0 kilometres per hour. Turn right in 277 m · 4.7 km remaining
+pg,detour,REDMAGIC,accessibility,269550,271677,0 kilometres per hour. Turn right in 277 m · 4.7 km remaining
+pg,pin-removed-map,Fold7,accessibility,392627,394628,0 kilometres per hour. Set a waypoint
+pg,pin-removed-map,REDMAGIC,accessibility,392596,394710,0 kilometres per hour. Set a waypoint
+pg,pin-removed,Fold7,accessibility,400775,402815,0 kilometres per hour. Set a waypoint
+pg,pin-removed,REDMAGIC,accessibility,400765,402898,0 kilometres per hour. Set a waypoint
+pg,exited,Fold7,accessibility,413961,415983,
+pg,exited,REDMAGIC,accessibility,413900,416036,
+pg,reentered,Fold7,accessibility,426307,428324,0 kilometres per hour. Set a waypoint
+pg,reentered,REDMAGIC,accessibility,426301,428437,0 kilometres per hour. Set a waypoint
+pg,reverse-stop,Fold7,accessibility,432349,437353,0 kilometres per hour. Set a waypoint
+pg,reverse-stop,REDMAGIC,accessibility,432294,437439,0 kilometres per hour. Set a waypoint
+pg,stopped,Fold7,accessibility,437978,440017,0 kilometres per hour. Set a waypoint
+pg,stopped,REDMAGIC,accessibility,437859,439972,0 kilometres per hour. Set a waypoint
+pg,go,REDMAGIC,crop,467463,468023,27 kilometres per hour. Set a waypoint
+pg,go,Fold7,crop,467549,468027,27 kilometres per hour. Set a waypoint
+pg,next,REDMAGIC,crop,468266,468822,32 kilometres per hour. Set a waypoint
+pg,next,Fold7,crop,468317,468955,35 kilometres per hour. Set a waypoint
+pg,final,REDMAGIC,crop,469227,469795,8 kilometres per hour. Set a waypoint
+pg,final,Fold7,crop,469263,469911,8 kilometres per hour. Set a waypoint
