@@ -244,9 +244,9 @@ If your app temporarily repurposes a stock page, keep native touch. Prefer resto
 
 ## Incoming calls
 
-Use the standard PhoneComms `contact:call_incoming` API and the usual answer, decline and hangup callbacks. The companion recognises the exact PhoneComms sources shipped with VISE 1.1.0, 0.9.10 and 0.9.7-pengvin.12. Its temporary adapter can offer these actions to Android while the paired app is on standby. Physical input takes priority. The adapter verifies the live call and invokes PhoneComms through the existing script path. It never synthesises gameplay keys or changes installed scripts.
+Use the standard PhoneComms `contact:call_incoming` API and the usual answer, decline and hangup callbacks. The companion recognises the exact PhoneComms sources shipped with VISE 1.2.2-pengvin.2, 1.2.1-pengvin.1, 1.1.0, 0.9.10 and 0.9.7-pengvin.12. Its temporary adapter can offer these actions to Android while the paired app is on standby. Physical input takes priority. The adapter verifies the live call and invokes PhoneComms through the existing script path. It never synthesises gameplay keys or changes installed scripts.
 
-When a tap matches the current call report, the host records when it arrived. PhoneComms allows up to 250 ms for delivery to the script, even if the call sends one more heartbeat during that time. A tap that already refers to the previous report when it reaches the host still has only 100 ms after renewal to arrive and reach the script.
+The host accepts taps on the current call report for up to 500 ms. If the same call has already sent its next heartbeat, a tap on the immediately preceding report must reach the host within 100 ms of that renewal. The 100 ms limit applies at host receipt. From receipt, the host has up to 250 ms to deliver either kind of tap to the script. A second renewal since the displayed report invalidates the tap.
 
 PhoneComms checks the tap again on the next input poll. The usual wait for that poll is 100 ms. If at least two of the last four intervals in this phase took 60 to 250 ms, PhoneComms allows 250 ms for the next poll. The same native call must remain active in the same phase. A local button press takes priority and the companion never retries a tap.
 
@@ -273,6 +273,12 @@ Use [phone-session.luau](tests/phone-session.luau) as the only test script in th
 | 7 | Wait eight seconds without tapping. Check for **Missed call** on standby. | `incoming timeout unread` |
 
 Expect one log line per entry. A duplicate, `watchdog` or `mismatch` fails the check. The final `unread` means the script found exactly one incoming message with the expected text and one unread item in the PhoneComms thread. The silent follow-up text should not replace the missed-call banner. Check the handset separately for the four video returns and the final banner.
+
+### Repeating standby calls
+
+For the [standby timing check](../../docs/phone-mods.md#standby-call-timing-on-redmagic), run [phone-standby.luau](tests/phone-standby.luau) alone in the disposable profile. Open the game phone once and stow it. Leave the Android preview in the foreground. The script waits four seconds between calls and stops after 15. To reproduce a shorter run, change the limit in `index >= 15` before launching.
+
+Answer each **Companion QA** call and end it once the timer advances. Record whether each tap works the first time. If a tap appears to miss, wait at least two seconds and verify that the same caller and action are still visible before trying again. Compare every attempt with the VISE log. Each call should produce one `incoming`, one `answered` and one `hangup` entry. A `watchdog`, a timeout or a second tap needs investigation even when the call eventually ends.
 
 ## Standby previews
 
@@ -323,7 +329,7 @@ To try it, copy [phone-offers.luau](tests/phone-offers.luau) into a disposable p
 
 ## Phone sounds
 
-Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 1.1.0, 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
+Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 1.2.2-pengvin.2, 1.2.1-pengvin.1, 1.1.0, 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
 
 For a custom phone system, emit one optional event **after** the audio API accepts the corresponding effect. Skip muted sounds, spoken lines, custom ringtones, previews, failures and redraws. The sound has no effect on call controls.
 

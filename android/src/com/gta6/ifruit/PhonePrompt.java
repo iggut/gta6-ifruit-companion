@@ -124,6 +124,7 @@ final class PhonePrompt {
             return resume;
         }
     }
+    long revision() { return revision; }
     int seconds() { return seconds; }
     long remaining(long now) { return until - now; }
 

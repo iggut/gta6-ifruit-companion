@@ -250,6 +250,33 @@ final class WsClient implements Runnable {
         return Base64.getEncoder().encodeToString(digest);
     }
 
+    // A phone on Wi-Fi may receive several host updates together. Send at
+    // most three empty pings around the next 400 ms PhoneComms heartbeat.
+    // Pongs never renew a card, rewrite a tap or clear a driving probe.
+    static final class CallProbe {
+        private PhonePrompt watched;
+        private long revision, next, stop;
+
+        boolean tick(PhonePrompt call, long now) {
+            if (call == null || call.isOffer() || call.remaining(now) <= 0) {
+                watched = null;
+                next = 0;
+            } else if (watched != call || revision != call.revision()) {
+                watched = call;
+                revision = call.revision();
+                next = now + 270;
+                stop = now + 450;
+            }
+            if (next == 0 || now < next) return false;
+            next = now + 65 > stop ? 0 : now + 65;
+            return now <= stop;
+        }
+
+        int timeout(long now, int normal) {
+            return next == 0 ? normal : (int) Math.max(1, Math.min(normal, next - now));
+        }
+    }
+
     // TCP can release entire old snapshots at once. Timing a frame from
     // its first byte cannot see that delay. After a driving gap, the game
     // echoes our ping in order, after snapshots it had already sent.
@@ -352,11 +379,18 @@ final class WsClient implements Runnable {
 
                 boolean awaitingPong = false;
                 DriveProbe drive = new DriveProbe();
+                CallProbe calls = new CallProbe();
                 while (running) {
                     long now = PhoneSound.nowMs();
                     checkDrive(drive, now);
                     int idleLimit = awaitingPong ? Math.min(5_000, idleTimeoutMs) : idleTimeoutMs;
-                    int timeout = drive.timeout(now, idleLimit);
+                    // Call leases use elapsedRealtime, including time asleep.
+                    // Drive deadlines use the frame reader's monotonic clock.
+                    PhonePrompt card = prompts.current;
+                    long callNow = card == null ? 0 : android.os.SystemClock.elapsedRealtime();
+                    if (calls.tick(card, callNow) && sendFrame(0x9, new byte[0]) != Delivery.SENT)
+                        throw new IOException("Call status ping failed");
+                    int timeout = calls.timeout(callNow, drive.timeout(now, idleLimit));
                     connected.setSoTimeout(timeout);
                     int b0;
                     try {

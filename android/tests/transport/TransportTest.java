@@ -1150,6 +1150,33 @@ public final class TransportTest {
         }
     }
 
+    private static void callHeartbeat() {
+        WsClient.CallProbe probe = new WsClient.CallProbe();
+        PhonePrompt.Stream stream = new PhonePrompt.Stream();
+        assert !probe.tick(null, 500) && probe.timeout(500, 15000) == 15000;
+        PhonePrompt text = stream.refresh(PhonePrompt.offer(1, 1, "TRAP", "A", "B", 5, 1400), 600, 0);
+        assert text != null && !probe.tick(text, 600) && probe.timeout(600, 15000) == 15000;
+        PhonePrompt card = stream.refresh(PhonePrompt.call(1, 1, "ringing", "Test", 1400), 1000, 0);
+        assert !probe.tick(card, 1000) && probe.timeout(1000, 15000) == 270;
+        assert probe.timeout(1000, 40) == 40 : "do not defer a driving check";
+        assert !probe.tick(card, 1269);
+        assert probe.tick(card, 1270);
+        assert !probe.tick(card, 1270) && probe.timeout(1270, 15000) == 65;
+        assert probe.tick(card, 1335) && probe.tick(card, 1400);
+        assert !probe.tick(card, 1465) && probe.timeout(1465, 15000) == 15000;
+        PhonePrompt.Tap tap = card.tap(PhonePrompt.Action.ANSWER);
+        assert stream.refresh(PhonePrompt.call(1, 2, "ringing", "Test", 1400), 1480, 0) == card;
+        assert !probe.tick(card, 1480) && probe.timeout(1480, 15000) == 270;
+        assert tap.json.contains("\"revision\":1") : "a ping cannot refresh an existing tap";
+        assert !probe.tick(card, 2000) && probe.timeout(2000, 15000) == 15000 : "missed window";
+        assert !probe.tick(card, 2001) : "no burst after a stall";
+        PhonePrompt next = stream.refresh(PhonePrompt.call(2, 3, "connected", "Test", 1400), 2150, 0);
+        assert !probe.tick(next, 2150);
+        assert !probe.tick(null, 2420) && probe.timeout(2420, 15000) == 15000 : "withdrawal";
+        PhonePrompt shortLived = stream.refresh(PhonePrompt.call(3, 4, "dialing", "Test", 180), 2600, 0);
+        assert !probe.tick(shortLived, 2600) && !probe.tick(shortLived, 2870) : "expired call";
+    }
+
     private static void drivingGap() throws Exception {
         WsClient.DriveProbe probe = new WsClient.DriveProbe();
         java.security.SecureRandom rng = new java.security.SecureRandom();
@@ -1790,6 +1817,7 @@ public final class TransportTest {
         managedRoute();
         scopedControls();
         configHeaderAuth();
+        callHeartbeat();
         drivingGap();
         webSocketTransport();
         reconnectDuringTouch();

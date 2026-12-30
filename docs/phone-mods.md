@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). One REDMAGIC standby call needed a second End tap. Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. An [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) remains open. Verify the Apps folder and individual mods. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -33,7 +33,7 @@ We used [a scripted contact](../pengvin/ifruit-companion/VISE.md#repeat-calls-in
 
 **Four launches, 28 calls.** Each handset completed the seven-call sequence twice. The grid returned automatically after all 16 calls that began over live video. All 12 standby calls ended on standby. Each script callback occurred once in the expected order. In the first REDMAGIC run, the desktop test driver stopped during the fourth call. The game and handset remained connected. We resumed the test on the same call and confirmed that a separate End tap restored video.
 
-**Open issue on REDMAGIC.** Eleven of twelve End actions worked on the first tap. In the second REDMAGIC session the fifth call stayed connected after an automated tap at the center of End. We verified the same contact and connected screen before tapping again about 16 seconds later. Only the second attempt produced a hangup callback. The first tap coincided with a change in native phone visibility. The Fold7 also accepted a tap during a similar change. A [host regression test](../pengvin/ifruit-companion/src/ws.rs) checks that a visibility cycle preserves the call ID and delivers one queued hangup. The live test did not trace Android dispatch or socket delivery, so the cause is unknown. Track this separately from the [Vodka miss](#live-call-handoff-after-upgrading).
+**Earlier REDMAGIC miss on build 69.** Eleven of twelve End actions worked on the first tap. In the second REDMAGIC session the fifth call stayed connected after an automated tap at the center of End. We verified the same contact and connected screen before tapping again about 16 seconds later. Only the second attempt produced a hangup callback. The first tap coincided with a change in native phone visibility. The Fold7 also accepted a tap during a similar change. A [host regression test](../pengvin/ifruit-companion/src/ws.rs) checks that a visibility cycle preserves the call ID and delivers one queued hangup. This run did not trace Android dispatch or socket delivery. The [later trace](#standby-call-timing-on-redmagic) identifies a reproducible failure without establishing the cause of that particular miss. Track this separately from the [Vodka miss](#live-call-handoff-after-upgrading).
 
 The first Fold7 run checked the banner alone on timeout. The second Fold7 run and both REDMAGIC runs also checked the PhoneComms thread. Each contained one incoming message with the expected text and exactly one unread item. A separate Luau replay checked that disabling the follow-up still shows the missed-call banner without adding a message. With the follow-up enabled, a late Answer did not reopen the call or generate an extra banner.
 
@@ -47,6 +47,26 @@ These checks cover PhoneComms callbacks and the Android display. They do not est
 | PhoneComms with the adapter | `1548f32438cdaf7f646239809cd94b8fc0f6860c6408da4178761960166194fd` |
 
 The VISE, Contractor and preview hashes match the [shop test table](#two-phones-on-vise-122). Both previews were removed. The original iFruit package paths and the checked game, mod and save hashes matched their pre-test values.
+
+### Standby call timing on REDMAGIC
+
+We traced the Android button, WebSocket write, PC receipt, script input and PhoneComms callbacks on REDMAGIC 9 Pro. We used the PengVIn profile above and a temporary diagnostic plugin. Each [scripted incoming call](../pengvin/ifruit-companion/tests/phone-standby.luau) started on standby. The driver checked the test caller, tapped Answer and waited for a connected card before tapping End. On a miss it waited at least two seconds, checked the same call and tried again. The app itself never repeated a tap.
+
+**The PC rejected four first taps that had left Android successfully.** In each case the handset was still showing the previous update of the same call. The PC received the tap 110–140 ms after the host bridge received the next update, outside the 100 ms allowance. Android received that update 14–24 ms after it sent the tap. These intervals use each device's own clock. The trace does not isolate radio power saving, router buffering or another source of delay.
+
+Build 70 uses [empty WebSocket pings](../android/src/com/gta6/ifruit/WsClient.java) around the next expected 400 ms update. With an active call the client can send up to three pings, starting after 270 ms and spaced by at least 65 ms. A new update resets the schedule. Pings stop when the card goes away, expires or reaches the end of this short window. They do not renew a call, change a tap's revision, acknowledge driving guidance or extend the host deadline.
+
+| Diagnostic run, in order | Calls | First taps accepted | Gaps between updates, median / p95 | Gaps over 480 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Original timing, varied taps | 15 | 29/30 | 409 / 512 ms | 35/307 |
+| Original timing, taps near renewal | 12 | 21/24 | 409 / 511 ms | 37/315 |
+| Pings, taps near renewal | 12 | 24/24 | 419 / 432 ms | 2/267 |
+
+The last two runs used the same test script and game binaries. The driver waited for a host revision change, then varied the delay before requesting an Android tap from 252 to 292 ms. USB input delivery added its own delay. Gaps measure successive call revisions received by Android, excluding the break after each transmitted action. The counts include periods waiting for a retry. These are small sequential runs on one router. The median increased by 10 ms, while long gaps and retries fell. These gaps measure update spacing. Touch-to-display latency needs a separate measurement. Additional traffic and battery impact need longer tests.
+
+**Build 70 without diagnostic logging.** We corrected the probe timer to use the same clock as the Android call expiry check, including time asleep. We ran six more [standby calls](../pengvin/ifruit-companion/VISE.md#repeating-standby-calls) on each handset with the original packaged PengVIn plugin above. All 12 Answer and 12 End actions worked on the first tap. Each call logged exactly one answer and one hangup. Both temporary previews were removed. We verified the original package paths, game files and saves after testing.
+
+The build 70 preview and signed APK had identical DEX and resources. Their manifests and signatures differed. The Wi-Fi checks used the separate preview package. The signed APK SHA-256 is `9e1f1724850d0c19b7e2fcd1f6be4affb79ba948eb2f3a5bb310c9f98dc97ab0`. In a disposable emulator, the signed upgrade from build 69 preserved pairing and passed the live call handoff and return checks. See the [stock Vodka retest](#build-70-live-call-retest) for the separate in-game results.
 
 ## Vodka PhoneComms banners
 
@@ -183,6 +203,25 @@ We found a race in the Vodka runtime. It released the lock between changing call
 | Experimental Bogdy VIctory AMD fac3da1a | 3 of 3 | 2 of 2 | 76, 51 and 22 ms after renewal |
 
 Each call produced one Answer and one Hang Up, the matching script callbacks and an automatic return to the grid. The test logged no watchdog or duplicate event. These are synthetic calls, with one fresh launch per runner. The earlier missed tap remains open. If the timer keeps running, end the call in the game. If the call has ended and the game still shows iFruit, tap the wallpaper to resume the mirror.
+
+### Build 70 live call retest
+
+We repeated the [single incoming call](#live-call-handoff-after-upgrading) over router Wi-Fi using HTTPS with the [build 70 preview](#standby-call-timing-on-redmagic) (SHA-256 `de6d479fdd254655d8c05fb42a2da96a977bc3ef10df427841f3323c124ddd5e`). ADB drove taps over USB on REDMAGIC and wireless debugging on Fold7. No ports were forwarded. The local [VISE package](../vodka/asi/INSTALL.md) had ZIP SHA-256 `d59fbed2b6d2f0aaba8cbb4103d68fd16ca12012c7e72ea97b66f07717ac4c53` and ASI SHA-256 `b9dda993b4a1be5a364b475f1640bb65bcd8e7a2b59d0ce0717df2dd767ea16b`.
+
+We used disposable profiles with VISE 0.9.8, optional call controls, copied saves and warm shader caches. We stopped the first cold stock launch during shader compilation, before placing a call. Each measured run started with REDMAGIC and then switched to Fold7. Each phone received four calls while the live grid was open.
+
+| Runner | Phone | Answer on first tap | End on first tap | Automatic video return |
+| --- | --- | ---: | ---: | ---: |
+| Stock Vodka 0.9.0-rc.2 | REDMAGIC 9 Pro | 4/4 | 4/4 | 4/4 |
+| Stock Vodka 0.9.0-rc.2 | Fold7 | 4/4 | 4/4 | 4/4 |
+| Experimental Bogdy VIctory AMD fac3da1a | REDMAGIC 9 Pro | 4/4 | 4/4 | 4/4 |
+| Experimental Bogdy VIctory AMD fac3da1a | Fold7 | 4/4 | 4/4 | 4/4 |
+
+On stock Vodka, two REDMAGIC End taps reached the host 16 and 8 ms after a renewal. On Bogdy, one REDMAGIC End tap arrived 27 ms after renewal and one Answer tap arrived 7 ms after renewal. All four were inside the existing 100 ms limit. We verified one input event and one corresponding callback per action, checked the live viewer after each hang-up and inspected the grid at the end of each group.
+
+Both temporary previews were removed. The original Android package paths and 928 checksums covering game, mod and save files matched the initial inventory. The VISE plugin and PengVIn library in the local release packages each embedded the signed build 70 APK.
+
+These short runs with a synthetic contact cannot establish the cause of the earlier miss or reliability across other networks and mod conversations.
 
 ## PandaMart and Pandakea 8.0.0
 
