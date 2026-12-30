@@ -16,6 +16,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
 | PandaMart 8.0.0 and Pandakea | [Direct touch opened both shops in game](#pandamart-and-pandakea-800). Stock stayed view-only without the renderer helper. [Both handsets navigated the catalogs](#two-phones-on-vise-122). Verify payment confirmation. | Check for corresponding ports and verify their phone UI. |
+| Do Not Disturb 0.1.0 | [Native call hold and release on Fold7](#do-not-disturb-010). The game supplies the caller’s name when available. | PengVIn native mod. Check equivalent call holds separately on other runners. |
 | ViceNet 2.2.3, 2.2.40 and 2.3.2 | [Fold7 conversations and previews on 2.3.2](#vicenet-232). All three versions passed script replays. The [optional touch build](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves typing and sending to game controls. Verify those controls and longer sessions. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
@@ -27,7 +28,7 @@ We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-commun
 
 ### PengVIn changes to check
 
-- **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. Do Not Disturb 0.1.0 holds calls. Check silence while enabled and one notification per released call. Heist Hotline 0.4.1 needs a contact and dial check.
+- **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. [Do Not Disturb 0.1.0](#do-not-disturb-010) held the synthetic calls until release on Fold7. Check the same behavior on REDMAGIC. Heist Hotline 0.4.1 needs a contact and dial check.
 - **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0, Flatbed Bros 2026.12.29-5.pengvin.1 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
 - **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. See the [ViceNet 2.3.2 comparison](#vicenet-232). Recheck Real Florida Overhaul 3.2.1.
 - **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
@@ -45,6 +46,23 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## Do Not Disturb 0.1.0
+
+**PengVIn 0.3.3, title 1.0.2.1, VISE 1.2.2-pengvin.2 and Palmshift RT 2.0.0-pengvin.1.** The Fold7 connected to isolated profiles over Wi-Fi with LAN HTTPS and no ADB forwarding. The moon tile toggled Do Not Disturb and its red mark survived closing and reopening the phone. A swipe up on the full home grid exposed the Android tile on the next row.
+
+A test mod placed synthetic incoming calls through PengVIn’s game call API. Times below run from the call request to the runner’s ringing callback. They include time spent waiting for the tester to disable Do Not Disturb and put away the game phone.
+
+| Fold7 preview | Switch off | Queued while on | Caller label on standby |
+| --- | ---: | ---: | --- |
+| Build 70 | 0.98 s | 40.15 s | Stayed on iFruit |
+| Build 71 | 1.09 s | 72.64 s | Changed to Companion QA |
+
+The game resolved the name about 0.92 s after the initial ring snapshot. Neither held call produced a ring event or standby alert during the hold. Each rang once after release. On build 71, dismissing the named preview left the call ringing in the game. The preview is informational. Use the game to answer.
+
+**Back after toggling.** In a separate timing check, PengVIn counted Android Back about 1.6 seconds after switching on, but the phone stayed open. Back about 5.3 seconds after switching off closed it. The same sequence using Enter and Escape without Companion produced the same two outcomes. Timing and switch direction both varied in this comparison. If the grid stays open, wait a few seconds and press Back again. We also saw one wake open a WhatUp conversation while a call was held. Closing the phone and waking it again returned to the grid. The cause is unconfirmed.
+
+**Coverage limits.** These tests used the unmodified Do Not Disturb plugin and a separate game-only caller. They did not exercise its settings menu, story progression, lock-screen delivery, audible output, SMS or the REDMAGIC.
 
 ## ViceNet 2.3.2
 

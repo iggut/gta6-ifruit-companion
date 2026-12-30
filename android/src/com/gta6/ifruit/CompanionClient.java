@@ -62,15 +62,17 @@ public final class CompanionClient {
     static final class Notice {
         final int id, remainingMs;
         final String name, body;
-        final boolean call, vibrate;
+        final boolean call, vibrate, titleRing;
 
-        private Notice(int id, int remainingMs, String name, String body, boolean call, boolean vibrate) {
+        private Notice(int id, int remainingMs, String name, String body, boolean call, boolean vibrate,
+                       boolean titleRing) {
             this.id = id;
             this.remainingMs = remainingMs;
             this.name = name;
             this.body = body;
             this.call = call;
             this.vibrate = vibrate;
+            this.titleRing = titleRing;
         }
 
         static Notice parse(JSONObject value) {
@@ -103,13 +105,13 @@ public final class CompanionClient {
                     || (int)ms < 1 || (int)ms > 10_000) return null;
             // A title ringtone carries neither an identity nor a direction.
             if ("ring".equals(kind))
-                return new Notice((int)id, (int)ms, "iFruit", "Ringing…", true, true);
+                return new Notice((int)id, (int)ms, "iFruit", "Ringing…", true, true, true);
             boolean call = "call".equals(kind);
             if (!call && !"notice".equals(kind) && !"sms".equals(kind)) return null;
             String name = plain(sender, 128);
             String body = call ? "Incoming call" : plain(message, 512);
             if (name.isEmpty() || body.isEmpty()) return null;
-            return new Notice((int)id, (int)ms, name, body, call, call || !Boolean.FALSE.equals(vibrate));
+            return new Notice((int)id, (int)ms, name, body, call, call || !Boolean.FALSE.equals(vibrate), false);
         }
     }
 

@@ -305,7 +305,7 @@ Keyboard and controller navigation also plays on Android in those menus. In VI-S
 
 With the latest PengVIn renderer helper and companion mod, other registered phone apps can play navigation sounds too. Keep the game in focus and the app visible on Android. Try the arrow keys or D-pad, Select and Back. In directional apps like **PengTube**, Android also waits for the app to handle a swipe or tap before playing the sound. You can still feel the gesture immediately if vibration is enabled. An app that reports its layout can stay quiet at the end of a list. In older apps, you may hear a tick whenever the app accepts a direction.
 
-PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
+PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. The caller’s name can appear a moment later if the game supplies it. Answer in the game. Dismissing the preview leaves the call alone.
 
 When a PhoneComms call connects or is declined, the Android ringtone stops even if a text chime is still playing. ViceHustling’s standard game ringtone also stops when the mod releases it. This requires both the updated companion mod and Android app.
 

@@ -107,7 +107,7 @@ During ringing or a connected call, a text preview uses only the space below the
 
 Some mods also send timed requests. Read the message, scroll longer text and tap **Accept**, **Later** or **Decline**. Only the buttons send a reply. Tap the wallpaper to open iFruit normally. Calls take priority and a request can return if the mod still offers it after the call.
 
-When PengVIn detects both a game ringtone and the matching phone state, the card reads **iFruit · Ringing…**. This preview lasts up to ten seconds and carries no caller information. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
+When PengVIn detects both a game ringtone and the matching phone state, the standby card can show **iFruit · Ringing…** for up to ten seconds. When the game identifies the caller, the name replaces **iFruit** without a second vibration or a longer timeout. Answer native calls in the game. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
 
 On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. With handset alerts disabled, these previews stay in the app. With alerts enabled, the separate background service continues to receive calls, texts and driving updates. Older hosts and legacy query pairing keep the original offline standby screen.
 

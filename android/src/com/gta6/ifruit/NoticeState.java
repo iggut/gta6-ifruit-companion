@@ -4,7 +4,7 @@ package com.gta6.ifruit;
 final class NoticeState {
     enum Change { HIDE, SHOW, RESTORE, KEEP, IGNORE }
 
-    private int id;
+    private int id, ringingCall;
     private long until, lastReceipt;
     private boolean dismissed, disconnected, transferring;
 
@@ -28,6 +28,21 @@ final class NoticeState {
                 && !dismissed && now < until;
     }
 
+    // The title can start ringing before the contact is known. The ring
+    // packet itself supplies no identity. Only use a fresh game call from
+    // this snapshot, and never transfer a banner to the next call.
+    private static boolean freshContact(CompanionClient.Status status, long now) {
+        return status.notice != null && status.notice.titleRing && status.gameCall != null
+                && now >= status.receivedAt && status.deliveryDelay >= 0 && status.deliveryDelay <= 500
+                && now - status.receivedAt < status.gameCall.remainingMs - status.deliveryDelay;
+    }
+
+    String previewName(CompanionClient.Status status, long now) {
+        if (visible(status, now) && freshContact(status, now) && ringingCall == status.gameCall.id)
+            return status.gameCall.name;
+        return status.notice.name;
+    }
+
     long remaining(long now) { return until - now; }
 
     Change update(CompanionClient.Status status, long now) {
@@ -39,7 +54,10 @@ final class NoticeState {
             return visible(status, now) ? Change.RESTORE : Change.HIDE;
         }
         lastReceipt = status.receipt;
-        return update(status.notice, status.receivedAt, now);
+        Change change = update(status.notice, status.receivedAt, now);
+        if (change != Change.HIDE && ringingCall == 0 && freshContact(status, now))
+            ringingCall = status.gameCall.id;
+        return change;
     }
 
     Change update(CompanionClient.Notice notice, long received, long now) {
@@ -52,7 +70,10 @@ final class NoticeState {
         boolean fresh = id != notice.id;
         long deadline = received + notice.remainingMs;
         until = fresh ? deadline : Math.min(until, deadline);
-        if (fresh) dismissed = false;
+        if (fresh) {
+            dismissed = false;
+            ringingCall = 0;
+        }
         id = notice.id;
         if (dismissed || until <= now) return Change.HIDE;
         boolean restore = disconnected;

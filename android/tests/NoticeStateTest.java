@@ -12,6 +12,47 @@ public final class NoticeStateTest {
         return status;
     }
 
+    private static void nativeRing() {
+        NoticeState state = new NoticeState();
+        CompanionClient.Notice ring = CompanionClient.Notice.from(6, 8000, "ring", "Fake", "Fake");
+        CompanionClient.Status first = snapshot(100, ring);
+        first.gameCall = CompanionClient.Notice.from(40, 3000, "call", "iFruit", "");
+        require(state.update(first, 110) == NoticeState.Change.SHOW, "initial ring");
+        require("iFruit".equals(state.previewName(first, 110)), "ring cannot name a caller");
+        CompanionClient.Status resolved = snapshot(1000, ring);
+        resolved.gameCall = CompanionClient.Notice.from(40, 3000, "call", "Companion QA", "");
+        require(state.update(resolved, 1050) == NoticeState.Change.KEEP, "no second alert");
+        require("Companion QA".equals(state.previewName(resolved, 1050)), "late game contact");
+        require(state.remaining(1050) == 7050, "contact extended banner");
+        resolved.deliveryDelay = 400;
+        require("iFruit".equals(state.previewName(resolved, 3600)), "stale game contact");
+        CompanionClient.Status unrelated = snapshot(3700, ring);
+        unrelated.gameCall = CompanionClient.Notice.from(41, 3000, "call", "Next", "");
+        require(state.update(unrelated, 3710) == NoticeState.Change.KEEP, "unrelated snapshot");
+        require("iFruit".equals(state.previewName(unrelated, 3710)), "changed call ID");
+        state.dismiss();
+        CompanionClient.Status same = snapshot(3800, ring);
+        same.gameCall = resolved.gameCall;
+        require(state.update(same, 3800) == NoticeState.Change.HIDE, "contact revived dismissal");
+        CompanionClient.Status mod = snapshot(3900, CompanionClient.Notice.from(7, 3000, "call", "Shop", ""));
+        mod.gameCall = resolved.gameCall;
+        require(state.update(mod, 3900) == NoticeState.Change.SHOW, "mod call");
+        require("Shop".equals(state.previewName(mod, 3900)), "mod caller overwritten");
+        CompanionClient.Status next = snapshot(4000, CompanionClient.Notice.from(8, 8000, "ring", "", ""));
+        next.gameCall = unrelated.gameCall;
+        require(state.update(next, 4000) == NoticeState.Change.SHOW, "new title ring");
+        require("Next".equals(state.previewName(next, 4000)), "new call did not rearm");
+
+        state = new NoticeState();
+        first.deliveryDelay = 501;
+        require(state.update(first, 110) == NoticeState.Change.SHOW, "delayed ring");
+        CompanionClient.Status late = snapshot(300, ring);
+        late.gameCall = unrelated.gameCall;
+        require(state.update(late, 300) == NoticeState.Change.KEEP, "contact arrived after ring");
+        require("Next".equals(state.previewName(late, 300)), "old snapshot claimed the call");
+        require(state.update(first, 350) == NoticeState.Change.IGNORE, "late snapshot replaced contact");
+    }
+
     private static void handoff(CompanionClient.Notice sms, CompanionClient.Notice call) {
         NoticeState state = new NoticeState();
         // HTTP confirms stow, then the reader queues a live-listener push
@@ -59,6 +100,7 @@ public final class NoticeStateTest {
     }
 
     public static void main(String[] args) {
+        nativeRing();
         waitingDashboard();
         NoticeState state = new NoticeState();
         CompanionClient.Notice call = CompanionClient.Notice.from(4, 10000, "call", "Marina", "");

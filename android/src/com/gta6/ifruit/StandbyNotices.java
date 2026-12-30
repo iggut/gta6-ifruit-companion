@@ -339,9 +339,11 @@ final class StandbyNotices implements WsClient.Listener {
             if (preview) clear();
             return;
         }
+        // A contact update changes only the label, not the haptic or deadline.
+        String label = state.previewName(status, now);
+        if (!label.contentEquals(name.getText())) name.setText(label);
         if (!preview || change != NoticeState.Change.KEEP) {
             CompanionClient.Notice notice = status.notice;
-            name.setText(notice.name);
             body.setText(notice.body);
             icon.setImageResource(notice.call ? R.drawable.notice_call : R.drawable.notice_message);
             previewIsCall = notice.call;
