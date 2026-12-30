@@ -6,8 +6,12 @@ use sha2::{Digest, Sha256};
 pub(super) fn supported(path: &str, source: &str) -> bool {
     // Identical in 0.17.2-pengvin.1 and 0.20.0-pengvin.1 after LF normalization.
     path == "real_garages_phone.luau"
-        && format!("{:x}", Sha256::digest(source.as_bytes()))
-            == "564c724be855a35a4c769bfc9cb8737eee0a792cb573e6f88334fb383daa3f85"
+        && matches!(
+            format!("{:x}", Sha256::digest(source.as_bytes())).as_str(),
+            "564c724be855a35a4c769bfc9cb8737eee0a792cb573e6f88334fb383daa3f85"
+                // 0.23.1-pengvin.1 preserves minimum frame dimensions and handles tile refusal.
+                | "9852fe390b62962e4ae34912f4b140256dbe4d738340091871335aef92c7ef57"
+        )
 }
 
 pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
@@ -75,8 +79,8 @@ local function close(reason: string)
     )?;
     edit(
         &mut s,
-        "on_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
-        "handsetFrame(msg)\n\t\ton_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
+        "on_frame(msg.key, msg.name,",
+        "handsetFrame(msg)\n\t\ton_frame(msg.key, msg.name,",
     )?;
     edit(
         &mut s,

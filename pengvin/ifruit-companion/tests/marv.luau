@@ -17,6 +17,7 @@ local function picture() return nil end
 
 local function replay(mode)
     local clock, gen, state = 30, 1, Core.new()
+    if mode == "muted" then state.texts = "none" end
     local function commit(nextState)
         if mode == "commit_failed" then return false end
         state = nextState
@@ -74,6 +75,12 @@ local function replay(mode)
         return
     end
     local rec = Core.msg(state, intro.id)
+    if mode == "muted" then
+        assert(rec.read == "r", "the game still files the message")
+        reload()
+        assert(#events == 0 and #notices == 0 and bubbles == 0, "muted texts must stay silent")
+        return
+    end
     assert(rec.read == "u")
     local msg = render_msg(rec)
     assert(msg.preview ~= msg.text)
@@ -110,4 +117,5 @@ end
 for _, mode in {"bubble", "card", "tip", "legacy", "refused", "commit_failed", "no_bus", "bus_error"} do
     replay(mode)
 end
+if Messages.filed_as then replay("muted") end
 print("Marv SMS bubbles, fallback cards and tips, failed delivery and silent history passed")

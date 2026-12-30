@@ -2,6 +2,11 @@
 
 The packaging script prints unchecked items as reminders. Check them off after verification.
 
+## Phone mod compatibility for v1.0.0
+
+- [ ] Refresh the [phone mod inventory](phone-mods.md) and verify full compatibility with all popular mods that use the phone on every supported runner where they are available.
+- [ ] Verify the packaged builds in game on Fold7 and REDMAGIC, individually and with common mod combinations. Resolve missing actions, input conflicts, alerts, instability and install conflicts. Preserve settings and saves.
+
 ## VISE 1.1.0 compatibility
 
 - [x] Build [catalog revision `10fb250`](https://git.gtahub.st/pengvin-community/pengvin-community-mods/commit/10fb25001a8734f9beaeb5b4128abada77ec3d38) from source and verify the VISE library used in each isolated profile. All 35 tests in `modshop_odr`, `hud_replay`, `phone_folder` and `phone_social` passed. The original bridge allocated 872 bytes for a 912-byte `ModShopRegistry`. This revision defines `PENGVIN_NATIVE` across the C++ build.

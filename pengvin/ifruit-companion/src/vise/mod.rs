@@ -748,13 +748,18 @@ mod tests {
                         .replace("-- INSERT CORE", &read(&core).unwrap());
                 }
                 if id == "real-garages-vi" {
+                    let clamps = original.contains("if msg.w >= W then msg.w else W");
+                    exercise = format!("local clamps = {clamps}\n{exercise}");
                     let lib = mods.join(id).join("scripts/lib");
                     for (marker, name) in [
                         ("-- INSERT BUTTONS", "real_garages_buttons.luau"),
                         ("-- INSERT INPUT", "real_garages_input.luau"),
                     ] {
                         if exercise.contains(marker) {
-                            exercise = exercise.replace(marker, &read(&lib.join(name)).unwrap());
+                            let dependency = read(&lib.join(name)).unwrap_or_else(|| {
+                                panic!("Missing Real Garages VI scripts/lib/{name}. Use the complete installed mod with its matching libraries.")
+                            });
+                            exercise = exercise.replace(marker, &dependency);
                         }
                     }
                 }

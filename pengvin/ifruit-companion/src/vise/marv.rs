@@ -28,10 +28,14 @@ pub(super) fn overlays(
         }
         // 0.20.0-pengvin.1 splits delivery and fallback notices into modules.
         "dd4b37470be37c9327293641f12ff7090ec60d79a94448825cad6ed9014cdaf9" => {
-            let mut mail = known(
-                MAIL,
-                "74b33b19d3d2a29f39c351eab6e9a9a8e13e0c7b26d495855cba48aa69fe41f5",
-            )?;
+            // 0.23.1 adds message preferences before delivery. Keep its
+            // filtering intact and mirror only a committed, visible bubble.
+            let mut mail = original(MAIL)?;
+            match digest(&mail).as_str() {
+                "74b33b19d3d2a29f39c351eab6e9a9a8e13e0c7b26d495855cba48aa69fe41f5"
+                | "2b2f21aeba90cc67d23834c106475380f8a901f8f5095465159617617169f23a" => {}
+                _ => return None,
+            }
             let mut notices = known(
                 NOTICES,
                 "aba8a99ff7758ae70595e14023ba196a6e91b9306036d7a1d435a44fc48eb4aa",
@@ -66,7 +70,7 @@ end"#,
 
 // Only deliver() knows a new message was committed. Chat.sync also runs
 // on load, when it silently reconstructs the entire conversation.
-// Both pinned versions use eight seconds for the SMS bubble and fallback card.
+// All pinned versions use eight seconds for the SMS bubble and fallback card.
 fn delivery(s: &mut String, prefix: &str) -> Option<()> {
     edit(
         s,

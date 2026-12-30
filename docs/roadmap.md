@@ -7,9 +7,18 @@ These are acceptance criteria for future releases. The version in a test build d
 | **v0.9.0 · [Streaming and connectivity](#streaming-and-connectivity)** | Pair securely from the game, share a chosen Android app and stay connected as motion or Wi-Fi quality changes. | Exercise setup, invalid and expired pairing, revocation, privacy on lock, adaptive bitrate, refresh recovery and fallback. Measure frame age, touch-to-visible response, host frame time, bandwidth and handset energy separately. |
 | **v0.10.0 · [Second screen](#second-screen)** | Follow a route and see driving information on the handset. Switch between Fold7 cover and inner screens without losing the route. | Compare guidance and telemetry with the game during rerouting, vehicle changes and reconnects. Check rotation, folding, safe areas, legibility and touch targets on both phones. |
 | **v0.11.0 · [Camera Pro](#camera-pro)** | Stabilize the camera, use physical controls and start, stop and review recordings. | Compare steady and moving footage, measure control response and verify playable files, interruption handling, storage exhaustion, permission denial and an unambiguous recording indicator. |
-| **v1.0.0 · [Compatibility and polish](#compatibility-and-installation)** | Install, upgrade, play and uninstall across supported runners without losing settings or saves. | Qualify additional runners. Publish a feature matrix with exact tested versions and explicit gaps. Test clean installation, upgrades, rollback, conflicts, repeated sessions and long runs with the packaged builds. |
+| **v1.0.0 · [Compatibility and polish](#compatibility-and-installation)** | Install, upgrade, play and uninstall across supported runners without losing settings or saves. Work fully with [all popular mods that use the phone](#phone-mod-compatibility). | Qualify additional runners. Publish a feature matrix with exact tested versions and explicit gaps. Test clean installation, upgrades, rollback, conflicts, repeated sessions and long runs with the packaged builds. |
 
 For every milestone, check the signed or packaged artifacts separately from instrumented previews. Record the test environment, sample counts, failures, uncertainty and known limitations. Keep reproducible regression tests and accessible instructions for setup, recovery and removal. Preserve existing installations and saves during qualification. Release publication is a separate decision.
+
+## Phone mod compatibility
+
+**Full compatibility with all popular mods that use the phone is a v1.0.0 release requirement.** This includes phone apps, contacts, calls, messages, alerts, overlays, custom layouts, camera integrations and mods that replace or share phone controls. Track it across streaming, second-screen use, Camera Pro and installation.
+
+- Keep a [versioned compatibility matrix](phone-mods.md) for PengVIn, stock Vodka and additional supported runners. Refresh it against current catalogs, downloads, active community use and user reports before release. Include popular mods missing from the original list.
+- Verify each mod on every runner it supports, alone and in common combinations. Compare it with the same mod running without Companion. Preserve in-game controls, saved state, notifications, audio, confirmation steps and every supported action on the mirrored phone.
+- Use isolated game profiles. Exercise touch, physical input, typing, focus changes, folding, reconnects and app switching on Fold7 and REDMAGIC. Check that no input leaks to another app and no action fires twice.
+- Test install, upgrade, rollback and removal without overwriting a mod, its settings or a save. Resolve conflicts and retain regression coverage. A blocked install, disabled mod, view-only fallback or untested combination remains an open gap.
 
 ## Streaming and connectivity
 

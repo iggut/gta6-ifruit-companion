@@ -3,7 +3,7 @@
 local function exercise(direct, receipts)
     local confirmed = {}
     local listeners, commands, events = {}, {}, {}
-    local tick, page, held, duringDraw
+    local tick, page, held, duringDraw, lastUV
     local now, surface, launch, open = 0, 35, true, true
     local function yes() return true end
     local function noop() end
@@ -44,7 +44,8 @@ local function exercise(direct, receipts)
         width=function() return 690 end, height=function() return 1206 end,
         backend=function() return "game" end,
         begin_frame=noop, end_frame=noop, set_screen=noop, rect=noop,
-        image=function()
+        image=function(image)
+            lastUV = image.uv
             if duringDraw then duringDraw() duringDraw = nil end
         end,
     }
@@ -71,7 +72,8 @@ local function exercise(direct, receipts)
     local host = listeners["rgvi_phone.host"]
     local function frame(n, conflict)
         local touch = if conflict then not direct else direct
-        host({t="frame", seq=n, key="texture"..n, name="page", w=690, h=1206, ifruit=if touch then 1 else nil, ifruit_ack=if receipts then 1 else nil})
+        local small = clamps and n == 1
+        host({t="frame", seq=n, key="texture"..n, name="page", w=if small then 345 else 690, h=if small then 603 else 1206, ifruit=if touch then 1 else nil, ifruit_ack=if receipts then 1 else nil})
     end
     local function step(dt)
         now += dt or 0.03
@@ -120,6 +122,7 @@ local function exercise(direct, receipts)
     assert(events.open.app == "sunshine")
     frame(1)
     for _ = 1, 5 do step() end
+    assert(lastUV and lastUV[3] == 1 and lastUV[4] == 1, "preserve the full frame and minimum dimensions")
     assert(surface == 321)
     probe() active()
     local original = page

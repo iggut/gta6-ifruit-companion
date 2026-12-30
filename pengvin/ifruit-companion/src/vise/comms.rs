@@ -10,7 +10,9 @@ pub(super) fn adapt(path: &str, input: &str) -> Option<String> {
         // 0.9.7-pengvin.12 explicitly plays the SMS sound after each notice.
         "96b87df1385c840aeb17696db5916ffa80fb59cf877efaeb006704fd6687f184" => false,
         // 0.9.10 plays it inside _PHONE_NOTIFY for SMS (flags=1).
-        "843f04a13a14cce2f59d864b6f6c7dfc2521ad511a81316375e1858bf880796b" => true,
+        // 1.2.1-pengvin.1 also truncates conversation previews on UTF-8 boundaries.
+        "843f04a13a14cce2f59d864b6f6c7dfc2521ad511a81316375e1858bf880796b"
+        | "26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a" => true,
         _ => return None,
     };
     let mut s = input.to_owned();

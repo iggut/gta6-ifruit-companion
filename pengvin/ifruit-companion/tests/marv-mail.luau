@@ -1,9 +1,9 @@
--- Exercise the split 0.20 modules through their normal public tick, including
+-- Exercise the split 0.20 and 0.23 modules through their normal public tick, including
 -- the free-roam delay and the wait for the player to put away the phone.
 local Notices = (function()
 -- INSERT NOTICES
 end)()
-local Live = {clock=0, gen=gen, state=state, pending={}, next_msg_t=0, say=say}
+local Live = {clock=0, gen=gen, state=state, pending={}, next_msg_t=0, options={times=1}, say=say}
 local modules = {
     real_garages_data = {lots={}, driver={price=0}},
     real_garages_core = Core,
