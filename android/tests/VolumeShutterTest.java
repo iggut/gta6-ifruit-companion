@@ -48,7 +48,20 @@ public class VolumeShutterTest {
         if (VolumeShutter.ready(session, 43, 90, 125)) throw new AssertionError("old route");
         if (VolumeShutter.ready(session, 44, 79, 125)) throw new AssertionError("old press");
         if (VolumeShutter.ready(session, 44, 90, 2500)) throw new AssertionError("expired frame");
+        // The layout changed after the press. Stop must stay local to the
+        // original clip even if a new gesture would have been rejected.
+        session.controlsChanged(200);
+        if (VolumeShutter.ready(session, 44, 190, 210)) throw new AssertionError("stale capture");
+        if (!VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("queued stop");
+        if (VolumeShutter.readyToStop(session, 44, 44, 190, 190)
+                || VolumeShutter.readyToStop(session, 44, 44, 191, 190))
+            throw new AssertionError("stop from a previous recording");
+        if (VolumeShutter.readyToStop(session, 44, 45, 140, 190)
+                || VolumeShutter.readyToStop(session, 43, 43, 140, 190))
+            throw new AssertionError("wrong camera");
+        session.controlsChanged(80);
         status.viewOnly = true;
+        if (VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("view only stop");
         if (VolumeShutter.ready(session, 44, 90, 125)) throw new AssertionError("view only");
         status.viewOnly = false;
         status.camera = false;
@@ -56,6 +69,15 @@ public class VolumeShutterTest {
         status.camera = true;
         status.stowing = true;
         if (VolumeShutter.ready(session, 44, 90, 125)) throw new AssertionError("stowing");
+        if (VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("stowing stop");
+        status.stowing = false;
+        status.scopedInput = false;
+        if (!VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("legacy input");
+        session.active = false;
+        if (VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("detached");
+        session.active = true;
+        session.videoLost(220);
+        if (VolumeShutter.readyToStop(session, 44, 44, 140, 190)) throw new AssertionError("video lost");
         System.out.println("Volume shutter tests passed");
     }
 }

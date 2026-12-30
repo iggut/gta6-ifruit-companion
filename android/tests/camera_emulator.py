@@ -187,11 +187,40 @@ def choose(label):
     tap(next(n for n in ET.fromstring(dialog()).iter('node') if n.get('text', '').lower() == label))
 
 
-def publication_test():
+def install_instrumentation():
     require_avd()
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['bash', Path(__file__).parent/'clip-store/build.sh', tmp], check=True)
         adb('install', '--no-incremental', Path(tmp)/'test.apk')
+
+
+def resize_stop_test(f):
+    install_instrumentation()
+    shell('am force-stop ' + APP)
+    shell('am instrument com.gta6.ifruit.cliptest/.ResizeStop')
+    wait_for(lambda: 'camRecord' in views(), 18)
+    button = views()['camRecord']
+    before, original, requests = saved(), media_volume(), volume_requests()
+    start = len(f.events)
+    shell('input keyevent KEYCODE_VOLUME_DOWN')
+    time.sleep(2)
+    assert recording(button)
+    shell('input keyevent KEYCODE_VOLUME_UP')
+    # The test instrumentation queues Volume Down before changing the
+    # viewfinder size. It sends that event to the activity after layout.
+    time.sleep(1)
+    result = shell("logcat -d -s ResizeStop:I | tail -3")
+    assert 'After delayed key: Saving video' in result, result
+    wait_for(lambda: len(saved() - before) == 1)
+    path, = saved() - before
+    decode(path, 'resize-stop')
+    assert volume_requests() == requests and media_volume() == original
+    assert [a.get('route_id') for _, a in f.events[start:] if a.get('action') == 'take'] == [str(f.frame_route)]
+    print('Queued stop after viewfinder resize saved one clip with unchanged volume')
+
+
+def publication_test():
+    install_instrumentation()
 
     def launch(phase=None, external_id=None):
         shell('am force-stop ' + APP)
@@ -656,7 +685,7 @@ def shortcut_test(f, button, photos, video):
 
 
 def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False,
-             publication=False, shortcuts=None):
+             publication=False, shortcuts=None, resize_stop=False):
     shell('settings put secure immersive_mode_confirmations confirmed')
     shell('wm dismiss-keyguard')
     previous = os.environ.get('IFRUIT_UPGRADE_FROM')
@@ -751,6 +780,8 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
             buttons = upgrade_test(buttons, apk)
         if publication:
             return publication_test()
+        if resize_stop:
+            return resize_stop_test(f)
         if destination:
             return destination_test(buttons)
         if interruption:
@@ -884,6 +915,7 @@ def checked(*args, **options):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--resize-stop', action='store_true', help='deliver a queued volume press after viewfinder resize')
     mode.add_argument('--shortcuts', choices=('off', 'photos', 'video', 'both'),
                       help='check volume key assignments in and outside the game camera')
     mode.add_argument('--interruption', action='store_true', help='force-stop during recording in the disposable emulator')

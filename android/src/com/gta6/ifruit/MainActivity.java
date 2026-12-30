@@ -132,6 +132,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private boolean preparing, saving, draftPending, checkingDraft = true;
     private CameraClip.Outcome draftNotice;
     private long recordingAt;
+    // KeyEvent timestamps use uptime, unlike elapsedRealtime for clip duration.
+    private long recordingKeyBarrier = -1;
     private boolean volumeShutterEnabled;
     private Button camGyro, camGyroGear;
     private boolean cameraMode, gyroOn = true, gyroListening, haveOrientation;
@@ -2096,18 +2098,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)
             return super.dispatchKeyEvent(event);
         boolean video = code == KeyEvent.KEYCODE_VOLUME_DOWN && volumeRecordEnabled;
-        // Save / Retake blocks new captures, but must not hide the way to stop an active clip.
         boolean stopping = video && clip != null && !saving;
-        boolean ready = (volumeShutterEnabled || video) && !event.isCanceled() && cameraMode
-                && hasWindowFocus() && !editing && !sleeping && liveScreen()
+        long down = event.getDownTime();
+        boolean focused = (volumeShutterEnabled || video) && !event.isCanceled() && cameraMode
+                && resumed && hasWindowFocus() && !editing && !sleeping && displayed != null
                 && cameraBar.isShown() && !standby.isShown() && !controls.isShown()
-                && !galleryOverlay.isOpen() && (!captureToast.isShown() || stopping)
-                && screen.acceptsContact(event.getDownTime())
-                && VolumeShutter.ready(session, cameraRoute, event.getDownTime(), now());
-        VolumeShutter.Result result = volumeKeys.key(code, event.getAction(), event.getDownTime(),
+                && !galleryOverlay.isOpen();
+        boolean ready = focused && (stopping
+                ? VolumeShutter.readyToStop(session, clip.route, displayed.route, recordingKeyBarrier, down)
+                : (!video || down > recordingKeyBarrier) && !captureToast.isShown()
+                    && screen.acceptsContact(down) && VolumeShutter.ready(session, cameraRoute, down, now()));
+        VolumeShutter.Result result = volumeKeys.key(code, event.getAction(), down,
                 event.getRepeatCount(), ready);
         if (result == VolumeShutter.Result.TAKE) {
-            if (video) toggleClip();
+            if (stopping) finishClip(true);
+            else if (video) toggleClip();
             else cameraAction("take");
         }
         return result != VolumeShutter.Result.PASS || super.dispatchKeyEvent(event);
@@ -2194,6 +2199,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             });
         }
         recordingAt = now();
+        recordingKeyBarrier = SystemClock.uptimeMillis();
         clip.begin(displayed.image, source);
         feedback(HapticFeedbackConstants.VIRTUAL_KEY);
         updateRecorder();
@@ -2208,6 +2214,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void recordingFinished(CameraClip.Outcome outcome, boolean pending) {
+        // A queued Stop must not start another recording after completion.
+        recordingKeyBarrier = SystemClock.uptimeMillis();
         clip = null;
         copying = false;
         draftPending = pending;

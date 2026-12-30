@@ -54,3 +54,16 @@ python3 scripts/test_packaged_upgrade.py "$PREVIOUS_BUILD" "$CURRENT_BUILD" --ma
 The test extracts the earlier PengVIn tree or copies its VISE plugin into each temporary profile. It checks status, uses the earlier tarball with `--previous` on PengVIn or the explicit `upgrade-manual` action for VISE, then repeats the regular install, rollback, reinstall, removal and restore checks. The input folders stay outside the temporary profile. For a release with its own installer, run the regular test too. See the [build 65 upgrade results](installer-recovery.md#upgrading-from-rc1).
 
 The December 29 build 67 packages with keyboard recovery passed the manual upgrade sequence on disposable Linux profiles for PengVIn, stock Vodka and experimental Bogdy from each of 0.8.0, 0.9.0 and 1.0.0-rc.1. The regular managed sequence also passed from RC1 and the preceding local build. VISE rejected a manually copied unpublished development plugin. Use the manager that installed such a plugin. These checks cover installation and recovery, leaving gameplay and native Windows to separate tests.
+
+### Build 69 package checks
+
+Two local packaging runs with different file creation masks produced matching checksums for all nine artifacts. The Linux relay served the exact signed APK. Chromium checked keyboard access, code expiry and replacement, dashboard recovery and operation with Android unavailable.
+
+We ran the upgrade script on disposable Linux profiles for PengVIn, stock Vodka and experimental Bogdy. Each profile passed all five upgrade paths below, including the repeat install, rollback, removal and restore checks. The test checked file hashes for unrelated data, including a sample save.
+
+| Original installation | Packages checked |
+| --- | --- |
+| Guided installer | 1.0.0-rc.1 and local build 68 |
+| Manually copied release | 0.8.0, 0.9.0 and 1.0.0-rc.1 |
+
+A manually copied **unpublished** build 68 plugin has no VISE installer receipt or recognized release hash. Both Vodka and Bogdy rejected status, install and manual upgrade for this copy and left the profile files unchanged. A build 68 installation with its installer receipt upgraded successfully. These checks used copied runner files and did not start the games or exercise native Windows.

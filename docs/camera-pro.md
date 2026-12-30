@@ -88,7 +88,7 @@ Both settings start off. Open **Setup**, choose the combination you want and tap
 | Off | On | System volume | Start or stop video |
 | On | On | Take photo | Start or stop video |
 
-A held shortcut triggers one action. Wait for the live viewfinder and let **Save** and **Retake** disappear before a new capture. While that prompt is visible, the keys control Android volume with one exception in build 68. If video shortcuts are enabled and a clip is recording, **Volume Down** still stops it. If the volume slider appears, release the key and check that the camera has focus. You can also tap the red **Stop** button.
+A held shortcut triggers one action. Wait for the live viewfinder and let **Save** and **Retake** disappear before a new capture. While that prompt is visible, the keys control Android volume with one exception starting in build 68. If video shortcuts are enabled and a clip is recording, **Volume Down** still stops it. If the volume slider appears, release the key and check that the camera has focus. You can also tap the red **Stop** button.
 
 ### Check both shortcuts
 
@@ -96,6 +96,23 @@ A held shortcut triggers one action. Wait for the live viewfinder and let **Save
 2. In the game camera, hold **Volume Up** briefly and release. Look for one **Save** and **Retake** prompt. Wait for it to disappear before using the next shortcut.
 3. Press **Volume Down** and release. Check that the red **Stop** timer advances. Move the game camera for a few seconds.
 4. Press **Volume Down** again and release. Open **Last clip** to check the recording. With the optional PC copy turned off, you should have one new silent clip. Check that media volume stayed the same.
+
+### Build 69 stop after a viewfinder resize
+
+If the viewfinder changes size while a Volume Down press is waiting for Android to deliver it, the press can still stop the recording you were making. Check that the timer changes to **Saving…** or **Record**. If it keeps counting, tap **Stop**.
+
+Build 68 ignored button presses that began before the resized viewfinder was drawn. That check prevented a new photo from using an old layout, but also rejected a stop during the same clip. Build 69 checks the press against the start of the recording and the identity of the displayed camera. It still requires a focused camera with the video shortcut enabled. A delayed stop from a previous clip cannot start or stop a new one. Starting a recording and taking a photo still require a current viewfinder.
+
+We tested both signed APKs with a moving picture in a disposable Android 16 emulator. After recording began, the test took a photo and [queued a Volume Down event](../android/tests/clip-store/ResizeStop.java) with the photo prompt visible. It reduced the viewfinder height by 160 pixels and delivered the event 250 ms later.
+
+| Build | Result |
+| --- | --- |
+| 68 | The timer kept running after delivery. |
+| 69 | The app entered **Saving**, kept system volume unchanged and saved one moving clip. All 34 frames decoded. The file lasted 2.65 seconds and its longest frame interval was 80 ms. |
+
+A separate signed upgrade from build 68 preserved pairing, Last clip, the exact video bytes and the recording details. The upgraded app passed delayed-frame recovery, a camera route change and saving when moved to the background.
+
+The resize test changes the viewfinder inside the app. It does not establish the cause of the [earlier Fold7 miss](#physical-button-retest). The physical keys on build 69, an actual hinge transition during recording and live gameplay still need verification.
 
 ### Build 68 photo controls
 
@@ -181,6 +198,7 @@ IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --storage
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --interruption
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --destination
 IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --publication
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/camera_emulator.py --resize-stop
 ```
 
 To check [all four volume key settings](#physical-keys), run this loop separately. Each test starts a fresh emulator on its own port so that a previous device still disconnecting from ADB cannot block the next run. Adjust the starting port if needed.
@@ -199,7 +217,7 @@ To check [all four volume key settings](#physical-keys), run this loop separatel
 
 The test checks both defaults, then looks for one photo command on the current route, a single fully decoded moving clip, or an Android volume adjustment as appropriate. It checks both keys again after the game phone returns. On the Android 16 emulator a first press can open the volume panel without moving the slider. The test checks that Android received that press before trying a second one. A camera shortcut must send no volume adjustment request.
 
-The publication test builds a separate Android instrumentation APK in a temporary directory. It needs the same local test signing key as the app. Set `KEYSTORE` if your test key is outside `android/debug.keystore`. Run this test only in the disposable emulator harness. The helper is separate from the distributed APK.
+The publication and resize tests build a separate Android instrumentation APK in a temporary directory. It needs the same local test signing key as the app. Set `KEYSTORE` if your test key is outside `android/debug.keystore`. Run these tests only in the disposable emulator harness. The helper is separate from the distributed APK.
 
 Run these separately. To test an upgrade, set `IFRUIT_UPGRADE_FROM` to a trusted earlier APK signed with the same key and run the first command. It records a clip before updating, then checks that the new app reconnects and plays the original file with its recording details.
 

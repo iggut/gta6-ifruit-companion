@@ -2,4 +2,5 @@
     package="com.gta6.ifruit.cliptest">
     <application android:allowBackup="false" android:label="Camera recorder test" />
     <instrumentation android:name=".ClipTest" android:targetPackage="com.gta6.ifruit" />
+    <instrumentation android:name=".ResizeStop" android:targetPackage="com.gta6.ifruit" />
 </manifest>

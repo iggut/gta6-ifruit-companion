@@ -13,6 +13,16 @@ final class VolumeShutter {
                 && session.allowsCamera(route, now, now, 0);
     }
 
+    // Stop is local. A new layout or a late frame cannot change which clip
+    // the user meant, but a new recording or another camera route can.
+    static boolean readyToStop(PhoneSession session, long clipRoute, long displayedRoute,
+                               long startedUptime, long downUptime) {
+        if (session == null || !session.active || downUptime <= startedUptime
+                || clipRoute != displayedRoute || !session.routePresented()) return false;
+        CompanionClient.Status s = session.status;
+        return ClipPolicy.sameCamera(s, clipRoute) && s.camera && s.nativeControls();
+    }
+
     Result key(int code, int action, long downUptime, int repeats, boolean ready) {
         int index;
         if (code == KeyEvent.KEYCODE_VOLUME_UP) index = 0;

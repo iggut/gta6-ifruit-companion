@@ -12,7 +12,7 @@ platform=$sdk/platforms/android-${ANDROID_PLATFORM:-35}/android.jar
 mkdir "$out/classes" "$out/dex"
 "$bt/aapt2" link -o "$out/test.zip" -I "$platform" --manifest AndroidManifest.xml \
     --min-sdk-version 29 --target-sdk-version 34
-javac --release 11 -cp "$platform" -d "$out/classes" ClipTest.java
+javac --release 11 -cp "$platform" -d "$out/classes" ClipTest.java ResizeStop.java
 jar cf "$out/test.jar" -C "$out/classes" .
 "$bt/d8" --release --lib "$platform" --min-api 29 --output "$out/dex" "$out/test.jar"
 (cd "$out/dex" && zip -q "$out/test.zip" classes.dex)
