@@ -13,11 +13,29 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). Stock Back remains unreliable. | Check the matching garage app and message delivery where available. |
-| Garage Lens 0.6.0-pengvin.2, PandaMart 8.0.0 and Pandakea | Verify current preview ownership, catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
+| Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
+| PandaMart 8.0.0 and Pandakea | Verify catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## Garage Lens preview checks
+
+The [packaged builder](../pengvin/ifruit-companion/sdk/README.md#garage-lens) produced separate Linux libraries for both releases. Each build passed its PNG decoding test and preserved 211 PNGs, the INI file, the manifest and the Luau controller byte for byte. The stock mod still requires a separate build for Android previews.
+
+The [native replay](../pengvin/ifruit-companion/tests/garage_lens_rows.cpp) compiles the patched Garage Lens selection and overlay code with a simulated canvas. It checks that a row change during drawing discards the old card and that a new focus event withdraws the old controls before the next tick. A repeated focus event on the same row keeps its card. Script polling and submenus cannot enable the arrows.
+
+Version 0.6.0-pengvin.2 tracks empty phone slots. With a vehicle, an empty slot and two matching vehicles, the replay confirmed that **Next** reaches the last row, **Previous** returns to the third row and neither arrow crosses the empty slot. Version .1 lacks that row mapping. Keep the empty-slot check specific to .2.
+
+To repeat with both pinned revisions present locally, run from the repository root on Linux with a C++20 compiler.
+
+```sh
+IFRUIT_LENS_CATALOG=/path/to/pengvin-community-mods python3 -m unittest discover \
+  -s pengvin/ifruit-companion/tests -p test_build_garage_lens.py -v
+```
+
+In game, compare the selected row with the desktop and phone cards on Fold7 and REDMAGIC. Change focus with the controller during a preview, enter and exit a submenu, close the phone and reconnect. Verify a single movement per press and no old controls after a change. Repeat with other vehicle mods enabled. These live checks remain open.
 
 ## Sunshine 0.23.1 touch checks
 

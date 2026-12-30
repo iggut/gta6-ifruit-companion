@@ -78,16 +78,23 @@ Android displays separate buttons below the image. Each press targets the exact 
 
 ### Garage Lens
 
-The [local builder](build_garage_lens.py) adapts Garage Lens 0.6.0-pengvin.1 for **Scooter Bros → My Vehicles**. Use the matching development builds of the Android app and PengVIn companion. The stock Garage Lens build draws its card only on the desktop.
+The [local builder](build_garage_lens.py) adapts Garage Lens 0.6.0-pengvin.1 and 0.6.0-pengvin.2 for **Scooter Bros → My Vehicles**. Use the matching development builds of the Android app and PengVIn companion. The stock Garage Lens build draws its card only on the desktop.
 
-Use Linux x86-64, Python 3.10+, Git, a C++ compiler, Rust 1.100.1 and a local PengVIn community catalog clone containing commit `0f156c3220d27042a2ae5715fb738388c809773a`. Cache the locked dependencies with `cargo fetch --locked --manifest-path garage-lens/Cargo.toml` in a trusted checkout of that revision if necessary. From this SDK directory, give the builder your catalog, original installed mod with artwork, and a new folder in a separate profile.
+Use Linux x86-64, Python 3.10+, Git, a C++ compiler, Rust 1.100.1 and a local PengVIn community catalog clone with the source objects for the installed version. The builder checks the entire manifest and controller script before patching the pinned source.
+
+| Installed Garage Lens | Catalog commit |
+| --- | --- |
+| 0.6.0-pengvin.2 | `4a961c4a73d8f35ee4087bbd051fc7af230a280d` |
+| 0.6.0-pengvin.1 | `0f156c3220d27042a2ae5715fb738388c809773a` |
+
+Cache the locked dependencies with `cargo fetch --locked --manifest-path garage-lens/Cargo.toml` in a trusted checkout of that revision if necessary. From this SDK directory, give the builder your catalog, original installed mod with artwork, and a new folder in a separate profile.
 
 ```sh
 python3 build_garage_lens.py /path/to/pengvin-community-mods \
     ~/.local/share/PengVIn/mods/garage-lens /path/to/test-profile/mods/garage-lens
 ```
 
-On hosts with PengVIn native watches, the modified mod also observes the title’s own phone message reads. This lets it start collecting the list before the title adds vehicles and catch focus changes between script ticks. It never removes a message or skips the game’s call. With an observed list, use **Previous** and **Next** under the image to browse adjacent vehicles. Without a watch, the card stays read-only and the original Luau poll can miss the opening or show the previous row. The list highlight in the game is authoritative.
+On hosts with PengVIn native watches, the modified mod also observes the title’s own phone message reads. This lets it start collecting the list before the title adds vehicles and catch focus changes between script ticks. It never removes a message or skips the game’s call. With an observed list, use **Previous** and **Next** under the image to browse adjacent vehicles. Use 0.6.0-pengvin.2 for garages with empty slots. It keeps the vehicle cards aligned with their phone rows. Neither arrow skips an empty slot, so use the game controls to cross one. Without a watch, the card stays read-only and the original Luau poll can miss the opening or show the previous row. The list highlight in the game is authoritative.
 
 The offline build checks pinned sources, tests the modified library and copies your existing PNGs and INI file. Enable VISE and just one copy of Garage Lens in the test profile. Open My Vehicles and tap **Preview** at the bottom of the phone. The original mod determines which vehicles have artwork. While browsing, its desktop canvas supplies the same card to Android. Keep the [Garage Lens MIT notice](LICENSE-Garage-Lens-MIT.txt) and accompanying licenses with local builds. This SDK distributes no Garage Lens library or artwork.
 

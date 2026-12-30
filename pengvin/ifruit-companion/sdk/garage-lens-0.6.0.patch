@@ -141,8 +141,8 @@
 +        // unmapped vehicle rows must never expose speculative list movement.
 +        if (car && s.watching && !s.sub) {
 +            if (s.row > 0 && preview(s, s.row - 1)) s.panel.directions |= 1;
-+            if (unsigned(s.row + 1) < s.reader.list.count && preview(s, s.row + 1))
-+                s.panel.directions |= 2;
++            // Empty slots count as phone rows. Let the renderer map the adjacent row.
++            if (preview(s, s.row + 1)) s.panel.directions |= 2;
 +        }
 +    }
      if (s.verbose() && car)
@@ -212,7 +212,7 @@
      auto result = s.reader.poll();
      if (result != Reader::waiting && s.verbose())
          s.host.log(VISE_LOG_INFO, "Garage Lens Native: capture " + to_string(s.reader.samples) + " ticks, " +
-@@ -262,6 +302,57 @@
+@@ -262,6 +302,62 @@
  
  extern "C" {
  
@@ -256,8 +256,13 @@
 +        }
 +    } else if (s.watching && !s.sub && kind == 0x984750E7) {
 +        s.firstFocus = 0;
-+        if (key < 512 && index <= key) s.pendingRow = int(key);
-+        else reset(s);
++        if (key < 512 && index <= key) {
++            s.pendingRow = int(key);
++            if (s.pendingRow != s.row) {
++                s.wanted = nullptr;
++                hide(s);
++            }
++        } else reset(s);
 +    } else if (s.watching && kind == 0xDA4D50F6) {
 +        s.row = s.pendingRow = -1;
 +        s.firstFocus = 0;
@@ -270,7 +275,7 @@
  void garage_lens_set_dirs(const char* mod_dir, const char* data_dir) {
      if (mod_dir && *mod_dir) g_mod_dir = mod_dir;
      if (data_dir && *data_dir) g_data_dir = data_dir;
-@@ -300,11 +391,12 @@
+@@ -300,11 +396,12 @@
      }
  }
  
@@ -286,7 +291,7 @@
  
      if (s->verbose()) {
          auto stamp = gl_monotonic_ms();
-@@ -322,7 +414,7 @@
+@@ -322,7 +419,7 @@
      }
      const auto now = gl_monotonic_ms();
      const float W = surface->width, H = surface->height;
@@ -295,7 +300,7 @@
  
      if (!note.empty() && surface->rect && surface->text) {
          surface->rect(surface->ctx, W * 0.31f, H * 0.083f, W * 0.38f, H * 0.05f, 0.04f, 0.09f, 0.13f, 0.94f, 10.f);
-@@ -331,27 +423,30 @@
+@@ -331,27 +428,37 @@
      }
  
      if (!s->enabled || !p.active || !s->pulse || now - s->pulse > 1250 || !p.pixels || p.pixels->empty())
@@ -323,6 +328,13 @@
 -        p.car && s->reported != p.revision) {
 +    if (!surface->canvas_draw(surface->ctx, s->canvas, x, y, width, height, 1.f, 1.f, 1.f, 1.f))
 +        return false;
++    // A title tick can change the selected row while the canvas is drawn.
++    // Discard the old card without holding the panel lock across callbacks.
++    {
++        lock_guard l(s->guard);
++        if (!s->enabled || !s->panel.active || s->panel.revision != p.revision ||
++            s->panel.row != p.row || s->panel.directions != p.directions) return false;
++    }
 +    present(p.revision, p.directions, reinterpret_cast<const uint8_t*>(p.pixels->data()), p.pixels->size() * 4);
 +    if (p.car && s->reported != p.revision) {
          s->reported = p.revision;
@@ -332,7 +344,7 @@
  }
  
  vise_status_t VISE_CALL garage_lens_vise_plugin_init(const vise_host_api_v1* host, vise_plugin_info_v1* info) try {
-@@ -421,7 +516,8 @@
+@@ -421,7 +528,8 @@
      s->worker = thread(workerLoop, s.get());
      {
          lock_guard lg(g_instance_mtx);
@@ -342,7 +354,7 @@
      }
      api.log(VISE_LOG_INFO, "Garage Lens 0.6.0 loaded on VISE ABI " +
                                 to_string(host->abi_major) + "." + to_string(host->abi_minor));
-@@ -435,7 +531,8 @@
+@@ -435,7 +543,8 @@
      {
          lock_guard lg(g_instance_mtx);
          s = instance;
