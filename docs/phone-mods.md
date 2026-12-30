@@ -715,6 +715,14 @@ In both two-phone runs, a REDMAGIC tap on **Contracts** during S opened the list
 
 In all four runs E left the player in the vehicle and Backspace from the home page returned to the phone grid. All four games exited cleanly, both devices matched their original iFruit package inventories and all 931 protected file checksums matched. These are PengVIn results for one menu and vehicle. They do not establish parity on Vodka or with other mods.
 
+## PengVIn Search on build 73
+
+We used the Linux archive `ee8160fd88ef` with the local PengVIn unstable build `d0ee89f12dca-f6fc5f24-ifruit-40befe5ada15` and the iFruit renderer. The executable SHA-256 began with `f89f3c62dfa8`. We checked the loaded Companion library (`dd885cf8d0e0`), VISE 1.2.2-pengvin.2, Palmshift 2.0.0-pengvin.1 and VICEHUSTLING 1.7.1-pengvin.1. The mods and save were private copies.
+
+On a REDMAGIC 9 Pro over Wi-Fi, the separate build 73 preview opened **Apps → Palmshift RT → Filters → Search**. Tapping C, O and M narrowed 164 cars to Comet S2 and ’88 Comet. We restarted the preview. The same catalog returned without another pairing and the two screenshots matched byte for byte. Tapping ’88 Comet opened its details. Android Back returned to the catalog and then home. Desktop Enter reopened Apps. Tapping TRAP opened Orders and Android Back returned home. We placed no orders and bought no cars.
+
+This checks the integrated renderer with this mod combination. The [recording test](long-recording.md#redmagic-build-73-on-both-runners) used the same session. The desktop keyboard and call tests below used earlier packages.
+
 ## Palmshift Search with TRAP installed
 
 **PengVIn.** We loaded Palmshift 2.0.0-pengvin.1 and VICEHUSTLING 1.7.1-pengvin.1 together with VISE 1.2.2-pengvin.2. Each run started in the same vehicle from a new copy of the same save. We checked the loaded libraries and the two entries in the Apps folder. The first four sessions used a virtual desktop keyboard and a local viewer on the packaged plugin's Unix socket. The [Fold7 session](#fold7-search-and-message-previews) followed separately.

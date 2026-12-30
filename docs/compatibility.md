@@ -16,7 +16,7 @@ The [Camera Exit checks](camera-exit.md) count game inputs when a player taps Ex
 
 The [Vodka Exit measurements](vodka-control.md) cover faster confirmation after closing Camera with the stock VISE plugin. See the [first-tap checks](bogdy-wake.md) and the [faster wake path on stock Vodka and Bogdy](selection-wake.md) for input timing and remaining limitations.
 
-A [build 73 preview recording](long-recording.md#redmagic-build-73-on-stock-vodka) on REDMAGIC and stock Vodka decoded completely but had 46 frame gaps over 250 ms in 210.47 seconds. The [build 63 recording comparison](camera-rc1.md) covers eight in-game captures on PengVIn and stock Vodka with Fold7 and REDMAGIC. The [VISE startup notes](vise-startup.md#when-startup-stops-during-phone-setup) cover a fresh Proton profile that needed a retry.
+[Build 73 preview recordings](long-recording.md#redmagic-build-73-on-both-runners) on REDMAGIC decoded completely. In the first 180 seconds, stock Vodka had 39 gaps over 250 ms and PengVIn with the iFruit renderer had 63. The [build 63 recording comparison](camera-rc1.md) covers eight in-game captures on PengVIn and stock Vodka with Fold7 and REDMAGIC. The [VISE startup notes](vise-startup.md#when-startup-stops-during-phone-setup) cover a fresh Proton profile that needed a retry.
 
 ## What has been tested
 

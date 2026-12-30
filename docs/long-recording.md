@@ -34,15 +34,31 @@ The [30-second test](../android/tests/source_copy_emulator.py) used the bundled,
 
 Two package builds matched across all nine artifacts. The upgrade from the previous local build, rollback, reinstall, removal and restore passed on disposable PengVIn, stock Vodka and Bogdy profiles on Linux. Only stock Vodka ran these in-game recordings. Native Windows installation remains unverified.
 
-## REDMAGIC build 73 on stock Vodka
+## REDMAGIC build 73 on both runners
 
-We recorded game footage on REDMAGIC 9 Pro over router Wi-Fi with a separate build 73 preview. Its code and assets matched the signed APK. We used the same [stock Vodka session](phone-mods.md#palmshift-touch-on-stock-vodka) with all three touch integrations active. After leaving the truck we opened Camera on foot. The desktop replayed three minutes of motion by alternating the direction of six seconds of previously recorded REDMAGIC movement.
+A separate build 73 preview recorded over router Wi-Fi on REDMAGIC 9 Pro. Its code and assets matched the signed APK. We opened the game camera on foot after testing [stock Vodka](phone-mods.md#palmshift-touch-on-stock-vodka) and [PengVIn](phone-mods.md#pengvin-search-on-build-73) with Palmshift and TRAP. The desktop replayed three minutes of motion by alternating the direction of six seconds of previously recorded REDMAGIC movement. No handset camera or microphone was involved.
 
-The test harness could not read the Android UI hierarchy at the planned stop. We tapped the visible Stop control after the replay, so the recording includes extra time at the end. The silent 512 × 512 H.264 file lasted 210.47 seconds. All 3,792 frames decoded. The 95th percentile frame interval was 118.19 ms. We counted 46 gaps over 250 ms, with a longest interval of 402.22 ms. We verified the file against its SHA-256 on the handset. The [per-minute results](recording-73.csv) count intervals by the later frame's timestamp. A changed pair means the mean absolute difference between consecutive 32 × 32 grayscale thumbnails exceeded three levels. This is one recording. We did not compare a PC copy, measure live display latency or test hand motion or physical buttons in this run.
+**First 180 seconds of each recording**
+
+| Runner | Decoded frames | Frame interval p95 (ms) | Longest gap (ms) | Gaps over 250 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Stock Vodka | 3,250 | 111.61 | 402.22 | 39 |
+| PengVIn with iFruit renderer | 3,304 | 76.61 | 805.38 | 63 |
+
+We counted intervals between consecutive frames with presentation timestamps below 180 seconds. Each game used a separate copy of the save. The camera positions, lighting, time spent opening menus and test instrumentation differed. One run per game cannot establish a performance ranking or the cause of a pause.
+
+**PengVIn slowed during the final minute.** The phone file had 3, 5 and 55 gaps over 250 ms in successive minutes. In roughly the same windows, the desktop log recorded 6,500 PresentX frames in 120.712 seconds (53.85 FPS, frames 12,500–19,000), then 2,000 in 61.285 seconds (32.63 FPS, frames 19,000–21,000). The replay sent all 9,420 scheduled look commands. The desktop slowdown coincided with the increase in recording gaps. We cannot attribute individual gaps to the game, network or phone from these samples.
+
+**Complete files**
+
+- **Stock Vodka.** The test harness could not read the Android UI hierarchy at the planned stop. We tapped the visible Stop control after the replay. The full 210.47-second file had 3,792 frames and 46 gaps over 250 ms.
+- **PengVIn.** The harness checked the active camera and the red recording control, then tapped Stop at the end of the replay. The 182.44-second file had 3,335 frames and 65 gaps over 250 ms.
+
+Both silent 512 × 512 H.264 files matched their handset SHA-256 digests and decoded completely. The [per-minute results](recording-73.csv) count intervals by the later frame's timestamp. A changed pair means the mean absolute difference between consecutive 32 × 32 grayscale thumbnails exceeded three levels. These runs did not compare PC copies, measure live display latency or test hand motion or physical buttons.
 
 ## How we checked the recordings
 
-We launched stock Vodka twice under Proton Experimental on Linux on December 29, 2026. Both launches used a private display, a copy of the same story save, a character on foot, frame generation off and the normal camera stream. The desktop and phones used router Wi-Fi without ADB port mappings. The Fold7 used wireless ADB and REDMAGIC used USB. Diagnostic screenshots over wireless ADB could add traffic on the Fold7. The local model service was paused during gameplay.
+For the earlier build 57 and 58 tests, we launched stock Vodka twice under Proton Experimental on Linux on December 29, 2026. Both launches used a private display, a copy of the same story save, a character on foot, frame generation off and the normal camera stream. The desktop and phones used router Wi-Fi without ADB port mappings. The Fold7 used wireless ADB and REDMAGIC used USB. Diagnostic screenshots over wireless ADB could add traffic on the Fold7. The local model service was paused during gameplay.
 
 The first launch used the packaged VISE plugin with build 57 (SHA-256 prefix `b3bb781042cec270`). The second used the rebuilt package with build 58 (`4fa3bcf4cc88bdc0`). Each handset ran the app under a separate package name and signing key to protect the existing installation. We compared its sources, resources and manifest against the project. The second launch used fresh pairing.
 
