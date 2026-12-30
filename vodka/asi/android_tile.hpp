@@ -42,6 +42,19 @@ constexpr uint32_t back[] = {
     joaat32("INPUT_FRONTEND_PAUSE"), joaat32("INPUT_FRONTEND_PAUSE_ALTERNATE"),
 };
 
+// The folder reads the virtual pad directly. Keep its Select out of the
+// native phone's delayed Select queue, including during app handoff.
+struct FolderSelect {
+    uint64_t until{};
+    bool held{};
+    bool block(uint64_t now, bool eligible, bool folder, bool pressed) {
+        if (!eligible || (pressed && !folder && !held)) until = 0;
+        else if (pressed && (folder || (held && now < until))) until = now + 160;
+        held = eligible && pressed;
+        return now < until;
+    }
+};
+
 // The Apps folder reads the pad itself. After it closes, the game can
 // still see the tail of the same Back press. Never carry it to a new page.
 struct FolderBack {

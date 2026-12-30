@@ -15,7 +15,7 @@ class PhoneEvents {
     };
     std::array<vise_handle_t, topics.size()> handles{};
     vise_handle_t calls{}, wallpaper{}, page{};
-    vise_handle_t handoff{}, folder{}, palmshift{};
+    vise_handle_t handoff{}, folder{}, palmshift{}, trap_page{}, trap_open{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -63,6 +63,8 @@ public:
         observe("vise-phone-folder:open", handoff);
         if (vise_handle_valid(handoff)) observe("vise-phone-folder:ask", folder);
         observe("Palmshift.Inventory9.command", palmshift);
+        observe("drug_menu", trap_page);
+        if (vise_handle_valid(trap_page)) observe("drug_menu_open", trap_open);
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -89,7 +91,7 @@ public:
 
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
-        for (auto *entry : {&folder, &handoff, &palmshift}) {
+        for (auto *entry : {&folder, &handoff, &palmshift, &trap_open, &trap_page}) {
             if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
             *entry = {};
         }

@@ -22,7 +22,18 @@ static ifruit::BackLetters vodka_back_letters() {
 // Only the script tick calls GameUI. Plugin shutdown runs on a different
 // thread, where VISE rejects all game natives. This ASI is process-pinned.
 extern "C" const vise_host_api_v1 *android_host();
-extern "C" bool folder_back(uint32_t route, bool returning, uint8_t input) {
+extern "C" bool folder_input(uint32_t route, bool returning, bool app, uint8_t input) {
+    static ifruit::FolderSelect select;
+    if (select.block(GetTickCount64(), app, route && !returning, input == 13)) {
+        if (auto host = android_host()) {
+            ifruit::NativeInvoker game;
+            game.bind(host);
+            for (auto action : ifruit::accept)
+                game.invoke_void(vise::natives::PAD::DISABLE_CONTROL_ACTION, 0, action, false);
+            game.invoke_void(vise::natives::PAD::DISABLE_CONTROL_ACTION, 0,
+                             ifruit::joaat32("INPUT_CELLPHONE_SELECT"), false);
+        }
+    }
     static ifruit::FolderBack guard;
     static ifruit::BackLetters letters;
     if (returning && (input || route != guard.owner)) {

@@ -68,12 +68,12 @@ int main() {
     fail.clear();
     entries.clear();
     assert(events.start(&api));
-    assert(entries.size() == 8);
+    assert(entries.size() == 10);
     assert(!events.start(&api));
     std::set<std::string> expected{"vise.phone.notify", "ifruit:notice_v1",
                                    "vise.phone.call_started", "vise.phone.call_ended", "phone_background",
                                    "vise-phone-folder:open", "vise-phone-folder:ask",
-                                   "Palmshift.Inventory9.command"};
+                                   "Palmshift.Inventory9.command", "drug_menu", "drug_menu_open"};
     for (const auto &e : entries) assert(expected.erase(e.name) == 1);
     assert(expected.empty());
     const auto &e = entries.front();
@@ -94,6 +94,12 @@ int main() {
     assert(!events.sendCall(&api, "{}", 2));
     api.emit_event = emit;
     entries.clear();
+    fail = "drug_menu";
+    assert(events.start(&api));
+    for (const auto &entry : entries) assert(entry.name != "drug_menu_open");
+    events.stop(&api);
+    for (const auto &entry : entries) assert(entry.removed);
+    entries.clear();
     fail = "vise-phone-folder:open";
     assert(events.start(&api));
     for (const auto &entry : entries) assert(entry.name != "vise-phone-folder:ask");
@@ -102,19 +108,19 @@ int main() {
     entries.clear();
     fail = "phone_background";
     assert(events.start(&api));
-    assert(entries.size() == 8 && entries.back().name == "ifruit:call_v1");
+    assert(entries.size() == 10 && entries.back().name == "ifruit:call_v1");
     events.stop(&api);
     for (const auto &entry : entries) assert(entry.removed);
     entries.clear();
     fail = "ifruit:call_v1";
     assert(events.start(&api)); // Banners survive an unavailable optional channel.
-    assert(entries.size() == 9);
+    assert(entries.size() == 11);
     assert(!events.sendCall(&api, "{}", 2));
     events.stop(&api);
     entries.clear();
     fail.clear();
     assert(events.start(&api));
-    assert(entries.size() == 10);
+    assert(entries.size() == 12);
     const auto &call = entries.back();
     assert(events.sendWallpaper(&api, "{}", 2));
     expectCall = true;

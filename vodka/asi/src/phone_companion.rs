@@ -143,6 +143,10 @@ pub(crate) extern "C" fn portrait_activity() {
 static CANVAS: std::sync::LazyLock<Mutex<Canvas>> = std::sync::LazyLock::new(Default::default);
 static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn canvas_view_only(route: u32) -> bool {
+    CANVAS.lock().unwrap().view_only(route, mono_ms())
+}
+
 pub(super) fn folder_route(bridge: &crate::server::Bridge) -> (u32, bool) {
     let canvas = CANVAS.lock().unwrap();
     let route = capture_route(false);

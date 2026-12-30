@@ -185,6 +185,21 @@ extern "C" uint64_t android_frame(uint64_t owner, uint64_t previous, void *ctx, 
 }
 
 int main() {
+    {
+        ifruit::FolderSelect guard;
+        assert(!guard.block(0, false, false, true)); // native Select
+        assert(!guard.block(20, true, false, true)); // unrelated menu
+        assert(guard.block(80, true, true, true)); // folder reads the pad
+        assert(guard.block(120, true, false, true)); // app took over
+        assert(guard.block(200, true, false, false)); // late game Select
+        assert(!guard.block(230, true, false, true)); // new press
+        assert(guard.block(300, true, true, true));
+        assert(guard.block(459, true, false, false));
+        assert(!guard.block(460, true, false, false));
+        assert(guard.block(500, true, true, true));
+        assert(!guard.block(505, false, false, true)); // focus lost
+        assert(!guard.block(515, true, false, true));
+    }
     for (bool mapped : {true, false}) {
         ifruit::FolderBack guard;
         guard.tick(3, 0, false, false, 0);

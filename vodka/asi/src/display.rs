@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! These three VISE pages redraw every tick. A quiet canvas from any other
-//! app can be a valid static page, even with the home screen drawing beneath.
+//! Wallpaper, Apps and Palmshift redraw continuously. TRAP can keep its
+//! last image for an entire page, even with home drawing beneath it.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signal {
     Wallpaper,
     Folder,
     Palmshift,
+    Trap,
+    TrapActive,
+    TrapClosed,
     Handoff,
 }
 
@@ -19,6 +22,23 @@ pub(crate) fn signal(topic: &[u8], payload: &[u8]) -> Option<Signal> {
         // also draws continuously, even if its identifier is unknown.
         (b"vise-phone-folder:open", _) => Some(Signal::Handoff),
         (b"Palmshift.Inventory9.command", br#""tower?""#) => Some(Signal::Palmshift),
+        (b"drug_menu_open", br#""app""#) => Some(Signal::Trap),
+        // VICEHUSTLING 1.7.1 reports "height|kind". The fractional
+        // portion encodes pad type. Ignore the other two non-phone menus.
+        (b"drug_menu", [b'"', height @ .., b'|', kind, b'"']) => {
+            let rows = height
+                .strip_suffix(b".5")
+                .or_else(|| height.strip_suffix(b".75"))
+                .unwrap_or(height);
+            if !(1..=4).contains(&rows.len()) || !rows.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            match kind {
+                b'0' => Some(Signal::TrapClosed),
+                b'1' => Some(Signal::TrapActive),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -28,12 +48,22 @@ pub(crate) struct Canvas {
     request: Option<(Signal, u32, u64)>,
     owner: Option<Signal>,
     previous_folder: Option<u32>,
+    trap_closed: bool,
     route: u32,
     native: Option<(u64, u64, u64)>,
 }
 
 impl Canvas {
     pub(crate) fn signal(&mut self, event: Signal, route: u32, now: u64) {
+        if matches!(event, Signal::TrapActive | Signal::TrapClosed) {
+            if self.route == route && self.owner == Some(Signal::Trap) {
+                self.trap_closed = event == Signal::TrapClosed;
+                if !self.trap_closed {
+                    self.native = None;
+                }
+            }
+            return;
+        }
         self.previous_folder = None;
         if event == Signal::Handoff {
             if self.owner == Some(Signal::Folder) && self.route == route {
@@ -59,6 +89,14 @@ impl Canvas {
             .filter(|_| route != 0 && self.route == route)
     }
 
+    // TRAP reads desktop keys and physical controllers. A virtual pad
+    // press can reach the phone underneath, even during folder handoff.
+    pub(crate) fn view_only(&self, route: u32, now: u64) -> bool {
+        route != 0
+            && ((self.route == route && self.owner == Some(Signal::Trap))
+                || (self.opening(route, now) && matches!(self.request, Some((Signal::Trap, _, _)))))
+    }
+
     pub(crate) fn wallpaper(&self, route: u32) -> bool {
         route != 0 && self.route == route && self.owner == Some(Signal::Wallpaper)
     }
@@ -76,6 +114,7 @@ impl Canvas {
 
     pub(crate) fn enter(&mut self, old: u32, route: u32, now: u64) {
         self.previous_folder = None;
+        self.trap_closed = false;
         self.owner = self.request.filter(|_| self.opening(old, now)).map(|r| r.0);
         self.request = None;
         self.advance(route);
@@ -84,7 +123,11 @@ impl Canvas {
     // Called only for completed retail frames. A gap restarts confirmation,
     // as does a canvas draw even if its readback was skipped or identical.
     pub(crate) fn restored(&mut self, route: u32, now: u64, draws: u64) -> bool {
-        if self.owner.is_none() || self.route != route || route == 0 {
+        if self.owner.is_none()
+            || self.route != route
+            || route == 0
+            || (self.owner == Some(Signal::Trap) && !self.trap_closed)
+        {
             self.native = None;
             return false;
         }
@@ -136,6 +179,63 @@ mod tests {
             canvas.enter(4, 5, 670);
             assert_eq!(canvas.returned_folder(5), None);
         }
+    }
+
+    #[test]
+    fn trap_uses_explicit_close_even_when_the_image_is_static() {
+        assert_eq!(signal(b"drug_menu_open", br#""app""#), Some(Signal::Trap));
+        for payload in [
+            br#""tile""#.as_slice(),
+            br#""notile""#,
+            br#""kitchen""#,
+            br#""plug""#,
+        ] {
+            assert_eq!(signal(b"drug_menu_open", payload), None);
+        }
+        for payload in [
+            br#""0|3""#.as_slice(),
+            br#""0|2""#,
+            br#""abc|0""#,
+            b"0|0",
+            br#""0|10""#,
+            br#""0|0|0""#,
+        ] {
+            assert_eq!(signal(b"drug_menu", payload), None);
+        }
+        let closed = signal(b"drug_menu", br#""0.5|0""#).unwrap();
+        let active = signal(b"drug_menu", br#""120.75|1""#).unwrap();
+        let mut watch = Canvas::default();
+        watch.signal(closed, 3, 10);
+        assert!(!watch.opening(3, 15));
+        watch.signal(Signal::Trap, 3, 20);
+        assert!(watch.view_only(3, 21));
+        assert!(!watch.view_only(3, 2020));
+        assert!(!watch.view_only(0, 21));
+        watch.enter(3, 4, 30);
+        assert!(!watch.view_only(3, 30));
+        assert!(watch.view_only(4, 30));
+        watch.signal(active, 4, 40);
+        watch.signal(closed, 3, 50);
+        for t in (100..7000).step_by(50) {
+            assert!(!watch.restored(4, t, 12));
+        }
+        watch.signal(closed, 4, 7000);
+        for t in (7000..7400).step_by(100) {
+            assert!(!watch.restored(4, t, 12));
+        }
+        watch.signal(active, 4, 7400);
+        assert!(!watch.restored(4, 7450, 12));
+        watch.signal(closed, 4, 7500);
+        for t in (7500..8000).step_by(100) {
+            watch.signal(closed, 4, t);
+            assert!(!watch.restored(4, t, 12));
+        }
+        assert!(watch.view_only(4, 7999));
+        assert!(watch.restored(4, 8000, 12));
+        assert!(!watch.view_only(4, 8001));
+        watch.signal(Signal::Palmshift, 5, 8010);
+        watch.enter(5, 6, 8020);
+        assert!(!watch.view_only(6, 8030));
     }
 
     #[test]

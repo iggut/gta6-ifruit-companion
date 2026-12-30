@@ -328,7 +328,13 @@ unsafe extern "C" fn companion_phone_event(
             }
             return;
         }
-        if topic == b"Palmshift.Inventory9.command" || topic == b"vise-phone-folder:ask" {
+        if matches!(
+            topic,
+            b"Palmshift.Inventory9.command"
+                | b"vise-phone-folder:ask"
+                | b"drug_menu"
+                | b"drug_menu_open"
+        ) {
             return;
         }
         bridge.phone_event(
@@ -433,22 +439,22 @@ extern "C" fn companion_tick(menu: bool) -> State {
         phone_touch::observer::mobile_state(&invoke)
             .is_some_and(phone_touch::observer::game_call_state)
     });
-    let (folder, returning) = ifruit::INSTANCE
-        .get()
-        .filter(|bridge| {
-            focused
-                && play
-                && !private
-                && bridge.visible.load(Ordering::Acquire)
-                && bridge.window_focused.load(Ordering::Acquire)
-                && bridge.ready.load(Ordering::Acquire)
-                && !bridge.stow_active.load(Ordering::Acquire)
-                && !bridge.camera_active.load(Ordering::Acquire)
-                && bridge.has_viewer()
-        })
-        .map_or((0, false), |bridge| phone_companion::folder_route(bridge));
+    let eligible = ifruit::INSTANCE.get().filter(|bridge| {
+        focused
+            && play
+            && !private
+            && bridge.visible.load(Ordering::Acquire)
+            && bridge.window_focused.load(Ordering::Acquire)
+            && bridge.ready.load(Ordering::Acquire)
+            && !bridge.stow_active.load(Ordering::Acquire)
+            && !bridge.camera_active.load(Ordering::Acquire)
+            && bridge.has_viewer()
+    });
+    let (folder, returning) =
+        eligible.map_or((0, false), |bridge| phone_companion::folder_route(bridge));
+    let app = eligible.is_some_and(|bridge| bridge.app_screen.load(Ordering::Acquire));
     // SAFETY: script tick only. Passing zero cancels any pending release.
-    let back = unsafe { folder_back(folder, returning, input.key) };
+    let back = unsafe { folder_input(folder, returning, app, input.key) };
     if back || input.key != 0 {
         phone_companion::portrait_activity();
     }
@@ -473,6 +479,6 @@ mod scan_tests {
 }
 
 unsafe extern "C" {
-    fn folder_back(route: u32, returning: bool, input: u8) -> bool;
+    fn folder_input(route: u32, returning: bool, app: bool, input: u8) -> bool;
     fn companion_read_native(hash: u64, args: *const u64, n: usize, result: *mut u64) -> bool;
 }
