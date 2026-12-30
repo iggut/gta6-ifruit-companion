@@ -130,6 +130,24 @@ def post_paint_patch(source, data):
         (b"pub(crate) fn deliver_frame(", b"pub fn deliver_frame("),
     ):
         data = data.replace(old, new)
+    # ea4357c8 made home-screen rotation and edits optional. Keep the
+    # host's conditions as context, including when checking reverse apply.
+    phone = source / "crates/pengvin-runtime/src/phone/mod.rs"
+    if phone.is_file() and not phone.is_symlink():
+        host = phone.read_bytes()
+        rotation = (b"// It stays so once the app is closed, if the home can be turned too.\n"
+                    b"                    open_apps(|o| o.hold(landscape && extras()));")
+        edits = (b"let edits = if extras() { SECOND } else { 0 };\n"
+                 b"    HOME_TAKES.store(edits | past, Ordering::Release);")
+        if host.count(rotation) == host.count(edits) == 1:
+            data = data.replace(
+                b"// It stays so once the app is closed.\n                     open_apps(|o| o.hold(landscape));",
+                rotation.replace(b"\n", b"\n "), 1)
+            data = data.replace(
+                b"     HOME_TAKES.store(SECOND | past, Ordering::Release);",
+                b"     " + edits.replace(b"\n", b"\n "), 1)
+            data = data.replace(b"@@ -1630,11 +1843,16 @@ fn upright(",
+                                b"@@ -1630,12 +1843,17 @@ fn upright(", 1)
     return data
 
 

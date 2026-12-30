@@ -154,6 +154,35 @@ class RendererUpdates(unittest.TestCase):
         self.assertNotIn(b"pengvin_gpu::screens::", moved)
         self.assertNotIn(b"pengvin_gpu::d3d12x::texture_layers::", moved)
 
+    def test_optional_home_controls_keep_the_host_rotation_and_edit_rules(self):
+        src = self.stock / "source"
+        vk = src / "crates/pengvin-vk/src"
+        vk.mkdir(parents=True)
+        (vk / "screens.rs").touch()
+        (vk / "texture_layers.rs").touch()
+        path = src / "crates/pengvin-runtime/src/phone/mod.rs"
+        path.parent.mkdir(parents=True)
+        original = (Path(renderer.__file__).parent / renderer.POST_PAINT).read_bytes()
+        old = renderer.post_paint_patch(src, original)
+        rotate = ("                    // It stays so once the app is closed, if the home can be turned too.\n"
+                  "                    open_apps(|o| o.hold(landscape && extras()));\n")
+        edits = ("    let edits = if extras() { SECOND } else { 0 };\n"
+                 "    HOME_TAKES.store(edits | past, Ordering::Release);\n")
+        for half in (rotate, edits):
+            path.write_text(half)
+            self.assertEqual(renderer.post_paint_patch(src, original), old)
+        path.write_text(rotate + edits)
+        updated = renderer.post_paint_patch(src, original)
+        self.assertIn(b"o.hold(landscape && extras())", updated)
+        self.assertIn(b"HOME_TAKES.store(edits | past", updated)
+        self.assertNotIn(b"HOME_TAKES.store(SECOND | past", updated)
+        self.assertEqual(renderer.post_paint_patch(src, updated), updated)
+        # The two changes affect only context. Do not discard the new
+        # host restrictions, including when the helper is turned off again.
+        def changes(data):
+            return [s for s in data.splitlines() if s.startswith((b"+", b"-"))]
+        self.assertEqual(changes(old), changes(updated))
+
     def test_split_renderer_applies_once_and_keeps_the_packaged_patch_intact(self):
         src = self.stock / "source"
         vk = src / "crates/pengvin-vk/src"

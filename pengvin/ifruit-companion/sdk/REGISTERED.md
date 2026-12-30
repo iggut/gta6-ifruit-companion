@@ -64,3 +64,24 @@ PHONE.registered_tap(registration.id(), x, y, || {
 Use `TapTarget::Move` for paging arrows or a changed highlight. Return `None` for disabled controls, stale layouts and misses. Pass the exact logical pixels received in the callback, including in landscape. The companion checks the app and pixel, accepts the result only once and still waits for a new layout. The handler runs once even when the companion is absent or too old to interpret the result. Keep physical input in the ordinary app callbacks.
 
 The private descriptor keeps the standard `PhoneApp` prefix and appends a version tag, tap callback and synchronous paint binding. A stock host copies its known prefix. Only the helper recognizes the exact extended descriptor. Recheck this integration when upgrading to an SDK that changes the descriptor size.
+
+## Phone Maps 0.3.2
+
+The optional Maps build adds direct taps to the [Phone Maps app](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d) on PengVIn. It needs the [post-paint helper](../README.md#pengvin-renderer-patch) for direct touch. The app uses the game's own waypoint. Changing it affects navigation in the game too.
+
+Use Git, Python 3 and the Rust toolchain specified in the Maps checkout. From the Companion mod folder, build into a new directory outside both repositories. The builder reads the pinned Git objects, runs offline tests and includes the modified source with the library. It never installs anything.
+
+```sh
+git clone https://github.com/mavis140/phone-maps.git ~/phone-maps-source
+mkdir -p ~/ifruit-trial
+python3 sdk/build_phone_maps.py ~/phone-maps-source ~/ifruit-trial/phone-maps
+```
+
+With the game closed, use a separate profile or move the original `phone-maps` folder to a backup outside `mods`. Copy the new `phone-maps` folder into `mods`. Enable Maps and Companion and start the game. Keep only one copy of Maps enabled. To roll back, close the game, move the trial folder out and restore the original folder. Leave the map cache and settings in place.
+
+1. Open the game's map for about ten seconds to load the area, then close it. Open **Maps** on the in-game phone.
+2. Tap a location to move the crosshair, or choose **Aim** to stop following. Use **−** and **+** to zoom. Tap again to adjust your aim.
+3. Choose **Set pin** to use the crosshair or the nearby icon. Choose **Clear** when the crosshair is on the existing pin. **Follow** returns to your position.
+4. Use Back to leave Maps. Keyboard, mouse and controller bindings stay with the original app.
+
+If the buttons are absent, check the loaded app and renderer versions. The standard Maps build handles keyboard and mouse input directly. Its phone callback alone does not move the map.

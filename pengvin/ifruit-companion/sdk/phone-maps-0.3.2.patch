@@ -1,0 +1,223 @@
+diff --git i/src/lib.rs w/src/lib.rs
+index 98cfd37..09cc720 100644
+--- i/src/lib.rs
++++ w/src/lib.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ //! Maps: the title's own map, flat, as an app on the in-title phone. Its shapes, icons, colours and
+ //! routes are read from the running title; places you haven't discovered stay hidden.
++mod ifruit_app;
++mod phone_maps;
+ mod draw;
+ mod icons;
+ mod keys;
+@@ -179,6 +181,8 @@ struct Known {
+ }
+ #[derive(Default)]
+ struct Shared {
++    touch: Mutex<phone_maps::Touch>,
++    registration: OnceLock<ifruit_app::Registration>,
+     stop: AtomicBool,
+     /// The app's id while it has the phone's screen, or 0.
+     open: AtomicU32,
+@@ -222,6 +226,7 @@ impl Shared {
+     }
+     /// A key or button of the map's went down or up.
+     fn act(&self, act: Do, down: bool, pad: bool) {
++        lock(&self.touch).reset();
+         match act {
+             Do::Move(i) => lock(&self.camera).go(i, pad, down),
+             Do::Zoom(i) => lock(&self.camera).hold_zoom(i, down),
+@@ -243,6 +248,7 @@ impl App for Maps {
+         if let Some(host) = HOST.get() {
+             lock(&self.0.keys).refresh(*host);
+         }
++        lock(&self.0.touch).reset();
+         lock(&self.0.camera).reset();
+         self.0.open.store(self.1.get().copied().unwrap_or(0), Ordering::Release);
+         self.0.ring();
+@@ -252,15 +258,18 @@ impl App for Maps {
+         press != PRESS_BACK
+     }
+     fn wheel(&self, notches: i32) {
++        lock(&self.0.touch).reset();
+         let reverse = HOST.get().zip(self.0.reverse.get()).is_some_and(|(h, id)| h.config().get_bool(*id));
+         lock(&self.0.camera).wheel(if reverse { -notches } else { notches });
+     }
+     fn rotated(&self, landscape: bool) {
++        lock(&self.0.touch).reset();
+         lock(&self.0.camera).rotated(landscape);
+         self.0.ring();
+     }
+     fn closed(&self, _: u32) {
+         self.0.open.store(0, Ordering::Release);
++        lock(&self.0.touch).reset();
+         lock(&self.0.camera).reset();
+         lock(&self.0.keys).let_go();
+     }
+@@ -297,6 +306,7 @@ impl Ticks {
+                 // Loading, maybe another save.
+                 lock(&self.shared.world).forget_fog();
+                 lock(&self.shared.todo).clear();
++                lock(&self.shared.touch).reset();
+                 self.zone = None;
+             }
+             return;
+@@ -305,7 +315,15 @@ impl Ticks {
+         *lock(&self.shared.player) = Some(player);
+         let open = self.shared.is_open();
+         let invoke = |name: &str, args: &[u64]| t.by_name(name, args);
+-        let todo = std::mem::take(&mut *lock(&self.shared.todo));
++        let mut todo = std::mem::take(&mut *lock(&self.shared.todo));
++        let pending = lock(&self.shared.touch).take();
++        if open && todo.is_empty()
++            && let Some(page) = pending
++            && page.waypoint == nav::waypoint(&invoke)
++            && page.valid(&lock(&self.shared.known), &lock(&self.shared.camera))
++        {
++            todo.push(page.action);
++        }
+         let acted = !todo.is_empty();
+         for act in todo {
+             let z = if let Act::Set([x, y], _) = act { t.height(x, y).filter(|h| *h > -100.).unwrap_or(0.) } else { 0. };
+@@ -509,7 +527,7 @@ fn fill(shared: &Shared) {
+ }
+
+ /// One picture for the phone. Puts the icons it shows into `known`.
+-fn compose(shared: &Shared, view: &View, player: Player, near: &mosaic::Near) -> Canvas {
++fn compose(shared: &Shared, view: &View, player: Player, near: &mosaic::Near) -> (Canvas, phone_maps::Page) {
+     let level = fog(view);
+     let size = world::FOG[level];
+     let seen = lock(&shared.world).seen(mosaic::around(view).grown(size), level);
+@@ -557,10 +575,11 @@ fn compose(shared: &Shared, view: &View, player: Player, near: &mosaic::Near) ->
+         nav::draw_strip(&mut out, r, &k.colours, MILES);
+     }
+     k.shown = shown;
+-    out
++    let page = phone_maps::Page::new(*view, &k);
++    (out, page)
+ }
+ /// Draws while the app is open.
+-fn work(host: Host, shared: &Shared) {
++fn work(_host: Host, shared: &Shared) {
+     let mut last = Instant::now();
+     let mut shown = None;
+     let mut slowest = Duration::from_millis(30);
+@@ -580,20 +599,24 @@ fn work(host: Host, shared: &Shared) {
+             continue;
+         };
+         let begun = Instant::now();
++        let generation = lock(&shared.touch).generation;
+         let view = lock(&shared.camera).tick(last.elapsed().as_secs_f32(), player.at, player.heading, player.driving);
+         last = begun;
+         let mut pictures = lock(&shared.pictures);
+         let near = pictures.near(&view);
+-        let now = (id, view, player, pictures.revision, lock(&shared.world).revision, lock(&shared.known).revision);
++        let now = (id, generation, view, player, pictures.revision, lock(&shared.world).revision, lock(&shared.known).revision);
+         drop(pictures);
+         if !near.whole {
+             shared.ring();
+         }
+         if shown != Some(now) {
+-            let picture = compose(shared, &view, player, &near);
++            let (mut picture, page) = compose(shared, &view, player, &near);
+             // Turned meanwhile: this one is the wrong way round.
+-            if lock(&shared.camera).view().wide == view.wide {
+-                host.phone().paint(id, &picture.px);
++            if let Some(app) = shared.registration.get()
++                && lock(&shared.camera).view() == view
++                && shared.is_open()
++                && lock(&shared.touch).paint(generation, app, page, &mut picture)
++            {
+                 shown = Some(now);
+             }
+         }
+@@ -630,7 +653,10 @@ impl NativeMod for PhoneMaps {
+         if let Some(id) = host.config().register_bool("reverse-scroll", "Reverse scroll wheel", about, false, None, 0) {
+             let _ = shared.reverse.set(id);
+         }
+-        let id = host.phone().add(&listing, app.clone()).ok_or("the phone takes no apps")?;
++        let registration = ifruit_app::add(host, &listing, app.clone()).ok_or("the phone takes no apps")?;
++        let id = registration.id();
++        log(if registration.supports_tap() { "Maps touch available" } else { "Maps using game controls" });
++        let _ = shared.registration.set(registration);
+         let _ = app.1.set(id);
+         let this = Self {
+             shared: shared.clone(),
+@@ -684,6 +710,7 @@ impl NativeMod for PhoneMaps {
+         if !self.shared.is_open() {
+             return false;
+         }
++        if buttons & 1 != 0 { lock(&self.shared.touch).reset(); }
+         let mouse = lock(&self.shared.camera).mouse(buttons, dx, dy);
+         if mouse.click {
+             self.shared.accept();
+diff --git i/src/nav.rs w/src/nav.rs
+index 6da43e5..2aa28ec 100644
+--- i/src/nav.rs
++++ w/src/nav.rs
+@@ -42,6 +42,19 @@ pub struct View {
+     pub wide: bool,
+ }
+ impl View {
++    pub fn accept(&self, icons: &[(u32, [f32; 2])], waypoint: Option<[f32; 2]>) -> Act {
++        if self.follow {
++            return Act::None;
++        }
++        if waypoint.is_some_and(|w| from_middle(&self, w) < NEAR) {
++            return Act::Clear;
++        }
++        match pick(icons, &self, NEAR) {
++            Some((id, at)) => Act::Set(at, Some(id)),
++            None => Act::Set(self.middle, None),
++        }
++    }
++
+     /// The screen's width and height.
+     pub fn size(self) -> [f32; 2] {
+         if self.wide { [LONG, SHORT] } else { [SHORT, LONG] }
+@@ -195,16 +208,16 @@ impl Camera {
+     /// What Enter does: a waypoint at the crosshair or the icon by it, or the one there goes. None
+     /// while following, as the crosshair is not up then.
+     pub fn accept(&self, icons: &[(u32, [f32; 2])], waypoint: Option<[f32; 2]>) -> Act {
+-        if self.view.follow {
+-            return Act::None;
+-        }
+-        if waypoint.is_some_and(|w| from_middle(&self.view, w) < NEAR) {
+-            return Act::Clear;
+-        }
+-        match pick(icons, &self.view, NEAR) {
+-            Some((id, at)) => Act::Set(at, Some(id)),
+-            None => Act::Set(self.view.middle, None),
+-        }
++        self.view.accept(icons, waypoint)
++    }
++    pub fn held(&self) -> bool {
++        self.button || self.keys.contains(&true) || self.pad.contains(&true) || self.zooms.contains(&true)
++    }
++    pub fn aim(&mut self, pixel: [f32; 2]) {
++        let [w,h] = self.view.size();
++        self.view.follow = false;
++        (self.owed, self.speed) = ([0.;2], [0.;2]);
++        self.shift([pixel[0] - w/2., pixel[1] - h/2.]);
+     }
+     fn shift(&mut self, pixels: [f32; 2]) {
+         let d = self.view.across(pixels);
+@@ -534,7 +547,7 @@ type Rgb = [f32; 3];
+ fn lit(c: Rgb) -> Rgb {
+     c.map(|v| (v * 1.4).min(255.))
+ }
+-fn dot(target: &mut Canvas, x: usize, y: usize, c: Rgb, a: f32) {
++pub(crate) fn dot(target: &mut Canvas, x: usize, y: usize, c: Rgb, a: f32) {
+     if let Some(p) = target.px.get_mut((y * target.w + x) * 4..).and_then(|t| t.get_mut(..3)) {
+         for (p, c) in p.iter_mut().zip(c) {
+             *p = (f32::from(*p) + (c - f32::from(*p)) * a + 0.5) as u8;
+@@ -579,7 +592,7 @@ fn cover(mask: &mut [u8], [w, h]: [usize; 2], line: &[[f32; 2]], half: f32) {
+         }
+     }
+ }
+-fn lines(target: &mut Canvas, lines: &[Vec<[f32; 2]>], half: f32, colour: Rgb) {
++pub(crate) fn lines(target: &mut Canvas, lines: &[Vec<[f32; 2]>], half: f32, colour: Rgb) {
+     let mut mask = vec![0u8; target.w * target.h];
+     for l in lines {
+         cover(&mut mask, [target.w, target.h], l, half);

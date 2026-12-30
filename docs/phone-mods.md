@@ -12,6 +12,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
+| Phone Maps 0.3.2 | [Game controls and optional direct touch on Fold7](#phone-maps-on-pengvin) passed for aim, pin, rotation, clear and exit. Zoom and Follow passed by touch. REDMAGIC pending. | PengVIn adapter only. No other runner verified. |
 | Flatbed Bros 2026.12.29-5.pengvin.1 | [Fold7 in PengVIn](#flatbed-bros-on-pengvin) opened vehicles, garages and ads. Game controls handle orders, renames and the Scooter Bros switch. | The separate Flatbed Bros 2026.12.27 build is unverified. |
 | FruitBridge 0.3.2 and 0.2.2 | [Fold7 launcher and simulated call in PengVIn](#fruitbridge-032) on 0.3.2. Both versions passed script replays. Live provider pairing and calls remain open. | Verify port availability and input ownership. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
@@ -30,7 +31,7 @@ We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-commun
 ### PengVIn changes to check
 
 - **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. [Do Not Disturb 0.1.0](#do-not-disturb-010) held the synthetic calls until release on Fold7. Check the same behavior on REDMAGIC. Heist Hotline 0.4.1 needs a contact and dial check.
-- **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
+- **App registration and return.** Repeat [Phone Maps 0.3.2](#phone-maps-on-pengvin) on REDMAGIC. Check My Music 0.1.0 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
 - **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. See the [ViceNet 2.3.2 comparison](#vicenet-232). Recheck Real Florida Overhaul 3.2.1.
 - **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
 
@@ -47,6 +48,22 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## Phone Maps on PengVIn
+
+**Which build to use.** The original [Phone Maps 0.3.2](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d) works with game controls. For direct touch, build the [optional adapter](../pengvin/ifruit-companion/sdk/REGISTERED.md#phone-maps-032) from the packaged SDK. The builder produces a separate folder with the modified source. It leaves the installed copy alone. Keep one copy enabled. Open the pause map for about ten seconds to load local detail before using Maps.
+
+**Input.** A terrain tap moves the crosshair. Set Pin and Clear require a separate tap. On the next game tick, Maps checks the current waypoint, the chosen coordinates and any snapped icon again. A held game control, changed target, rotation, closed app or expired tap cancels the request. Zoom and Follow can animate without repeatedly replacing the same controls.
+
+**Comparison.** Separate profiles used PengVIn `8462b442` with the same patched renderer, VISE 1.2.2-pengvin.2 and Palmshift RT 2.0.0-pengvin.1. With stock Maps and no Companion, the game keyboard opened Maps from overflow, moved the crosshair, placed a pin, rotated the display, cleared the pin and returned home. The SDK build passed 48 automated tests with three manual drawing checks skipped. The upstream test host passed 49 checks with the adapted library, including input bindings and rotation.
+
+**Renderer.** PengVIn changed how it draws rotated home screens and handles home editing. The post-paint patch now preserves those controls on newer sources. All four renderer patches applied and were recognized on a second pass on `0c69f3a9`, `d99fc845`, `ea4357c8` and `8462b442`. Only the last of these was rebuilt and played for this comparison.
+
+**Fold7 over Wi-Fi.** Android preview 71 used LAN HTTPS without ADB forwarding. Swiping to overflow revealed the Maps tile. Tapping terrain in Maps moved the crosshair with no route. Set Pin then showed left in 200 ft and 0.4 mi remaining. Companion reported left in 60.9 m and 720.1 m by road, consistent with the rounded labels. The game rotation key preserved guidance. Zoom in, zoom out and Clear worked on the rotated map. The route disappeared on the phone and in Companion. Follow returned to the player in portrait. Android Back returned to overflow with Maps selected and released touch control.
+
+**Animation check.** In one run per revision, the touch route ID advanced by 89 across two zoom taps and 56 on Follow when every camera movement replaced the controls. With the revised adapter the increases were 3 and 2. The retest screenshots showed the map and controls instead of Loading. Status polling at about 80 ms still caught brief view-only transitions. These counts measure changes to input routing. Display latency was not measured. The preview was removed and the 931 protected file hashes matched after the runs.
+
+**Remaining checks.** Repeat on REDMAGIC. Check moving targets, live controller contention, conflicts with other mapping apps and additional runner ports before extending the claim.
 
 ## Flatbed Bros on PengVIn
 

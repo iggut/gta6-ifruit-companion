@@ -162,6 +162,8 @@ The texture reader checks for a single complete layer submitted to the observed 
 
 ### Registered app controls
 
+See [Phone Maps 0.3.2](sdk/REGISTERED.md#phone-maps-032) for the optional Maps build, waypoint controls and rollback instructions.
+
 The latest post-paint helper and companion mod can play navigation sounds on Android when a keyboard or controller operates the visible registered app. The helper observes the app’s normal press result while the game has focus and Android is watching. It sends only a navigation cue. It adds no keyboard hook, replays no input and does not trigger touch vibration. Wheel, text, rotation and overlay events are outside this path. Older helpers keep their existing controls without this feedback.
 
 In directional mode, the updated helper also waits for the app to accept an Android swipe or Select before confirming it with sound. Back can also sound when it closes the app. Older helpers keep the click on queueing. Android’s local gesture vibration still responds immediately.
@@ -280,7 +282,7 @@ The helper detects whether PengVIn keeps its screen and texture code in `pengvin
 | `2aba0df3a036`, `e83ca8f484ed` | Page capture and camera readback |
 | `96397a9f6cb8`, `2a07e65b9b35` | All four |
 | `d99fc845`, `7ccc42a5`, `921253f5386f`, `d5df33fffc8f` | All four with the Vulkan modules in `pengvin-vk` |
-| `8462b442ba75` | Page capture, phone view and camera readback |
+| `ea4357c8` and `8462b442ba75` | All four, preserving optional home edits and rotation |
 
 These checks apply the helper twice on copies of the relevant stock files. Camera readback was built and tested in game on `921253f5386f` with extra diagnostic timing. Earlier checks on `d3d6687c` found page capture only and on `868b0c824a88` found page capture, post-paint and phone view. Camera readback remains unverified on those two revisions.
 
