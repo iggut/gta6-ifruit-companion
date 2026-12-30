@@ -21,8 +21,9 @@ class ViceNetBuilder(unittest.TestCase):
     def pin(self):
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
-        builder.COMMIT = self.git("rev-parse", "HEAD")
-        builder.PINNED = {k: self.git("rev-parse", f"HEAD:{k}") for k in builder.PINNED}
+        self.commit = self.git("rev-parse", "HEAD")
+        self.pinned = {k: self.git("rev-parse", f"HEAD:{k}") for k in builder.RELEASES["2.2.3"][1]}
+        builder.RELEASES["2.2.3"] = self.commit, self.pinned
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -41,11 +42,8 @@ class ViceNetBuilder(unittest.TestCase):
         self.diff.write_text("--- a/scripts/lib/vicenet_phone_screen.luau\n"
                              "+++ b/scripts/lib/vicenet_phone_screen.luau\n"
                              "@@ -1 +1 @@\n-stock\n+drawn rows\n")
-        for key in ("SDK", "COMMIT", "PINNED", "CURRENT_COMMIT", "CURRENT_PINNED"):
-            mock = patch.object(builder, key, getattr(builder, key))
-            mock.start()
-            self.addCleanup(mock.stop)
-        builder.SDK = self.sdk
+        self.enterContext(patch.object(builder, "SDK", self.sdk))
+        self.enterContext(patch.dict(builder.RELEASES))
         for path in ("sdk/pengvin-mod/LICENSE", "vise-bridge/Cargo.toml", "Cargo.toml",
                      "Cargo.lock", "rust-toolchain.toml", "unrelated"):
             file = self.repo / path
@@ -158,34 +156,37 @@ class ViceNetBuilder(unittest.TestCase):
             self.assertFalse((self.out / path).exists())
 
     def test_current_uses_shared_files_and_version_specific_patch(self):
-        builder.CURRENT_COMMIT = builder.COMMIT
-        builder.CURRENT_PINNED = builder.PINNED
+        for version in ("2.2.40", "2.3.2"):
+            builder.RELEASES[version] = self.commit, self.pinned
         with self.diff.open("a") as f:
             for path in ("port/vicenet.cpp", "ViceNet/companion/phoneapp.go"):
                 f.write(f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-legacy only\n+wrong\n")
         self.diff.with_name("vicenet-2.2.40.patch").write_text(
             "--- a/ViceNet/companion/ifruit_touch_test.go\n"
             "+++ b/ViceNet/companion/ifruit_touch_test.go\n@@ -1 +1 @@\n-stock\n+mission\n")
-        builder.build(self.repo, self.out, "2.2.40")
-        self.assertEqual((self.out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "mission\n")
+        for version in ("2.2.40", "2.3.2"):
+            with self.subTest(version=version):
+                out = self.root / version
+                builder.build(self.repo, out, version)
+                self.assertEqual((out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "mission\n")
 
-    def test_current_requires_explicit_selection_even_if_both_commits_exist(self):
-        builder.CURRENT_COMMIT = builder.COMMIT
-        builder.CURRENT_PINNED = builder.PINNED
+    def test_current_requires_explicit_selection_even_if_all_commits_exist(self):
+        for version in ("2.2.40", "2.3.2"):
+            builder.RELEASES[version] = self.commit, self.pinned
         builder.build(self.repo, self.out)
         self.assertEqual((self.out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "stock\n")
 
     def test_bad_current_pin_does_not_fall_back_to_legacy(self):
-        builder.CURRENT_COMMIT = builder.COMMIT
-        builder.CURRENT_PINNED = {**builder.PINNED, "vise-bridge": "0" * 40}
-        with self.assertRaisesRegex(ValueError, "Unexpected catalog object"):
-            builder.build(self.repo, self.out, "2.2.40")
+        for version in ("2.2.40", "2.3.2"):
+            builder.RELEASES[version] = self.commit, {**self.pinned, "vise-bridge": "0" * 40}
+            with self.assertRaisesRegex(ValueError, "Unexpected catalog object"):
+                builder.build(self.repo, self.out, version)
         with self.assertRaisesRegex(ValueError, "Unsupported ViceNet"):
             builder.build(self.repo, self.out, "2.2.400")
         self.assertFalse(self.out.exists() or self.calls)
 
     def test_bad_pin_or_unexpected_executable_stops_before_build(self):
-        with patch.dict(builder.PINNED, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):
+        with patch.dict(self.pinned, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):
             builder.build(self.repo, self.out)
         other = self.mod / "ViceNet/companion/run-companion.sh"
         other.write_text("not the launcher")

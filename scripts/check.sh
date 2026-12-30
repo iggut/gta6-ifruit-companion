@@ -96,8 +96,8 @@ echo "==> Running PengVIn unit tests (-D warnings)"
 RUSTFLAGS="-D warnings" cargo test --manifest-path pengvin/ifruit-companion/Cargo.toml
 
 if [[ "$mod_replays" == true ]]; then
-    # The normal suites also consume these fixtures for both ViceNet versions
-    # and the generated notice writer. Only the installed VISE cases are ignored.
+    # The normal suites also consume these fixtures for all three ViceNet versions
+    # and the generated notice writers. Only the installed VISE cases are ignored.
     echo "==> Checking the VISE phone protocol with Luau"
     LUAU="$IFRUIT_LUAU" bash pengvin/ifruit-companion/tests/test-vise-protocol.sh
     echo "==> Replaying VISE phone mods with Luau"

@@ -5,12 +5,16 @@ use super::edit;
 use sha2::{Digest, Sha256};
 
 pub(super) const PATH: &str = "vicenet_ui.luau";
-const HEADER: &str = "-- ViceNet 2.2.40-pengvin.1: written by ViceNet.asi at every game start (don't edit).\n\
+const HEADER: &str = "-pengvin.1: written by ViceNet.asi at every game start (don't edit).\n\
 -- Shows ViceNet's notices with the game's own UI (vise.gameui). Needs VISE 0.3.2+.\n\
 local MAIL = ";
 
 fn body(source: &str) -> Option<&str> {
+    // Both pinned ports write the same Luau body. Only the release label differs.
+    let source = source.strip_prefix("-- ViceNet ")?;
     let (mail, rest) = source
+        .strip_prefix("2.2.40")
+        .or_else(|| source.strip_prefix("2.3.2"))?
         .strip_prefix(HEADER)?
         .split_once("\nlocal SESSION = \"")?;
     let (session, script) = rest.split_once("\"\n")?;
@@ -81,9 +85,14 @@ mod tests {
     #[test]
     fn only_generated_numbers_may_vary() {
         let sample = |mail: &str, session: &str| {
-            format!("{HEADER}{mail}\nlocal SESSION = \"{session}\"\nscript")
+            format!("-- ViceNet 2.2.40{HEADER}{mail}\nlocal SESSION = \"{session}\"\nscript")
         };
         assert_eq!(body(&sample("12345678", "0")), Some("script"));
+        let sample_232 = sample("12345678", "0").replace("2.2.40", "2.3.2");
+        assert_eq!(body(&sample_232), Some("script"));
+        for other in ["2.3.20", "2.3.1", "2.3.2-pengvin.2", "2.2.400"] {
+            assert!(body(&sample_232.replace("2.3.2", other)).is_none());
+        }
         assert!(adapt(&sample("12345678", "0")).is_none());
         for (mail, session) in [
             ("0", "1"),
@@ -101,24 +110,31 @@ mod tests {
     // when testing the catalog, without starting the ViceNet service.
     #[test]
     fn generated_notice_writer() {
-        let header = format!("{HEADER}12345678\nlocal SESSION = \"42\"\n");
-        assert!(adapt(&format!("{header}print(1) --")).is_none());
         let Some(catalog) = std::env::var_os("IFRUIT_VICENET_CATALOG") else {
             return;
         };
+        for (version, commit) in [
+            ("2.2.40", "0f156c3220d27042a2ae5715fb738388c809773a"),
+            ("2.3.2", "674a586f9862bf3a91a8e19b49a81423c0321396"),
+        ] {
+            check_writer(&catalog, version, commit);
+        }
+    }
+
+    fn check_writer(catalog: &std::ffi::OsStr, version: &str, commit: &str) {
+        let header = format!("-- ViceNet {version}{HEADER}12345678\nlocal SESSION = \"42\"\n");
+        assert!(adapt(&format!("{header}print(1) --")).is_none());
         use std::{fs, os::unix::fs::DirBuilderExt, process::Command};
         let port = Command::new("git")
             .arg("-C")
             .arg(catalog)
             .env("GIT_NO_LAZY_FETCH", "1")
-            .args([
-                "show",
-                "0f156c3220d27042a2ae5715fb738388c809773a:vicenet/port/vicenet.cpp",
-            ])
+            .args(["show", &format!("{commit}:vicenet/port/vicenet.cpp")])
             .output()
             .unwrap();
         assert!(port.status.success());
         let src = String::from_utf8(port.stdout).unwrap();
+        assert!(src.contains(&format!(r#"#define VN_VERSION "{version}-pengvin.1""#)));
         let script = src
             .split_once("void uiWriteScript() {")
             .unwrap()
@@ -133,7 +149,7 @@ mod tests {
         let adapted = adapt(&stock).unwrap();
         assert!(adapted.starts_with(&header));
         assert!(adapt(&adapted).is_none());
-        assert!(adapt(&stock.replace("2.2.40-", "2.2.41-")).is_none());
+        assert!(adapt(&stock.replace(version, "2.2.41")).is_none());
         assert!(adapt(&format!("{header}print(1)\n{script}")).is_none());
         let root = std::env::temp_dir().join(format!("ifruit-vicenet-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();

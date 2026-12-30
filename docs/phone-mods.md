@@ -16,7 +16,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
 | PandaMart 8.0.0 and Pandakea | [Direct touch opened both shops in game](#pandamart-and-pandakea-800). Stock stayed view-only without the renderer helper. [Both handsets navigated the catalogs](#two-phones-on-vise-122). Verify payment confirmation. | Check for corresponding ports and verify their phone UI. |
-| ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
+| ViceNet 2.2.3, 2.2.40 and 2.3.2 | [Fold7 conversations and previews on 2.3.2](#vicenet-232). All three versions passed script replays. The [optional touch build](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves typing and sending to game controls. Verify those controls and longer sessions. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
@@ -29,7 +29,7 @@ We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-commun
 
 - **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. Do Not Disturb 0.1.0 holds calls. Check silence while enabled and one notification per released call. Heist Hotline 0.4.1 needs a contact and dial check.
 - **App registration and return.** Check Phone Maps 0.3.2, My Music 0.1.0, Flatbed Bros 2026.12.29-5.pengvin.1 and Grand Land Lord 0.1.1-pengvin.1. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
-- **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. Recheck ViceNet 2.3.2-pengvin.1 and Real Florida Overhaul 3.2.1.
+- **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. See the [ViceNet 2.3.2 comparison](#vicenet-232). Recheck Real Florida Overhaul 3.2.1.
 - **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
 
 ### Vodka and LarpCity targets
@@ -45,6 +45,21 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## ViceNet 2.3.2
+
+**PengVIn and Fold7.** Two isolated game runs used ViceNet 2.3.2-pengvin.1, VISE 1.2.2-pengvin.2, Palmshift RT 2.0.0-pengvin.1 and a separate build 70 preview over Wi-Fi with LAN HTTPS and no ADB forwarding. A local worker used ViceNet’s phone handlers with synthetic conversations. We left the usual service launcher out of the test profiles. Both games and both workers exited cleanly.
+
+| Check | Observed on Fold7 |
+| --- | --- |
+| Packaged SDK touch build | Tapping the second row marked Mission opened Marina. Tapping the draft sent no command. A message preview appeared above the thread. |
+| Swipe and return | Three swipes changed the number of newer messages below the view from 0 to 1, then 4, then 1. The last acknowledgment was delayed by 265 ms. The 12-character draft stayed intact. Back returned to Marina in the list, then to Apps. |
+| Palmshift open | Both the touch build and the original notification writer displayed a synthetic text above the catalog without taking focus or changing the selected car. |
+| Standby | With the original writer, a second text appeared and cleared while the video viewer and game phone stayed closed. |
+
+**What changed.** The original 2.3.2 notification body matches 2.2.40 byte for byte. The generated version label changed. Companion now accepts both exact headers and still validates the full body. In game it added one handler to the staged copy and left the original file untouched. The touch build already supplied its own handler and did not get a second one.
+
+**Limits.** The writer comparison retained the SDK’s other Linux changes, including omission of the player’s back weapon hint. It does not establish stability of the unmodified plugin. VISE logged occasional hitches in both runs, with the longest reports around 68 and 72 ms in the Luau runtime. These runs do not isolate the cause. Live accounts, composing and sending, audible playback, longer sessions, REDMAGIC and other runners remain unverified for 2.3.2.
 
 ## FruitBridge 0.3.2
 

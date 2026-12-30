@@ -285,7 +285,7 @@ Texts can still chime while the phone rings. When there’s room, you’ll see t
 
 On standby, tap a message or call preview without buttons to dismiss it locally. This leaves the message or call untouched in the game. After stowing iFruit or reconnecting, an active preview can return silently for the remainder of its original time. Dismissed previews stay hidden.
 
-**ViceNet texts** can appear on standby or above another app without taking control of that app. On PengVIn, the standard ViceNet 2.2.40-pengvin.1 notification script works with the updated companion mod. Android plays one chime when the game accepts the phone notification. If ViceNet falls back to a card, the preview stays silent. See the [VISE compatibility notes](../pengvin/ifruit-companion/sdk/README.md#vicenet) before testing this version.
+**ViceNet texts** can appear on standby or above another app without taking control of that app. On PengVIn, the standard ViceNet 2.2.40-pengvin.1 and 2.3.2-pengvin.1 notification scripts work with the updated companion mod. Android plays one chime when the game accepts the phone notification. If ViceNet falls back to a card, the preview stays silent. See the [VISE compatibility notes](../pengvin/ifruit-companion/sdk/README.md#vicenet) before testing either version.
 
 ### Replying to timed requests
 

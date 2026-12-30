@@ -17,7 +17,7 @@ LUAU = os.environ.get("IFRUIT_LUAU")
 @unittest.skipUnless(CATALOG and LUAU, "set IFRUIT_VICENET_CATALOG and IFRUIT_LUAU")
 class ViceNetScripts(unittest.TestCase):
     def test_scripts(self):
-        for version in ("2.2.3", "2.2.40"):
+        for version in ("2.2.3", "2.2.40", "2.3.2"):
             with self.subTest(version=version):
                 self.replay(version)
 
@@ -37,6 +37,7 @@ class ViceNetScripts(unittest.TestCase):
             # The port writes the UI script at launch. Leave room in its fixed
             # buffer for the generated version, session and mailbox header.
             port = (source / "port/vicenet.cpp").read_text()
+            self.assertIn(f'#define VN_VERSION "{version}-pengvin.1"', port)
             writer = port.split("void uiWriteScript() {", 1)[1]
             ui = writer.split('R"LUA(', 1)[1].split(')LUA"', 1)[0]
             self.assertLess(len(ui.encode()) + 512, 20000)

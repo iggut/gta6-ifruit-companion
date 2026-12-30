@@ -173,7 +173,7 @@ Use the new folder as the only copy of Real Garages VI in a separate profile wit
 
 ## ViceNet
 
-The [local builder](build_vicenet.py) adds touch to the Messages tile in ViceNet Contributors’ 2.2.40-pengvin.1 and 2.2.3-pengvin.1. Use the [same Linux toolchain](#build-a-separate-copy) as the shops, plus a C++17 compiler and Go 1.24 or later. Keep `build_pandamart.py` alongside the builder. Cache the locked dependencies for `vicenet/Cargo.toml` first. Run these commands from this SDK directory.
+The [local builder](build_vicenet.py) adds touch to the Messages tile in ViceNet Contributors’ 2.3.2-pengvin.1, 2.2.40-pengvin.1 and 2.2.3-pengvin.1. Use the [same Linux toolchain](#build-a-separate-copy) as the shops, plus a C++17 compiler and Go 1.24 or later. Keep `build_pandamart.py` alongside the builder. Cache the locked dependencies for `vicenet/Cargo.toml` first. Run these commands from this SDK directory.
 
 ```sh
 out=$(mktemp -d)
@@ -182,24 +182,31 @@ python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet"
 
 The default remains 2.2.3 at catalog commit `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Have the selected commit and its ViceNet, SDK and VISE bridge files available locally. A missing file or failed check stops the build.
 
-**Experimental 2.2.40** requires `--version 2.2.40` and catalog commit `0f156c3220d27042a2ae5715fb738388c809773a` for the ViceNet source. Use a disposable profile with separate saves. For VISE, use a build that includes [the native layout fix](https://git.gtahub.st/pengvin-community/pengvin-community-mods/commit/10fb25001a8734f9beaeb5b4128abada77ec3d38). Both the affected and corrected sources report 1.1.0. Earlier builds could corrupt memory even without ViceNet. For source installs, check the VISE revision in the mod browser metadata. The tested VISE source tree is `682846ee7ddec82bb9dc5ec938099e425d96fec7`.
+**Experimental 2.3.2** requires catalog commit `674a586f9862bf3a91a8e19b49a81423c0321396`. To build it in a separate directory, run
 
-The companion can also mirror the standard 2.2.40 SMS script without this builder. It checks the generated header and script body, then stages a temporary copy for the current session. The generated mailbox and session numbers stay local. Custom scripts and this SDK’s touch build are left alone. This adapter adds no controls.
+```sh
+out=$(mktemp -d)
+python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet" --version 2.3.2
+```
+
+**Experimental 2.2.40** requires `--version 2.2.40` and catalog commit `0f156c3220d27042a2ae5715fb738388c809773a` for the ViceNet source. Use a disposable profile with separate saves for both experimental versions. For VISE, use a build that includes [the native layout fix](https://git.gtahub.st/pengvin-community/pengvin-community-mods/commit/10fb25001a8734f9beaeb5b4128abada77ec3d38). Both the affected and corrected sources report 1.1.0. Earlier builds could corrupt memory even without ViceNet. For source installs, check the VISE revision in the mod browser metadata. The tested VISE source tree is `682846ee7ddec82bb9dc5ec938099e425d96fec7`.
+
+The companion can also mirror the standard 2.2.40 and 2.3.2 SMS scripts without this builder. It checks the generated header and script body, then stages a temporary copy for the current session. The generated mailbox and session numbers stay local. Custom scripts and this SDK’s touch build are left alone. This adapter adds no controls.
 
 The Linux test build omits the optional player `bwpn` field after a plugin fault during gameplay. ViceNet loses the hint about a long gun carried on the player’s back. This leaves equipped weapons and NPC equipment controls alone.
 
-The builder applies the [shared changes](vicenet-2.2.3.patch) and the matching [2.2.40 changes](vicenet-2.2.40.patch) when needed in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
+The builder applies the [shared changes](vicenet-2.2.3.patch) and the [contact and notification changes for 2.2.40 and 2.3.2](vicenet-2.2.40.patch) when needed in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
 
 Use the new folder as the only copy of ViceNet in a separate profile with VISE and iFruit Companion. Enable ViceNet there and restart the title. Running ViceNet still uses its own launcher, network permissions and settings. See the generated folder’s README for its model and account options. The builder copies the [ViceNet MIT notice](LICENSE-ViceNet-MIT.txt) from the SDK into the new mod folder. Keep it with the patched sources.
 
 - Tap **ViceNet** directly or open it in **Apps**. Tap an existing conversation to open it. ViceNet can mark the conversation as read.
-- In 2.2.40, **Mission** labels stay visible. When the game accepts a text through its phone notification API, the paired phone gets the same short preview and one message cue. A successful fallback card supplies a silent preview. Loading old messages, failed notifications and calls send no text alerts.
+- In 2.2.40 and 2.3.2, **Mission** labels stay visible. When the game accepts a text through its phone notification API, the paired phone gets the same short preview and one message cue. A successful fallback card supplies a silent preview. Loading old messages, failed notifications and calls send no text alerts.
 - Swipe vertically to move up to five contacts or message segments on release. The list stops at either end. Drag back to the starting point to cancel. Each successful swipe clicks once, even when ViceNet takes another frame to confirm the move. Use **Back** to return to the list, then again to close it.
 - Use ViceNet’s usual controls to compose, send, create groups and add or remove contacts. A tap on the draft or a blank area never presses Enter. Touch yields to local input and only acts on the current phone page.
 
 With a companion that supports [raw input confirmations](../VISE.md#confirming-a-navigation-sound), the ViceNet worker returns a numeric ticket after it opens a conversation, changes the selection, scrolls or goes back. Only the current action can trigger a sound. A stale tap, a list refresh or a swipe at the end of a thread stays silent. Older companions still use page changes for feedback.
 
-From the source checkout, replay both phone screens and the 2.2.40 notifications with synthetic data. Run from this SDK directory with the Luau CLI and the pinned catalog available.
+From the source checkout, replay all three phone screens and the 2.2.40 and 2.3.2 notifications with synthetic data. Run from this SDK directory with the Luau CLI and the pinned catalog available.
 
 ```sh
 IFRUIT_VICENET_CATALOG=/path/to/pengvin-community-mods IFRUIT_LUAU=/path/to/luau \

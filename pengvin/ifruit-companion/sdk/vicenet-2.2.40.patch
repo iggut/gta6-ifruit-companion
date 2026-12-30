@@ -111,18 +111,13 @@ diff --git a/port/vicenet.cpp b/port/vicenet.cpp
 index 36f6af6..9cc94b9 100644
 --- a/port/vicenet.cpp
 +++ b/port/vicenet.cpp
-@@ -13,4 +13,5 @@
+@@ -13,4 +13,6 @@
 
  #define VICEHOOK_BUILDING 1  // the ViceHook-style functions are ours (on VISE), not imported
 +#include "ifruit_touch.hpp"
++extern bool g_pausePage;
  #include "natives.h"
  #include "vise.h"
-@@ -21,4 +22,5 @@
- #define VN_VERSION "2.2.40-pengvin.1"
-
-+extern bool g_pausePage;
- namespace {
-
 @@ -364,4 +366,6 @@ void OnKeyboard(DWORD key, WORD, BYTE scanCode, BOOL, BOOL isWithAlt, BOOL wasDo
  // ---------------------------------------------------------------- pipe to ViceNet.exe
  HANDLE g_pipe = INVALID_HANDLE_VALUE;

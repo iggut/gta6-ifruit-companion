@@ -12,22 +12,31 @@ from build_pandamart import destination, extract, git_env, regular
 
 SDK = Path(__file__).resolve().parent
 MOD = "vicenet"
-COMMIT = "4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1"
-PINNED = {
-    MOD: "20625e9a7b101fae38284eaf2cdbeedafb0e950a",
-    "sdk": "85792a0fa01c541a996dcedf607ca6c8a62ae6a3",
-    "vise-bridge": "2a8c1ca7e54b3b06979a238f682cf395920f8a81",
-    # The ViceNet crate has its own lockfile. Both path dependencies
-    # inherit package metadata and dependencies from the catalog.
-    "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9",
-    "rust-toolchain.toml": "c8afd14d5eb5b9e47a2aebd44229f6ed36b54265",
-}
-CURRENT_COMMIT = "0f156c3220d27042a2ae5715fb738388c809773a"
-CURRENT_PINNED = {
-    **PINNED,
-    MOD: "6dc36cf1269c72d789c3bf94c534a2827a46d0c3",
-    "vise-bridge": "edaef26c6e4588fe14baf80c16187bec1c2dabbb",
-    "Cargo.toml": "d87d650f3db56edabbbb0e5f7126c10be84a44a5",
+# The mod uses its own lockfile. The two path dependencies inherit
+# package metadata and dependencies from the selected catalog commit.
+TOOLCHAIN = "c8afd14d5eb5b9e47a2aebd44229f6ed36b54265"
+RELEASES = {
+    "2.2.3": ("4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1", {
+        MOD: "20625e9a7b101fae38284eaf2cdbeedafb0e950a",
+        "sdk": "85792a0fa01c541a996dcedf607ca6c8a62ae6a3",
+        "vise-bridge": "2a8c1ca7e54b3b06979a238f682cf395920f8a81",
+        "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9",
+        "rust-toolchain.toml": TOOLCHAIN,
+    }),
+    "2.2.40": ("0f156c3220d27042a2ae5715fb738388c809773a", {
+        MOD: "6dc36cf1269c72d789c3bf94c534a2827a46d0c3",
+        "sdk": "85792a0fa01c541a996dcedf607ca6c8a62ae6a3",
+        "vise-bridge": "edaef26c6e4588fe14baf80c16187bec1c2dabbb",
+        "Cargo.toml": "d87d650f3db56edabbbb0e5f7126c10be84a44a5",
+        "rust-toolchain.toml": TOOLCHAIN,
+    }),
+    "2.3.2": ("674a586f9862bf3a91a8e19b49a81423c0321396", {
+        MOD: "4283307679be7838391809820995b633df09a9d4",
+        "sdk": "08178657e9829506496f8416448bf1bc12ffbfa0",
+        "vise-bridge": "edaef26c6e4588fe14baf80c16187bec1c2dabbb",
+        "Cargo.toml": "2d97ac3994c1577648fa88a0fd74dca7a4efea04",
+        "rust-toolchain.toml": TOOLCHAIN,
+    }),
 }
 FILES = ("mod.toml", "README.md", "third_party/modmee/LICENSE", "third_party/modmee/NOTICE.md")
 LAUNCHER = "ViceNet/run-companion.sh"
@@ -51,11 +60,10 @@ def runtime_files(source):
 
 
 def prepare_source(catalog, root, version):
-    if version not in ("2.2.3", "2.2.40"):
+    if version not in RELEASES:
         raise ValueError(f"Unsupported ViceNet version {version}")
+    commit, pinned = RELEASES[version]
     source = root / MOD
-    current = version == "2.2.40"
-    commit, pinned = (CURRENT_COMMIT, CURRENT_PINNED) if current else (COMMIT, PINNED)
     extract(catalog, root, commit, pinned, executable_files=(f"{MOD}/{LAUNCHER}",))
     original = runtime_files(source)
     env = git_env()
@@ -66,7 +74,7 @@ def prepare_source(catalog, root, version):
         subprocess.run(["git", "apply", f"--directory={MOD}", *exclude], cwd=root,
                        input=patch, env=env, check=True)
 
-    if current:
+    if version != "2.2.3":
         # Reuse the shared bridge and tests. The two upstream files below
         # changed their contact format and notification path in 2.2.40.
         apply_patch("vicenet-2.2.3.patch", f"--exclude={MOD}/port/vicenet.cpp",
@@ -163,11 +171,11 @@ def main():
                                      "a C++17 compiler and Go 1.24 or later. Builds offline.")
     parser.add_argument("catalog", type=Path, help="local community catalog repository")
     parser.add_argument("output", type=Path, help="new mod folder, e.g. /tmp/test-profile/vicenet")
-    parser.add_argument("--version", choices=("2.2.40", "2.2.3"), default="2.2.3",
-                        help="default 2.2.3. The experimental 2.2.40 build is for isolated testing only.")
+    parser.add_argument("--version", choices=RELEASES, default="2.2.3",
+                        help="default 2.2.3. Experimental 2.2.40 and 2.3.2 builds are for isolated testing only.")
     args = parser.parse_args()
     try:
-        if args.version == "2.2.40":
+        if args.version != "2.2.3":
             print("Experimental build for isolated testing only. Use VISE with the native layout "
                   "fix from catalog commit 10fb250. Older and corrected builds both report 1.1.0. "
                   "The player back weapon hint is omitted.")
