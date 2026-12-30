@@ -64,15 +64,8 @@ class Fixture(BaseHTTPRequestHandler):
                     header = self.rfile.read(2)
                     if len(header) != 2 or header[0] == 0x88:
                         break
-                    # A real handset may spend a full idle interval in the IME.
-                    # Answer the client's masked empty ping just like the live host.
-                    if header == b'\x89\x80':
-                        if len(self.rfile.read(4)) != 4:
-                            break
-                        self.connection.sendall(b'\x8a\x00')
-                        continue
                     size = header[1] & 127
-                    if header[0] != 0x81 or not header[1] & 128 or size >= 126:
+                    if header[0] not in (0x81, 0x89) or not header[1] & 128 or size >= 126:
                         server.events.append(('/api/ws', {'opcode': header[0] & 15}))
                         break
                     mask = self.rfile.read(4)
@@ -80,6 +73,16 @@ class Fixture(BaseHTTPRequestHandler):
                     if len(mask) != 4 or len(data) != size:
                         break
                     decoded = bytes(v ^ mask[i % 4] for i, v in enumerate(data))
+                    if header[0] == 0x89:
+                        # Echo control pings as the game does. A test can hold
+                        # the reply behind older snapshots in the same stream.
+                        pong = bytes((0x8a, size)) + decoded
+                        held = getattr(server, 'hold_pongs', None)
+                        if held is not None:
+                            held.append((self.connection, pong))
+                        else:
+                            self.connection.sendall(pong)
+                        continue
                     server.events.append(('/api/ws', json.loads(decoded)))
             except OSError:
                 pass

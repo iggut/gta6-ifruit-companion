@@ -4,6 +4,40 @@
 
 A player who declines notifications can still see vehicle speed, turns and the remaining distance while iFruit is open. **Driving dashboard on standby** defaults to on. It does not grant notification access, enable background alerts or change the follow setting.
 
+## Delayed directions after a network stall in build 67
+
+A whole WebSocket message can wait behind a network stall. Even though the bytes arrive together, the directions inside can be old. In a disposable Android 16 foldable emulator, signed build 66 showed **Keep right in 459 ft** again when the test delivered a queued reading after 3.45 seconds. Its original lifetime was three seconds.
+
+Build 67 sends one WebSocket ping when a driving reading expires without a replacement. The PengVIn and Vodka plugins echo the ping data on the same stream. Android drops directions ahead of that reply and waits for the next vehicle update. A missing reply triggers reconnection after two seconds. A vehicle exit cancels the scheduled check. Regular driving updates postpone it, and a responsive but quiet connection returns to its usual idle interval. The check needs no location access, video request or gameplay input.
+
+### Physical Wi-Fi replay
+
+On December 29, 2026, we paused only the packaged relay process. This held traffic on the existing connections while a local fixture continued to send snapshots every 250 ms. The Fold7 and REDMAGIC were connected at the same time. Each row is one shared pause.
+
+| Initial reading | Pause | Both phones after the interruption | New connections at the fixture |
+| --- | ---: | --- | --- |
+| Vodka U-turn in 813 m | 3.5 s | Empty during backlog delivery, then keep left in 140 m | None |
+| Vodka U-turn in 813 m | 8.5 s | Empty during pause, then keep left in 140 m | Two, 77 and 83 ms after resume |
+| PengVIn right in 99 m | 3.5 s | Empty during backlog delivery, then keep left in 140 m | None |
+| PengVIn right in 99 m | 8.5 s | Empty during pause, then keep left in 140 m | Two, 14 and 106 ms after resume |
+| PengVIn right in 99 m | 3.5 s | Left in 43 m, right in 69 m, follow route for 84 m, at waypoint, then empty on exit | None |
+
+The starting readings came from the [earlier game traces](#controlled-replay). Subsequent turns, arrival and vehicle exit were simulated. In the first two short trials the fixture stopped issuing directions 700 ms into the pause. After resuming the relay, we checked for a blank panel before issuing new guidance. The last trial changed directions during the pause and kept sending them. Both phones stayed on standby without another pairing. The host recorded eight-byte ping replies on both connections after each pause.
+
+The [36 accessibility readings](drive-gap-screens.csv) give capture start and end times in milliseconds relative to each pause. Negative times precede the pause. Empty labels mean the standby screen had no driving panel. The windows span about two seconds. They cannot exclude a brief flash or establish when a changed turn first became visible. Connection times measure when the fixture received a new WebSocket request.
+
+We used removable preview apps with the signed APK's bytecode and compiled resources, separate application IDs and a temporary signature. Notifications were denied. Pinned QR sessions ran over router Wi-Fi, with wireless ADB for Fold7 and USB for REDMAGIC and no port mappings. We removed both previews, verified the original app and recording lists, and stopped the relay. A router outage and a complete trip in a running game remain untested in this replay.
+
+### Regression checks
+
+Run `bash android/tests/transport/run.sh` to check expiry, ordinary updates, vehicle exit, unrelated replies and the timeout with a simulated clock. Run the following with a disposable foldable emulator and the bundled APK to exercise the relay and Android UI.
+
+```sh
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/dashboard_emulator.py --foreground
+```
+
+The signed 66 to 67 upgrade preserved pairing, miles and notification denial. A queued turn before the ping reply stayed hidden. With the reply withheld entirely, Android opened a new connection and showed a different turn without requesting video or sending game input.
+
 ## Pairing with the game map open in build 66
 
 In [build 65](drive-fold.md#what-matched-the-host), both physical phones lacked the driving panel at first pairing. We reproduced that symptom with the signed APK in a disposable Android 16 foldable emulator. The opening session showed **Waiting for the game…** and accepted fresh vehicle readings, but only messages could appear before the first video frame.

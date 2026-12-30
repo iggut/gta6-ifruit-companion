@@ -1,0 +1,37 @@
+profile,trial,pause_ms,phase,device,start_ms,end_ms,dashboard
+vod,short,3500,prior,Fold7,-2035,-5,48 kilometres per hour. U-turn in 813 m · 932 m remaining
+vod,short,3500,prior,REDMAGIC,-2130,-27,48 kilometres per hour. U-turn in 813 m · 932 m remaining
+vod,short,3500,drain,Fold7,3989,6016,
+vod,short,3500,drain,REDMAGIC,3973,6119,
+vod,short,3500,restored,Fold7,8104,10132,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+vod,short,3500,restored,REDMAGIC,7969,10052,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+vod,long,8500,prior,Fold7,-2144,-137,48 kilometres per hour. U-turn in 813 m · 932 m remaining
+vod,long,8500,prior,REDMAGIC,-2138,-8,48 kilometres per hour. U-turn in 813 m · 932 m remaining
+vod,long,8500,unavailable,Fold7,4014,6042,
+vod,long,8500,unavailable,REDMAGIC,3994,6101,
+vod,long,8500,restored,Fold7,10372,12409,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+vod,long,8500,restored,REDMAGIC,10373,12509,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+pg,short,3500,prior,Fold7,-2108,-78,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,short,3500,prior,REDMAGIC,-2106,-6,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,short,3500,drain,Fold7,3983,5989,
+pg,short,3500,drain,REDMAGIC,3966,6100,
+pg,short,3500,restored,Fold7,8011,10048,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+pg,short,3500,restored,REDMAGIC,7986,10100,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+pg,long,8500,prior,Fold7,-2167,-141,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,long,8500,prior,REDMAGIC,-2127,-7,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,long,8500,unavailable,Fold7,4054,6080,
+pg,long,8500,unavailable,REDMAGIC,4020,6124,
+pg,long,8500,restored,Fold7,10410,12435,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+pg,long,8500,restored,REDMAGIC,10349,12484,47 kilometres per hour. Keep left in 140 m · 1.2 km remaining
+pg,trip,3500,start,Fold7,-2108,-75,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,trip,3500,start,REDMAGIC,-2133,-7,53 kilometres per hour. Turn right in 99 m · 415 m remaining
+pg,trip,3500,rerouted,Fold7,4475,6521,54 kilometres per hour. Turn left in 43 m · 360 m remaining
+pg,trip,3500,rerouted,REDMAGIC,4484,6584,54 kilometres per hour. Turn left in 43 m · 360 m remaining
+pg,trip,3500,changed,Fold7,7588,9618,40 kilometres per hour. Turn right in 69 m · 304 m remaining
+pg,trip,3500,changed,REDMAGIC,7575,9718,40 kilometres per hour. Turn right in 69 m · 304 m remaining
+pg,trip,3500,approach,Fold7,10682,12704,25 kilometres per hour. Follow route · 84 m remaining
+pg,trip,3500,approach,REDMAGIC,10706,12845,25 kilometres per hour. Follow route · 84 m remaining
+pg,trip,3500,arrival,Fold7,13788,16395,0 kilometres per hour. At waypoint
+pg,trip,3500,arrival,REDMAGIC,13846,15994,0 kilometres per hour. At waypoint
+pg,trip,3500,exit,Fold7,17348,19360,
+pg,trip,3500,exit,REDMAGIC,17365,19495,

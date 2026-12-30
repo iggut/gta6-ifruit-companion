@@ -649,12 +649,35 @@ def foreground(f, port, code, local, apk, *, compact=False):
         assert not f.events, f.events
         streams = f.streams
         print('Missing viewer returned to live guidance without a game command', flush=True)
-        # Expire in place without disconnecting the socket.
+        # Model a stalled downstream. A complete snapshot already in
+        # flight can arrive *after* the dashboard has expired, before the
+        # reply to the client's liveness check.
+        old = f.ws_connection
+        queued = dict(emulator.Fixture.status(f), t='status')
+        f.hold_pongs = []
         f.drive = None
-        time.sleep(3.5)
-        assert 'driveInfo' not in views() and connected()
+        time.sleep(3.45)
+        push_json(f, queued, connection=old)
+        held, f.hold_pongs = f.hold_pongs, None
+        for peer, pong in held:
+            assert peer is old
+            peer.sendall(pong)
+        ui = views()
+        assert 'driveInfo' not in ui, ('expired turn returned from backlog', ui['driveInfo'].attrib)
+        assert len(held) == 1 and len(held[0][1]) == 10  # Header and eight echoed bytes.
+        assert connected() and old is f.ws_connection
+        print('Expired direction stayed hidden when the backlog arrived before the pong', flush=True)
         f.drive = dict(route, turn='left', turn_m=90)
         panel('Turn left in 295 ft')
+        # A completely unresponsive peer must give way to a new connection.
+        f.hold_pongs = []
+        f.drive = None
+        wait_for(lambda: old in f.ws_closed and connected() and old is not f.ws_connection, timeout=8)
+        assert f.hold_pongs and 'driveInfo' not in views()
+        f.hold_pongs = None
+        f.drive = dict(route, turn='right', turn_m=95)
+        panel('Turn right in 312 ft')
+        print('Silent peer replaced and fresh directions restored without pairing', flush=True)
         f.drive = None
         old = f.ws_connection
         old.shutdown(socket.SHUT_RDWR)
@@ -662,6 +685,11 @@ def foreground(f, port, code, local, apk, *, compact=False):
         wait_for(connected, timeout=15)
         f.drive = dict(route, turn='keep_left', turn_m=140)
         panel('Keep left in 459 ft')
+        f.drive = dict(route, distance=69, road_m=84, turn='', turn_m=0, vehicle_mps=7)
+        panel('Follow route · 276 ft remaining')
+        f.drive = dict(route, distance=29, road_m=32, turn='', turn_m=0, vehicle_mps=0)
+        panel('0 miles per hour. At waypoint')
+        print('Route progress and arrival restored in the original units', flush=True)
         f.drive = dict(vehicle=False)
         wait_for(lambda: 'driveInfo' not in views())
         assert f.streams == streams and not f.events

@@ -10,6 +10,8 @@
 
 **Pairing with the map open.** Starting with [Android build 66](standby-drive.md#pairing-with-the-game-map-open-in-build-66), **Waiting for the game…** can show fresh guidance while phone controls are unavailable. The panel clears when the reading expires. If it is missing, close the map and return to play. If the in-game phone opens, put it away and leave iFruit on **Tap to wake**. If closing a foldable locks Android, unlock it normally. On [Vodka](standby-drive.md#live-vodka-recovery-in-build-66), a pause can clear directions after about three seconds. Make sure you have left the pause menu completely before checking the route. See also the [PengVIn Fold7 check](drive-fold.md#live-navigation-on-pengvin-with-build-65).
 
+**If directions disappear during a Wi-Fi stall**, leave iFruit open on standby. [Android build 67](standby-drive.md#delayed-directions-after-a-network-stall-in-build-67) checks the connection when a driving reading expires. Give the game a chance to send the next turn. If the panel stays blank, check that you are still in a vehicle, play has resumed and both devices are on the same network.
+
 ### Browser standby
 
 Choose **Pair a browser** in [desktop setup](guide.md#scan-the-qr), then **Use the web companion** on your phone. Keep the tab visible and stow the in-game phone. The dashboard appears automatically when the game reports a vehicle. If you see **Waiting for phone controls**, the game can still send fresh directions while the in-game phone is unavailable.

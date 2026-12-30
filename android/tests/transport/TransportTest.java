@@ -1150,6 +1150,46 @@ public final class TransportTest {
         }
     }
 
+    private static void drivingGap() throws Exception {
+        WsClient.DriveProbe probe = new WsClient.DriveProbe();
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        CompanionClient.Status snapshot = new CompanionClient.Status();
+        Handset.Drive route = new Handset.Drive(50, 90, 10, 3000);
+        assert probe.timeout(10, 15000) == 15000;
+        snapshot.drive = route;
+        probe.status(snapshot, 100);
+        assert probe.timeout(500, 15000) == 2600;
+        probe.status(snapshot, 600);
+        assert probe.tick(3100, rng) == null : "fresh reading should defer probe";
+        snapshot.drive = null;
+        probe.status(snapshot, 3300);
+        assert probe.tick(3900, rng) == null : "vehicle exit should cancel probe";
+
+        snapshot.drive = route;
+        probe.status(snapshot, 4000);
+        byte[] ping = probe.tick(7000, rng);
+        assert ping.length == 8;
+        probe.pong(new byte[0]); // An idle pong must not release queued directions.
+        byte[] wrong = ping.clone();
+        wrong[0] ^= 1;
+        probe.pong(wrong);
+        snapshot.gameHooked = true;
+        probe.status(snapshot, 7050);
+        assert snapshot.drive == null && snapshot.gameHooked;
+        assert probe.tick(7200, rng) == null && probe.timeout(7200, 15000) == 1800;
+        probe.pong(ping.clone());
+        assert probe.tick(10000, rng) == null : "healthy quiet connection should go idle";
+        snapshot.drive = route;
+        probe.status(snapshot, 11000);
+        assert snapshot.drive == route;
+        byte[] next = probe.tick(14000, rng);
+        assert next != null;
+        probe.pong(ping);
+        probe.status(snapshot, 15999);
+        assert snapshot.drive == null;
+        reject(() -> probe.tick(16000, rng)); // A backlog cannot extend the timeout.
+    }
+
     private static void webSocketTransport() throws Exception {
         // RFC 6455 §1.3 test vector.
         assert "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".equals(WsClient.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
@@ -1750,6 +1790,7 @@ public final class TransportTest {
         managedRoute();
         scopedControls();
         configHeaderAuth();
+        drivingGap();
         webSocketTransport();
         reconnectDuringTouch();
         standbyHandoff();

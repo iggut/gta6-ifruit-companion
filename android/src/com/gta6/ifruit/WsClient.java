@@ -12,6 +12,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -249,6 +250,48 @@ final class WsClient implements Runnable {
         return Base64.getEncoder().encodeToString(digest);
     }
 
+    // TCP can release entire old snapshots at once. Timing a frame from
+    // its first byte cannot see that delay. After a driving gap, the game
+    // echoes our ping in order, after snapshots it had already sent.
+    static final class DriveProbe {
+        private long deadline;
+        private byte[] pending;
+
+        int timeout(long now, int normal) {
+            return deadline == 0 ? normal : (int) Math.max(1, Math.min(normal, deadline - now));
+        }
+
+        byte[] tick(long now, SecureRandom random) throws IOException {
+            if (deadline == 0 || now < deadline) return null;
+            if (pending != null) throw new IOException("Driving status ping timeout");
+            pending = new byte[8];
+            random.nextBytes(pending);
+            deadline = now + 2000;
+            return pending;
+        }
+
+        void pong(byte[] payload) {
+            if (pending != null && Arrays.equals(payload, pending)) {
+                pending = null;
+                deadline = 0;
+            }
+        }
+
+        void status(CompanionClient.Status status, long startedMs) {
+            if (pending != null) {
+                status.drive = null;
+                return;
+            }
+            deadline = status.drive == null ? 0 : startedMs + status.drive.lifetime;
+        }
+    }
+
+    private void checkDrive(DriveProbe drive, long now) throws IOException {
+        byte[] ping = drive.tick(now, rng);
+        if (ping != null && sendFrame(0x9, ping) != Delivery.SENT)
+            throw new IOException("Driving status ping failed");
+    }
+
     @Override
     public void run() {
         int backoffMs = 400;
@@ -308,12 +351,18 @@ final class WsClient implements Runnable {
                 listener.onState(this, true);
 
                 boolean awaitingPong = false;
+                DriveProbe drive = new DriveProbe();
                 while (running) {
-                    connected.setSoTimeout(awaitingPong ? Math.min(5_000, idleTimeoutMs) : idleTimeoutMs);
+                    long now = PhoneSound.nowMs();
+                    checkDrive(drive, now);
+                    int idleLimit = awaitingPong ? Math.min(5_000, idleTimeoutMs) : idleTimeoutMs;
+                    int timeout = drive.timeout(now, idleLimit);
+                    connected.setSoTimeout(timeout);
                     int b0;
                     try {
                         b0 = in.read();
                     } catch (SocketTimeoutException idle) {
+                        if (timeout < idleLimit) continue; // Recheck the driving deadline.
                         if (awaitingPong || sendFrame(0x9, new byte[0]) != Delivery.SENT) {
                             throw new IOException("WebSocket ping timeout");
                         }
@@ -326,7 +375,7 @@ final class WsClient implements Runnable {
                     long startedMs = PhoneSound.nowMs();
                     awaitingPong = false;
                     // Remainder of an in-progress frame must arrive promptly.
-                    connected.setSoTimeout(3_500);
+                    connected.setSoTimeout(drive.timeout(startedMs, 3_500));
                     int b1 = in.read();
                     if (b1 < 0) throw new EOFException();
                     if ((b0 & 0x70) != 0) throw new IOException("Unexpected WebSocket RSV bits");
@@ -345,8 +394,13 @@ final class WsClient implements Runnable {
                     if (len > MAX_FRAME_LEN) throw new IOException("Server frame too large");
                     byte[] payload = new byte[len];
                     if (len > 0) HttpWire.readFully(in, payload, len);
+                    // Check again even under a continuous backlog or if a
+                    // frame straddled the deadline while we were reading it.
+                    checkDrive(drive, PhoneSound.nowMs());
                     if (opcode == 0x1) {
-                        handleText(new String(payload, StandardCharsets.UTF_8), startedMs);
+                        handleText(new String(payload, StandardCharsets.UTF_8), startedMs, drive);
+                    } else if (opcode == 0xA) {
+                        drive.pong(payload);
                     } else if (opcode == 0x2 && payload.length >= 5
                             && payload[0] == 'I' && payload[1] == 'F' && payload[2] == 'P'
                             && payload[3] == 'V' && payload[4] == '1') {
@@ -377,11 +431,13 @@ final class WsClient implements Runnable {
         }
     }
 
-    private void handleText(String text, long startedMs) {
+    private void handleText(String text, long startedMs, DriveProbe drive) {
         try {
             JSONObject obj = new JSONObject(text);
             if ("status".equals(obj.optString("t", ""))) {
-                receiveStatus(CompanionClient.parseStatus(obj), PhoneSound.nowMs() - startedMs);
+                CompanionClient.Status status = CompanionClient.parseStatus(obj);
+                drive.status(status, startedMs);
+                receiveStatus(status, PhoneSound.nowMs() - startedMs);
             } else if ("phone_sound".equals(obj.opt("t"))) {
                 PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs,
                         obj.opt("confirmed_touch"));
