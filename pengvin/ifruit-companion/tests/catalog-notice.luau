@@ -12,7 +12,9 @@ local contact = assert(comms.contact({
 -- on the same screen should never start a second timer.
 local timer, sent = nil, false
 vise.events.on("ifruit:page_v1", function(d)
-    if type(d) ~= "table" or d.app ~= "palmshift_rt" or d.action_seq then return end
+    -- Only page reports carry open. Navigation and action receipts share
+    -- the topic but must neither cancel the countdown nor rearm a sent notice.
+    if type(d) ~= "table" or d.app ~= "palmshift_rt" or type(d.open) ~= "boolean" then return end
     if not d.open or not d.catalog_search then
         timer, sent = nil, false
     elseif not sent and not timer then

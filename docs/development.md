@@ -87,6 +87,12 @@ IFRUIT_LUAU=/path/to/luau \
 
 Use a copy of the [supported VISE scripts](../pengvin/ifruit-companion/VISE.md#compatibility-checks) in their original `<mod>/scripts` directories. Include VISE, ViceGarage, its Boats and Pics add-ons, Help Me, The Contractor, Palmshift, FruitBridge, VI-Stance, Real Garages VI, VISE Trailer and ViceHustling. The catalog must contain the [two pinned ViceNet revisions](../pengvin/ifruit-companion/sdk/README.md) for 2.2.3 and 2.2.40. A shallow checkout may lack one revision. The tests read local Git objects without updating the checkout. Use a Luau interpreter that executes scripts.
 
+The mod checks also run the [VISE phone protocol replay](../pengvin/ifruit-companion/tests/test-vise-protocol.sh). To check the SDK and Palmshift message timer without installing the game or any mods, run the replay alone from the repository root. It uses a simulated clock and a test contact. Verify the preview, keyboard focus and sound separately on a handset.
+
+```sh
+LUAU=/path/to/luau bash pengvin/ifruit-companion/tests/test-vise-protocol.sh
+```
+
 The normal Rust and Python suites exercise the generated ViceNet notice writer and both patched versions when the inputs are set. The additional VISE stage runs four tests listed as ignored in the normal Rust pass. Look for all four to pass in that stage. The December 29 build 67 check passed on copies of 243 script files with their contents unchanged. These replays cover input, script adaptation and fallback. They do not start a game or contact ViceNet.
 
 ### Side-by-side Android checks

@@ -450,6 +450,77 @@ repaint(77)
 idle.poll(78, "page")
 assert(not idle.needs_paint())
 print("One-shot redraw, blocked input and target changes passed")
+
+-- Run the disposable notification script against real page reports and
+-- receipts. Give it a separate VISE context, as in a game user script.
+local function installNotice(vise, require)
+LUA
+    cat catalog-notice.luau
+    cat <<'LUA'
+end
+local advance, observe, notices = nil, nil, 0
+installNotice({
+    events = {on=function(topic, f) assert(topic == "ifruit:page_v1") observe = f end},
+    on_tick = function(f) advance = f end,
+    log = function() end,
+}, function(name)
+    assert(name == "phone_comms")
+    return {contact=function()
+        return {notify=function(_, body, options)
+            assert(body == "Meet by the pier." and options.vibrate == false)
+            notices += 1
+        end}
+    end}
+end)
+vise.events.emit = function(topic, report)
+    assert(topic == "ifruit:page_v1")
+    observe(report)
+end
+local options = {action_receipts=true}
+local catalog = sdk().bind("palmshift_rt", options)
+local function search()
+    options.catalog_search = {left=45, top=145, right=955, bottom=220}
+    catalog.poll(77, "search")
+    listener({kind="probe", target=77, challenge=101})
+    catalog.poll(77, "search")
+end
+local function seconds(n)
+    for _ = 1, n * 4 do advance(0.25) end
+end
+local function move()
+    local play = assert(catalog.physical(77, "search", "search"))
+    play("move")
+    catalog.poll(77, "search")
+end
+search()
+seconds(3)
+move()
+seconds(3)
+assert(notices == 1, "moving the selection postponed the preview")
+move()
+seconds(7)
+assert(notices == 1, "moving the selection triggered a duplicate")
+local function filters()
+    options.catalog_search = nil
+    catalog.poll(77, "filters")
+end
+filters()
+search()
+seconds(3)
+filters()
+seconds(4)
+assert(notices == 1, "the preview fired on Filters")
+search()
+seconds(3)
+catalog.close()
+seconds(4)
+assert(notices == 1, "the preview fired after closing the app")
+search()
+seconds(5)
+assert(notices == 1)
+seconds(1)
+assert(notices == 2, "reopening Search did not restart the timer")
+print("Catalog message timing, selection movement, close and reopen passed")
 LUA
 } >"$test_file"
 "${LUAU:-luau}" "$test_file"

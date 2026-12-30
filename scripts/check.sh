@@ -98,6 +98,8 @@ RUSTFLAGS="-D warnings" cargo test --manifest-path pengvin/ifruit-companion/Carg
 if [[ "$mod_replays" == true ]]; then
     # The normal suites also consume these fixtures for both ViceNet versions
     # and the generated notice writer. Only the installed VISE cases are ignored.
+    echo "==> Checking the VISE phone protocol with Luau"
+    LUAU="$IFRUIT_LUAU" bash pengvin/ifruit-companion/tests/test-vise-protocol.sh
     echo "==> Replaying VISE phone mods with Luau"
     RUSTFLAGS="-D warnings" cargo test --offline --locked --manifest-path pengvin/ifruit-companion/Cargo.toml \
         vise:: -- --ignored --nocapture

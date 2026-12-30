@@ -10,7 +10,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
-| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a virtual keyboard and local viewer. Replays cover expiring offers and hold actions. Check live offers during search. | Check input and alerts on supported versions. |
+| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
@@ -352,7 +352,7 @@ In all four runs E left the player in the vehicle and Backspace from the home pa
 
 ## Palmshift Search with TRAP installed
 
-**PengVIn.** We loaded Palmshift 2.0.0-pengvin.1 and VICEHUSTLING 1.7.1-pengvin.1 together with VISE 1.2.2-pengvin.2. Each run started in the same vehicle from a new copy of the same save. We checked the loaded libraries and the two entries in the Apps folder. The tests used a virtual desktop keyboard and a local viewer on the packaged plugin's Unix socket. No physical handset or controller was involved.
+**PengVIn.** We loaded Palmshift 2.0.0-pengvin.1 and VICEHUSTLING 1.7.1-pengvin.1 together with VISE 1.2.2-pengvin.2. Each run started in the same vehicle from a new copy of the same save. We checked the loaded libraries and the two entries in the Apps folder. The first four sessions used a virtual desktop keyboard and a local viewer on the packaged plugin's Unix socket. The [Fold7 session](#fold7-search-and-message-previews) followed separately.
 
 | Component | SHA-256 of loaded library |
 | --- | --- |
@@ -376,7 +376,24 @@ The rebuilt library had SHA-256 `68c6beec241010ca703dc6bfce99d3476d7cbb499a7e8f3
 | Replace the query with `P` through the mirror, then type `WASD 1-PM` on the keyboard. Replace the query with `COMET` and tap **OK**. | The editor showed `PWASD 1-PM`. Filters showed `COMET` after OK. Another stale edit was rejected and **Show results** displayed both cars. |
 | Close Palmshift, disconnect the viewer, put the phone away and press M. | The game opened the map normally. |
 
-All four game sessions exited cleanly and all 931 protected file checksums matched. This covers switching between the two apps in one vehicle. Physical controllers, Android text entry on both handsets, on-foot typing, incoming calls and active TRAP offers during search still need separate checks.
+All four game sessions exited cleanly and all 931 protected file checksums matched.
+
+### Fold7 search and message previews
+
+A fifth PengVIn session used the same rebuilt library, both mods and a separate build 70 preview on the Fold7 cover screen. The preview matched the packaged APK in all 31 entries outside the manifest and signatures. The app connected over router Wi-Fi with LAN HTTPS and no ADB forwarding. Android input events automated taps, typing and Back on the real handset.
+
+| Check | Observed on Fold7 |
+| --- | --- |
+| Open **Apps → Palmshift RT → Filters → Search** twice and type `comet` each time. | The [test contact](../pengvin/ifruit-companion/tests/catalog-notice.luau) sent two messages in total. Both previews appeared 16 pixels above the editor at 1080 × 2520. Both times the draft kept its text and focus. |
+| Submit the first draft with Enter, then tap **OK → Show results**. Edit the second draft to `comets2` and cancel. | The catalog showed Comet S2 and ’88 Comet. Cancel preserved the original `COMET` filter and two matches. |
+| Reopen the editor and type `comet`. Press H on the desktop while the draft is open. | The editor closed. The game showed `COMETH` and zero matches. Reopening the editor and choosing **Clear** restored all 164 entries. |
+| Use Android Back through Filters and Catalog. Reopen **Apps → TRAP**, select **Spots** and go back. | The mirror switched from Orders to Spots and returned to the phone grid. No purchase was made. |
+
+The game exited cleanly. We removed the preview and verified the original iFruit package inventory and all 931 protected file checksums.
+
+**Fixture regression.** After this run we found that moving the selection with a desktop arrow could restart the test contact's timer. The fixture now ignores navigation and action receipts. The [protocol replay](../pengvin/ifruit-companion/tests/test-vise-protocol.sh) uses the real SDK and a test contact to check the six-second deadline, duplicate suppression, closing the app before delivery and reopening it. In a separate integration check, both pinned Palmshift scripts passed alone and with VICEHUSTLING installed. The handset run used real PhoneComms and the earlier fixture.
+
+**Still open.** REDMAGIC text entry, audible chimes, controllers, on-foot typing, incoming calls and active TRAP offers during search need separate checks. The REDMAGIC preview was absent while Android still showed the Play Protect review. These results apply to PengVIn in one vehicle.
 
 ## Garage Lens preview checks
 
