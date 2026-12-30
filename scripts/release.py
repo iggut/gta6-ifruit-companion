@@ -331,6 +331,11 @@ def verify():
             "Stale PhoneComms adapter",
         )
         require(
+            z.namelist().count("wallpaper_controls.txt") == 1
+            and z.read("wallpaper_controls.txt") == Path("vodka/asi/wallpaper_controls.luau").read_bytes(),
+            "Stale Phone Wallpaper adapter",
+        )
+        require(
             z.namelist().count("gallery_exporter.py") == 1
             and z.read("gallery_exporter.py") == Path("vodka/asi/gallery_exporter.py").read_bytes(),
             "Missing, duplicate or stale Gallery Exporter helper",

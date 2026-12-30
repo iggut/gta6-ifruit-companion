@@ -75,7 +75,24 @@ The new logic matches Phone Wallpaper’s opening event to the current screen. I
 
 VISE recorded four native display returns and exactly two sequences of incoming, answered and hangup. Removing Companion restored the original PhoneComms file. Both preview packages were removed. All ten source photo records in the test profile and 1,008 monitored files in the real installations and saves matched their starting hashes.
 
-**Remaining limits.** Swipe to move the highlight and tap to confirm. In the earlier REDMAGIC test, tapping thumbnail three while photo one was highlighted opened photo one. Direct thumbnail targeting and focus isolation remain open. We did not test File Explorer, rotation, zoom, folding during editing, third-party callers, other phone replacements or Windows outside Proton. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
+**Standard installation.** Swipe to move the highlight and tap to confirm. Tapping thumbnail three while photo one was highlighted opened photo one. A swipe can move the underlying Settings highlight. For direct selection use the [optional wallpaper adapter](../vodka/asi/INSTALL.md#phone-wallpaper).
+
+### Direct touch in Phone Wallpaper
+
+Stock Vodka 0.9.0-rc.2, VISE 1.2.1, Phone Wallpaper 1.0.0, Companion ASI `3c33a9b65334` and Android build 73 ran over router Wi-Fi on Proton without ADB tunnels. The checked installer verifies both the original script and the adapted result. It does not bundle Phone Wallpaper. The adapter routes gestures to the script’s current page. A page change cancels the previous touch and requires a new capture before accepting another action.
+
+| Automated action on the physical handset | Fold7 cover | REDMAGIC 9 Pro |
+| --- | --- | --- |
+| Tap empty sixth tile, then third photo while first is selected | Grid stayed put, then night sky opened | Same |
+| Stretch, rotate clockwise and use the editor Back control | Picture changed shape and orientation, then photo three was highlighted | Same |
+| Swipe down, then tap photo four while five is selected | Fourth photo opened | Same |
+| Save and check Settings focus | Wallpaper stayed highlighted | Same |
+| Open the roll again, Back twice, then return to the grid | Reopened and showed the saved background on the grid | Passed after the correction below |
+| Answer and end one synthetic call | Live phone returned | Live phone returned |
+
+REDMAGIC first exposed a failure to reopen after Save. Phone Wallpaper keeps the editor busy until the next page loads. The corrected adapter permits the menu to load that page. We reloaded the script in the isolated session, saved photo five and reopened the roll on REDMAGIC, then repeated the full selection and reopen sequence on Fold7. The final ZIP reproduced the tested ASI and corrected script byte for byte. Both original scripts were restored on removal.
+
+**Remaining limits.** Use the desktop controls for pan and zoom. We did not test File Explorer, the default wallpaper list, multiple pages in game, the Fold7 inner display, third-party callers, other phone replacements or Windows outside Proton. The script replay covers a later page and ignores gutters, empty cells, stale Save commands and repeated Save while busy. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
 
 ## Heist Hotline and Contacts on PengVIn
 

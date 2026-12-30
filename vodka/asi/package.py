@@ -41,6 +41,7 @@ files = {
     "install.py": (here / "install.py").read_bytes().replace(
         b"@ASI_SHA256@", hashlib.sha256(asi).hexdigest().encode()
     ).replace(b"@APK_SHA256@", hashlib.sha256(apk).hexdigest().encode()),
+    "wallpaper_controls.txt": (here / "wallpaper_controls.luau").read_bytes(),
     "phone_controls.txt": (root / "pengvin/ifruit-companion/src/vise/phone_controls.luau").read_bytes(),
     "INSTALL.md": (here / "INSTALL.md").read_bytes(),
     "gallery_exporter.py": (here / "gallery_exporter.py").read_bytes(),

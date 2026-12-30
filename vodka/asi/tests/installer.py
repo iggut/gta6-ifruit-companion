@@ -132,6 +132,57 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(library.read_bytes(), data)
 
+    def wallpaper_fixture(self, data):
+        path = self.root / "Scripts" / "Phone_Background.luau"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        (self.plugins / "phone_background.asi").write_bytes(PE)
+        (self.base / "wallpaper_controls.txt").write_bytes(
+            SOURCE.with_name("wallpaper_controls.luau").read_bytes())
+        return path
+
+    def test_wallpaper_refuses_custom_script_and_links(self):
+        path = self.wallpaper_fixture(b"custom")
+        self.invoke("install")
+        self.assertIn("Unknown or modified", self.invoke("enable-wallpaper", False))
+        self.assertEqual(path.read_bytes(), b"custom")
+        path.with_suffix(".original").hardlink_to(path)
+        self.assertIn("regular", self.invoke("enable-wallpaper", False))
+        self.assertFalse((self.vault / "wallpaper-original.bin").exists())
+
+    def test_wallpaper_roundtrip(self):
+        if "IFRUIT_WALLPAPER" not in os.environ:
+            self.skipTest("provide IFRUIT_WALLPAPER from Phone Wallpaper 1.0.0")
+        source = Path(os.environ["IFRUIT_WALLPAPER"]).read_bytes().replace(b"\r\n", b"\n")
+        path = self.wallpaper_fixture(source)
+        self.invoke("enable-wallpaper", False)
+        self.invoke("install")
+        self.assertEqual(path.read_bytes(), source)
+        for original in (source, source.replace(b"\n", b"\r\n")):
+            path.write_bytes(original)
+            self.invoke("enable-wallpaper")
+            wired = path.read_bytes()
+            self.assertIn(b"ifruit:wallpaper_v1", wired)
+            if os.environ.get("IFRUIT_LUAU"):
+                replay = self.base / "replay.luau"
+                harness = Path(__file__).with_name("wallpaper.luau").read_bytes()
+                replay.write_bytes(harness.replace(b"-- INSERT_LOCAL_SCRIPT", wired))
+                subprocess.run([os.environ["IFRUIT_LUAU"], replay], check=True, timeout=10)
+            self.assertEqual(b"\r" in original, b"\r" in wired)
+            self.invoke("enable-wallpaper")
+            self.assertEqual(path.read_bytes(), wired)
+            self.assertIn("Wallpaper touch enabled", self.invoke("status"))
+            path.write_bytes(wired + b" ")
+            self.invoke("remove", False)
+            self.assertEqual(path.read_bytes(), wired + b" ")
+            self.assertTrue(self.target.exists())
+            path.write_bytes(wired)
+            self.invoke("disable-wallpaper")
+            self.assertEqual(path.read_bytes(), original)
+        self.invoke("enable-wallpaper")
+        self.invoke("remove")
+        self.assertEqual(path.read_bytes(), original)
+
     def test_calls_refuse_unknown_libraries_and_unmanaged_plugins(self):
         library = self.call_fixture(b"custom script")
         self.target.write_bytes(b"one")

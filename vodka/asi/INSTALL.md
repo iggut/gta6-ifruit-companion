@@ -57,6 +57,12 @@ The manual upgrade checks the entire plugin against the published builds listed 
 
 With Phone Wallpaper 1.0.0 installed on stock Vodka, Companion points **Select from Camera Roll** at the active game data folder for this process. It looks for the title’s storage under `LARP_DATA_DIR`, portable `data` or `%LOCALAPPDATA%\larp\data`, in that order. It leaves an existing `PHONE_ROLL_DIR` alone. To set that variable yourself, choose the absolute folder **containing** `7952987A`. Use a path shorter than 260 characters. The mod looks for GA8 photos, so a GA411 photo can appear in Companion only.
 
+**Optional direct touch** requires the checked installer and the original Phone Wallpaper 1.0.0 script. Close the game. From the extracted ZIP run `python3 install.py enable-wallpaper "/path/to/runner"`. On Windows use `py -3` in place of `python3`. Keep `wallpaper_controls.txt` beside the installer.
+
+This option backs up and adapts `scripts/phone_background.luau`. The standard install leaves it unchanged. In **Settings → Wallpaper**, tap **Select from Camera Roll** and tap a thumbnail. Tap the labeled **Save** or **Back** control in the editor. The PC keyboard and controller still work. Without the adapter, swipe to highlight an item and tap to confirm it.
+
+Before updating Phone Wallpaper, close the game and run `python3 install.py disable-wallpaper "/path/to/runner"`. Removal and rollback also restore the original script. If the script changed externally, keep the backup and review the changes before retrying.
+
 ### Optional Android call controls
 
 A standard install leaves PhoneComms unchanged. To control calls made by mods that use the shared library, close the game. Use the same extracted ZIP you used for the checked install. On Windows replace `python3` with `py -3`.

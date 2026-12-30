@@ -10,6 +10,15 @@ pub(crate) struct Wallpaper {
 }
 
 impl Wallpaper {
+    pub(crate) fn owns(&self, route: u32) -> bool {
+        route != 0 && self.route == route
+    }
+
+    pub(crate) fn advance(&mut self, route: u32) {
+        self.route = route;
+        self.native = None;
+    }
+
     pub(crate) fn enter(&mut self, request: Option<(u32, u64)>, old: u32, route: u32, now: u64) {
         *self = Self::default();
         if let Some((expected, start)) = request
@@ -17,14 +26,14 @@ impl Wallpaper {
             && old != 0
             && now.saturating_sub(start) < 2000
         {
-            self.route = route;
+            self.advance(route);
         }
     }
 
     // Called only for completed retail frames. A gap restarts confirmation,
     // as does a canvas draw even if its readback was skipped or identical.
     pub(crate) fn restored(&mut self, route: u32, now: u64, draws: u64) -> bool {
-        if route == 0 || self.route != route {
+        if !self.owns(route) {
             *self = Self::default();
             return false;
         }

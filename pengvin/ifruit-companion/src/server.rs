@@ -936,6 +936,19 @@ impl Bridge {
         #[cfg(windows)]
         let gallery = false;
         let app = self.app_screen.load(Ordering::Acquire);
+        #[cfg(all(windows, not(feature = "standalone")))]
+        let wallpaper = if app {
+            crate::wallpaper::INPUT
+                .lock()
+                .unwrap()
+                .available(pending.route(), crate::mono_ms())
+        } else {
+            None
+        };
+        #[cfg(all(windows, feature = "standalone"))]
+        let wallpaper: Option<bool> = None;
+        #[cfg(windows)]
+        let menu_touch = menu_touch || wallpaper == Some(true);
         #[cfg(unix)]
         let managed_app = app
             && self.managed_app.load(Ordering::Acquire) != 0
@@ -1057,7 +1070,7 @@ impl Bridge {
             #[cfg(unix)]
             view_only: pending.call_only || native_waiting || (app && !menu_touch && !managed_app),
             #[cfg(windows)]
-            view_only: pending.call_only || native_waiting,
+            view_only: pending.call_only || native_waiting || wallpaper == Some(false),
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
             jpeg_quality: self.jpeg_quality.load(Ordering::Relaxed),
             has_frames: self.frames.load(Ordering::Relaxed) > 0,
@@ -1744,6 +1757,32 @@ impl Bridge {
         }
         if pending.home_wait.is_some() && controls.iter().any(|control| control.is_button()) {
             return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
+        }
+        #[cfg(all(windows, not(feature = "standalone")))]
+        if self.app_screen.load(Ordering::Acquire) && controls.iter().any(|c| c.is_button()) {
+            let mut input = crate::wallpaper::INPUT.lock().unwrap();
+            let now = crate::mono_ms();
+            if let Some(active) = input.available(pending.route(), now) {
+                if !active || route_id.is_none() || !crate::wallpaper_ready(self, pending.route()) {
+                    return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+                }
+                let key = match controls {
+                    [Control::Button(0x1b, _)] => "B",
+                    [Control::Button(0x0d, _)] => "A",
+                    [Control::Button(0x25, _)] => "left",
+                    [Control::Button(0x26, _)] => "up",
+                    [Control::Button(0x27, _)] => "right",
+                    [Control::Button(0x28, _)] => "down",
+                    [Control::Button(0x51, _)] => "LB",
+                    [Control::Button(0x45, _)] => "RB",
+                    _ => return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only")),
+                };
+                if manual_back {
+                    input.cancel();
+                }
+                input.queue(pending.route(), key, now);
+                return Ok(Json(json!({"ok":true,"menu_touch":true})));
+            }
         }
         #[cfg(unix)]
         if managed && self.picture_current(pending.route()) != Some(true) {
@@ -2585,6 +2624,8 @@ impl Bridge {
     }
 
     fn cancel_touch(&self) {
+        #[cfg(all(windows, not(feature = "standalone")))]
+        crate::wallpaper::INPUT.lock().unwrap().cancel();
         crate::phone_touch::cancel_pointer();
         #[cfg(unix)]
         self.gallery
@@ -2932,6 +2973,30 @@ fn apply_touch(
         return Ok(Json(json!({"ok":true,"touch":false})));
     }
     let owner = &mut pointer.owner;
+    #[cfg(all(windows, not(feature = "standalone")))]
+    if bridge.app_screen.load(Ordering::Acquire) {
+        let mut input = crate::wallpaper::INPUT.lock().unwrap();
+        let now = crate::mono_ms();
+        if let Some(active) = input.available(pending.route(), now) {
+            if !active
+                || route_id.is_none()
+                || pending.call_only
+                || !crate::wallpaper_ready(bridge, pending.route())
+                || owner.is_some_and(|old| old != id)
+            {
+                return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
+            }
+            if let Some(contact) = point {
+                *owner = contact.2.then_some(id);
+                if held_ms.unwrap_or(0) != 0 {
+                    input.cancel();
+                } else {
+                    input.contact(pending.route(), contact, now);
+                }
+            }
+            return Ok(Json(json!({"ok":true,"touch":true,"menu_touch":true})));
+        }
+    }
     #[cfg(unix)]
     if bridge.app_screen.load(Ordering::Acquire) {
         let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());

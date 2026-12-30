@@ -459,25 +459,60 @@ def with_controls(original):
     return result if data == original else result.replace(b"\n", b"\r\n")
 
 
-def manage_calls(root, vault, action):
-    path = call_library(root)
+WALLPAPER = "9ab3bf3e5f59e4c107dc9c68becda644feaae7e8a6f8d7344121b9058c89b8d9"
+WIRED_WALLPAPER = "614eb202be735e66ed5ad8d3ebb38e848a8e085d1076662999fd19120fa43183"
+
+
+def wallpaper_script(root):
+    folder = member(root, "scripts")
+    check(plain(folder, directory=True), "Missing VISE scripts folder.")
+    path = member(folder, "phone_background.luau")
+    check(plain(path) and path.stat().st_nlink == 1 and path.stat().st_size <= 256 * 1024,
+          "Expected a single regular Phone Wallpaper script.")
+    return path
+
+
+def with_wallpaper(original):
+    data = original.replace(b"\r\n", b"\n")
+    check(digest(data) == WALLPAPER and original in (data, data.replace(b"\n", b"\r\n")),
+          "Unknown or modified Phone Wallpaper script. Use version 1.0.0.")
+    helper = read(Path(__file__).with_name("wallpaper_controls.txt")).replace(b"\r\n", b"\n")
+    result = data
+    for anchor, before in (
+        (b"local function on(...", helper + b"\n"),
+        (b"    return yes\n", b'    if not yes and remote.key and select(1, ...) == remote.key then return true end\n'),
+        (b'    if dir == "" then', b'    if dir == "" and remote.step then return remote.step end\n'),
+        (b"    read_input(math.min", b"    remote_input()\n"),
+        (b"    local heard = tell()", b"    report_screen()\n"),
+    ):
+        check(result.count(anchor) == 1, "Unexpected Phone Wallpaper layout.")
+        result = result.replace(anchor, before + anchor)
+    check(digest(result) == WIRED_WALLPAPER, "Wrong wallpaper adapter. Extract the complete ZIP.")
+    return result if original == data else result.replace(b"\n", b"\r\n")
+
+
+def manage_adapter(root, vault, action):
+    wallpaper = action.endswith("-wallpaper")
+    name = "Phone Wallpaper" if wallpaper else "PhoneComms"
+    locate = wallpaper_script if wallpaper else call_library
+    path = locate(root)
     current = read(path)
-    backup = member(vault, "phone-comms-original.bin")
+    backup = member(vault, "wallpaper-original.bin" if wallpaper else "phone-comms-original.bin")
     saved = plain(backup)
     if saved:
         check(backup.stat().st_nlink == 1 and backup.stat().st_size <= 256 * 1024,
-              "Unexpected PhoneComms backup.")
+              f"Unexpected {name} backup.")
     original = read(backup) if saved else current
-    adapted = with_controls(original)
+    adapted = with_wallpaper(original) if wallpaper else with_controls(original)
     # Only upgrade the exact earlier adapter with its verified backup.
     # Mixed or externally changed line endings still count as edits.
-    previous = saved and digest(current.replace(b"\r\n", b"\n")) == PREVIOUS_CONTROLLED
+    previous = not wallpaper and saved and digest(current.replace(b"\r\n", b"\n")) == PREVIOUS_CONTROLLED
     if previous:
         check(digest(original.replace(b"\r\n", b"\n")) == COMMS, "PhoneComms backup version mismatch.")
         lf = current.replace(b"\r\n", b"\n")
         previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
-    check(previous or current in (original, adapted), "PhoneComms changed. Preserved the library and backup.")
-    if action == "enable-calls":
+    check(previous or current in (original, adapted), f"{name} changed. Preserved the library and backup.")
+    if action.startswith("enable-"):
         if not saved:
             with backup.open("xb") as file:
                 file.write(original)
@@ -485,28 +520,28 @@ def manage_calls(root, vault, action):
                 os.fsync(file.fileno())
         wanted = adapted
     else:
-        check(saved, "No managed PhoneComms backup to restore.")
+        check(saved, f"No managed {name} backup to restore.")
         wanted = original
-    check(read(backup) == original and call_library(root) == path and read(path) == current,
-          "PhoneComms changed during setup.")
+    check(read(backup) == original and locate(root) == path and read(path) == current,
+          f"{name} changed during setup.")
     if current != wanted:
         write(path, wanted)
-    check(read(path) == wanted, "Could not verify the PhoneComms library.")
-    if action == "disable-calls":
+    check(read(path) == wanted, f"Could not verify the {name} library.")
+    if action.startswith("disable-"):
         # Only retire the active backup after the exact original is back.
         # A later VISE upgrade must not strand the plugin removal command.
-        check(read(backup) == original, "PhoneComms backup changed during restore.")
+        check(read(backup) == original, f"{name} backup changed during restore.")
         backup.unlink()
-        print("Original PhoneComms restored.")
+        print(f"Original {name} restored.")
     else:
-        print("PhoneComms call controls enabled.")
+        print("Wallpaper touch enabled." if wallpaper else "PhoneComms call controls enabled.")
 
 
 def manage(action, root):
     if action == "diagnose":
         diagnose(root)
         return
-    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls"), "Unknown action.")
+    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"), "Unknown action.")
     target, vault, receipt = locations(root)
     old = read(target) if plain(target) else None
     current = digest(old) if old is not None else None
@@ -558,7 +593,7 @@ def manage(action, root):
     resume = record.operation if applied else None
     if resume == "install" and current != EXPECTED:
         resume = None
-    if action not in ("remove", "disable-calls"):
+    if action not in ("remove", "disable-calls", "disable-wallpaper"):
         preflight(root)
     if action in ("install", "status", "setup"):
         payload = verified_package()
@@ -577,6 +612,9 @@ def manage(action, root):
                   "matches this package" if current == EXPECTED else "different managed build")
             if current in MANUAL_RELEASES:
                 print("Installed release:", MANUAL_RELEASES[current])
+        if plain(vault, directory=True) and plain(member(vault, "wallpaper-original.bin")):
+            wired = digest(read(wallpaper_script(root)).replace(b"\r\n", b"\n"))
+            print("Wallpaper touch enabled." if wired == WIRED_WALLPAPER else "Check Phone Wallpaper backup.")
         if plain(vault, directory=True) and plain(member(vault, "phone-comms-original.bin")):
             library = read(call_library(root)).replace(b"\r\n", b"\n")
             known = {pin: "original library" for pin in CALL_ADAPTERS}
@@ -604,11 +642,14 @@ def manage(action, root):
             preflight(root)
 
     finish = action == resume
-    if action in ("enable-calls", "disable-calls"):
+    if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"):
         check(not record.operation and current == EXPECTED,
               "Install this package first or finish the interrupted operation.")
-        if action == "enable-calls":
+        if action.startswith("enable-"):
             verified_package()
+        if action == "enable-wallpaper":
+            check(plain(member(root, "vodka.exe")) and plain(member(target.parent, "phone_background.asi")),
+                  "Install Phone Wallpaper on stock Vodka first.")
     elif action == "install":
         if current == EXPECTED and not finish:
             print("Already installed.")
@@ -634,11 +675,13 @@ def manage(action, root):
             import fcntl
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         recheck()
-        if action in ("enable-calls", "disable-calls"):
-            manage_calls(root, vault, action)
+        if action in ("enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"):
+            manage_adapter(root, vault, action)
             return
+        if action in ("remove", "rollback") and plain(member(vault, "wallpaper-original.bin")):
+            manage_adapter(root, vault, "disable-wallpaper")
         if action in ("remove", "rollback") and plain(member(vault, "phone-comms-original.bin")):
-            manage_calls(root, vault, "disable-calls")
+            manage_adapter(root, vault, "disable-calls")
         if finish:
             if previous:
                 verified_backup(vault, previous)
@@ -677,7 +720,7 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
-    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls"),
+    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper"),
                         help="diagnose reads the last VISE log, including for manual installs")
     parser.add_argument("--check-setup", action="store_true",
                         help="with diagnose, also verify the APK served on local port 18767")

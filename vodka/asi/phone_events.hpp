@@ -14,7 +14,7 @@ class PhoneEvents {
         "vise.phone.notify", "ifruit:notice_v1", "vise.phone.call_ended", "vise.phone.call_started"
     };
     std::array<vise_handle_t, topics.size()> handles{};
-    vise_handle_t calls{}, wallpaper{};
+    vise_handle_t calls{}, wallpaper{}, page{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
 
@@ -45,6 +45,12 @@ public:
         if (h->subscribe_event(h->ctx, {background.data(), background.size()}, receive,
                                this, &screen) == VISE_OK)
             wallpaper = screen;
+        constexpr std::string_view touch = "ifruit:wallpaper_v1";
+        if (vise_handle_valid(wallpaper) && h->emit_event) {
+            vise_handle_t view{};
+            if (h->subscribe_event(h->ctx, {touch.data(), touch.size()}, receive, this, &view) == VISE_OK)
+                page = view;
+        }
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -63,8 +69,18 @@ public:
                h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
     }
 
+    bool sendWallpaper(const vise_host_api_v1 *h, const char *json, size_t len) const {
+        constexpr std::string_view topic = "ifruit:wallpaper_input_v1";
+        return active.load() && vise_handle_valid(page) && json && len && len <= 2048 &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
+    }
+
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
+        if (vise_handle_valid(page)) {
+            h->unsubscribe_event(h->ctx, page);
+            page = {};
+        }
         if (vise_handle_valid(wallpaper)) {
             h->unsubscribe_event(h->ctx, wallpaper);
             wallpaper = {};

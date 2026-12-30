@@ -31,6 +31,7 @@ mod pacing;
 mod phone_companion;
 mod stream_jpeg;
 mod title;
+mod wallpaper;
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
 const MAX_SCAN_CHUNK: usize = 1024 * 1024;
@@ -298,6 +299,19 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
+        if topic == b"ifruit:wallpaper_v1" {
+            #[derive(serde::Deserialize)]
+            struct Page {
+                revision: u32,
+            }
+            if let Ok(page) = serde_json::from_slice::<Page>(payload) {
+                wallpaper::INPUT
+                    .lock()
+                    .unwrap()
+                    .report(page.revision, mono_ms());
+            }
+            return;
+        }
         if topic == b"phone_background" {
             if payload == br#"{"kind":"press"}"# && bridge.has_viewer() {
                 phone_companion::wallpaper_opened();
@@ -333,6 +347,47 @@ unsafe extern "C" fn companion_take_call(out: *mut u8, capacity: usize) -> usize
         return 0;
     };
     if out.is_null() || data.len() > capacity {
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };
+    data.len()
+}
+
+// The script owns input only while the matching canvas is actually visible.
+fn wallpaper_ready(bridge: &server::Bridge, route: u32) -> bool {
+    bridge.app_screen.load(Ordering::Acquire)
+        && bridge.ready.load(Ordering::Acquire)
+        && bridge.window_focused.load(Ordering::Acquire)
+        && bridge.visible.load(Ordering::Acquire)
+        && !bridge.camera_active.load(Ordering::Acquire)
+        && !bridge.cell_cam_active.load(Ordering::Acquire)
+        && !bridge.stow_active.load(Ordering::Acquire)
+        && !bridge.stopping.load(Ordering::Acquire)
+        && bridge.has_viewer()
+        && phone_companion::capture_route(false) == route
+        && bridge.picture_current(route) == Some(true)
+}
+
+// Called synchronously from the VISE tick with a writable C++ stack buffer.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn companion_take_wallpaper(out: *mut u8, capacity: usize) -> usize {
+    let Some(bridge) = ifruit::INSTANCE.get() else {
+        return 0;
+    };
+    if out.is_null() || !bridge.app_screen.load(Ordering::Acquire) {
+        return 0;
+    }
+    let route = phone_companion::capture_route(false);
+    let Some(action) = wallpaper::INPUT.lock().unwrap().take(route, mono_ms()) else {
+        return 0;
+    };
+    if !wallpaper_ready(bridge, route) {
+        return 0;
+    }
+    let Ok(data) = serde_json::to_vec(&action) else {
+        return 0;
+    };
+    if data.len() > capacity {
         return 0;
     }
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };

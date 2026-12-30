@@ -140,6 +140,7 @@ static WALLPAPER_OPEN: Mutex<Option<(u32, u64)>> = Mutex::new(None);
 static CANVAS_DRAWS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn wallpaper_opened() {
+    *crate::wallpaper::INPUT.lock().unwrap() = Default::default();
     *WALLPAPER_OPEN.lock().unwrap() = Some((capture_route(false), mono_ms()));
 }
 
@@ -194,7 +195,12 @@ pub fn start_encoder() -> std::io::Result<()> {
                 // A VISE canvas covers the still-rendering native home. Only
                 // its first readback can claim the current portrait generation.
                 if !camera {
-                    if frame == 2 && !bridge.app_screen.load(Relaxed) {
+                    // Bind each interactive page to a fresh GPU capture. A tap on
+                    // the old photo grid must never become a Save in the editor.
+                    let next_page = frame == 2
+                        && wallpaper.owns(route)
+                        && crate::wallpaper::INPUT.lock().unwrap().changed(route);
+                    if frame == 2 && (!bridge.app_screen.load(Relaxed) || next_page) {
                         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
                         if pending.route() != route
                             || !bridge.visible.load(Relaxed)
@@ -208,15 +214,28 @@ pub fn start_encoder() -> std::io::Result<()> {
                         bridge
                             .app_screen
                             .store(true, std::sync::atomic::Ordering::Release);
-                        wallpaper.enter(
-                            WALLPAPER_OPEN.lock().unwrap().take(),
-                            route,
-                            pending.route(),
-                            mono_ms(),
-                        );
+                        if next_page {
+                            wallpaper.advance(pending.route());
+                        } else {
+                            wallpaper.enter(
+                                WALLPAPER_OPEN.lock().unwrap().take(),
+                                route,
+                                pending.route(),
+                                mono_ms(),
+                            );
+                        }
+                        if wallpaper.owns(pending.route()) {
+                            crate::wallpaper::INPUT
+                                .lock()
+                                .unwrap()
+                                .bind(pending.route(), mono_ms());
+                        }
                         route = pending.route();
                         crate::ifruit::PORTRAIT_ROUTE
                             .store(route, std::sync::atomic::Ordering::Release);
+                        if next_page {
+                            continue;
+                        }
                     } else if frame != 2 && bridge.app_screen.load(Relaxed) {
                         let draws = CANVAS_DRAWS.load(Relaxed);
                         if !wallpaper.restored(route, mono_ms(), draws) {
