@@ -145,6 +145,18 @@ class SourceArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "standalone relay"):
                     check(invalid)
 
+    def test_standalone_requires_gallery_patch_and_reader(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(release.ROOT):
+            for missing in ("vodka/vodka-phone-gallery.patch", "vodka/asi/src/gallery.rs"):
+                with self.subTest(missing=missing), zipfile.ZipFile(Path(tmp) / "kit.zip", "w") as kit:
+                    for file in ["vodka/README.md", "vodka/build.sh", "vodka/asi/src/gallery.rs",
+                                 "vodka/vodka-phone-companion.patch", "vodka/vodka-phone-input.patch",
+                                 "vodka/vodka-phone-gallery.patch"]:
+                        if file != missing:
+                            kit.write(file)
+                    with self.assertRaisesRegex(SystemExit, missing):
+                        release.verify_standalone_inputs(kit)
+
     def test_standalone_metadata_is_stable(self):
         # Run the real staging script twice with different local times and modes.
         with tempfile.TemporaryDirectory() as temp:
@@ -158,6 +170,7 @@ class SourceArchiveTests(unittest.TestCase):
                 builds.append(archive.read_bytes())
                 with zipfile.ZipFile(archive) as kit, contextlib.chdir(release.ROOT):
                     release.verify_standalone_relay(kit)
+                    release.verify_standalone_inputs(kit)
                     self.assertEqual(kit.getinfo("vodka/build.sh").external_attr >> 16 & 0o777, 0o755)
                     for src in (Path("vodka/standalone/camera.rs"), release.MOD / "src/camera_motion.rs"):
                         self.assertEqual(kit.read(str(src)), (release.ROOT / src).read_bytes())

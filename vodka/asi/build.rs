@@ -1,6 +1,8 @@
 // Keep the same runtime module tree as the standalone source kit. The ASI
 // supplies an in-process relay in place of the child process supervisor.
 fn main() {
+    // Only the Vodka source kit declares this feature in its host manifest.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"standalone\"))");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     for src in [
         "../standalone/runtime.rs",

@@ -1,0 +1,20 @@
+diff --git a/crates/larp-hle/Cargo.toml b/crates/larp-hle/Cargo.toml
+--- a/crates/larp-hle/Cargo.toml
++++ b/crates/larp-hle/Cargo.toml
+@@ -60,2 +60,5 @@
+ [features]
++default = ["standalone", "gallery"]
++standalone = []
++gallery = []
+ # Debugging switches (scripted keys and the like).
+diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
+--- a/crates/larp-hle/src/lib.rs
++++ b/crates/larp-hle/src/lib.rs
+@@ -21,4 +21,7 @@
+ pub mod rainrange;
+ pub mod runtime;
++#[cfg(feature = "gallery")]
++#[path = "ifruit/gallery.rs"]
++mod gallery;
+ pub mod settings;
+ // Ported from larpcity/larp v1.3.0 (#3179): rescues the title's spatial audio setup when the

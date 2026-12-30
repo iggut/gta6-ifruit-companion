@@ -10,7 +10,7 @@ trap 'rm -rf -- "$stage"' EXIT
 
 cd -- "$repo"
 for file in LICENSE README.md relay/ifruit-relay.py relay/README.md relay/ifruit-companion.service.example vodka/README.md vodka/NOTES.md \
-    vodka/vodka-phone-{companion,input}.patch vodka/launch/run-vicelauncher.cmd vodka/standalone/*.rs \
+    vodka/vodka-phone-{companion,input,gallery}.patch vodka/launch/run-vicelauncher.cmd vodka/standalone/*.rs vodka/asi/src/gallery.rs \
     pengvin/ifruit-companion/native/{go.mod,go.sum,LICENSE.go-qrcode,*.go,assets/*} \
     pengvin/ifruit-companion/src/{managed,server,notice,vise/standby,camera_motion,handset,handset_observer,gps,handset_media,cues,input_queue,phone_touch,ws}.rs; do
     install -Dm644 "$file" "$stage/$file"

@@ -156,13 +156,13 @@ static CONTROLS: OnceLock<Mutex<Controls>> = OnceLock::new();
 
 // The standalone source integration has no VISE script tick.
 pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
-    poll_with_phone_state(input_focused, gameplay, || None)
+    poll_with_native_call(input_focused, gameplay, || false)
 }
 
-pub(crate) fn poll_with_phone_state(
+pub(crate) fn poll_with_native_call(
     input_focused: bool,
     gameplay: bool,
-    phone_state: impl FnOnce() -> Option<i32>,
+    native_call: impl FnOnce() -> bool,
 ) -> Input {
     let Some(bridge) = INSTANCE.get() else { return Input::default(); };
     // The title's camera viewfinder keeps the phone canvas drawn, so the
@@ -209,7 +209,7 @@ pub(crate) fn poll_with_phone_state(
     // The existing transition retires the previous frame and queued inputs.
     let call = bridge.calls.protected(now)
         || (gameplay && visible && !camera && !bridge.app_screen.load(Relaxed)
-            && phone_state().is_some_and(crate::phone_touch::observer::game_call_state));
+            && native_call());
     let held = larp_gpu::pipeline::holding_input();
     let world = larp_gpu::world_drawn_for().is_some();
     let ready = WAKE.ready(visible, gameplay, held, world, || call || bridge.notices.ringing(now));

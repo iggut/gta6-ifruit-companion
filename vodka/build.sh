@@ -14,16 +14,30 @@ fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 source_dir=$(cd -- "$1" && pwd -P)
 target_dir=${2:-"$source_dir/target-ifruit"}
-mkdir -p -- "$target_dir"
-target_dir=$(cd -- "$target_dir" && pwd -P)
 base=$(git -C "$source_dir" rev-parse HEAD)
 if [[ $base != 1066fa2b1815* ]]; then
     echo "Build from Vodka v0.9.0-rc.2 (1066fa2b1815)." >&2
     exit 1
 fi
-# Keep the input patch separate so an existing companion checkout can upgrade.
+# Check host tools before changing a source checkout. Vodka builds HLSL even
+# for cargo check. Resolve a relative DXC path before entering the checkout.
+for tool in go cargo cargo-xwin; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "Missing $tool. See vodka/README.md for build prerequisites." >&2
+        exit 1
+    fi
+done
+compiler=$(type -P -- "${DXC:-dxc}" || true)
+if [[ ! -x "$compiler" || -d "$compiler" ]] || ! "$compiler" --version >/dev/null 2>&1; then
+    echo "Cannot run the DirectX Shader Compiler. Set DXC to the host dxc executable or add it to PATH." >&2
+    exit 1
+fi
+export DXC="$(cd -- "$(dirname -- "$compiler")" && pwd -P)/$(basename -- "$compiler")"
+mkdir -p -- "$target_dir"
+target_dir=$(cd -- "$target_dir" && pwd -P)
+# Separate patches let existing source installations upgrade in place.
 patches=()
-for patch in "$repo"/vodka/vodka-phone-{companion,input}.patch; do
+for patch in "$repo"/vodka/vodka-phone-{companion,input,gallery}.patch; do
     if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
         patches+=("$patch")
     fi
@@ -35,6 +49,7 @@ fi
 install -m644 "$repo/vodka/standalone/phone_companion.rs" "$source_dir/crates/larp-gpu/src/phone_companion.rs"
 stage="$source_dir/crates/larp-hle/src/ifruit"
 mkdir -p -- "$stage"
+install -m644 "$repo/vodka/asi/src/gallery.rs" "$stage/gallery.rs"
 for file in camera.rs host.rs reverse.rs runtime.rs view.rs wake.rs; do
     install -m644 "$repo/vodka/standalone/$file" "$stage/$file"
 done

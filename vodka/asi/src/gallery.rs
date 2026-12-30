@@ -62,21 +62,65 @@ pub fn extract_jpeg(bytes: &[u8]) -> Option<&[u8]> {
     Some(&tail[..end])
 }
 
+// An explicit profile must never be mixed with a second installation.
 fn save_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(custom) = std::env::var_os("IFRUIT_SAVES_DIR").filter(|v| !v.is_empty()) {
-        roots.push(PathBuf::from(custom));
+    let env = |key| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(custom) = env("IFRUIT_SAVES_DIR") {
+        return vec![custom];
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        let base = PathBuf::from(local);
+    #[cfg(feature = "standalone")]
+    {
+        let storage = crate::runtime::title().storage;
+        if storage.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        vec![storage]
+    }
+    #[cfg(not(feature = "standalone"))]
+    {
+        let exe = std::env::current_exe().ok();
+        profile_roots(
+            env("LARP_DATA_DIR"),
+            exe.as_deref().and_then(Path::parent),
+            env("LOCALAPPDATA"),
+        )
+    }
+}
+
+#[cfg(not(feature = "standalone"))]
+pub(crate) fn profile_roots(
+    data: Option<PathBuf>,
+    app: Option<&Path>,
+    local: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    // Vodka rc.2 picks the data directory before appending the title ID.
+    // Snapmatic writes ASAV records under storage, a sibling of saves.
+    let storage = |root: PathBuf| root.join("7952987A").join("storage");
+    if let Some(root) = data {
+        return vec![storage(root)];
+    }
+    if let Some(portable) = app.map(|p| p.join("data")).filter(|p| p.is_dir()) {
+        return vec![storage(portable)];
+    }
+    if let Some(base) = &local {
+        let root = base.join("larp").join("data");
+        if root.is_dir() {
+            return vec![storage(root)];
+        }
+    }
+    // Older runners store loose photos directly under a saves directory.
+    let mut roots = Vec::new();
+    if let Some(dir) = app {
+        roots.push(dir.join("saves"));
+    }
+    if let Some(base) = local {
         for name in ["larp", "Vodka", "VIctoryBogdy", "victory"] {
             roots.push(base.join(name).join("saves"));
         }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        roots.push(dir.join("saves"));
     }
     roots
 }

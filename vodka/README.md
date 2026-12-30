@@ -12,13 +12,22 @@ The [phone-capture bridge](standalone/phone_companion.rs) is adapted from [Fruit
 
 ## Build and install
 
-1. Check out Vodka `v0.9.0-rc.2` (`1066fa2b1815`) in a dedicated checkout. Run `./vodka/build.sh /path/to/vodka` from this repository with Rust, `cargo-xwin` and Go 1.23+ installed. The script applies both patches, stages the shared PengVIn sources and builds with the x86-64-v3 profile.
+For Linux cross-compilation, install Git, Rust with the toolchain and Windows MSVC target pinned by Vodka, `cargo-xwin`, Go 1.23+ and the host build of the DirectX Shader Compiler. Put `dxc` on PATH or set `DXC` to its executable path. Even a check build compiles shaders. The first run can download the Windows SDK.
+
+
+1. Check out Vodka `v0.9.0-rc.2` (`1066fa2b1815`) in a dedicated checkout. Run `./vodka/build.sh /path/to/vodka` from the extracted kit. The script applies the companion, input and Gallery patches, stages the shared PengVIn sources and builds with the x86-64-v3 profile.
 2. Copy the output to `app/vodka-ifruit.exe` next to the original Vodka executable. Use [run-vicelauncher.cmd](launch/run-vicelauncher.cmd) as the launcher batch file. Set `VODKA_IFRUIT=0` to select the original executable. The [Linux example](launch/Play-Vodka.sh) shows the equivalent Steam/ViceLauncher wrapper.
 3. When upgrading an older iFruit install, move FruitBowl's `plugins/ifruit-companion.asi` and the separate `plugins/ifruit-thirdperson.asi` out of the active app directory before launching the integrated executable. Move the old FruitBowl Lua script and assets too if you are retiring that mod. Other installed mods can keep their existing configuration.
 4. Launch with `LARP_IFRUIT=1` (set by the bundled wrapper). The executable starts its own Windows x64 helper and connects it to the loopback API on `127.0.0.1:8769`. A custom `LARP_PHONE_PORT` is passed through. No Python is required.
 5. Open setup in the desktop browser. If it does not open under Proton, visit [desktop setup](http://127.0.0.1:18767/) on the PC. Scan **Install Android app** to download the signed APK if needed. After installing, choose **Pair Android securely** on the PC. Scan the new QR within 60 seconds, check the address and tap **Pair this phone**. For a browser select **Pair a browser**, scan within five minutes and choose **Use the web companion**. Each code works once. To share an Android screen in the game, use the [VISE plugin](asi/INSTALL.md) instead of this legacy source kit.
 
 The host needs a trusted private IPv4 address or Tailscale. Select an adapter on the setup page or set `IFRUIT_ADDRESS`. Use `IFRUIT_NO_BROWSER=1` for manual browser opening, or `IFRUIT_AUTO_RELAY=0` for an entirely external service. The credentials remain in `%LOCALAPPDATA%\larp\ifruit_companion.json`. Back up this file and use the same token and PIN as PengVIn to share a phone pairing.
+
+## Photos and calls
+
+On the paired phone, open **Gallery** from standby to view saved Snapmatic photos. The standalone executable reads the running title’s storage directory. The gallery lists up to 200 records, newest first, and never writes a game save. To use a separate collection, set `IFRUIT_SAVES_DIR` to the folder containing the photo records before launching.
+
+Standalone builds lack the VISE script interface. Use the game controls during calls. Automatic input protection for native calls and PhoneComms controls require the VISE plugin on Vodka.
 
 ## Waking during a cutscene
 

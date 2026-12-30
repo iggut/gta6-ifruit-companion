@@ -350,8 +350,9 @@ extern "C" fn companion_tick(menu: bool) -> State {
     ifruit::WAKE.publish(bindings);
     // An unfocused poll releases every held key and retires pending wake,
     // aim and stow requests. It must run even while Android owns the screen.
-    let input = ifruit::poll_with_phone_state(focused && !private, play && !private, || {
+    let input = ifruit::poll_with_native_call(focused && !private, play && !private, || {
         phone_touch::observer::mobile_state(&invoke)
+            .is_some_and(phone_touch::observer::game_call_state)
     });
     if input.key != 0 {
         phone_companion::portrait_activity();

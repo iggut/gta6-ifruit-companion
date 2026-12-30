@@ -3,6 +3,8 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // Only the Vodka source kit declares this feature in its host manifest.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"standalone\"))");
     println!("cargo:rerun-if-changed=native");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ifruit-relay");
     let status = Command::new("go")

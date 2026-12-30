@@ -254,6 +254,16 @@ def verify_pengvin():
         require(max((int(a), int(b)) for a, b in glibc) <= (2, 38), "Unsupported GLIBC")
 
 
+def verify_standalone_inputs(kit):
+    files = [Path("vodka/asi/src/gallery.rs"), Path("vodka/build.sh"), Path("vodka/README.md")]
+    files.extend(Path(f"vodka/vodka-phone-{name}.patch") for name in ("companion", "input", "gallery"))
+    for file in files:
+        require(
+            kit.namelist().count(str(file)) == 1 and kit.read(str(file)) == file.read_bytes(),
+            f"Missing, duplicate or stale standalone input: {file}",
+        )
+
+
 def verify_standalone_relay(kit):
     """The source installer builds the relay directly from these archive entries."""
     paths = [NATIVE / name for name in ("go.mod", "go.sum", "LICENSE.go-qrcode")]
@@ -338,10 +348,7 @@ def verify():
                 str(path) in z.namelist() and z.read(str(path)) == path.read_bytes(),
                 f"Missing or stale standalone source: {name}",
             )
-        require(
-            z.read("vodka/build.sh") == Path("vodka/build.sh").read_bytes(),
-            "Stale standalone build script",
-        )
+        verify_standalone_inputs(z)
     with zipfile.ZipFile(OUT / "ifruit-companion-relay.zip") as z:
         require(
             z.read("relay/ifruit-relay.py") == (OUT / "ifruit-relay.py").read_bytes(),

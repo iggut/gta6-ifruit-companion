@@ -28,7 +28,7 @@ The [build 63 recording comparison](camera-rc1.md) covers eight in-game captures
 | Stock Vodka 0.9.0-rc.2, VISE 0.9.8 | Prior physical handset tests | Same Wi-Fi study | [Driving](driving.md#live-driving-checks--build-26) and [vehicle switches](vehicle-switch.md) on both phones. 70 live Camera Pro clips in builds 20, 21, 22, 25 and 28. Four more with the [packaged relay](camera-embedded.md). | [Manual RC1 upgrade and rollback in gameplay](installer-recovery.md#playing-after-an-rc1-upgrade) with Android 16 in an emulator. |
 | Bogdy VIctory AMD fac3da1a, VISE 0.9.8 | 1.0.0 phone, touch, on-foot camera, saved photo, Gallery, reconnect and Back | [Both preview apps paired in game and streamed over Wi-Fi](bogdy-wifi.md). | Live guidance on both phones. Four earlier recordings with long frame gaps. [Build 38](installer-recovery.md#recording-in-bogdy) saved four more recordings and all four requested PC copies. | Checked installer, standalone and embedded relay in a copied profile. [Live RC1 upgrade and rollback](installer-recovery.md#playing-after-an-rc1-upgrade) with emulated Android. Experimental. |
 | VIvidia, VISE 0.9.8 | Failed during loading | Untested | Untested | **Unsupported.** Installer rejects `victory.exe`. |
-| Legacy Vodka source kit | Separate forward-view integration | No VISE GameUI Android tile | No new qualification | [Source kit instructions](../vodka/README.md) |
+| Standalone Vodka 0.9.0-rc.2 | [Gallery on Fold7](#snapmatic-gallery-on-fold7) | Game to phone only, no VISE GameUI Android tile | Dashboard and recording unverified | [Source kit instructions](../vodka/README.md) |
 
 The [build 43 recording comparison](camera-review.md) used local PengVIn and Vodka footage on both handsets. It covers the Android player and the Linux relay. The [signed build 51 check](camera-signed.md) covers live capture, comparison and draft recovery in Android 16 emulation against both packaged games. Five optional tests also passed with locally installed game media and private copies of the supported VISE scripts. These exercised the media reader, revision fallback, catalog adapters, ViceGarage startup and the garage family in the Luau test harness. They do not establish compatibility with other mod revisions or loaders.
 
@@ -45,6 +45,20 @@ The [camera JPEG follow-up](camera-jpeg.md) added eight movies per game using th
 The [build 22 dashboard checks](driving.md#foldable-layout-checks--december-28-2026) used a signed APK in emulation and separate previews on the two phones with simulated telemetry. A test with a previous companion build does not qualify the 1.0.0 release. The studies linked above distinguish preview APKs from signed packages. In a [build 69 Fold7 preview](camera-pro.md#build-69-on-a-physical-fold7), one Wi-Fi replay verified Volume Down during a photo prompt on the cover. Another recorded through opening the phone. A live game recording across both displays, long sessions, additional hosts and cross-runner parity remain release checks. See the [milestone criteria](roadmap.md).
 
 The [build 27 save tests](camera-pro.md#blocked-saves-and-finalization--build-27) used the signed APK in Android 16 emulators. An in-place upgrade from build 26 retained pairing, playback, recording details and the original MP4. The [build 28 recording tests](camera-clock.md) also verified a signed 27 to 28 upgrade in emulation and measured both handset previews against replayed footage. The [build 46 recovery checks](camera-recovery-46.md) cover a signed upgrade from 45 in emulation and recovery after renaming a movie in the separate previews on both phones. The installed apps on the physical phones were left in place.
+
+## Snapmatic Gallery on Fold7
+
+On December 30, 2026, each game ran with a private copy of its title storage. The Fold7 ran Android 17 and the separate build 73 preview. Each run started with a fresh pairing over router Wi-Fi using HTTPS. ADB drove the test without forwarding or reversing any ports.
+
+| Host | Records listed and decoded | Companion binary SHA-256 prefix |
+| --- | --- | --- |
+| PengVIn 0.3.3, local build of `8462b442` with VISE 1.2.2-pengvin.2 and Palmshift 2.0.0-pengvin.1 | 64 of 64 | `4ad42cafdbb3` |
+| Stock Vodka 0.9.0-rc.2 with VISE 0.9.8 | 10 of 10 | `80a865906de7` |
+| Standalone Vodka built from `1066fa2b1815` without VISE | The same 10 of 10 | `44a04ca8f13b` |
+
+The authenticated Gallery response contained a `photos` array. Every photo request returned the exact JPEG embedded in the matching game record. Each download decoded at 960 × 536 or 536 × 536. On the Fold7, the count matched the host and tapping the first thumbnail opened the matching filename. We compared the displayed image area with the original, resizing both to 112 × 80 for comparison. The mean absolute difference stayed below one level per channel on a 0–255 scale.
+
+This check covers the Companion viewer with existing photos. It leaves REDMAGIC, browser rendering, Gallery Exporter, new photo creation and exporting to Android storage unverified for this change. Loading Palmshift alongside Companion does not exercise its menus. The standalone executable lacks the VISE Android tile, PhoneComms integration and automatic native call protection.
 
 ## First installation and pairing · build 41
 

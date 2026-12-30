@@ -869,6 +869,7 @@ impl Bridge {
     }
 
     #[cfg(windows)]
+    #[cfg(not(feature = "standalone"))]
     pub(crate) fn pointer_down(&self) -> bool {
         self.pointer.try_lock().is_ok_and(|p| p.owner.is_some())
     }
@@ -1066,6 +1067,7 @@ impl Bridge {
     // The source kit has no event bus. The ASI opts in only after the
     // host has accepted every subscription, including call teardown.
     #[cfg(any(windows, test))]
+    #[cfg(not(feature = "standalone"))]
     pub(crate) fn set_phone_events(&self, enabled: bool) {
         self.notice_support.store(enabled, Ordering::Release);
         if !enabled {
@@ -1076,6 +1078,7 @@ impl Bridge {
     }
 
     #[cfg(any(windows, test))]
+    #[cfg(not(feature = "standalone"))]
     pub(crate) fn phone_event(&self, topic: &[u8], payload: &[u8], now: Instant, first_wake: bool) {
         if !self.notice_support.load(Ordering::Acquire)
             || topic.len() > 64
@@ -2227,7 +2230,7 @@ async fn gallery_list_route(
     if !bridge.authorized(&headers, &req) {
         return rejected();
     }
-    Json(crate::gallery::api_list()).into_response()
+    Json(json!({"photos": crate::gallery::api_list()})).into_response()
 }
 
 #[cfg(any(unix, feature = "gallery"))]
@@ -7033,12 +7036,23 @@ mod tests {
             .status(),
             StatusCode::UNAUTHORIZED
         );
-        assert_eq!(
-            gallery_list_route(State(Arc::clone(&bridge)), HeaderMap::new(), query)
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        let response =
+            gallery_list_route(State(Arc::clone(&bridge)), HeaderMap::new(), query).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 128 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let photos = body["photos"]
+            .as_array()
+            .expect("Android and web Gallery envelope");
+        assert!(photos.len() <= 200);
+        for photo in photos {
+            assert!(crate::gallery::is_valid_photo_name(
+                photo["name"].as_str().unwrap()
+            ));
+            assert!(photo["size"].is_u64() && photo["mtime"].is_u64());
+        }
         let (tok, pin) = {
             let cfg = bridge.config.read().unwrap();
             (cfg.token.clone(), cfg.pin.clone())

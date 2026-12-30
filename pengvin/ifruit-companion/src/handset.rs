@@ -251,6 +251,7 @@ pub(crate) struct Vehicle {
 }
 pub(crate) type Drive = Option<Vehicle>;
 
+#[cfg(not(feature = "standalone"))]
 fn ground_speed(last: Drive, current: Drive, interval: Duration) -> Option<f32> {
     let (a, b) = (last?, current?);
     // Reject extra samples taken during call transitions, stalls and jumps.
@@ -272,6 +273,7 @@ struct State {
     drive: Drive,
     speed: Option<f32>,
     id: u32,
+    #[cfg(not(feature = "standalone"))]
     message_id: u32,
     messages: std::collections::VecDeque<(Instant, Value)>,
 }
@@ -284,6 +286,7 @@ impl Handset {
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }
+    #[cfg(not(feature = "standalone"))]
     pub fn due(&self, now: Instant, ring_transition: bool) -> bool {
         ring_transition
             || self
@@ -293,6 +296,7 @@ impl Handset {
                 .last
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450))
     }
+    #[cfg(not(feature = "standalone"))]
     pub fn update(
         &self,
         now: Instant,
@@ -394,6 +398,7 @@ impl Handset {
             })
     }
 }
+#[cfg(not(feature = "standalone"))]
 pub(crate) fn directions(
     (x, y): (f32, f32),
     (tx, ty): (f32, f32),
@@ -410,12 +415,12 @@ pub(crate) fn directions(
     (d < 100000. && a.is_finite()).then_some((d, a))
 }
 
-#[cfg(any(unix, feature = "gallery"))]
+#[cfg(any(unix, all(feature = "gallery", not(feature = "standalone"))))]
 #[path = "handset_media.rs"]
 mod media;
-#[cfg(any(unix, feature = "gallery"))]
+#[cfg(any(unix, all(feature = "gallery", not(feature = "standalone"))))]
 pub(super) use media::load;
-#[cfg(not(any(unix, feature = "gallery")))]
+#[cfg(all(windows, any(not(feature = "gallery"), feature = "standalone")))]
 pub(super) fn load(_: &str) -> Option<Vec<u8>> {
     None
 }

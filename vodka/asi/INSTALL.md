@@ -80,6 +80,10 @@ The game-managed relay uses **9768** for encrypted Android by default. TCP carri
 
 A manual relay defaults to its launch port plus 1000 for Android. Set `IFRUIT_ANDROID_PORT` before launch to override the secure port. Check the Android address in desktop setup and pair again after changing it. The QR binds the connection to the relay certificate. If the certificate or address changes, request a fresh QR. The legacy web installation page and HTTP relay remain available for compatibility. They cannot start screen sharing.
 
+## Saved photos
+
+Open **Gallery** from standby on the paired phone. On Vodka, the plugin looks under `7952987A/storage` in the game data directory. It follows `LARP_DATA_DIR` first, then an existing portable `data` directory beside the executable, then `%LOCALAPPDATA%/larp/data`. A selected profile with no photos stays empty. Legacy save folders are used only when no data directory is present. Set `IFRUIT_SAVES_DIR` to override discovery with a specific photo folder. Restart the game after changing paths.
+
 ## Optional presentation limit on Proton
 
 Leave the default in place for normal play. To try a shorter queue, close Vodka and set `LARP_PRESENT_MAX_INFLIGHT=1` and `VKD3D_SWAPCHAIN_LATENCY_FRAMES=2` for a single launch. In a Steam shortcut that starts the game directly, use `LARP_PRESENT_MAX_INFLIGHT=1 VKD3D_SWAPCHAIN_LATENCY_FRAMES=2 %command%`. If using the project's Linux reference wrapper, run `Play-Vodka.sh --stock --one-present` instead. The wrapper is separate from the plugin.

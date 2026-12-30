@@ -30,6 +30,7 @@ use pengvin_mod::hooks::Regs;
 /// The host, installed once in [`install_phone`]; title memory and calls go through it.
 static HOST: OnceLock<Host> = OnceLock::new();
 /// Shared companion bridge, used to enqueue UI-thread touch actions immediately.
+#[cfg(not(feature = "standalone"))]
 #[path = "handset_observer.rs"]
 pub(crate) mod observer;
 static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
@@ -2629,6 +2630,7 @@ pub(crate) unsafe fn install_phone(host: Host, bridge: Arc<Bridge>) -> bool {
             return false;
         }
     }
+    #[cfg(not(feature = "standalone"))]
     observer::install(host, base);
     set_touch(true);
     INSTALLED.store(true, Ordering::Release);
