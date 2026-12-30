@@ -12,12 +12,18 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. Repeat navigation, confirmations, binding cancellation and job messages with the packaged plugin. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
-| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock navigation and Marv texts passed replay. Direct row taps on 0.23.1 remain open. The optional [touch builds](../pengvin/ifruit-companion/sdk/README.md#sunshine) target 0.17.2 and 0.20.0. | Check the matching garage app and message delivery where available. |
+| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock navigation and Marv texts passed replay. The optional [touch build](../pengvin/ifruit-companion/sdk/README.md#sunshine) passed offline tests for Settings and scuba quotes. Verify both modes in game. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.2, PandaMart 8.0.0 and Pandakea | Verify current preview ownership, catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## Sunshine 0.23.1 touch checks
+
+The optional build passed 74 offline tests, including 29 with a simulated VISE host. Its 103 script and asset files matched the installed stock version byte for byte. The tests select Marv and workshop preferences, check that stale input cannot confirm them, and verify that adding scuba gear changes a boat registration quote from $9,500 to $11,000. Canceling an equipment quote sends no order.
+
+In an isolated game profile, verify the highlighted option, quoted total, **Select** and **Back** with the stock mod first. Repeat with the touch build as the only copy of Real Garages VI. Check direct taps, navigation sounds and return to the Apps folder with other phone mods loaded. Keep workshop changes confined to disposable data because they affect all saves.
 
 ## Reproducing the PengVIn checks
 

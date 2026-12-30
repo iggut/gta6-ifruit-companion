@@ -31,7 +31,7 @@ dest="$stage/ifruit-companion"
 mkdir -p "$dest/relay" "$dest/tests" "$dest/sdk"
 cp "$mod"/sdk/{README.md,ifruit_phone.rs,REGISTERED.md,ifruit_app.rs,build_pandamart.py,pandamart-7.0.1.patch,LICENSE-PandaMart-MIT.txt} "$dest/sdk/"
 cp "$mod"/sdk/{build_garage_lens.py,garage-lens-0.6.0.patch,LICENSE-Garage-Lens-MIT.txt} "$dest/sdk/"
-cp "$mod"/sdk/{build_sunshine.py,real-garages-vi-0.17.2.patch,real-garages-vi-0.20.0.patch,LICENSE-Real-Garages-VI-MIT.txt} "$dest/sdk/"
+cp "$mod"/sdk/{build_sunshine.py,real-garages-vi-0.17.2.patch,real-garages-vi-0.20.0.patch,real-garages-vi-0.23.1.patch,LICENSE-Real-Garages-VI-MIT.txt} "$dest/sdk/"
 cp "$mod"/sdk/{build_vicenet.py,vicenet-2.2.3.patch,vicenet-2.2.40.patch,LICENSE-ViceNet-MIT.txt} "$dest/sdk/"
 target=$(realpath -m "${CARGO_TARGET_DIR:-$mod/target}")
 (

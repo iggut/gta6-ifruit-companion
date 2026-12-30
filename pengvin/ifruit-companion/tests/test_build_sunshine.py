@@ -133,25 +133,37 @@ if os.environ["STUB_FAIL"] == "script":
         self.assertFalse((self.out / "scripts/private.luau").exists())
         self.assertEqual(len(list((self.out / "scripts/lib").iterdir())), 32)
 
-    def test_current_archive_selects_matching_sources_and_patch_series(self):
+    def test_020_archive_selects_matching_sources_and_patch_series(self):
+        self.check_series("0.20.0", 87)
+
+    def test_023_archive_replaces_only_version_specific_files(self):
+        self.check_series("0.23.1", 92)
+
+    def check_series(self, version, count):
         with zipfile.ZipFile(self.archive, "a") as z:
-            for i in range(31, 86):
+            for i in range(31, count - 1):
                 z.writestr(f"scripts/lib/real_garages_{i}.luau", str(i))
-        self.pin_archive("0.20.0")
+        self.pin_archive(version)
         # Without the matching catalog snapshot, this must fail before Cargo.
         with self.assertRaises(ValueError):
             self.build()
         self.assertFalse(self.log.exists())
         old = builder.RELEASES["0.17.2"]
-        builder.RELEASES["0.20.0"] = builder.RELEASES["0.20.0"]._replace(
+        builder.RELEASES[version] = builder.RELEASES[version]._replace(
             commit=old.commit, pinned=old.pinned)
         (self.sdk / "real-garages-vi-0.17.2.patch").write_text(
             "--- a/port/entry.cpp\n+++ b/port/entry.cpp\n@@ -1 +1 @@\n-legacy\n+unused\n"
             "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-stock\n+shared\n")
-        (self.sdk / "real-garages-vi-0.20.0.patch").write_text(
-            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-shared\n+touch\n")
+        final = "touch" if version == "0.20.0" else "intermediate"
+        shared = f"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-shared\n+{final}\n"
+        if version == "0.23.1":
+            for name in ("entry.cpp", "rgvi_loadout.cpp"):
+                shared += f"--- a/port/{name}\n+++ b/port/{name}\n@@ -1 +1 @@\n-legacy\n+unused\n"
+            (self.sdk / "real-garages-vi-0.23.1.patch").write_text(
+                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-intermediate\n+touch\n")
+        (self.sdk / "real-garages-vi-0.20.0.patch").write_text(shared)
         self.build()
-        self.assertEqual(len(list((self.out / "scripts/lib").iterdir())), 87)
+        self.assertEqual(len(list((self.out / "scripts/lib").iterdir())), count)
 
     def test_zip_bytes_and_catalog_pins_checked_before_cargo(self):
         with patch.dict(builder.RELEASES["0.17.2"].pinned, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):

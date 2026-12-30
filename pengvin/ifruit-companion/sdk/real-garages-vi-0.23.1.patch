@@ -1,0 +1,206 @@
+diff --git a/port/entry.cpp b/port/entry.cpp
+--- a/port/entry.cpp
++++ b/port/entry.cpp
+@@ -3,6 +3,32 @@
+
+ namespace {
+ const vise_host_api_v1* g_running = nullptr;
++struct Updates {
++    vise_tick_fn search, jammer, tail, loadout, perf, phone;
++};
++Updates g_updates{};
++
++// Keep VISE's native fault guard around the plugin. A C++ exception must
++// neither cross the host ABI nor prevent the next feature from running.
++void update(vise_tick_fn fn, double dt, const char* error) noexcept
++{
++    if (!fn) return;
++    try {
++        fn(nullptr, dt);
++    } catch (...) {
++        vise::Host(g_running).log(VISE_LOG_ERROR, error);
++    }
++}
++
++void VISE_CALL on_tick(void*, double dt) noexcept
++{
++    update(g_updates.search, dt, "real garages: vehicle search tick failed");
++    update(g_updates.jammer, dt, "real garages: jammer tick failed");
++    update(g_updates.tail, dt, "real garages: tail tick failed");
++    update(g_updates.loadout, dt, "real garages: loadout tick failed");
++    update(g_updates.perf, dt, "real garages: performance tick failed");
++    update(g_updates.phone, dt, "real garages: phone tick failed");
++}
+ }
+
+ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -12,12 +38,16 @@
+     if (g_running) return VISE_ERR_ALREADY_REGISTERED;
+     if (const auto st = vise::fill_info(info, "real-garages-vi", "0.23.1", "korpsicle"); st != VISE_OK) return st;
+     if (!rg::host().pengvin) return VISE_ERR_UNAVAILABLE;
++    // Reserve just one of VISE's shared tick slots for all six jobs
++    // before installing hooks, subscribing to events or starting the phone.
++    vise_handle_t tick{};
++    if (const auto st = api.register_tick(&on_tick, nullptr, &tick); st != VISE_OK) return st;
+     g_running = host;
+-    vehicle_search_start(api);
+-    jammer_start(api);
+-    loadout_start(api);
+-    perf_start(api);
+-    phone_start(api);
++    g_updates.search = vehicle_search_start(api);
++    g_updates.jammer = jammer_start(api);
++    g_updates.loadout = loadout_start(api, g_updates.tail);
++    g_updates.perf = perf_start(api);
++    g_updates.phone = phone_start(api);
+     return VISE_OK;
+ }
+
+@@ -25,6 +55,7 @@
+ extern "C" void VISE_CALL rg_vise_plugin_shutdown(const vise_host_api_v1* host)
+ {
+     if (g_running != host) return;
+-    phone_stop();
++    if (g_updates.phone) phone_stop();
++    g_updates = {};
+     g_running = nullptr;
+ }
+diff --git a/port/rgvi_loadout.cpp b/port/rgvi_loadout.cpp
+--- a/port/rgvi_loadout.cpp
++++ b/port/rgvi_loadout.cpp
+@@ -1009,12 +1009,12 @@
+
+ extern "C" void rg_settings_changed() { g_tell = true; }
+
+-void loadout_start(const vise::Host& api)
++vise_tick_fn loadout_start(const vise::Host& api, vise_tick_fn& tail)
+ {
+     g_api = api;
+     if (!api.has_events()) {
+         api.log(VISE_LOG_WARN, "rgvi-loadout: this VISE has no events; Loadout on Sunshine cars is off");
+-        return;
++        return nullptr;
+     }
+     vise_handle_t h{};
+     resolve();
+@@ -1038,14 +1038,13 @@
+         api.log(VISE_LOG_WARN, "rgvi-loadout: the game's vehicle store isn't where this build expects it; it may put copies "
+                                "of your last vehicle back");
+     }
+-    if (g_base && matches(g_base + kPartFindRva, kPartFindStart, sizeof kPartFindStart) &&
+-        api.register_tick(&on_tail_tick, nullptr, &h) == VISE_OK) {
++    if (g_base && matches(g_base + kPartFindRva, kPartFindStart, sizeof kPartFindStart)) {
++        tail = &on_tail_tick;
+         g_tail_ok = true;
+     } else {
+         api.log(VISE_LOG_WARN, "rgvi-loadout: the game's list of parts isn't where this build expects it; No Plate Holder leaves "
+                                "the bracket on");
+     }
+-    api.register_tick(&on_tick, nullptr, &h);
+     api.subscribe_event("rgvi.loadout", &on_cars, nullptr, &h);
+     api.subscribe_event("rgvi.own", &on_own, nullptr, &h);
+     api.subscribe_event("rgvi.loadout.hello", &on_hello, nullptr, &h);
+@@ -1059,4 +1058,5 @@
+     api.subscribe_event("rgvi.story.ask", &on_story, nullptr, &h);
+     on_hello(nullptr, {}, {});
+     api.log(VISE_LOG_INFO, (std::string("rgvi-loadout ") + kVersion + " loaded").c_str());
+-}
++    return &on_tick;
++}
+diff --git a/src/phone/app/handset.rs b/src/phone/app/handset.rs
+--- a/src/phone/app/handset.rs
++++ b/src/phone/app/handset.rs
+@@ -52,15 +52,15 @@
+                     *page = view::sheet(fonts, &hint, bank, cash, self.focus.as_deref());
+                 }
+             }
+-            // GPS acts immediately. Some deliveries have no confirmation.
+-            "car/deliver" | "car/gps" | "lot/gps" => {
++            // These take effect immediately. Platform settings affect all saves.
++            "settings/all" | "settings/some" | "settings/none" | "settings/built"
++            | "settings/left" | "car/deliver" | "car/gps" | "lot/gps" => {
+                 self.say(now, "Use Select to confirm".to_owned(), false);
+             }
+             // These navigate, dismiss the question or open a new question.
+-            "sheet/no" | "form-llc" | "lot/buy" | "car/cancel" | "home/offer" | "home/driver"
+-            | "home/letter" | "home/market" | "home/tools" | "home/spend" | "home/mail" => {
+-                self.press(now, &key, fonts)
+-            }
++            "home/settings" | "sheet/opt" | "car/scuba" | "sheet/no" | "form-llc" | "lot/buy"
++            | "car/cancel" | "home/offer" | "home/driver" | "home/letter" | "home/market"
++            | "home/tools" | "home/spend" | "home/mail" => self.press(now, &key, fonts),
+             _ if ["home/car/", "home/lot/", "market/", "lot/car/", "mail/"]
+                 .iter()
+                 .any(|p| key.starts_with(p)) =>
+@@ -316,4 +316,71 @@
+         assert!(app.draw(&mut c));
+         assert!(!app.draw(&mut c));
+     }
++
++    #[test]
++    fn settings_require_select_and_a_new_frame_for_each_change() {
++        for (choice, method, arg) in [
++            ("all", "ssr.set_texts", json!("all")),
++            ("some", "ssr.set_texts", json!("some")),
++            ("none", "ssr.set_texts", json!("none")),
++            ("built", "ssr.set_platform", json!(true)),
++            ("left", "ssr.set_platform", json!(false)),
++        ] {
++            let (mut app, mut c) = open(json!({"open":true,"llc":true,"texts":"some"}));
++            app.focus_on("home/settings".into(), &c.fonts);
++            assert!(app.draw(&mut c));
++            tap(&mut app, &mut c, "home/settings", 1);
++            assert_eq!(app.screen, Some(Screen::Settings));
++            let row = format!("settings/{choice}");
++            app.focus_on(row.clone(), &c.fonts);
++            assert!(app.draw(&mut c));
++            tap(&mut app, &mut c, &row, 2);
++            assert_eq!(app.focus(), Some(row.as_str()));
++            assert!(app.toast.is_some());
++            assert!(app.take_messages().is_empty());
++            let select = json!({"seq":3,"b":"a"});
++            assert!(!app.handset(0., 2, &select, &c.fonts));
++            assert!(app.handset(0., 3, &select, &c.fonts));
++            assert!(!app.handset(0., 3, &select, &c.fonts));
++            let sent = app.take_messages();
++            assert_eq!(sent.len(), 1);
++            assert_eq!(sent[0]["fn"], method);
++            assert_eq!(sent[0]["args"], json!([arg]));
++        }
++    }
++
++    #[test]
++    fn scuba_checkbox_updates_the_quote_without_registering() {
++        let (mut app, mut c) = open(json!({"open":true,"llc":true,"bank":20000,
++            "current":{"title":"Dinghy","category":"Boats","ok":true,"fee":9500,
++            "lot":"Marina","boat":{"feet":19,"per_foot":500},
++            "scuba":{"part":12,"price":1500,"swaps":true}}}));
++        tap(&mut app, &mut c, "home/offer", 1);
++        assert_eq!(app.asking().unwrap().shown_amount(), Some(9500.0));
++        tap(&mut app, &mut c, "sheet/opt", 2);
++        assert_eq!(app.asking().unwrap().shown_amount(), Some(11000.0));
++        tap(&mut app, &mut c, "sheet/yes", 3);
++        assert!(app.take_messages().is_empty());
++        assert!(app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts));
++        let sent = app.take_messages();
++        assert_eq!(sent.len(), 1);
++        assert_eq!(sent[0]["fn"], "ssr.register");
++        assert_eq!(sent[0]["args"], json!(["scuba"]));
++    }
++
++    #[test]
++    fn tapping_scuba_on_a_boat_only_opens_a_quote() {
++        for mode in ["add", "swap"] {
++            let (mut app, mut c) = open(json!({"open":true,"llc":true,"scuba_price":1500,
++                "cars":[{"id":3,"title":"Dinghy","scuba":mode,"state":"parked"}]}));
++            app.go(0., "car/3", &c.fonts);
++            app.focus_on("car/scuba".into(), &c.fonts);
++            assert!(app.draw(&mut c));
++            tap(&mut app, &mut c, "car/scuba", 1);
++            assert_eq!(app.asking().unwrap().shown_amount(), Some(1500.0));
++            tap(&mut app, &mut c, "sheet/no", 2);
++            assert!(app.asking().is_none());
++            assert!(app.take_messages().is_empty());
++        }
++    }
+ }

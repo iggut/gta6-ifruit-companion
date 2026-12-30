@@ -122,9 +122,9 @@ Keep the original notices, GPL and MIT licenses with local builds. The patch inc
 
 ## Sunshine
 
-Use this optional build for direct touch in Real Garages VI 0.20.0-pengvin.1 or 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
+Use this optional build for direct touch in Real Garages VI 0.23.1-pengvin.1, 0.20.0-pengvin.1 or 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
 
-This build uses one shared VISE tick slot. It runs vehicle search, the jammer, loadouts and the phone in their original order. Version 0.20.0 also keeps the optional plate and performance updates in that sequence. If the table is full, setup stops before installing any of those features.
+This build uses one shared VISE tick slot. It runs vehicle search, the jammer, loadouts and the phone in their original order. Versions 0.20.0 and 0.23.1 also keep the optional plate and performance updates in that sequence. If the table is full, setup stops before installing any of those features.
 
 ### Build a separate garage mod
 
@@ -132,6 +132,7 @@ Use the [Linux toolchain](#build-a-separate-copy), a C++20 compiler and the orig
 
 | Upstream ZIP | Catalog commit |
 | --- | --- |
+| [real-garages-vi-0.23.1.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.23.1) | `25d047b56fc2f570e0f973dbab9b5905a30c6a59` |
 | [real-garages-vi-0.20.0.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.20.0) | `8c8e419bbe311e4fa19d88914a4ad8b2f41d4aaf` |
 | [real-garages-vi-0.17.2.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.17.2) | `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1` |
 
@@ -140,10 +141,10 @@ Cache the dependencies from that catalog revision with `cargo fetch --locked --m
 ```sh
 out=$(mktemp -d)
 python3 build_sunshine.py /path/to/pengvin-community-mods \
-  /path/to/real-garages-vi-0.20.0.zip "$out/real-garages-vi"
+  /path/to/real-garages-vi-0.23.1.zip "$out/real-garages-vi"
 ```
 
-The [builder](build_sunshine.py) checks the ZIP against the catalog digest and takes only the missing script modules and phone-kit notice from it. It applies the [shared touch code](real-garages-vi-0.17.2.patch) and any [0.20.0 changes](real-garages-vi-0.20.0.patch) to a temporary copy of the pinned PengVIn port, runs the Rust and C++ tests offline and checks that the scripts and artwork are unchanged. Keep both patches and the builder scripts together. The archive includes the [Real Garages VI MIT notice](LICENSE-Real-Garages-VI-MIT.txt). The garage mod and its assets stay separate.
+The [builder](build_sunshine.py) checks the ZIP against the catalog digest and takes only the missing script modules and phone-kit notice from it. It applies the [shared touch code](real-garages-vi-0.17.2.patch) and the applicable changes for [0.20.0](real-garages-vi-0.20.0.patch) and [0.23.1](real-garages-vi-0.23.1.patch) to a temporary copy of the pinned PengVIn port, runs the Rust and C++ tests offline and checks that the scripts and artwork are unchanged. Keep all three patches and the builder scripts together. The archive includes the [Real Garages VI MIT notice](LICENSE-Real-Garages-VI-MIT.txt). The garage mod and its assets stay separate.
 
 Use the new folder as the only copy of Real Garages VI in a separate profile with VISE and the companion enabled. Restart the title. The builder leaves your current mods, settings and saves alone.
 
@@ -151,7 +152,8 @@ Use the new folder as the only copy of Real Garages VI in a separate profile wit
 
 - Open **Apps** and tap **Sunshine**. Tap a visible button or card. If a card is cut off, the first tap scrolls it into view. Swipe or use the controls sheet to move the highlight.
 - Tap **Cancel** or use **Back** to leave a question. Tapping a positive confirmation only highlights it. Check the details and use **Select** in the controls sheet to approve. GPS and delivery also require Select. If the details change, review the action again.
-- On the 0.20.0 touch build, Sunshine [confirms navigation sounds](../VISE.md#confirming-a-navigation-sound) as soon as its worker handles the action. Tapping empty space stays silent.
+- On 0.23.1, tap **Settings** and choose a Marv message preference or workshop setting. Use **Select** to apply it. Workshop settings affect all saves. For boats, tap the scuba option to update the quote, then review the total before confirming.
+- On the 0.20.0 and 0.23.1 touch builds, Sunshine [confirms navigation sounds](../VISE.md#confirming-a-navigation-sound) as soon as its worker handles the action. Tapping empty space stays silent.
 - Sunshine keeps polling the game. An identical status leaves the picture active. Each press needs a fresh picture before the next one, even after a missed tap. Physical controls retain their own input path and take priority.
 
 ## ViceNet

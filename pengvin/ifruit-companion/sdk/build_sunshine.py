@@ -40,6 +40,13 @@ RELEASES = {
          "vise-bridge": "2a8c1ca7e54b3b06979a238f682cf395920f8a81",
          "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9"},
         1_450_485, "4e2a7e83b6c44828654c0776781248862ae8c387887ad842d30b737b12a96c2a", 32),
+    "0.23.1": Release(
+        "25d047b56fc2f570e0f973dbab9b5905a30c6a59",
+        {**COMMON, MOD: "e9b94727918f9318cbe03f5c31e89a3f93edf2e7",
+         "sdk": "08178657e9829506496f8416448bf1bc12ffbfa0",
+         "vise-bridge": "edaef26c6e4588fe14baf80c16187bec1c2dabbb",
+         "Cargo.toml": "59b6e4f11539d5dac6de79c1403f0104aab8f6c4"},
+        2_141_843, "d08c02a9aa6e990be496137455ea867d8526282c0b7ab1cab7101bf661756395", 92),
     "0.20.0": Release(
         "8c8e419bbe311e4fa19d88914a4ad8b2f41d4aaf",
         {**COMMON, MOD: "f26996c1342ca12b215f4403674ca89e88926c6c",
@@ -59,7 +66,7 @@ def identify(archive):
     for version, release in RELEASES.items():
         if len(data) == release.size and digest == release.sha256:
             return version, release, data
-    raise ValueError("Expected the original Real Garages VI 0.17.2 or 0.20.0 ZIP from korpsicle")
+    raise ValueError("Expected the original Real Garages VI 0.17.2, 0.20.0 or 0.23.1 ZIP from korpsicle")
 
 
 def patch_source(root, version, env):
@@ -69,10 +76,13 @@ def patch_source(root, version, env):
                         *(f"--exclude={MOD}/port/{file}" for file in exclude)],
                        cwd=root, input=patch, env=env, check=True)
 
-    if version == "0.20.0":
+    if version in ("0.20.0", "0.23.1"):
         # Reuse the touch protocol and worker. Replace only the obsolete
         # tick wiring and adapt the new starter screen and cash display.
         apply("0.17.2", ("entry.cpp", "platform.h", "rgvi_loadout.cpp"))
+    if version == "0.23.1":
+        # Keep the receipt protocol but use this release's startup and loadout code.
+        apply("0.20.0", ("entry.cpp", "rgvi_loadout.cpp"))
     apply(version)
 
 
@@ -118,7 +128,7 @@ def build(catalog, archive, output):
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
         patch_source(root, version, env)
-        if version == "0.20.0":
+        if version in ("0.20.0", "0.23.1"):
             with (source / "src/ifruit_phone.rs").open("xb") as out:
                 out.write(regular(SDK / "ifruit_phone.rs").read_bytes())
         if any(p.is_symlink() for p in root.rglob("*")):
@@ -162,7 +172,7 @@ def main():
                                      epilog="Requires cached Cargo dependencies, Rust 1.100.1 "
                                      "and a C++20 compiler. Builds offline.")
     parser.add_argument("catalog", type=Path, help="local community catalog repository")
-    parser.add_argument("archive", type=Path, help="original Real Garages VI ZIP (0.20.0 or 0.17.2)")
+    parser.add_argument("archive", type=Path, help="original Real Garages VI ZIP (0.23.1, 0.20.0 or 0.17.2)")
     parser.add_argument("output", type=Path, help="new mod folder, e.g. /tmp/test-profile/real-garages-vi")
     args = parser.parse_args()
     try:
