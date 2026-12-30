@@ -12,7 +12,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. Repeat navigation, confirmations, binding cancellation and job messages with the packaged plugin. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
-| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). Stock Back remains unreliable. | Check the matching garage app and message delivery where available. |
+| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
 | PandaMart 8.0.0 and Pandakea | Verify catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
@@ -92,9 +92,9 @@ The subsequent documentation rebuild changed only the README and its entry in th
 
 ## PengVIn menu publication replay
 
-The next PengVIn candidate can send the first image of a new menu page to the JPEG encoder as soon as the GPU read completes on a previously identified screen. The first attachment still waits for the normal game check. The frame-rate cap still applies. A competing image invalidates pending encoding. Input stays disabled until the matching image has been published.
+Since `4fbb211`, PengVIn can send the first image of a new menu page to the JPEG encoder as soon as the GPU read completes on a previously identified screen. The first attachment still waits for the normal game check. The frame-rate cap still applies. A competing image invalidates pending encoding. Input stays disabled until the matching image has been published.
 
-**This change needs an in-game retest.** It addresses part of the wait after a route change. It cannot explain the three direct-touch interruptions above where the route stayed the same. The previous game results apply to the earlier package.
+The [in-game comparison](#stock-sunshine-in-game-comparison) covers stock Sunshine. The three direct-touch interruptions on a stable route still need separate investigation.
 
 A controlled Linux replay compared `00d1a98` with the candidate. The test used a saved Settings JPEG as input for a 690 × 1206 screen callback. It simulated the same GPU image on a new route, with the previous frame old enough to allow another at 60 FPS. The replay waited up to the stated delay for a queued frame before simulating the next game tick. It then encoded the JPEG, published it, verified the old route was rejected and admitted Select on the new route.
 
@@ -116,6 +116,30 @@ python3 scripts/benchmark/menu_publish.py --prepare "$work/probe"
 IFRUIT_FRAME=/path/to/settings.jpg cargo test --offline --locked \
   --manifest-path "$work/probe/Cargo.toml" menu_publish_replay -- --nocapture
 ```
+
+## Stock Sunshine in-game comparison
+
+We compared two local PengVIn packages with stock Real Garages VI 0.23.1. Both used the [same runner](#tested-artifacts), VISE, The Contractor, a fresh copy of the same save and a loopback MJPEG viewer. The viewer process stopped during candidate startup and reconnected before the phone opened. Both sessions rejected button and touch commands from the previous Apps route. Two Back presses with the current route returned from Settings to Sunshine and then to the phone grid.
+
+Each session included three 15-second windows without input. The Settings images before and after each window showed **Only What Matters** selected. The game logged one preference change per session. Each window contained 323 samples, 10 route changes and 10 new frames. The longest sampling gap was 48 ms.
+
+| Build | View-only samples by window | Total | Interruptions |
+| --- | --- | ---: | ---: |
+| Earlier | [10](sunshine-pengvin/control-1.csv), [11](sunshine-pengvin/control-2.csv), [10](sunshine-pengvin/control-3.csv) | 31/969 (3.20%) | 27 |
+| Candidate | [8](sunshine-pengvin/candidate-1.csv), [7](sunshine-pengvin/candidate-2.csv), [8](sunshine-pengvin/candidate-3.csv) | 23/969 (2.37%) | 23 |
+
+Every interruption began on a sample with a new route. Four interruptions on the earlier build spanned two samples. Each candidate interruption lasted for one observed sample. Shorter gaps can fall between polls. The control ran first, each build had one game launch and swap stayed nearly full. The difference of 0.83 percentage points is descriptive. These counters cannot establish touch latency or reliable input over Wi-Fi.
+
+**Accepted input still needs investigation.** Before sampling, the candidate accepted Select, Down and Select from the highlighted Settings row and ended on About. After returning to Settings, Down and Select left **All** checked. Checking the highlight after each individual press let us select the intended preference. The responses confirm queue acceptance only. The sequence does not identify which action was lost. Trace each press through the controller and worker before changing input policy. Never retry a confirmation automatically.
+
+Both games exited with code 0. The checked live save trees, installed mods, VISE and garage data, runner and enabled-mod settings retained their original checksums. Only the Companion library differed among the loaded mod binaries. Neither handset participated.
+
+| Local build | Package SHA-256 | Companion library SHA-256 |
+| --- | --- | --- |
+| Earlier | `257debfa7001c39a9f4d81344b41d6e564c6472dcaf660877bfabb7798d8ff15` | `613d67cb84e3b21e90a73450d8cb366c5bc05a0a1517a9521c3c9a48d0d2d59f` |
+| Candidate | `0e2c4d2615610a05f54797b7783d95274d91dca0f61feab004bf00c82d637da4` | `1830485934aeb4eccdadc7b2ebf9abb5626d95d23beedc9acde46af493dd6132` |
+
+Recalculate individual windows with `python3 scripts/benchmark/menu_availability.py select docs/sunshine-pengvin/candidate-1.csv`. The [regression test](../scripts/benchmark/test_menu_availability.py) checks all six traces and their alignment with route changes.
 
 ## Reproducing the PengVIn checks
 

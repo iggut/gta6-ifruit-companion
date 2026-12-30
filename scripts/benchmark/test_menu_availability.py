@@ -38,3 +38,21 @@ class MenuAvailability(unittest.TestCase):
             with self.subTest(name=name):
                 rows = read_trace(docs / f"sunshine-{name}.csv")
                 self.assertEqual(analyze(rows, mode), expected)
+
+    def test_stock_publication_comparison(self):
+        folder = Path(__file__).resolve().parents[2] / "docs" / "sunshine-pengvin"
+        for build, windows in [
+                ("control", [(10, 8), (11, 10), (10, 9)]),
+                ("candidate", [(8, 8), (7, 7), (8, 8)])]:
+            for index, (blocked, runs) in enumerate(windows, 1):
+                with self.subTest(build=build, window=index):
+                    rows = read_trace(folder / f"{build}-{index}.csv")
+                    self.assertEqual(analyze(rows, "select"),
+                                     dict(samples=323, view_only=blocked, interruptions=runs,
+                                          route_changes=10, frames=10, max_gap_ms=48))
+                    # Only the first blocked sample in a run needs to coincide
+                    # with the route change. A pause can span multiple polls.
+                    self.assertFalse(rows[0][2])
+                    for previous, current in zip(rows, rows[1:]):
+                        if current[2] and not previous[2]:
+                            self.assertNotEqual(current[1], previous[1])
