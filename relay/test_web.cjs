@@ -68,7 +68,7 @@ function page(onRequest, browser = {}) {
       if (response) return response;
       return {ok:true, json:async () => ({phone_visible:true})};
     },
-    ...browser, AbortSignal, performance:{now:() => now}, setTimeout:schedule,
+    ...browser, AbortController, AbortSignal, performance:{now:() => now}, setTimeout:schedule,
     clearTimeout:id => timers.delete(id), requestAnimationFrame:cb => schedule(cb, 16)
   });
   function message(value) { ws.onmessage({data:JSON.stringify(value)}); }
@@ -939,7 +939,7 @@ test('quick messages, live FPS/RTT stats, gallery auth, unpair, and pill nav', a
   await p.ids['btn-gallery'].click();
   const galReq = p.requests.find(r => r.url === '/api/gallery');
   assert.ok(galReq && galReq.options.headers.Authorization);
-  assert.equal(p.ids['gallery-msg'].textContent, '1 photos');
+  assert.equal(p.ids['gallery-msg'].textContent, '1 photo');
 
   // Pill nav mode: tap = Back, swipe up >24px = sheet, long-press 400ms = Stow
   p.ids['btn-nav-style'].click();
@@ -1692,4 +1692,30 @@ test('a video rejection closes the live control socket but a late rejection cann
   assert(p.ids.screen.hidden && !p.ids.setup.hidden);
   assert.equal(p.socket().readyState,3);
   assert.match(p.ids['setup-msg'].textContent,/rejected/i);
+});
+
+test('closing Gallery discards late lists even when the next visit has already loaded', async () => {
+  let release;
+  const first = new Promise(resolve => { release = resolve; });
+  let visits = 0;
+  const p = page(url => {
+    if (url === '/api/gallery') {
+      return ++visits === 1 ? first : {ok:true, json:async () => ({photos:[]})};
+    }
+  });
+  const old = p.ids['btn-gallery'].click();
+  const list = p.requests.find(r => r.url === '/api/gallery');
+  p.ids['close-gallery'].click();
+  assert.equal(list.options.signal.aborted, true);
+  await p.ids['btn-gallery'].click();
+  release({ok:true, json:async () => ({photos:[{name:'GA811_1'}]})});
+  await old;
+  assert.equal(p.ids['gallery-msg'].textContent, 'No photos yet');
+  assert.equal(p.ids['gallery-bg'].hidden, false);
+});
+
+test('a malformed Gallery response does not look like an empty collection', async () => {
+  const p = page(url => url === '/api/gallery' && {ok:true, json:async () => []});
+  await p.ids['btn-gallery'].click();
+  assert.equal(p.ids['gallery-msg'].textContent, 'Could not load gallery');
 });

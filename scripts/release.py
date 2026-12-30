@@ -331,6 +331,11 @@ def verify():
             "Stale PhoneComms adapter",
         )
         require(
+            z.namelist().count("gallery_exporter.py") == 1
+            and z.read("gallery_exporter.py") == Path("vodka/asi/gallery_exporter.py").read_bytes(),
+            "Missing, duplicate or stale Gallery Exporter helper",
+        )
+        require(
             z.read("INSTALL.md") == Path("vodka/asi/INSTALL.md").read_bytes(),
             "Stale VISE docs",
         )

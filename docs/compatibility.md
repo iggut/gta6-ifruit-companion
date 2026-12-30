@@ -58,7 +58,17 @@ On December 30, 2026, each game ran with a private copy of its title storage. Fo
 
 The authenticated Gallery response contained a `photos` array. Every photo request returned the exact JPEG embedded in the matching game record. Each download decoded at 960 × 536 or 536 × 536. On both phones, the count matched the host and tapping the first thumbnail opened the matching filename. We compared the displayed image area with the original, resizing both to 112 × 80 for comparison. The mean absolute difference stayed below one level per channel on a 0–255 scale.
 
-This check covers the Companion viewer with existing photos. It leaves browser rendering, Gallery Exporter, new photo creation and exporting to Android storage unverified for this change. Loading Palmshift alongside Companion does not exercise its menus. The standalone executable lacks the VISE Android tile, PhoneComms integration and automatic native call protection.
+This check covers the Companion viewer with existing photos. New photo creation and exporting to Android storage remain unverified for this change. Loading Palmshift alongside Companion does not exercise its menus. The standalone executable lacks the VISE Android tile, PhoneComms integration and automatic native call protection.
+
+## Gallery downloads and Gallery Exporter
+
+**Browser selection.** The previous relay could show photo A under photo B’s filename if A arrived late. The regression test holds A until B is visible, releases A, then compares the viewer pixels to both thumbnails. Chromium 159, Firefox 153 and WebKit 26.5 all reproduced the mismatch. With the updated relay all three kept B selected, saved its exact JPEG and filename, navigated back to A and closed the viewer by keyboard. Both images together required two photo requests. The controls fit at 320 × 568 and 740 × 320. Run [the browser checks](../scripts/test-web-engines.cjs) against a packaged build to repeat the test.
+
+**In game.** We loaded stock Vodka 0.9.0-rc.2, VISE 0.9.8, Companion ASI `2c946b647e63` and [Gallery Exporter 1](https://github.com/kzolka/GalleryExporter/releases/tag/v1) DLL `27266555b9d5` in an isolated Proton profile. The identifiers are SHA-256 prefixes. Each Linux browser opened the live game's Gallery over loopback, decoded all ten thumbnails and downloaded ten distinct JPEGs. Every download matched its original game record. This covers desktop browsers. See the separate [handset checks](#snapmatic-gallery-on-fold7-and-redmagic) for Wi-Fi.
+
+**PC exports.** The exporter loaded but wrote zero files with Vodka’s default Local AppData storage. [Version 1](https://github.com/kzolka/GalleryExporter/blob/5900a0acba0308ee3bddb8ec272d47205c33d86e/GalleryExporter.cpp) searches Roaming AppData. A relative link to the copied storage folder let it export all five GA811 records. The five GA411 records stayed visible in Companion but the exporter skips them by design. Adding a GA812 test record during gameplay produced a sixth JPEG identical to Companion’s copy. The test used a copy under a new record name, so it does not measure shutter-to-export time.
+
+**Packaged setup.** On a second clean prefix we ran the [optional helper](../vodka/asi/INSTALL.md#gallery-exporter-1-on-proton) twice before launching. The same five photos exported at startup. The new record appeared in both apps. Disabling the link twice after exit left all eleven records and six exported JPEGs byte-for-byte intact. This applies only to default Vodka storage under Proton. Native Windows, custom profiles, other runners and other exporter versions have not been qualified.
 
 ## First installation and pairing · build 41
 

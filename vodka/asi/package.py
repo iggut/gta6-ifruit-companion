@@ -43,6 +43,7 @@ files = {
     ).replace(b"@APK_SHA256@", hashlib.sha256(apk).hexdigest().encode()),
     "phone_controls.txt": (root / "pengvin/ifruit-companion/src/vise/phone_controls.luau").read_bytes(),
     "INSTALL.md": (here / "INSTALL.md").read_bytes(),
+    "gallery_exporter.py": (here / "gallery_exporter.py").read_bytes(),
     "LICENSE": (root / "LICENSE").read_bytes(),
 }
 notices = [

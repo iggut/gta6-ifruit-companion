@@ -122,6 +122,7 @@ echo "==> Checking the PengVIn installer"
 
 echo "==> Checking the VISE installer"
 "$python" vodka/asi/tests/installer.py
+"$python" vodka/asi/tests/gallery_exporter.py
 
 echo "==> Checking the Vodka launch environment"
 bash vodka/launch/test-presentation.sh

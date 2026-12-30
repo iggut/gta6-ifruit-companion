@@ -74,12 +74,16 @@ button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px
 #capture-toast button{flex:0 0 auto;min-height:36px;padding:0 14px;font-size:13px}
 #gallery-bg{background:var(--bg);justify-content:flex-start;z-index:35;padding:12px}
 #gallery-head{width:min(720px,100%);display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px}
-#gallery-grid{width:min(720px,100%);flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;align-content:start;padding-bottom:20px}
+#gallery-grid{width:min(720px,100%);flex:1;overflow-y:auto;touch-action:pan-y;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start;padding-bottom:20px}
 .g-tile{position:relative;aspect-ratio:1/1;border-radius:10px;overflow:hidden;background:#1c1a2c;border:0;padding:0;min-height:0}
 .g-tile img{width:100%;height:100%;object-fit:cover;display:block}
-#lightbox{background:rgba(5,5,12,.96);z-index:45;padding:12px;justify-content:space-between}
-#lb-img{max-width:100%;max-height:74vh;object-fit:contain;border-radius:10px;transition:transform .12s ease}
-#lb-bar{width:min(520px,100%);display:flex;gap:8px;flex-wrap:wrap}
+#lightbox{background:rgba(5,5,12,.96);color:#fff;--muted:#ddd;--fg:#fff;--btn:#303042;z-index:45;padding:12px;justify-content:space-between}
+#lb-view{width:100%;min-height:0;flex:1;overflow:hidden;margin:8px 0}
+#lb-img{width:100%;height:100%;object-fit:contain;border-radius:10px;transition:transform .12s ease}
+#lb-bar{width:min(520px,100%);display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0}
+#lb-bar button{flex:1 0 auto;padding:0 10px}
+#lb-title{overflow-wrap:anywhere}
+#lightbox .row{flex-shrink:0}
 #setup{background:var(--bg);padding:24px;z-index:40;justify-content:flex-start;overflow-y:auto;touch-action:pan-y;overscroll-behavior:contain}
 #setup form{flex:none;margin-block:auto;width:min(420px,100%);display:flex;flex-direction:column;gap:10px}
 #setup h2{margin:0 0 4px;font-size:26px}
@@ -161,17 +165,17 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
 <div id="gallery-bg" class="hidden">
   <div id="gallery-head">
     <strong>Snapmatic Gallery</strong>
-    <span class="stats" id="gallery-msg"></span>
-    <button class="close" id="close-gallery">&times;</button>
+    <span class="stats" id="gallery-msg" role="status"></span>
+    <button class="close" id="close-gallery" aria-label="Close gallery">&times;</button>
   </div>
   <div id="gallery-grid"></div>
 </div>
 <div id="lightbox" class="hidden">
   <div class="row" style="width:min(520px,100%);justify-content:space-between;margin-top:0">
     <span class="stats" id="lb-title"></span>
-    <button class="close" id="lb-close">&times;</button>
+    <button class="close" id="lb-close" aria-label="Close photo">&times;</button>
   </div>
-  <img id="lb-img" alt="Snapmatic photo">
+  <div id="lb-view"><img id="lb-img" alt="Snapmatic photo"></div>
   <div id="lb-bar">
     <button id="lb-prev">Prev</button>
     <button id="lb-next">Next</button>
@@ -211,7 +215,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
   let wallpaperName = validPhotoName(rawWall) ? rawWall : '';
   let wallUrl = '', wakeLock = null, toastTimer = null;
   let lastFrameCount = null, lastFrameAt = 0, liveFps = null, lastRttMs = null;
-  let galleryPhotos = [], galleryIndex = -1, galleryUrls = [], lbUrl = '', lbScale = 1, lbLastTap = 0, lbSwipeX = null;
+  let galleryPhotos = [], galleryIndex = -1, galleryRequest = null, lbScale = 1, lbLastTap = 0, lbSwipeX = null;
   // Mirror Handset.Drive's limits and distinguish road guidance from a direct bearing.
   const drive = $('drive'), driveEnabled = $('drive-enabled');
   drive.classList.add('hidden');
@@ -605,6 +609,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     return true;
   }
   function changePairing(t, pin) {
+    closeGallery();
     disconnect();
     rejected = false;
     renderStatus();
@@ -1087,6 +1092,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
       const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(name)}`, {headers:authHeaders()});
       if (!r.ok) return;
       const blob = await r.blob();
+      if (wallpaperName !== name || !creds.t) return;
       if (wallUrl) URL.revokeObjectURL?.(wallUrl);
       wallUrl = URL.createObjectURL(blob);
       if (standby.style) standby.style.backgroundImage = `url("${wallUrl}")`;
@@ -1100,17 +1106,42 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     if (standby.style) standby.style.backgroundImage = '';
     standby.classList.remove('has-wall');
   }
-  function revokeGalleryUrls() {
-    if (typeof URL !== 'undefined' && URL.revokeObjectURL) {
-      for (const u of galleryUrls) URL.revokeObjectURL(u);
-    }
-    galleryUrls = [];
+  function closeLightbox() {
+    const selected = galleryPhotos[galleryIndex];
+    if (galleryRequest) selected?.img.parentElement?.focus();
+    galleryIndex = -1;
+    lbSwipeX = null;
+    lbLastTap = 0;
+    lightbox.classList.add('hidden');
+    lbImg.removeAttribute('src');
   }
   function closeGallery() {
-    lightbox.classList.add('hidden');
+    if (!galleryRequest) return;
+    galleryRequest.abort();
+    galleryRequest = null;
+    closeLightbox();
     galleryBg.classList.add('hidden');
-    if (lbUrl && typeof URL !== 'undefined') { URL.revokeObjectURL?.(lbUrl); lbUrl = ''; }
-    revokeGalleryUrls();
+    galleryGrid.innerHTML = '';
+    for (const item of galleryPhotos) {
+      if (item.url) URL.revokeObjectURL(item.url);
+    }
+    galleryPhotos = [];
+  }
+  // Each open gallery owns its requests and object URLs. A thumbnail and
+  // its viewer share one download, even if the user taps before it arrives.
+  function galleryPhoto(item) {
+    if (item.pending) return item.pending;
+    const {signal} = galleryRequest;
+    item.pending = (async () => {
+      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(item.name)}`, {headers:authHeaders(), signal});
+      if (!r.ok) throw Error('Photo unavailable');
+      const blob = await r.blob();
+      if (signal.aborted) return;
+      item.url = URL.createObjectURL(blob);
+      item.img.src = item.url;
+      return item.url;
+    })().catch(() => { item.pending = null; });
+    return item.pending;
   }
   function setLbZoom(scale) {
     lbScale = Math.max(1, Math.min(3, scale));
@@ -1120,75 +1151,95 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     if (!galleryPhotos.length) return;
     galleryIndex = (idx + galleryPhotos.length) % galleryPhotos.length;
     const item = galleryPhotos[galleryIndex];
-    if (!validPhotoName(item?.name)) return;
     lbTitle.textContent = item.name;
+    lbImg.removeAttribute('src');
+    lbImg.alt = 'Loading photo…';
+    $('lb-download').disabled = $('lb-wall').disabled = true;
     setLbZoom(1);
-    lightbox.classList.remove('hidden');
+    if (lightbox.classList.contains('hidden')) {
+      lightbox.classList.remove('hidden');
+      $('lb-close').focus();
+    }
+    const url = await galleryPhoto(item);
+    if (galleryPhotos[galleryIndex] !== item) return;
+    if (!url) { lbImg.alt = 'Photo unavailable'; return; }
+    lbImg.src = url;
     try {
-      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(item.name)}`, {headers:authHeaders()});
-      if (!r.ok) return;
-      const blob = await r.blob();
-      if (typeof URL !== 'undefined' && URL.createObjectURL) {
-        if (lbUrl) URL.revokeObjectURL?.(lbUrl);
-        lbUrl = URL.createObjectURL(blob);
-        lbImg.src = lbUrl;
-      }
-    } catch {}
+      await lbImg.decode();
+      if (galleryPhotos[galleryIndex] !== item) return;
+      lbImg.alt = item.name;
+      $('lb-download').disabled = $('lb-wall').disabled = false;
+    } catch {
+      if (galleryPhotos[galleryIndex] === item) lbImg.alt = 'Photo unavailable';
+    }
   }
   async function openGallery() {
     if (!creds.t) { setup.classList.remove('hidden'); return; }
+    closeGallery();
+    galleryRequest = new AbortController();
+    const {signal} = galleryRequest;
     sheetBg.classList.add('hidden');
     galleryBg.classList.remove('hidden');
+    $('close-gallery').focus?.();
     galleryMsg.textContent = 'Loading…';
-    revokeGalleryUrls();
-    if (galleryGrid) galleryGrid.innerHTML = '';
     try {
-      const r = await fetch('/api/gallery', {headers:authHeaders()});
+      const r = await fetch('/api/gallery', {headers:authHeaders(), signal});
+      if (signal.aborted) return;
       if (!r.ok) { galleryMsg.textContent = 'Gallery unavailable'; return; }
       const data = await r.json();
-      galleryPhotos = (Array.isArray(data?.photos) ? data.photos : []).filter(p => validPhotoName(p?.name));
-      galleryMsg.textContent = galleryPhotos.length ? `${galleryPhotos.length} photos` : 'No photos yet';
+      if (signal.aborted) return;
+      if (!Array.isArray(data?.photos)) throw Error('Missing photo list');
+      galleryPhotos = data.photos.filter(p => validPhotoName(p?.name)).map(p => ({name:p.name}));
+      const count = galleryPhotos.length;
+      galleryMsg.textContent = count ? `${count} photo${count === 1 ? '' : 's'}` : 'No photos yet';
       if (!document.createElement) return;
-      galleryPhotos.forEach((p, idx) => {
+      galleryPhotos.forEach((item, idx) => {
         const tile = document.createElement('button');
         tile.className = 'g-tile';
-        const img = document.createElement('img');
-        img.alt = p.name;
-        tile.appendChild(img);
+        item.img = document.createElement('img');
+        item.img.alt = item.name;
+        tile.appendChild(item.img);
         tile.addEventListener('click', () => showLightbox(idx));
         galleryGrid.appendChild(tile);
-        fetch(`/api/gallery/photo?name=${encodeURIComponent(p.name)}`, {headers:authHeaders()})
-          .then(tr => tr.ok ? tr.blob() : null)
-          .then(blob => {
-            if (!blob || galleryBg.hidden || typeof URL === 'undefined' || !URL.createObjectURL) return;
-            const u = URL.createObjectURL(blob);
-            galleryUrls.push(u);
-            img.src = u;
-          }).catch(() => {});
       });
-    } catch { galleryMsg.textContent = 'Could not load gallery'; }
+      // Leave room for status, input and an immediately requested full photo.
+      const queue = galleryPhotos.values();
+      async function loadTiles() {
+        for (const item of queue) {
+          if (signal.aborted) return;
+          await galleryPhoto(item);
+        }
+      }
+      for (let i = 0; i < Math.min(3, count); ++i) loadTiles();
+    } catch {
+      if (!signal.aborted) galleryMsg.textContent = 'Could not load gallery';
+    }
   }
   $('standby-gallery').addEventListener('click', ev => { ev.stopPropagation(); openGallery(); });
   $('btn-gallery').addEventListener('click', openGallery);
   $('cam-gallery').addEventListener('click', openGallery);
   $('close-gallery').addEventListener('click', closeGallery);
-  $('lb-close').addEventListener('click', () => lightbox.classList.add('hidden'));
+  $('lb-close').addEventListener('click', closeLightbox);
+  document.addEventListener('keydown', ev => {
+    if (!galleryRequest) return;
+    if (ev.key === 'Escape') {
+      if (galleryIndex >= 0) closeLightbox();
+      else closeGallery();
+      ev.preventDefault();
+    } else if (galleryIndex >= 0 && (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) {
+      showLightbox(galleryIndex + (ev.key === 'ArrowRight' ? 1 : -1));
+      ev.preventDefault();
+    }
+  });
   $('lb-prev').addEventListener('click', () => showLightbox(galleryIndex - 1));
   $('lb-next').addEventListener('click', () => showLightbox(galleryIndex + 1));
-  $('lb-download').addEventListener('click', async () => {
+  $('lb-download').addEventListener('click', () => {
     const item = galleryPhotos[galleryIndex];
-    if (!validPhotoName(item?.name)) return;
-    try {
-      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(item.name)}&download=1`, {headers:authHeaders()});
-      if (!r.ok) return;
-      const blob = await r.blob();
-      if (typeof URL === 'undefined' || !URL.createObjectURL || !document.createElement) return;
-      const u = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = u; a.download = `iFruit_${item.name}.jpg`;
-      a.click?.();
-      setTimeout(() => URL.revokeObjectURL?.(u), 1000);
-    } catch {}
+    if (!item?.url) return;
+    const a = document.createElement('a');
+    a.href = item.url;
+    a.download = `iFruit_${item.name}.jpg`;
+    a.click();
   });
   $('lb-wall').addEventListener('click', () => {
     const item = galleryPhotos[galleryIndex];
@@ -1217,6 +1268,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
   }
   let unpairing = false, pairingAttempt = 0;
   function forgetPairing(message) {
+    closeGallery();
     pairingAttempt++;
     // Another tab may have paired with new credentials while this request ran.
     if (localStorage.getItem('ifruit_t') === creds.t && (localStorage.getItem('ifruit_pin') || '') === creds.pin) {

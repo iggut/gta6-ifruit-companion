@@ -84,6 +84,23 @@ A manual relay defaults to its launch port plus 1000 for Android. Set `IFRUIT_AN
 
 Open **Gallery** from standby on the paired phone. On Vodka, the plugin looks under `7952987A/storage` in the game data directory. It follows `LARP_DATA_DIR` first, then an existing portable `data` directory beside the executable, then `%LOCALAPPDATA%/larp/data`. A selected profile with no photos stays empty. Legacy save folders are used only when no data directory is present. Set `IFRUIT_SAVES_DIR` to override discovery with a specific photo folder. Restart the game after changing paths.
 
+### Gallery Exporter 1 on Proton
+
+Use this only if you installed [Gallery Exporter 1](https://github.com/kzolka/GalleryExporter/releases/tag/v1) separately and want its automatic PC exports. The Companion viewer works independently. The exporter searches Roaming AppData. Default Vodka stores photos under Local AppData, so the exporter can load successfully and still miss them.
+
+Close Vodka. In the extracted Companion ZIP, replace the example path with the **pfx** folder containing `user.reg` and `drive_c`. This option is for a standard Proton profile with the default Vodka data location. Skip it with a portable or custom data directory, another runner or native Windows.
+
+```sh
+python3 gallery_exporter.py status "/path/to/vodka/compatdata/pfx"
+python3 gallery_exporter.py enable "/path/to/vodka/compatdata/pfx"
+```
+
+This creates a relative link named `storage` under `AppData/Roaming/iFruitCompanionGallery/data/7952987A/`. Programs following it can read or change the originals in the linked folder. The helper leaves your records and saves in place. No mod or installer enables this link automatically.
+
+Start the game. Look in the prefix’s `drive_c/users/steamuser/Pictures/GTA 6 Gallery` folder for JPEGs from GA811 and GA812 records. Version 1 skips GA411 records and existing JPEG filenames. Other profiles that share this prefix can write to the same output folder.
+
+To undo the link, close the game and run `python3 gallery_exporter.py disable "/path/to/vodka/compatdata/pfx"`. This is independent of removing the Companion plugin. Previously exported JPEGs stay in Pictures. If the helper reports a conflict, leave the existing folder intact.
+
 ## Optional presentation limit on Proton
 
 Leave the default in place for normal play. To try a shorter queue, close Vodka and set `LARP_PRESENT_MAX_INFLIGHT=1` and `VKD3D_SWAPCHAIN_LATENCY_FRAMES=2` for a single launch. In a Steam shortcut that starts the game directly, use `LARP_PRESENT_MAX_INFLIGHT=1 VKD3D_SWAPCHAIN_LATENCY_FRAMES=2 %command%`. If using the project's Linux reference wrapper, run `Play-Vodka.sh --stock --one-present` instead. The wrapper is separate from the plugin.
