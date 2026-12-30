@@ -24,6 +24,8 @@ Only the last startup header within the final 4 MiB of a regular log file is use
 
 ## When startup stops during phone setup
 
+During [the call-control checks](phone-mods.md#android-call-controls-on-vise) a stock Vodka process showed only the initial Americas window. Four samples between 22 and 59 seconds showed the same CPU time, no ASI mapped, no Companion listener and no change in the log after map sprite setup. A retry reached gameplay with the same files. Keep the log before retrying.
+
 On two separate stock Vodka starts under Proton Experimental, the game window did not appear within 90 seconds. One log ended at phone flow setup. The other ended one step earlier, at phone home and grid setup. These were new Proton profiles with populated game caches. The same profiles reached gameplay on retry.
 
 On the launch that stopped at phone home and grid setup, two checks of the game process about 95 seconds apart found VISE loaded without any ASI mapped. A second profile with the same copied save and cache reached gameplay on its first attempt. These observations leave the cause unresolved. The stage describes the last line in the log. It does not identify a faulty component or tell you whether the game is still running.

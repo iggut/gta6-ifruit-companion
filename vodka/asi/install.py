@@ -395,11 +395,97 @@ def verified_package():
     return payload
 
 
+# Only the checked VISE 0.9.8 library is supported. Preserve line endings and
+# keep a byte-for-byte original outside the scripts tree, including on retry.
+COMMS = "843f04a13a14cce2f59d864b6f6c7dfc2521ad511a81316375e1858bf880796b"
+CONTROLLED = "3863947093259cfe7b56f7e3015663cadc9e00f07bf0ece0eb61fd9082ac16ef"
+
+
+def call_library(root):
+    directory = root
+    for part in ("scripts", "lib"):
+        directory = member(directory, part)
+        check(plain(directory, directory=True), "Missing VISE scripts/lib folder.")
+    path = member(directory, "phone_comms.luau")
+    check(plain(path) and path.stat().st_nlink == 1 and path.stat().st_size <= 256 * 1024,
+          "Expected a single regular PhoneComms library.")
+    return path
+
+
+def with_controls(original):
+    data = original.replace(b"\r\n", b"\n")
+    check(digest(data) == COMMS and (original == data or original == data.replace(b"\n", b"\r\n")),
+          "Unknown or modified PhoneComms library. Left the file unchanged.")
+    source = data.decode()
+    helper = read(Path(__file__).with_name("phone_controls.txt")).decode().replace("\r\n", "\n")
+
+    def insert(anchor, before="", after=""):
+        nonlocal source
+        check(source.count(anchor) == 1, "Unexpected PhoneComms layout.")
+        source = source.replace(anchor, before + anchor + after)
+
+    insert("type CallState = {", after="\n    ifruit_attempt: number?,\n    ifruit_retired: boolean?,")
+    insert("local function native_call_show(call: CallState, rec: ContactRec?)", before=helper + "\n")
+    insert("    live_call = call", before='''    if direction == "out" then
+        remote.serial += 1
+        call.ifruit_attempt = remote.serial
+    end
+''')
+    insert("local function native_call_end(call: CallState)", after='\n    report_call(call, "closed")')
+    insert("        pcall(call.on_answer, rec.handle)\n    end", after="\n    report_call(call, call.phase)")
+    insert("        direction = direction,\n    })", after="\n    if incoming then report_call(call, call.phase) end")
+    insert('            end_call(if incoming then "decline" elseif call.phase == "ringing" then "cancel" else "hangup")',
+           after="\n        elseif remote.token then\n            remote_input(call, connect_call, end_call)")
+    insert("    release_native()", after='''
+    local token = remote.token
+    remote.token, remote.pending = nil, nil
+    if token and type(bus.off) == "function" then pcall(bus.off, token) end''')
+    result = source.encode()
+    check(digest(result) == CONTROLLED, "Wrong call adapter. Extract the complete matching ZIP.")
+    return result if data == original else result.replace(b"\n", b"\r\n")
+
+
+def manage_calls(root, vault, action):
+    path = call_library(root)
+    current = read(path)
+    backup = member(vault, "phone-comms-original.bin")
+    saved = plain(backup)
+    if saved:
+        check(backup.stat().st_nlink == 1 and backup.stat().st_size <= 256 * 1024,
+              "Unexpected PhoneComms backup.")
+    original = read(backup) if saved else current
+    adapted = with_controls(original)
+    check(current in (original, adapted), "PhoneComms changed. Preserved the library and backup.")
+    if action == "enable-calls":
+        if not saved:
+            with backup.open("xb") as file:
+                file.write(original)
+                file.flush()
+                os.fsync(file.fileno())
+        wanted = adapted
+    else:
+        check(saved, "No managed PhoneComms backup to restore.")
+        wanted = original
+    check(read(backup) == original and call_library(root) == path and read(path) == current,
+          "PhoneComms changed during setup.")
+    if current != wanted:
+        write(path, wanted)
+    check(read(path) == wanted, "Could not verify the PhoneComms library.")
+    if action == "disable-calls":
+        # Only retire the active backup after the exact original is back.
+        # A later VISE upgrade must not strand the plugin removal command.
+        check(read(backup) == original, "PhoneComms backup changed during restore.")
+        backup.unlink()
+        print("Original PhoneComms restored.")
+    else:
+        print("PhoneComms call controls enabled.")
+
+
 def manage(action, root):
     if action == "diagnose":
         diagnose(root)
         return
-    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback"), "Unknown action.")
+    check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", "enable-calls", "disable-calls"), "Unknown action.")
     target, vault, receipt = locations(root)
     old = read(target) if plain(target) else None
     current = digest(old) if old is not None else None
@@ -451,7 +537,7 @@ def manage(action, root):
     resume = record.operation if applied else None
     if resume == "install" and current != EXPECTED:
         resume = None
-    if action != "remove":
+    if action not in ("remove", "disable-calls"):
         preflight(root)
     if action in ("install", "status", "setup"):
         payload = verified_package()
@@ -470,6 +556,10 @@ def manage(action, root):
                   "matches this package" if current == EXPECTED else "different managed build")
             if current in MANUAL_RELEASES:
                 print("Installed release:", MANUAL_RELEASES[current])
+        if plain(vault, directory=True) and plain(member(vault, "phone-comms-original.bin")):
+            library = read(call_library(root)).replace(b"\r\n", b"\n")
+            print("PhoneComms:", {CONTROLLED: "call controls enabled", COMMS: "original library"}.get(
+                digest(library), "changed externally"))
         if previous in MANUAL_RELEASES:
             print("Rollback would restore:", MANUAL_RELEASES[previous])
         diagnose(root, target)
@@ -491,7 +581,12 @@ def manage(action, root):
             preflight(root)
 
     finish = action == resume
-    if action == "install":
+    if action in ("enable-calls", "disable-calls"):
+        check(not record.operation and current == EXPECTED,
+              "Install this package first or finish the interrupted operation.")
+        if action == "enable-calls":
+            verified_package()
+    elif action == "install":
         if current == EXPECTED and not finish:
             print("Already installed.")
             return
@@ -516,6 +611,11 @@ def manage(action, root):
             import fcntl
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         recheck()
+        if action in ("enable-calls", "disable-calls"):
+            manage_calls(root, vault, action)
+            return
+        if action in ("remove", "rollback") and plain(member(vault, "phone-comms-original.bin")):
+            manage_calls(root, vault, "disable-calls")
         if finish:
             if previous:
                 verified_backup(vault, previous)
@@ -554,7 +654,7 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
-    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove"),
+    parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", "enable-calls", "disable-calls"),
                         help="diagnose reads the last VISE log, including for manual installs")
     parser.add_argument("--check-setup", action="store_true",
                         help="with diagnose, also verify the APK served on local port 18767")

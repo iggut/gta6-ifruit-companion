@@ -2,8 +2,10 @@
 //! Each has an independent slot. A call always takes priority over a text.
 //! No title key, phone route, or mutable game state is involved.
 use super::notice::{MAX_EVENT, Notices, plain};
+#[cfg(unix)]
 use super::plugin;
 use crate::server::Bridge;
+#[cfg(unix)]
 use pengvin_mod::{Host, events::EVENT_EXCLUDE_SELF};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -276,7 +278,7 @@ impl Actions {
         self.active.store(true, Ordering::Release);
     }
 
-    pub(super) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         *slot = None;
         *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -393,7 +395,13 @@ impl Actions {
         });
     }
 
+    #[cfg(unix)]
     pub(crate) fn take(&self, enabled: bool, now: Instant) -> Option<String> {
+        let (topic, data) = self.take_payload(enabled, now)?;
+        Some(json!({"name":topic,"payload":data}).to_string())
+    }
+
+    fn take_payload(&self, enabled: bool, now: Instant) -> Option<(&'static str, Value)> {
         self.with_live(now, |c| {
             let p = c.pending.take()?;
             // A new heartbeat of the same phase must not turn the wait
@@ -423,13 +431,22 @@ impl Actions {
                 }
                 "ifruit:call_input_v1"
             };
-            Some(json!({"name":topic,"payload":data}).to_string())
+            Some((topic, data))
         })
         .flatten()
     }
 }
 
 impl Bridge {
+    // VISE's native bus takes the topic separately, unlike PengVIn's event envelope.
+    #[cfg(any(windows, test))]
+    pub(crate) fn take_call_input(&self) -> Option<String> {
+        let (_, data) = self
+            .calls
+            .take_payload(self.call_available(), Instant::now())?;
+        Some(data.to_string())
+    }
+
     pub(crate) fn call_available(&self) -> bool {
         self.window_focused.load(Ordering::Acquire)
             && !self.has_viewer()
@@ -438,6 +455,7 @@ impl Bridge {
             && !self.stopping.load(Ordering::Acquire)
     }
 
+    #[cfg(unix)]
     pub(crate) fn offer_available(&self, now: Instant) -> bool {
         self.call_available()
             && self.ready.load(Ordering::Acquire)
@@ -455,6 +473,7 @@ impl Bridge {
 
     // Retire the public ID on a competing screen, not just its pending
     // button. A later heartbeat can then present a fresh card safely.
+    #[cfg(unix)]
     pub(crate) fn take_offer(&self, ready: bool, now: Instant) -> Option<String> {
         if !self.offers.active.load(Ordering::Acquire) {
             return None;
@@ -467,6 +486,7 @@ impl Bridge {
     }
 
     // Script thread only. Do not hold locks while calling the VISE event bus.
+    #[cfg(unix)]
     pub(crate) fn deliver_standby(&self, host: Host) {
         let ready = plugin::READY.load(Ordering::Acquire);
         let now = Instant::now();

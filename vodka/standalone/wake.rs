@@ -30,6 +30,12 @@ impl UpBindings {
     }
 }
 
+// A scoped PhoneComms action runs in the owner script, without D-pad Up.
+// Retain the game's focus during the first ring only in playable world ticks.
+pub(crate) fn input_ready(wake: bool, call: bool, gameplay: bool, held: bool, world: bool) -> bool {
+    wake || (call && gameplay && !held && world)
+}
+
 pub(crate) struct WakeGate {
     owns_up: AtomicBool,
     opened: AtomicBool,
@@ -81,6 +87,19 @@ impl WakeGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_ring_can_accept_scoped_input_without_enabling_wake() {
+        let gate = WakeGate::new();
+        gate.publish(sample(&[(INPUT_PHONE, 1)]));
+        let ready = gate.ready(false, true, false, true, || true);
+        assert!(!ready);
+        assert!(input_ready(ready, true, true, false, true));
+        assert!(!input_ready(ready, false, true, false, true));
+        assert!(!input_ready(ready, true, false, false, true));
+        assert!(!input_ready(ready, true, true, true, true));
+        assert!(!input_ready(ready, true, true, false, false));
+    }
 
     fn sample(actions: &[(u32, u16)]) -> UpBindings {
         let mut up = UpBindings::EMPTY;

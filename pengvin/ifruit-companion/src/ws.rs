@@ -38,11 +38,9 @@ struct WsCommand {
     action: Option<String>,
     #[cfg(unix)]
     text: Option<String>,
-    #[cfg(unix)]
     call_id: Option<u32>,
     #[cfg(unix)]
     offer_id: Option<u32>,
-    #[cfg(unix)]
     revision: Option<u32>,
     btn: Option<String>,
     route_id: Option<u32>,
@@ -355,7 +353,6 @@ fn handle_command(
             cmd.revision.unwrap_or_default(),
             cmd.action.as_deref().unwrap_or_default(),
         ),
-        #[cfg(unix)]
         "phone_call" => touch.phone_call(
             cmd.call_id.unwrap_or_default(),
             cmd.revision.unwrap_or_default(),
@@ -919,6 +916,51 @@ mod tests {
         assert!(cancel(dialing, 1).is_some());
         assert!(cancel(connected, 2).is_some());
         assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
+    fn vise_asi_delivers_scoped_call_input_once_and_drops_stale_actions() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.set_phone_events(true);
+        let socket = server::TouchSession::new(&bridge);
+        let report = |phase: &str, rev: u32| {
+            let data = json!({"name":"Shop","owner":97,"phase":phase,"revision":rev});
+            bridge.phone_event(
+                b"ifruit:call_v1",
+                data.to_string().as_bytes(),
+                std::time::Instant::now(),
+                false,
+            );
+            bridge.status_json()["phone_call"].clone()
+        };
+        let tap = |card: &Value, action: &str| {
+            let cmd = json!({"t":"phone_call","call_id":card["id"],"revision":card["revision"],"action":action});
+            handle_command(&bridge, &socket, &cmd.to_string())
+        };
+        let ringing = report("ringing", 1);
+        assert_eq!(ringing["name"], "Shop");
+        assert!(ringing.get("owner").is_none());
+        assert!(tap(&ringing, "answer").is_none());
+        assert!(tap(&ringing, "decline").is_some());
+        let payload = bridge.take_call_input().unwrap();
+        let data: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(data["action"], "answer");
+        assert_eq!(data["owner"], 97);
+        assert_eq!(data["phase"], "ringing");
+        assert!(data.get("name").is_none());
+        assert!(bridge.take_call_input().is_none());
+        let connected = report("connected", 2);
+        assert!(tap(&ringing, "decline").is_some());
+        assert!(tap(&connected, "hangup").is_none());
+        bridge.window_focused.store(false, Ordering::Release);
+        assert!(bridge.take_call_input().is_none());
+        bridge.window_focused.store(true, Ordering::Release);
+        assert!(bridge.take_call_input().is_none());
+        assert_eq!(bridge.pop_command(), None);
+        bridge.set_phone_events(false);
+        assert!(report("ringing", 3).is_null());
+        assert!(tap(&connected, "hangup").is_some());
     }
 
     #[test]

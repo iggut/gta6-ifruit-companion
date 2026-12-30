@@ -14,7 +14,9 @@ class PhoneEvents {
         "vise.phone.notify", "ifruit:notice_v1", "vise.phone.call_ended", "vise.phone.call_started"
     };
     std::array<vise_handle_t, topics.size()> handles{};
+    vise_handle_t calls{};
     std::atomic_bool active{false};
+    std::atomic_bool controls{false};
 
     static void VISE_CALL receive(void *user, vise_str_view_t name, vise_str_view_t json) {
         auto *self = static_cast<PhoneEvents *>(user);
@@ -37,12 +39,30 @@ public:
             }
             handles[i] = handle;
         }
+        // Older hosts can still provide all four passive notices.
+        constexpr std::string_view topic = "ifruit:call_v1";
+        vise_handle_t handle{};
+        if (h->emit_event && h->subscribe_event(h->ctx, {topic.data(), topic.size()}, receive,
+                                                this, &handle) == VISE_OK && vise_handle_valid(handle)) {
+            calls = handle;
+            controls.store(true);
+        }
         active.store(true);
         return true;
     }
 
+    bool sendCall(const vise_host_api_v1 *h, const char *json, size_t len) const {
+        constexpr std::string_view topic = "ifruit:call_input_v1";
+        return active.load() && controls.load() && json && len && len <= 2048 &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
+    }
+
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
+        if (controls.exchange(false)) {
+            h->unsubscribe_event(h->ctx, calls);
+            calls = {};
+        }
         for (auto &handle : handles) {
             if (vise_handle_valid(handle)) {
                 h->unsubscribe_event(h->ctx, handle);

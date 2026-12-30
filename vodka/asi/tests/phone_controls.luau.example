@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Load in an isolated, already playing profile with call controls enabled.
+-- The caller is synthetic. See docs/phone-mods.md for the expected sequence.
+local phone = require("phone_comms")
+local contact = phone.contact({id = "companion_test", name = "Companion QA", callable = false})
+local index, wait, age = 0, 2, 0
+local function record(event)
+    vise.log("CALL_QA " .. tostring(index) .. " " .. event)
+end
+local function finish(_, reason)
+    record(reason)
+    wait = 2
+end
+
+vise.on_tick(function(dt)
+    if wait == nil then
+        age += math.clamp(dt, 0, 0.25)
+        if age > 15 then
+            record("watchdog")
+            contact:hangup()
+        end
+        return
+    end
+    if index >= 4 then return end
+    wait -= math.clamp(dt, 0, 0.25)
+    if wait > 0 then return end
+    index += 1
+    wait, age = nil, 0
+    if index <= 2 then
+        record("incoming")
+        assert(contact:call_incoming({
+            timeout_ms = 12000, missed_text = false, on_hangup = finish,
+            on_answer = function() record("answered") end,
+            on_decline = function() record("declined") end,
+        }))
+    else
+        record("outgoing")
+        assert(contact:start_call({connect_ms = if index == 3 then 9000 else 900,
+            on_hangup = finish}))
+    end
+end)

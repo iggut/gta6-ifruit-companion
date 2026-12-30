@@ -77,6 +77,70 @@ class Installer(unittest.TestCase):
         path.write_bytes(b"".join(b"[INFO] " + line.encode() + b"\r\n" for line in lines))
         return path
 
+    def call_fixture(self, data):
+        folder = self.root / "Scripts" / "Lib"
+        folder.mkdir(parents=True)
+        library = folder / "Phone_Comms.luau"
+        library.write_bytes(data)
+        helper = SOURCE.parents[2] / "pengvin/ifruit-companion/src/vise/phone_controls.luau"
+        (self.base / "phone_controls.txt").write_bytes(helper.read_bytes())
+        return library
+
+    def test_calls_refuse_unknown_libraries_and_unmanaged_plugins(self):
+        library = self.call_fixture(b"custom script")
+        self.target.write_bytes(b"one")
+        self.invoke("enable-calls", False)
+        self.target.unlink()
+        self.invoke("install")
+        self.assertIn("Unknown or modified", self.invoke("enable-calls", False))
+        self.assertEqual(library.read_bytes(), b"custom script")
+        self.assertFalse((self.vault / "phone-comms-original.bin").exists())
+        self.invoke("remove")
+        self.assertEqual(library.read_bytes(), b"custom script")
+
+    def test_scoped_calls_reversible_and_tamper_safe(self):
+        if "IFRUIT_PHONE_COMMS" in os.environ:
+            source = Path(os.environ["IFRUIT_PHONE_COMMS"]).read_bytes()
+        else:
+            libraries = list(SOURCE.parent.glob("target/VISE-*/scripts/lib/phone_comms.luau"))
+            if len(libraries) != 1:
+                self.skipTest("build the pinned VISE SDK or provide IFRUIT_PHONE_COMMS")
+            source = libraries[0].read_bytes()
+        library = self.call_fixture(source)
+        backup = self.vault / "phone-comms-original.bin"
+        self.invoke("install")
+        self.assertEqual(library.read_bytes(), source)
+        self.invoke("enable-calls")
+        adapted = library.read_bytes()
+        self.assertIn(b"ifruit:call_input_v1", adapted)
+        self.assertEqual(b"\r\n" in source, b"\r\n" in adapted)
+        self.assertEqual(backup.read_bytes(), source)
+        self.invoke("enable-calls")
+        self.assertEqual(library.read_bytes(), adapted)
+        self.assertIn("call controls enabled", self.invoke("status"))
+        library.write_bytes(b"newer version")
+        self.invoke("disable-calls", False)
+        self.invoke("remove", False)
+        self.assertEqual(library.read_bytes(), b"newer version")
+        self.assertEqual(self.target.read_bytes(), b"one")
+        library.write_bytes(adapted)
+        backup.write_bytes(b"modified")
+        self.invoke("disable-calls", False)
+        self.assertEqual(library.read_bytes(), adapted)
+        backup.write_bytes(source)
+        self.invoke("disable-calls")
+        self.assertFalse(backup.exists())
+        self.assertEqual(library.read_bytes(), source)
+        # Both the LF SDK source and Windows CRLF distribution must round-trip.
+        source = source.replace(b"\r\n", b"\n")
+        if b"\r\n" not in adapted:
+            source = source.replace(b"\n", b"\r\n")
+        library.write_bytes(source)
+        self.invoke("enable-calls")
+        self.assertEqual(b"\r\n" in source, b"\r\n" in library.read_bytes())
+        self.invoke("remove")
+        self.assertEqual(library.read_bytes(), source)
+
     def test_setup_checks_only_local_apk_without_pairing_or_redirects(self):
         check = runpy.run_path(str(self.script))["setup_response"]
         for status, headers, body, expected in [

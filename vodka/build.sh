@@ -40,6 +40,7 @@ for file in camera.rs host.rs reverse.rs runtime.rs view.rs wake.rs; do
 done
 (cd "$repo/pengvin/ifruit-companion/native" &&
     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage/ifruit-relay.exe" .)
+install -Dm644 "$repo/pengvin/ifruit-companion/src/vise/standby.rs" "$stage/vise/standby.rs"
 for file in managed.rs server.rs notice.rs camera_motion.rs handset.rs handset_observer.rs gps.rs cues.rs input_queue.rs phone_touch.rs ws.rs; do
     install -m644 "$repo/pengvin/ifruit-companion/src/$file" "$stage/$file"
 done

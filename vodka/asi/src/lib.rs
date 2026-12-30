@@ -314,6 +314,20 @@ pub struct State {
     x: f32,
     y: f32,
 }
+// Called once per VISE tick with a writable stack buffer. Consume the
+// pending tap before returning to C++ so no lock spans event dispatch.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn companion_take_call(out: *mut u8, capacity: usize) -> usize {
+    let Some(data) = ifruit::INSTANCE.get().and_then(|b| b.take_call_input()) else {
+        return 0;
+    };
+    if out.is_null() || data.len() > capacity {
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };
+    data.len()
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn companion_tick(menu: bool) -> State {
     let (play, bindings) = title::sample(menu || !unsafe { rendering() });

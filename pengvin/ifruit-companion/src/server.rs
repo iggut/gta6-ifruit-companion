@@ -7,6 +7,14 @@ pub(crate) mod handset;
 #[path = "notice.rs"]
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) mod notice;
+#[cfg(windows)]
+#[path = "vise/standby.rs"]
+#[allow(dead_code)]
+mod standby;
+#[cfg(unix)]
+use crate::vise::Actions;
+#[cfg(windows)]
+use standby::Actions;
 #[path = "reverse.rs"]
 pub(crate) mod reverse;
 
@@ -416,7 +424,6 @@ pub struct PendingControls {
     #[cfg(unix)]
     editor_feedback: Option<(u64, cues::Cue, Instant)>,
     route_id: Arc<AtomicU32>,
-    #[cfg(unix)]
     pub(crate) call_only: bool,
     #[cfg(unix)]
     pub(crate) photo: Option<crate::gallery::Press>,
@@ -536,11 +543,8 @@ pub struct StatusSnapshot {
     pub text_clear: bool,
     pub route_id: u32,
     notice_id: Option<u32>,
-    #[cfg(unix)]
     call_version: Option<(u32, u32)>,
-    #[cfg(unix)]
     call_handoff: bool,
-    #[cfg(unix)]
     ended_call_id: Option<u32>,
     #[cfg(unix)]
     offer_version: Option<(u32, u32)>,
@@ -612,8 +616,7 @@ pub struct Bridge {
     pub(crate) vise_overlay: AtomicBool,
     pub(crate) notices: notice::Notices,
     notice_support: AtomicBool,
-    #[cfg(unix)]
-    pub(crate) calls: crate::vise::Actions,
+    pub(crate) calls: Actions,
     #[cfg(unix)]
     pub(crate) offers: crate::vise::Actions,
     #[cfg(unix)]
@@ -699,11 +702,8 @@ impl Bridge {
             app_controls: 0,
             route_id: 1,
             notice_id: cfg!(unix).then_some(0),
-            #[cfg(unix)]
             call_version: None,
-            #[cfg(unix)]
             call_handoff: false,
-            #[cfg(unix)]
             ended_call_id: None,
             #[cfg(unix)]
             offer_version: None,
@@ -726,7 +726,6 @@ impl Bridge {
             frame_routes: cfg!(unix),
             commands: Mutex::new(PendingControls {
                 route_id: Arc::new(AtomicU32::new(1)),
-                #[cfg(unix)]
                 call_only: false,
                 #[cfg(unix)]
                 photo: None,
@@ -769,8 +768,7 @@ impl Bridge {
             vise_overlay: AtomicBool::new(false),
             notices: notice::Notices::default(),
             notice_support: AtomicBool::new(cfg!(unix)),
-            #[cfg(unix)]
-            calls: crate::vise::Actions::default(),
+            calls: Actions::default(),
             #[cfg(unix)]
             offers: crate::vise::Actions::default(),
             #[cfg(unix)]
@@ -875,9 +873,7 @@ impl Bridge {
             .notice_support
             .load(Ordering::Acquire)
             .then(|| self.notices.id(Instant::now()));
-        #[cfg(unix)]
         let call = self.calls.version(Instant::now());
-        #[cfg(unix)]
         let call_version = call.filter(|_| self.call_available());
         #[cfg(unix)]
         let offer_version = self
@@ -1004,9 +1000,7 @@ impl Bridge {
             managed_app,
             route_id: pending.route(),
             notice_id,
-            #[cfg(unix)]
             call_version,
-            #[cfg(unix)]
             ended_call_id: if visible
                 && !pending.call_only
                 && !stowing
@@ -1020,7 +1014,6 @@ impl Bridge {
             },
             // A single viewer can yield to the standby call UI. This hint
             // has no action ID. Keep the no-viewer check on every command.
-            #[cfg(unix)]
             call_handoff: pending.call_only
                 && call.is_some()
                 && viewer
@@ -1040,12 +1033,14 @@ impl Bridge {
                     || menu_touch
                     || (!native_waiting && crate::phone_touch::available() && !app)),
             #[cfg(windows)]
-            touch: !native_waiting && (menu_touch || (crate::phone_touch::available() && !app)),
+            touch: !pending.call_only
+                && !native_waiting
+                && (menu_touch || (crate::phone_touch::available() && !app)),
             native_waiting,
             #[cfg(unix)]
             view_only: pending.call_only || native_waiting || (app && !menu_touch && !managed_app),
             #[cfg(windows)]
-            view_only: native_waiting,
+            view_only: pending.call_only || native_waiting,
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
             jpeg_quality: self.jpeg_quality.load(Ordering::Relaxed),
             has_frames: self.frames.load(Ordering::Relaxed) > 0,
@@ -1058,6 +1053,7 @@ impl Bridge {
     pub(crate) fn set_phone_events(&self, enabled: bool) {
         self.notice_support.store(enabled, Ordering::Release);
         if !enabled {
+            self.calls.clear();
             self.notices.clear();
         }
         self.notify_status();
@@ -1072,6 +1068,10 @@ impl Bridge {
             return;
         }
         if let (Ok(topic), Ok(body)) = (std::str::from_utf8(topic), std::str::from_utf8(payload)) {
+            if topic == "ifruit:call_v1" {
+                self.calls.report(body, &self.notices, now);
+                return;
+            }
             // The next script tick publishes the sequence number. Never
             // forward the original payload, contact ID or script metadata.
             self.notices.receive_guarded(topic, body, now, || {
@@ -1199,24 +1199,27 @@ impl Bridge {
             "back_presses": self.back_presses.load(Ordering::Relaxed),
             "frames": frames
         });
-        #[cfg(unix)]
-        let status = {
-            let mut status = status;
-            if let Some(area) = snap.catalog_search {
-                status["catalog_search"] = json!(area);
-            }
-            if snap.call_handoff {
-                status["call_handoff"] = Value::Bool(true);
-            } else if snap.call_version.is_some() {
-                status["phone_call"] = self.calls.json(Instant::now());
-            } else if let Some(id) = snap.ended_call_id {
-                status["ended_call_id"] = json!(id);
-            } else if snap.offer_version.is_some() && self.offer_available(Instant::now()) {
-                status["phone_offer"] = self.offers.json(Instant::now());
-            }
-            status
-        };
         let mut status = status;
+        #[cfg(unix)]
+        if let Some(area) = snap.catalog_search {
+            status["catalog_search"] = json!(area);
+        }
+        if snap.call_handoff {
+            status["call_handoff"] = Value::Bool(true);
+        } else if snap.call_version.is_some() {
+            status["phone_call"] = self.calls.json(Instant::now());
+        } else if let Some(id) = snap.ended_call_id {
+            status["ended_call_id"] = json!(id);
+        }
+        #[cfg(unix)]
+        if !snap.call_handoff
+            && snap.call_version.is_none()
+            && snap.ended_call_id.is_none()
+            && snap.offer_version.is_some()
+            && self.offer_available(Instant::now())
+        {
+            status["phone_offer"] = self.offers.json(Instant::now());
+        }
         if snap.notice_id.is_some() {
             status["standby_notices"] = Value::Bool(true);
             status["notice"] = self.notices.json(Instant::now());
@@ -1664,7 +1667,6 @@ impl Bridge {
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         // A delayed Up from a closed app must never become a legacy wake.
         // Likewise an unscoped key cannot select an item in a newly opened app.
-        #[cfg(unix)]
         if pending.call_only {
             return Err(CommandError(StatusCode::CONFLICT, "phone_call_active"));
         }
@@ -2100,7 +2102,6 @@ async fn resync(
 
 pub(crate) fn apply_quick_messages(bridge: &Bridge) -> CommandResult {
     let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-    #[cfg(unix)]
     if pending.call_only {
         return Err(CommandError(StatusCode::CONFLICT, "phone_call_active"));
     }
@@ -2690,7 +2691,6 @@ impl<'a> TouchSession<'a> {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn phone_call(&self, id: u32, revision: u32, action: &str) -> CommandResult {
         if self.bridge.call_available()
             && self
@@ -2728,7 +2728,6 @@ impl<'a> TouchSession<'a> {
 
 impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
-        #[cfg(unix)]
         self.bridge.calls.disconnect(self.id);
         #[cfg(unix)]
         self.bridge.offers.disconnect(self.id);

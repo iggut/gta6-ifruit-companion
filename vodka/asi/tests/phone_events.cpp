@@ -15,6 +15,15 @@ struct Entry {
 std::vector<Entry> entries;
 std::string fail;
 unsigned received;
+unsigned sent;
+bool expectCall;
+vise_status_t VISE_CALL emit(void *, vise_str_view_t topic, vise_str_view_t payload, uint32_t flags) {
+    assert(std::string_view(topic.data, topic.len) == "ifruit:call_input_v1");
+    assert(std::string_view(payload.data, payload.len) == "{}");
+    assert(flags == 0);
+    ++sent;
+    return VISE_OK;
+}
 
 vise_status_t VISE_CALL subscribe(void *, vise_str_view_t name, vise_event_fn cb, void *user,
                                  vise_handle_t *out) {
@@ -35,7 +44,7 @@ vise_status_t VISE_CALL unsubscribe(void *, vise_handle_t handle) {
 }
 
 extern "C" void companion_phone_event(const char *topic, size_t len, const char *data, size_t size) {
-    assert(std::string_view(topic, len) == "vise.phone.notify");
+    assert(std::string_view(topic, len) == (expectCall ? "ifruit:call_v1" : "vise.phone.notify"));
     assert(std::string_view(data, size) == "{}");
     ++received;
 }
@@ -80,4 +89,29 @@ int main() {
     e.callback(e.user, name, {"{}", 2});
     assert(received == 1);
     events.stop(&api);
+    assert(!events.sendCall(&api, "{}", 2));
+    api.emit_event = emit;
+    entries.clear();
+    fail = "ifruit:call_v1";
+    assert(events.start(&api)); // Banners survive an unavailable optional channel.
+    assert(entries.size() == 4);
+    assert(!events.sendCall(&api, "{}", 2));
+    events.stop(&api);
+    entries.clear();
+    fail.clear();
+    assert(events.start(&api));
+    assert(entries.size() == 5);
+    const auto &call = entries.back();
+    expectCall = true;
+    const vise_str_view_t topic{call.name.data(), call.name.size()};
+    call.callback(call.user, topic, {"{}", 2});
+    assert(received == 2);
+    assert(!events.sendCall(&api, "{}", 0));
+    assert(!events.sendCall(&api, "{}", 2049));
+    assert(events.sendCall(&api, "{}", 2));
+    events.stop(&api);
+    call.callback(call.user, topic, {"{}", 2});
+    assert(!events.sendCall(&api, "{}", 2));
+    assert(received == 2 && sent == 1);
+    for (const auto &entry : entries) assert(entry.removed);
 }

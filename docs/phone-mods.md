@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). Check the Apps folder, call controls and handoff. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) work with the checked library. Verify the Apps folder and individual mods. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -92,6 +92,31 @@ To repeat, install the plugin first. Put [the single-call script](../vodka/asi/t
 On Bogdy, both handsets also showed **Open QA** over the live grid. After stowing the phone we repeated the banner sequence above. The text, incoming call and preview stayed in desktop status for 4.02, 4.01 and 1.29 s. Both screens showed the matching banners. The route stayed fixed without a video viewer. Both temporary previews were removed. We verified the original app paths and the checksums of the live saves and selected mods.
 
 A [separate launch stalled before any confirmed plugin load](vise-startup.md#what-happened-on-bogdy). Bogdy remains experimental. These synthetic contacts do not qualify individual phone mods or in-app call controls.
+
+### Android call controls on VISE
+
+The [optional adapter](../vodka/asi/INSTALL.md#optional-android-call-controls) supports mods that import the recognized shared library on VISE 0.9.8. The installer accepts the same source with LF or CRLF endings. Only **enable-calls** changes the library. The regular install and a stock library retain passive banners. Close the game before changing the library and disable the adapter before a VISE upgrade.
+
+VISE gives each mod its own script environment. The adapter runs inside the owning script. A press carries the current call and phase. The game thread checks the owner again before acting. Normal game keys take priority. A delayed press, conflicting owners or loss of focus can discard the action. Check the call screen before tapping again.
+
+**Desktop checks.** We ran separate private Proton profiles of stock Vodka 0.9.0-rc.2 and experimental Bogdy VIctory AMD fac3da1a. Both used ASI `62078857044603aeec1242ccae218946d7309448d67d4679b11f957347347dc9`. An authenticated WebSocket client stayed on standby without first opening the phone. In the initial implementation the call rang in the game and timed out before the client saw controls. The corrected build keeps ordinary wake blocked during a first call and checks gameplay and focus independently for scoped input.
+
+To reproduce, start with a disposable copy and enable controls. After the game becomes playable, copy [the four-call script](../vodka/asi/tests/phone_controls.luau.example) to `scripts/companion_qa.luau`. Check the following outcomes in `vise.log` under `CALL_QA`. Remove the script after the last call.
+
+| Call | Expected action and game result |
+| --- | --- |
+| 1. Incoming | Answer, see the connected timer advance, then end. The script reports `answered` and `hangup`. |
+| 2. Incoming | Decline. The mod receives one decline callback and its hang-up reason is `decline`. |
+| 3. Outgoing | Cancel before connection. The script reports `cancel`. |
+| 4. Outgoing | Wait for connection and end. The script reports `hangup`. |
+
+Both runners produced this sequence. On the desktop we also sent the old Decline after the first call connected and the old Cancel after the fourth connected. Both calls stayed connected until we sent a fresh End call.
+
+**Both phones over Wi-Fi.** We paired the build 69 previews above with HTTPS over the router. ADB drove the Android UI and captured the screens without port forwarding or reverse tunnels. On each runner we put the phone away and ran the four calls twice. REDMAGIC answered and Fold7 ended that call. Fold7 declined the next one. REDMAGIC cancelled the outgoing attempt and ended the connected outgoing call. We swapped roles for the second cycle. Each runner logged the expected 20 events across eight calls. Both phones showed the correct controls. Desktop polling observed no video viewer during these standby calls.
+
+**Returning to the live phone.** On stock Vodka we also opened a single mirror, placed one incoming call and checked that video yielded to the call card. Fold7 answered, ended and returned to the grid. On REDMAGIC the first End call tap did not end the call. The test script ended it after its 15-second limit and video returned. Count that as a missed tap. REDMAGIC passed the next four attempts. In the final three repeats a script listener recorded both Answer and Hang Up and the host saw the viewer return. The first miss remains unexplained. Check whether the timer stops before assuming a tap succeeded. Live handoff on Bogdy remains unverified.
+
+One stock launch [stalled during VISE startup](vise-startup.md#when-startup-stops-during-phone-setup) before loading the plugin. The retry reached gameplay. The temporary previews were removed and the installed package paths and checked live saves matched. These tests cover a synthetic contact on REDMAGIC 9 Pro and the Fold7 cover screen. They do not establish caller media, timed replies, concurrent calls, every mod or native Windows compatibility.
 
 ## PandaMart and Pandakea 8.0.0
 

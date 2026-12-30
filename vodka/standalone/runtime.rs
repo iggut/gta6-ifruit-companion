@@ -196,20 +196,18 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     } else if visible && bridge.has_viewer() {
         bridge.suppress_latch.store(true, Relaxed);
     }
-    let ready = WAKE.ready(
-        visible,
-        gameplay,
-        larp_gpu::pipeline::holding_input(),
-        larp_gpu::world_drawn_for().is_some(),
-        || bridge.notices.ringing(now),
-    );
+    let call = bridge.calls.protected(now);
+    let held = larp_gpu::pipeline::holding_input();
+    let world = larp_gpu::world_drawn_for().is_some();
+    let ready = WAKE.ready(visible, gameplay, held, world, || call || bridge.notices.ringing(now));
     // Preserve the recording route across a short render gap, but stop
     // publishing and release held input until the target is drawn again.
     let focused = input_focused && ready && !camera_held && !bridge.stopping.load(Relaxed);
     let interactive = visible && capture::interactive();
-    let touch_active = interactive && !camera;
+    let touch_active = interactive && !camera && !call;
     bridge.ready.store(ready, Relaxed);
-    bridge.window_focused.store(focused, Relaxed);
+    let scope = wake::input_ready(ready, call, gameplay, held, world);
+    bridge.window_focused.store(input_focused && scope && !camera_held && !bridge.stopping.load(Relaxed), Relaxed);
     bridge.interactive.store(touch_active, Relaxed);
     bridge.cell_cam_active.store(camera, Relaxed);
     if !visible || camera || !bridge.has_viewer() {
@@ -223,7 +221,13 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
     })).lock().unwrap_or_else(|error| error.into_inner());
     let Controls { queue, key } = &mut *controls;
     let camera_changed = bridge.camera_active.load(Relaxed) != camera;
-    if camera_changed || (capture::FRAME_ROUTES && previously_visible != visible) {
+    let call_changed = {
+        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = pending.call_only != call;
+        pending.call_only = call;
+        changed
+    };
+    if call_changed || camera_changed || (capture::FRAME_ROUTES && previously_visible != visible) {
         // Invalidate both capture paths while changing owners. Old GPU slots
         // retain their original generation even across a rapid hide/reopen.
         PORTRAIT_ROUTE.store(0, std::sync::atomic::Ordering::Release);

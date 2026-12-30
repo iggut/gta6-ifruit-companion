@@ -61,7 +61,6 @@ impl InputQueue {
         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
         // A stow retry or wake on the new screen could answer or reject a
         // call. Release any key we held and retire the old session instead.
-        #[cfg(unix)]
         let ready = ready && !pending.call_only;
         pending.ready = ready;
         if pending.camera_exit_until.is_some_and(|end| now >= end) {

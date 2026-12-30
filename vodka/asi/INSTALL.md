@@ -53,6 +53,16 @@ python3 install.py install "/path/to/runner"
 
 The manual upgrade checks the entire plugin against the published builds listed above. It saves and verifies the original before replacing it. **Rollback** restores your original file byte for byte. The installer continues to manage that copy, so use **install** for later upgrades. If interrupted, check **status**. A recorded upgrade appears as an interrupted **install**. Repeating `upgrade-manual` with the same package can also finish a pending upgrade. If setup now reports a VIper store, keep the receipt and backups and check the installation through your manager. Leave the store file in place.
 
+### Optional Android call controls
+
+A standard install leaves PhoneComms unchanged. To control calls made by mods that use the shared library, close the game. Use the same extracted ZIP you used for the checked install. On Windows replace `python3` with `py -3`.
+
+1. Run `python3 install.py enable-calls "/path/to/runner"`. This updates **scripts/lib/phone_comms.luau** for every script that imports it. It requires the matching managed plugin and the recognized VISE 0.9.8 library. Custom versions and separate copies stay untouched.
+2. Restart the game and pair Android. Put iFruit away and leave Companion open with the game focused. Tap **Answer** or **Decline** while ringing, **Cancel** while dialing, or **End call** once connected. A call can connect before you see Cancel. If the controls disappear, use the game. A late press cannot act on a new call phase. Check that the timer stops. We saw one missed End call tap on REDMAGIC after switching from live video.
+3. To undo this change, close the game and run `python3 install.py disable-calls "/path/to/runner"` before updating VISE. The installer restores the exact original from `.ifruit-companion/phone-comms-original.bin` and retires that backup after verification. Removal and rollback also restore the original. If either file changed, keep both copies and resolve the difference before retrying.
+
+This option covers standard PhoneComms calls. Story calls and mods with their own calling system still use the game. A manual or mod-manager plugin install stays read-only. Keep the extracted `phone_controls.txt` beside the installer.
+
 ### Undo or recover a change
 
 - **Undo the last upgrade or removal** with `python3 install.py rollback "/path/to/runner"`. The installer verifies the previous managed plugin before restoring it. Rollback uses that undo step once and leaves backups on disk. To switch back to the newer build, install it again from its ZIP. For the very first install, use **remove**.
@@ -116,7 +126,7 @@ Open **Setup**, enable **Lock screen calls, texts and driving directions**, save
 The call screen closes when the call ends, times out or disconnects. **Silence** stops a game ringtone on this device. For a supported incoming PhoneComms call, use **Answer** or **Decline**. These controls only affect the game. Message cards are private Android notifications and follow the device’s lock-screen privacy settings.
 
 - **Game calls** use the call screen, the caller's texture ID and the player's observed ringtone. Use the game to answer a story call. Missing media falls back to a text card and the companion's built-in effect.
-- **PhoneComms on Vodka** shows visible messages and incoming caller names in the paired app when VISE provides all four event subscriptions. Silent texts stay silent. The caller banner clears on the matching end event or after ten seconds. If a call is already ringing before iFruit first opens, leave the app connected. The first automatic wake waits for that same end event or timeout. Use the game to answer or decline. These events do not enable call controls or timed replies.
+- **PhoneComms on Vodka** shows visible messages and incoming caller names in the paired app when VISE provides all four event subscriptions. Silent texts stay silent. The caller banner clears on the matching end event or after ten seconds. If a call is already ringing before iFruit first opens, leave the app connected. The first automatic wake waits for that same end event or timeout. Use the game to answer or decline unless you enabled [Android call controls](#optional-android-call-controls). Timed replies remain unavailable.
 - **PhoneComms on PengVIn** offers Answer, Decline, Hang up or Cancel while the host confirms a supported call. Scripts can supply a hexadecimal game texture ID in the contact avatar field. A standard incoming script call uses game ringtone 1. Arbitrary script audio paths stay on the PC.
 - **Messages** appear while the app is in the background. The native reader skips existing unread history and only forwards supported text labels. The in-app previews and timed responses remain available.
 - **Driving** shows a prompt to set a waypoint, then an arrow and straight-line distance relative to the player heading. Set the waypoint on the game map. The card clears on exit or loss of status.
