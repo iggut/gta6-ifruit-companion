@@ -10,7 +10,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
-| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. [REDMAGIC search and PhoneComms interruptions on both phones](#redmagic-search-and-call-interruptions) passed. [Typing during live TRAP requests](#typing-during-live-trap-requests) passed on both phones. | Check input and alerts on supported versions. |
+| Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. [REDMAGIC search and PhoneComms interruptions on both phones](#redmagic-search-and-call-interruptions) passed. [Typing during live TRAP requests](#typing-during-live-trap-requests) and [Accept and Later](#trap-bookings-and-active-jobs) passed on both phones. [Delivery navigation](#trap-delivery-navigation) respected player pins on both phones while parked. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
 | Contacts and native calls | [Fold7 with Heist Hotline loaded](#heist-hotline-and-contacts-on-pengvin) | [Fold7 and REDMAGIC on stock Vodka with VISE](#contacts-and-native-calls-on-vodka) passed navigation, outgoing call protection and a synthetic PhoneComms handoff. |
 | Heist Hotline 0.4.1 | [Contacts and outgoing calls on Fold7](#heist-hotline-and-contacts-on-pengvin) passed with the mod loaded. Yasmani was locked. | No port verified here. |
@@ -677,7 +677,37 @@ The [order replay](../pengvin/ifruit-companion/tests/trap-offer.luau) checks bot
 
 **Final package without a viewer.** Two builds produced identical archives. The library in these archives (`f39711fae58e`) differed from the handset run in symbol and build metadata. All four loaded segments matched except for the build ID and section table offset. We loaded this final library in a third isolated run. With the player in the vehicle and no viewer connected, we triggered a live request before typing `COMETNHY`. It stayed open through all eight letters. Enter returned to Filters, where a fresh N declined the request and left Filters visible. All three games exited cleanly and all 1,008 protected file checksums matched after each run.
 
-**Still open.** Check in-game Accept and Later, active deliveries, physical controllers, audible chimes, the Fold7 inner display, other mod combinations and ports on other runners. The PhoneComms interruption checks above used one vehicle and test contacts.
+### TRAP bookings and active jobs
+
+**PengVIn, December 30.** We used the same packaged library (`f39711fae58e`), game, mod versions, separate Android build 73 previews and router Wi-Fi setup as above. The player stayed in a parked vehicle. We automated taps on the physical phones. A disposable VISE observer recorded offer IDs, replies, queue changes, job starts, game time and cancellations. Contact numbers below distinguish the simulated senders within this run.
+
+| Phone and action | Observed effect in the game |
+| --- | --- |
+| REDMAGIC, Later at 12:22 a.m. | Contact 1 stayed booked for 2:22 a.m. through the device switch. The delivery started once at 2:22 a.m. with the Fold7 connected. |
+| REDMAGIC, Accept | Contact 2 started once. Contact 1 kept the original booking. |
+| Fold7 cover, Accept | Contact 3 started once. Contact 1 stayed in the queue. |
+| Fold7 cover, Later at 1:56 a.m. during contact 3’s job | Contact 2 joined the queue for 3:56 a.m. The current job stayed active. Contact 2 started once at 3:56 a.m. and the queue emptied. |
+
+Each tap produced one matching reply. VICEHUSTLING briefly brought the game phone to the character’s ear before returning to standby. On both immediate jobs we typed `COMETNHY` in Palmshift Search. The game emitted the three order shortcuts, the query appeared on Android and the active job timer kept counting down. After leaving Search and stowing iFruit, a fresh desktop N cancelled each job. We cancelled the delayed jobs after observing their starts. We did not complete a handover or collect a payment.
+
+The [installed order replay](../pengvin/ifruit-companion/tests/trap-offer.luau) also books at 11:30 p.m. and checks every game minute through 1:30 a.m. It rejects early starts and repeated replies after dispatch.
+
+### TRAP delivery navigation
+
+**PengVIn, December 30.** In the booking run above, both phones asked for a waypoint while the game drew an active delivery route. VICEHUSTLING draws its own route without setting a map pin. Companion now reads the fixed destination from the supported drop-off script while a job is active. A player pin always takes priority. Companion never changes the game map.
+
+We repeated the test with the packaged library (`a50f15eb4bd1`), VISE 1.2.2-pengvin.2, VICEHUSTLING 1.7.1-pengvin.1 and Palmshift 2.0.0-pengvin.1. Both build 73 previews used router Wi-Fi as above. We compared the Android dashboard with host samples and the game display. A separate test script set and cleared a known player pin using the game’s map API. We excluded two early attempts that ran before the API was available. We verified each subsequent change on a game tick.
+
+| Phone and sequence | Dashboard result |
+| --- | --- |
+| REDMAGIC, accept without a pin | Left in 61 m with 825 m remaining. Cancelling cleared the route. |
+| REDMAGIC, set a pin before accepting another job | The 1.1 km pin stayed selected. Clearing it revealed the 840 m delivery route. |
+| Fold7 cover, set a pin during a 210 m delivery | The pin took priority. After clearing it, the game no longer showed the road path. The phone showed a direct bearing and 152 m straight-line distance, with no stale turn. |
+| Fold7 cover, repeat with a different delivery | The 549 m road route returned after clearing the pin and was still visible 20 seconds later. We set the pin again and cancelled the job. The 1.1 km pin survived. Clearing it returned the dashboard to **Set a waypoint**. |
+
+The vehicle stayed parked, so these checks cover destination changes and cancellation. Driving through turns and rerouting remain unverified. The [script replay](../pengvin/ifruit-companion/tests/trap-shortcuts.luau) checks walk-ups, job end and script unload. The [host tests](../pengvin/ifruit-companion/src/vise/trap_route.rs) check invalid reports and expiry after three seconds without an update. The game exited cleanly. Both phone package lists and all 1,008 protected file checksums matched their starting values.
+
+**Still open.** Check completed deliveries and payouts, physical controllers, audible chimes, the Fold7 inner display, other mod combinations and ports on other runners. The PhoneComms interruption checks above used one vehicle and test contacts.
 
 ## Garage Lens preview checks
 

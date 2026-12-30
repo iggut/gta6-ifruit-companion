@@ -125,6 +125,8 @@ The handset sends one replacement of up to 20 uppercase ASCII letters, digits, s
 
 **Shared keyboard on PengVIn.** Each successful draw of the attached Palmshift Search page emits `ifruit:palmshift_search_v1` with the string `active`. PengVIn's game input mask alone cannot stop shortcuts that a VISE plugin publishes independently. With the supported scripts installed together, the VICEHUSTLING order and delivery handlers discard pending shortcuts at their next dispatch. They keep explicit menu commands and the original timer. The marker lasts for one dispatch, so closing Search or unloading Palmshift needs no separate unlock event.
 
+**TRAP navigation on PengVIn.** VICEHUSTLING uses its own route without setting the player’s map pin. The supported delivery script reports its fixed destination on the local VISE bus with its normal timer. Companion checks for a player pin first. If there is none, it calculates distance and bearing to the delivery. Road guidance still requires a matching game GPS path. The client receives guidance without coordinates or order details. Completion, a walk-up, unloading or three seconds without an update clears the destination.
+
 To check message delivery while typing, put [catalog-notice.luau](tests/catalog-notice.luau) in a disposable profile’s `.pengvin/data/vise/user-scripts` directory with PhoneComms and Palmshift enabled. Open **Filters → Search**, tap the field and type `comet`. Wait for Marina’s message about six seconds after entering Search. With phone sounds on, expect one chime, a preview above the editor and the draft still focused. Submit from the keyboard and check the filter. Remove the script after testing.
 
 ## Scrolling a list

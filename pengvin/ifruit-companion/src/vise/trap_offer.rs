@@ -94,11 +94,15 @@ pub(super) fn search_orders(orders: String) -> Option<String> {
     guard(orders, "pv_order_hits", "local hit_deal = take_pv_order")
 }
 
-pub(super) fn search_dropoff(source: String) -> Option<String> {
+pub(super) fn dropoff(source: String, search: bool) -> Option<String> {
     if format!("{:x}", Sha256::digest(source.as_bytes()))
         != "2fcd0fd6d9c38fe918218268ac932e3b3b46fea1fe730b35fb84e34e66b29e50"
     {
         return None;
+    }
+    let source = super::trap_route::adapt(source)?;
+    if !search {
+        return Some(source);
     }
     guard(
         source,

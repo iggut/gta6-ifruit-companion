@@ -135,6 +135,10 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == super::trap_route::TOPIC {
+                bridge.trap_route.report(body, std::time::Instant::now());
+                return;
+            }
             if topic == SEARCH {
                 bridge.palmshift_search.store(
                     matches!(serde_json::from_str::<&str>(body), Ok("active")),
@@ -210,6 +214,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
             listen(SEARCH, phone_event);
             listen(standby::OFFER, phone_event);
             listen(notice::PREVIEW, phone_event);
+            listen(super::trap_route::TOPIC, phone_event);
         }
         READY.store(status == 0, Ordering::Release);
         status
@@ -223,6 +228,7 @@ unsafe extern "C" fn stop(_: *const Api) {
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
             bridge.vise_overlay.store(false, Ordering::Release);
             bridge.palmshift_search.store(false, Ordering::Release);
+            bridge.trap_route.clear();
             bridge.calls.clear();
             bridge.offers.clear();
             bridge.notices.clear();
@@ -328,6 +334,18 @@ mod tests {
             search(body);
             assert!(!bridge.palmshift_search.load(Ordering::Acquire));
         }
+        // SAFETY: these string views live for the entire synchronous callback.
+        unsafe {
+            phone_event(
+                0,
+                Utf8::new(super::super::trap_route::TOPIC),
+                Utf8::new(r#"{"x":11,"y":-5}"#),
+            )
+        };
+        assert_eq!(
+            bridge.trap_route.current(std::time::Instant::now()),
+            Some((11., -5.))
+        );
         search(r#""active""#);
         assert!(bridge.palmshift_search.load(Ordering::Acquire));
         assert_eq!(bridge.notices.json(start)["body"], "Dock open");
@@ -394,6 +412,12 @@ mod tests {
         assert!(!READY.load(Ordering::Acquire));
         assert!(!bridge.vise_overlay.load(Ordering::Acquire));
         assert!(!bridge.palmshift_search.load(Ordering::Acquire));
+        assert!(
+            bridge
+                .trap_route
+                .current(std::time::Instant::now())
+                .is_none()
+        );
         assert!(bridge.notices.json(start).is_null());
         let owner = Arc::downgrade(&bridge);
         drop(bridge);

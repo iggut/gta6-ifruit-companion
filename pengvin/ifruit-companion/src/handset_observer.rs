@@ -651,7 +651,7 @@ fn call(invoke: &Native<'_>) -> Option<Call> {
 mod gps;
 
 type Native<'a> = dyn Fn(u64, &[u64]) -> Option<[u64; 2]> + 'a;
-fn drive(invoke: &Native<'_>) -> Drive {
+fn drive(invoke: &Native<'_>, delivery: Option<(f32, f32)>) -> Drive {
     let [a, b] = invoke(0x6471f11ff69d8a77, &[])?;
     if (a == 0 && b == 0) || invoke(0xe2da35f466854298, &[a, b, 0, 0, 0])?[0] & 1 == 0 {
         return None;
@@ -662,10 +662,13 @@ fn drive(invoke: &Native<'_>) -> Drive {
         .filter(|(x, y)| x.is_finite() && y.is_finite());
     let target = || {
         let here = position?;
-        if invoke(0x3954a11bdfd4e440, &[])?[0] & 1 == 0 {
-            return None;
-        }
-        let goal = xy(invoke(0x3c0878c4d64cf2f8, &[])?[0]);
+        // Only use a mod destination when we know there is no player pin.
+        // Never set a map waypoint or replace a player's chosen destination.
+        let goal = if invoke(0x3954a11bdfd4e440, &[])?[0] & 1 != 0 {
+            xy(invoke(0x3c0878c4d64cf2f8, &[])?[0])
+        } else {
+            delivery?
+        };
         let heading_radians = f32::from_bits(invoke(0x91d0aaf83dcf226a, &[a, b])?[0] as u32);
         Some((directions(here, goal, heading_radians)?, goal))
     };
@@ -686,15 +689,23 @@ fn drive(invoke: &Native<'_>) -> Drive {
 }
 pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invoke: &Native<'_>) {
     let now = Instant::now();
+    #[cfg(unix)]
+    if !playing {
+        bridge.trap_route.clear();
+    }
     if bridge.status_tx.receiver_count() == 0 || !bridge.events.due(now, ring_transition) {
         return;
     }
     if playing {
+        #[cfg(unix)]
+        let delivery = bridge.trap_route.current(now);
+        #[cfg(windows)]
+        let delivery = None;
         bridge.events.update(
             now,
             call(invoke),
             messages(now).unwrap_or_default(),
-            drive(invoke),
+            drive(invoke, delivery),
         );
     } else {
         bridge.events.update(now, None, vec![], None);
@@ -892,18 +903,21 @@ mod tests {
         let h = Handset::default();
         let start = Instant::now();
         let sample = |ms, x: f32, vehicle: Option<[u64; 2]>, speed: Option<f32>| {
-            let car = drive(&|hash, args| match hash {
-                0x6471f11ff69d8a77 => Some([77, 8]),
-                0xe2da35f466854298 => Some([1, 0]),
-                0x6c660bb25792a0f9 => Some([u64::from(x.to_bits()), 0]),
-                0xe5d157829f6b52fe => vehicle,
-                0x5acc207e04945aef => {
-                    assert_ne!(args, [0, 0]);
-                    assert_eq!(args, vehicle.unwrap());
-                    Some([u64::from(speed?.to_bits()), 0])
-                }
-                _ => None,
-            });
+            let car = drive(
+                &|hash, args| match hash {
+                    0x6471f11ff69d8a77 => Some([77, 8]),
+                    0xe2da35f466854298 => Some([1, 0]),
+                    0x6c660bb25792a0f9 => Some([u64::from(x.to_bits()), 0]),
+                    0xe5d157829f6b52fe => vehicle,
+                    0x5acc207e04945aef => {
+                        assert_ne!(args, [0, 0]);
+                        assert_eq!(args, vehicle.unwrap());
+                        Some([u64::from(speed?.to_bits()), 0])
+                    }
+                    _ => None,
+                },
+                None,
+            );
             h.update(
                 start + std::time::Duration::from_millis(ms),
                 None,
@@ -938,7 +952,7 @@ mod tests {
 
     #[test]
     fn driving_is_optional_and_only_enabled_in_a_vehicle() {
-        assert_eq!(drive(&|_, _| None), None);
+        assert_eq!(drive(&|_, _| None, None), None);
         let xy = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
         for (car, map, result) in [
             (0, 0, None),
@@ -967,7 +981,14 @@ mod tests {
                     _ => panic!("unexpected native"),
                 })
             };
-            let observation = drive(&handler);
+            let fallback = drive(&handler, Some((30., 19.)));
+            let expected = if car == 1 && map == 0 {
+                Some(Some((20., 0.)))
+            } else {
+                result
+            };
+            assert_eq!(fallback.map(|car| car.waypoint), expected);
+            let observation = drive(&handler, None);
             assert_eq!(observation.map(|car| car.waypoint), result);
             if let Some(car) = observation {
                 assert_eq!(car.position, Some((30., -1.)));

@@ -20,6 +20,8 @@ mod trailer;
 mod trap;
 mod trap_offer;
 mod trap_ring;
+mod trap_route;
+pub(crate) use trap_route::TrapRoute;
 mod vicenet;
 use crate::server::notice;
 pub(crate) use session::{CatalogBox, Page, Session};
@@ -164,17 +166,17 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
             files.push((path, s));
         }
     }
-    if files.iter().any(|(path, _)| *path == "palmshift_rt.luau") {
-        if let Some((_, orders)) = files.iter_mut().find(|(path, _)| *path == trap_offer::PATH)
-            && let Some(guarded) = trap_offer::search_orders(orders.clone())
-        {
-            *orders = guarded;
-        }
-        if let Some(script) =
-            original("vicehustling", trap_offer::DROPOFF).and_then(trap_offer::search_dropoff)
-        {
-            files.push((trap_offer::DROPOFF, script));
-        }
+    let search = files.iter().any(|(path, _)| *path == "palmshift_rt.luau");
+    if search
+        && let Some((_, orders)) = files.iter_mut().find(|(path, _)| *path == trap_offer::PATH)
+        && let Some(guarded) = trap_offer::search_orders(orders.clone())
+    {
+        *orders = guarded;
+    }
+    if let Some(script) =
+        original("vicehustling", trap_offer::DROPOFF).and_then(|s| trap_offer::dropoff(s, search))
+    {
+        files.push((trap_offer::DROPOFF, script));
     }
     let known = |id: &str, path: &str| original(id, path).filter(|s| supported(path, s));
     for (id, path, adapt) in [
@@ -812,7 +814,11 @@ mod tests {
         // change its normal keyboard handling, even with TRAP installed.
         fs::remove_file(stage.join("palmshift_rt.luau")).unwrap();
         let standalone = overlays(&mods, &stage);
-        assert!(!standalone.iter().any(|(path, _)| *path == dropoff));
+        assert!(standalone.iter().any(|(path, script)| {
+            *path == dropoff
+                && script.contains(trap_route::TOPIC)
+                && !script.contains("ifruit:palmshift_search_v1")
+        }));
         assert!(standalone.iter().any(|(path, script)| {
             *path == trap_offer::PATH && !script.contains("ifruit:palmshift_search_v1")
         }));
@@ -822,7 +828,7 @@ mod tests {
         )
         .unwrap();
         let custom = read(&src).unwrap() + "\n-- private";
-        assert!(trap_offer::search_dropoff(custom.clone()).is_none());
+        assert!(trap_offer::dropoff(custom.clone(), true).is_none());
         fs::write(stage.join(dropoff), custom).unwrap();
         assert!(
             !overlays(&mods, &stage)
@@ -835,7 +841,20 @@ mod tests {
             .unwrap();
         assert!(!palm.contains("0xDB,") && !palm.contains(",219}"));
         if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
+            let block = |start: &str| {
+                let body = &delivery[delivery.find(start).unwrap()..];
+                &body[..body.find("\nend\n").unwrap() + 4]
+            };
             let delivery_keys = include_str!("../../tests/trap-shortcuts.luau")
+                .replace("-- INSERT TIMER", block("local function tell_time()"))
+                .replace(
+                    "-- INSERT END",
+                    block("local function end_job(result, text)"),
+                )
+                .replace(
+                    "-- INSERT UNLOAD",
+                    &delivery[delivery.rfind("pcall(vise.on_unload, function()").unwrap()..],
+                )
                 .replace(
                     "-- INSERT LISTENERS",
                     &delivery[delivery.find("local pv_drop_hits").unwrap()

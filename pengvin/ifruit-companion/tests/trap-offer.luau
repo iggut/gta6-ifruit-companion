@@ -4,12 +4,17 @@ local token = 0
 local function replay(scenario)
     local clock, tick, rings, faded = 0, 0, 0, false
     local handlers, unloads, reports, storage = {}, {}, {}, {line="Harbor|model|Weed|4|0|"}
-    local onTick, text
+    local onTick, text, queue
+    local minute, started = 23 * 60 + 30, {}
     local function emit(topic, payload)
         if topic == "ifruit:offer_v1" then
             table.insert(reports, payload)
         elseif topic == "drug_state" and payload:sub(1,2) == "O|" then
             text = payload
+        elseif topic == "drug_state" and payload:sub(1,2) == "Q|" then
+            queue = payload
+        elseif topic == "drug_job" then
+            table.insert(started, payload)
         end
         if handlers[topic] then handlers[topic](payload) end
         return 1
@@ -21,6 +26,8 @@ local function replay(scenario)
         return token
     end
     local function native(name, _, x, y, z)
+        if name == "CLOCK::GET_CLOCK_HOURS" then return minute // 60 end
+        if name == "CLOCK::GET_CLOCK_MINUTES" then return minute % 60 end
         if name == "PLAYER::PLAYER_PED_ID" then return "ped" end
         if name == "ENTITY::GET_ENTITY_COORDS" then return 10, 20, 1 end
         if name == "PATH::_FIND_CLOSEST_NAVMESH_POINT" then return x, y, z end
@@ -217,8 +224,33 @@ local function replay(scenario)
         frame(2)
         closed()
         assert(text == "O|" and rings == 1)
-        if scenario == "decline" then assert(not storage.queue and storage.line:match("|3|0|"))
-        else assert(storage.queue:match(if scenario=="later" then "|120$" else "|0$")) end
+        -- A closed Android card is not proof of the mod's final action.
+        -- Replay from 23:30 through midnight with the real queue scheduler.
+        send(second, "accept")
+        if scenario == "decline" then
+            frame(86)
+            assert(not storage.queue and storage.line:match("|3|0|") and #started==0)
+            return
+        end
+        assert(storage.queue:match(if scenario=="later" then "|120$" else "|0$"))
+        if scenario == "later" then
+            frame(43)
+            assert(queue:find("|Harbor;",1,true) and queue:find(";1:30 am;",1,true))
+            for _ = 1, 119 do
+                minute = (minute + 1) % 1440
+                frame(43)
+                assert(#started==0, "scheduled job started early")
+            end
+            minute += 1
+        end
+        frame(43)
+        assert(#started==1 and started[1]:sub(1,7)=="Harbor|", "missing or duplicate job")
+        frame(20) -- the menu publishes queue changes every twenty ticks
+        assert(storage.queue=="" and not queue:find("|Harbor;",1,true))
+        send(first, "later")
+        send(second, "accept")
+        frame(86)
+        assert(#started==1 and storage.queue=="", "reply replayed after dispatch")
     end
 end
 if sharedKeys then
