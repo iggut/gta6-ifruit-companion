@@ -87,6 +87,10 @@ The call screen closes when the call ends, times out or disconnects. **Silence**
 
 The plugin reads the player's installed game assets on demand. It supports the retail 1.0.2.1 layouts. If automatic discovery fails, set the launcher environment variable `IFRUIT_GAME_DIR` to the directory containing `audio.rpf` and `data/ttdb/ui/ttdb_ui.ttpf` before starting the game. Only the authenticated current call can request its image or tone. Game art and audio stay out of the packages.
 
+## Contacts and game controls
+
+In All Contacts, a letter moves the highlight. Tap a person separately to see Call and other actions. On a matching read-only frame, **Use game controls** means the game is handling input, even if its picture includes a red hang-up button. Use the controller or keyboard in the game. The optional `game_controls` status flag changes the hint only. It never enables a command. Earlier hosts retain the usual Loading and View only labels.
+
 ## Messages while using iFruit
 
 On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. If a message is cut short, tap the handle while it is visible. The preview expands into the space above the controls and stays clear of the camera cutout. The game image and touch targets stay in place.

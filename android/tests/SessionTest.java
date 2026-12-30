@@ -464,6 +464,13 @@ public class SessionTest {
                 || s.controlPhase(1300) != PhoneSession.ControlPhase.VIEW_ONLY
                 || s.allowsKeys(List.of("B"), 4, 60))
             throw new AssertionError("temporary and persistent view only");
+        loading.gameControls = true;
+        loading.viewer = true;
+        loading.normalizeControls();
+        if (s.controlPhase(0) != PhoneSession.ControlPhase.GAME_CONTROLS
+                || s.controlPhase(2000) != PhoneSession.ControlPhase.GAME_CONTROLS
+                || s.allowsKeys(List.of("B"), 4, 60) || s.allowsInput(4))
+            throw new AssertionError("a protected screen belongs to the game immediately");
         CompanionClient.Status submenu = stamped(61);
         submenu.backOnly = true;
         s.updateStatus(submenu, 5);

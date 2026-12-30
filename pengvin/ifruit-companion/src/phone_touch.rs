@@ -516,6 +516,17 @@ impl State {
         self.arrows = 0;
     }
 
+    fn selected_target(&mut self, navigation_only: bool) {
+        (self.hover, self.asked) = (false, None);
+        if navigation_only {
+            // Focus already moved the matching list. An extra Enter here
+            // would open the first person's Call sheet.
+            (self.tap, self.picked) = (None, None);
+        } else if let Some(tap) = &mut self.tap {
+            tap.1 = true;
+        }
+    }
+
     // Moving focus on finger-down can rebuild a virtual list before its
     // scroller is resolved. Only an explicit sideways swipe needs focus
     // while held. A vertical drag owns the gesture through its fling.
@@ -1467,6 +1478,36 @@ unsafe fn select(_base: usize, controller: u64, item: u64, taking: bool) -> bool
     true
 }
 
+/// All Contacts has two controllers. Its horizontal index contains
+/// letter buttons at about 14.6% of the phone height, one sixteenth tall.
+/// Recognize the strip from the same layout pass as the hit. The contact
+/// rows can disappear for a frame while the title scrolls to a new letter.
+#[derive(Default)]
+struct ContactIndex {
+    previous: Option<f32>,
+    columns: usize,
+}
+
+impl ContactIndex {
+    fn letter([_, y, w, h]: [f32; 4], [width, height]: [f32; 2]) -> bool {
+        height > width
+            && (0.143..=0.149).contains(&((y + h / 2.) / height))
+            && (0.061..=0.064).contains(&(h / height))
+            && (0.70..=1.25).contains(&(w / h))
+    }
+
+    fn observe(&mut self, place: [f32; 4], screen: [f32; 2]) {
+        if Self::letter(place, screen) && self.previous.is_none_or(|x| place[0] > x + place[3]) {
+            self.columns += 1;
+            self.previous = Some(place[0]);
+        }
+    }
+
+    fn matches(&self, place: [f32; 4], screen: [f32; 2]) -> bool {
+        self.columns >= 3 && Self::letter(place, screen)
+    }
+}
+
 /// On the thread of `screens`, before their update: if they are the phone's, what the finger moved onto is
 /// selected. Not amid their events: the title walks the widgets then.
 fn point(base: usize, screens: u64) {
@@ -1507,7 +1548,9 @@ fn point(base: usize, screens: u64) {
         .into_iter()
         .map(|(n, list)| unsafe { (n, in_view(base, list, at), items(base, list)) })
         .collect();
+    let mut navigation_only = false;
     for &(controller, in_view, ref items) in &found {
+        let mut index = ContactIndex::default();
         for &w in items.iter().filter(|w| !refused.contains(w)) {
             // Folded away, it has no size. SAFETY: as above, one of its items.
             let Some(place) =
@@ -1516,10 +1559,18 @@ fn point(base: usize, screens: u64) {
                 continue;
             };
             count += 1;
+            if in_view {
+                index.observe(place, view.screen);
+            }
             let (far, area) = (beside(at, place), place[2] * place[3]);
             if in_view && far <= NEAR && best.is_none_or(|b| (far, area) < (b.0, b.1)) {
                 best = Some((far, area, controller, w, place));
             }
+        }
+        if let Some((_, _, owner, _, place)) = best
+            && owner == controller
+        {
+            navigation_only = index.matches(place, view.screen);
         }
     }
     let Some((.., controller, item, place)) = best else {
@@ -1554,10 +1605,7 @@ fn point(base: usize, screens: u64) {
         (st.lead, st.empty) = (false, None);
         // Or something in it: some have parts that were selected once.
         if now_selected.is_some_and(|w| w == item || inside(w, item)) {
-            (st.hover, st.asked) = (false, None);
-            if let Some(tap) = &mut st.tap {
-                tap.1 = true;
-            }
+            st.selected_target(navigation_only);
             return;
         }
         let asks = match st.asked {
@@ -2997,6 +3045,49 @@ mod touch_tests {
             !st.wants_selection(),
             "lifting after scrolling must not move focus"
         );
+    }
+
+    #[test]
+    fn contacts_index_moves_focus_without_confirming_the_first_contact() {
+        for start in [24., -386.] {
+            let mut index = ContactIndex::default();
+            for offset in [0., 80., 160., 241.] {
+                index.observe([start + offset, 117.33, 62., 64.], [512., 1024.]);
+            }
+            let letter = [420.38, 117.33, 67.91, 64.];
+            assert!(index.matches(letter, [512., 1024.]));
+            let mut st = EMPTY_STATE;
+            tap(&mut st, 50);
+            st.selected_target(index.matches(letter, [512., 1024.]));
+            assert!(st.tap.is_none());
+            assert!(!st.wants_selection());
+
+            // A contact still needs the game's Accept, as do sheet actions.
+            for other in [[23.7, 840., 464.6, 120.], [24., 765., 464., 80.]] {
+                tap(&mut st, 100);
+                st.selected_target(index.matches(other, [512., 1024.]));
+                assert_eq!(st.tap, Some((100, true)));
+            }
+        }
+    }
+
+    #[test]
+    fn contacts_index_requires_a_row_of_letters_in_the_same_list() {
+        let mut index = ContactIndex::default();
+        let letter = [24., 117., 62., 64.];
+        for x in [57., 161., 265., 370.] {
+            index.observe([x, 325.6, 85.3, 96.], [512., 1024.]);
+        }
+        for _ in 0..4 {
+            index.observe(letter, [512., 1024.]);
+        }
+        assert!(!index.matches(letter, [512., 1024.]));
+        let mut scaled = ContactIndex::default();
+        for x in [48., 208., 368.] {
+            scaled.observe([x, 234., 122., 128.], [1024., 2048.]);
+        }
+        assert!(scaled.matches([48., 234., 122., 128.], [1024., 2048.]));
+        assert!(!scaled.matches([48., 234., 122., 128.], [2048., 1024.]));
     }
 
     #[test]

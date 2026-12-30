@@ -1508,6 +1508,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
+        CompanionClient.Status previous = current.status;
         boolean changed = current.updateStatus(s, now());
         if (clip != null && saving && !ClipPolicy.sameCamera(current.status, clip.route))
             clip.cancelCopy();
@@ -1518,6 +1519,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             fitPage(s, displayed);
             navigatingUntil = 0;
             refreshControls(current);
+        } else if (previous != null && previous.gameControls != current.status.gameControls) {
+            // A read-only hint can change without invalidating the route or input.
+            updateControlFeedback(false);
         }
         if (openingFrame != null && s.phoneVisible && !s.stowing) {
             Frame opening = openingFrame;

@@ -169,6 +169,7 @@ public final class CompanionClient {
         public boolean touch;
         public boolean viewOnly;
         boolean nativeWaiting;
+        boolean gameControls;
         public boolean menuTouch;
         boolean confirmTouch, gallery;
         CatalogBox catalogSearch;
@@ -277,6 +278,9 @@ public final class CompanionClient {
             if (!confirmTouch || !menuTouch) catalogSearch = null;
             swipePages &= currentPage && menuTouch && touch && !managedApp && appControls == 0;
             if (!currentPage || (!managedApp && !(menuTouch && !tapSelect))) appControls = 0;
+            gameControls &= viewOnly && frameRoutes && scopedInput && viewer && phoneVisible
+                    && !stowing && !camera && !backOnly && !textInput && !menuTouch && !managedApp
+                    && !callHandoff && !promptPresent && routeId > 0 && routeId <= 0xffff_ffffL;
             if (viewOnly) touch = menuTouch = managedApp = false;
             if (!menuTouch) tapSelect = backOnly = false;
             keyCapture &= backOnly && !camera && !stowing && phoneVisible && viewer;
@@ -421,6 +425,7 @@ public final class CompanionClient {
         s.followCapable = s.ws && s.headerAuth && s.batchInput
                 && o.opt("phone_visible") instanceof Boolean && o.opt("viewer") instanceof Boolean;
         s.viewOnly = o.optBoolean("view_only", false);
+        s.gameControls = Boolean.TRUE.equals(o.opt("game_controls"));
         s.nativeWaiting = s.viewOnly && o.optBoolean("native_waiting", false);
         s.touch = o.optBoolean("touch", false);
         JSONObject box = o.optJSONObject("catalog_search");

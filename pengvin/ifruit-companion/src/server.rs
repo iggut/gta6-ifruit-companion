@@ -527,6 +527,7 @@ pub struct StatusSnapshot {
     pub touch: bool,
     pub view_only: bool,
     pub native_waiting: bool,
+    game_controls: bool,
     pub menu_touch: bool,
     pub confirm_touch: bool,
     #[cfg(unix)]
@@ -688,6 +689,7 @@ impl Bridge {
             touch: false,
             view_only: false,
             native_waiting: false,
+            game_controls: false,
             menu_touch: false,
             confirm_touch: false,
             #[cfg(unix)]
@@ -1041,6 +1043,16 @@ impl Bridge {
                 && !native_waiting
                 && (menu_touch || (crate::phone_touch::available() && !app)),
             native_waiting,
+            // Presentation hint only. Never advertise a native call as an
+            // actionable PhoneComms session or infer direction from a mode.
+            game_controls: pending.call_only
+                && call.is_none()
+                && visible
+                && viewer
+                && !stowing
+                && !app
+                && !camera
+                && !cell_cam,
             #[cfg(unix)]
             view_only: pending.call_only || native_waiting || (app && !menu_touch && !managed_app),
             #[cfg(windows)]
@@ -1207,6 +1219,9 @@ impl Bridge {
         #[cfg(unix)]
         if let Some(area) = snap.catalog_search {
             status["catalog_search"] = json!(area);
+        }
+        if snap.game_controls {
+            status["game_controls"] = Value::Bool(true);
         }
         if snap.call_handoff {
             status["call_handoff"] = Value::Bool(true);

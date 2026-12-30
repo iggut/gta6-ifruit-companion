@@ -91,6 +91,8 @@ final class PhoneSession {
         BACK_ONLY("Loading… · Back", "Loading. Back available. Phone controls", "Loading… Only Back is available."),
         KEY_CAPTURE("Back to cancel", "Waiting for a key or button. Back cancels. Phone controls",
                 "Press a key or controller button in the game. Back cancels without changing the binding."),
+        GAME_CONTROLS("Use game controls", "Use game controls. Phone controls",
+                "Use the game keyboard or controller. Touch is unavailable on this screen."),
         VIEW_ONLY("View only", "View only. Phone controls", "View only. Use the game controls for this app."),
         TEXT("Type", "Text input. Phone controls", "Insert adds text to the current field. Check the screen before you press Confirm."),
         READY("", "Phone controls", "");
@@ -116,6 +118,7 @@ final class PhoneSession {
         if (status.textInput) return ControlPhase.TEXT;
         if (status.backOnly) return status.keyCapture ? ControlPhase.KEY_CAPTURE : ControlPhase.BACK_ONLY;
         if (!status.viewOnly) return ControlPhase.READY;
+        if (status.frameRoutes && status.gameControls) return ControlPhase.GAME_CONTROLS;
         return status.frameRoutes && elapsed < VIEW_ONLY_MS
                 ? ControlPhase.LOADING : ControlPhase.VIEW_ONLY;
     }

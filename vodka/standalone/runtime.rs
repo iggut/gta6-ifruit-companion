@@ -225,10 +225,9 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
         // Old GPU slots retain their generation across a rapid hide/reopen.
         PORTRAIT_ROUTE.store(0, std::sync::atomic::Ordering::Release);
         VIEWFINDER_ROUTE.store(0, std::sync::atomic::Ordering::Release);
-    }) {
-        if let Some((_, release, _)) = &mut queue.held {
-            *release = now;
-        }
+    }) && let Some((_, release, _)) = &mut queue.held
+    {
+        *release = now;
     }
     if camera && focused && hud_viewfinder {
         if VIEWFINDER_ROUTE.load(Relaxed) == 0 {

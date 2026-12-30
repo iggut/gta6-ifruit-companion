@@ -12,6 +12,7 @@ See the [December 30 catalog review](#december-30-catalog-review) for new versio
 | ViceGarage 0.6.0, Boats and Pics 0.4.0 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Build 13 garage menus on Fold7](#game-comparison-on-fold7). [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. [In-car checks](#in-car-controls-and-idle-redraws) covered driving inputs and idle menu repairs. Verify payouts, physical gamepad input and garage transactions separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | [In-game search and switching between Palmshift and TRAP](#palmshift-search-with-trap-installed) passed with a desktop keyboard and on [Fold7 over Wi-Fi](#fold7-search-and-message-previews). Replays cover expiring offers and hold actions. Check REDMAGIC and live offers during search. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1 | Replays cover 911 prompts and list selection. Verify physical priority. | Check call and launcher ownership per port. |
+| Heist Hotline 0.4.1 | [Contacts and outgoing calls on Fold7](#heist-hotline-and-contacts-on-pengvin) passed with the mod loaded. Yasmani was locked. | No port verified here. |
 | Grand Land Lord 0.1.1-pengvin.1 | [Keyboard and Fold7 over Wi-Fi](#grand-land-lord-on-pengvin) opened listings and floor plans. Use game controls for transactions. | No port verified here. |
 | Phone Maps 0.3.2 | [Game controls and optional direct touch on Fold7](#phone-maps-on-pengvin) passed for aim, pin, rotation, clear and exit. Zoom and Follow passed by touch. REDMAGIC pending. | PengVIn adapter only. No other runner verified. |
 | Flatbed Bros 2026.12.29-5.pengvin.1 | [Fold7 in PengVIn](#flatbed-bros-on-pengvin) opened vehicles, garages and ads. Game controls handle orders, renames and the Scooter Bros switch. | The separate Flatbed Bros 2026.12.27 build is unverified. |
@@ -31,7 +32,7 @@ We checked the [PengVIn catalog at 674a586](https://git.gtahub.st/pengvin-commun
 
 ### PengVIn changes to check
 
-- **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. [Do Not Disturb 0.1.0](#do-not-disturb-010) held the synthetic calls until release on Fold7. Check the same behavior on REDMAGIC. Heist Hotline 0.4.1 needs a contact and dial check.
+- **Input and calls.** Native Input 2.0.4 (`jf-touch`) adds mouse navigation. Check for double activation when switching between mouse and handset. [Do Not Disturb 0.1.0](#do-not-disturb-010) held the synthetic calls until release on Fold7. Check the same behavior on REDMAGIC. [Heist Hotline 0.4.1](#heist-hotline-and-contacts-on-pengvin) still needs a save with Yasmani and his armored truck mission completed.
 - **App registration and return.** Repeat [Phone Maps 0.3.2](#phone-maps-on-pengvin) on REDMAGIC. Repeat [Grand Land Lord 0.1.1-pengvin.1](#grand-land-lord-on-pengvin) on REDMAGIC. Check My Music 0.1.0. Verify the Apps list, overflow, focus, Back and return to the correct tile before testing actions that change a save.
 - **New versions.** The [FruitBridge launcher](#fruitbridge-032) recognizes the exact 0.3.2 and 0.2.2 scripts. Check live Wi-Fi pairing and call controls separately. See the [ViceNet 2.3.2 comparison](#vicenet-232). Recheck Real Florida Overhaul 3.2.1.
 - **Unchanged scripts.** VICEHUSTLING 1.7.1-pengvin.2 has the same menu, order and ring scripts as the tested .1 release. The phone module in VI-Stance 0.8.8-alpha.2 matches the pinned script, but the HUD and font scripts changed. Retest both native plugins in game before extending the supported versions.
@@ -49,6 +50,18 @@ The aVIary manifests mark both builds **untested** for the following versions un
 | Appearance and media | Real iPhone 1.3.3, Phone Wallpaper 1.0.0, Phone Camera 1.3.1, Gallery Exporter 1, Real Web Browser 0.9.6 | Check app mapping, rotations, camera handoff, text focus and return to the correct gallery item. |
 
 Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version records have empty build maps. Verify runner support separately and never use that pair as a combined test.
+
+## Heist Hotline and Contacts on PengVIn
+
+**Scope.** We built [Heist Hotline 0.4.1](https://github.com/ShuShuzinhuu/heist-hotline/tree/c67ae8aedfe91000609ea2188feb3709ae74ed85) with its locked dependencies. Its 46 tests passed. Four disposable runs used the same title 1.0.2.1, PengVIn 0.3.3 at `8462b442` with local renderer patches, VISE 1.2.2-pengvin.2, Palmshift RT 2.0.0-pengvin.1 and Heist Hotline binaries. The mod logged that it was ready in all four. We kept the default story requirements.
+
+**Baseline and regression.** Without Companion, the keyboard opened Wyman’s actions, dialed him and canceled with Back. On the Fold7 over Wi-Fi with preview 71, tapping K, B or W in All Contacts also opened the first matching contact’s actions. Dialing still required a separate tap. During the call, the handset showed “Loading”. A diagnostic run identified the extra Select sent after the game had already moved focus.
+
+**Build 72.** We repeated the test with the packaged PengVIn mod and the separate Android preview over LAN HTTPS without ADB forwarding. K selected Kat, B selected Billy and K returned to Kat. Tapping Kenton opened his actions and Back returned to Kenton. After a horizontal swipe, tapping W twice left Wyman’s actions closed. Tapping his name and then Call showed “Wyman” and “Calling…” on the Fold7 while the game showed “Dialing…”. The handset now says “Use game controls”. Game Back canceled the call and the handset returned to standby. The mirrored red hang-up icon is read-only on this screen.
+
+**Android build 73.** A signed emulator test found that the hint could linger after the host omitted it on the same screen. The fix refreshes the label, accessibility text and control sheet without changing input permissions. Upgrading from build 71 preserved pairing. The emulator verified that the hint appeared and cleared. Taps remained blocked throughout the read-only interval. The physical test above used build 72.
+
+**Remaining checks.** Wyman was the last contact on the available save. Yasmani appears after *Boobie Time* and the default offer requires *That’s Where the Money Is…*. Repeat with an eligible save to verify his offer, cancellation and mission flow. No purchase or mission was tested. The letter strip is recognized by its layout. Recheck other layouts, REDMAGIC and the shared Contacts code on Vodka separately.
 
 ## Grand Land Lord on PengVIn
 

@@ -156,6 +156,8 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if getattr(server, 'game_controls', False):
+            status['game_controls'] = True
         if getattr(server, 'catalog_search', None):
             status.update(confirm_touch=True, catalog_search=server.catalog_search)
         if hasattr(server, 'swipe_pages'):
@@ -429,6 +431,13 @@ def test_frame_handoff(f, pages):
     # through the timeout and keep the sheet open when ownership returns.
     f.menu_touch = f.touch = False
     f.view_only = True
+    # Native dialing is read-only. Its hint must clear on the same route
+    # when a host omits the optional field again.
+    f.game_controls = True
+    status(40)
+    wait_for(lambda: 'Use game controls' in views()['handle'].get('content-desc', ''))
+    tap_row()
+    f.game_controls = False
     status(40)
     tap_row()
     shell('input tap 540 2460')

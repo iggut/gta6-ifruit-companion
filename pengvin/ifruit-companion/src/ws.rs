@@ -859,11 +859,18 @@ mod tests {
         let requested = || bridge.status_json()["call_handoff"] == true;
         bridge.protect_call(true);
         assert!(!requested(), "native call alone");
+        let protected = bridge.status_json();
+        assert_eq!(protected["game_controls"], true);
+        assert_eq!(protected["view_only"], true);
+        assert_eq!(protected["touch"], false);
+        assert!(protected["phone_call"].is_null());
         bridge.protect_call(false);
+        assert!(bridge.status_json()["game_controls"].is_null());
         report(43);
         assert!(!requested(), "wait for the script thread to retire input");
         bridge.protect_call(true);
         assert!(requested());
+        assert!(bridge.status_json()["game_controls"].is_null());
         assert!(bridge.status_json()["phone_call"].is_null());
         assert!(bridge.status_json()["view_only"] == true);
         let other = bridge.latest.subscribe();

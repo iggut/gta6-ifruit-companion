@@ -68,6 +68,10 @@ For 500 ms after an explicit close, the host can report `ended_call_id` with the
 
 For [timed requests](VISE.md#standby-requests), `phone_offer` contains `id`, `revision`, `app`, `name`, `body`, `seconds` and `remaining_ms`. The seconds come from the mod. The shorter lifetime in milliseconds limits how long to display a card without an update. Send `{"t":"phone_offer","offer_id":14,"revision":3,"action":"later"}` on the same authenticated socket, using the current offer ID and revision. Valid actions are `accept`, `later` and `decline`. Clear the buttons on expiry, withdrawal, a call or disconnect. Never retry a tap on another card.
 
+### Contacts and outgoing game calls
+
+In **Phone → All Contacts**, tap a letter to jump to its first entry, then tap a name to open the action sheet. Swipe the letters sideways to reach the end of the alphabet. Tap **Call** to dial. When Android shows **Use game controls**, use the game keyboard or controller to hang up. The visible call picture does not grant remote call controls. Modded calls that provide PhoneComms actions have their own prompt.
+
 ## Third-party phone apps
 
 | How the app draws | What reaches the companion | Controls |
