@@ -201,7 +201,8 @@ final class StandbyNotices implements WsClient.Listener {
 
     // Keep receiving alerts during the stow queue and initial status
     // request. The standby card must stay hidden during the transition.
-    void waking(boolean alreadyOpen) {
+    void waking(boolean alreadyOpen, boolean dashboardEnabled) {
+        this.dashboardEnabled = dashboardEnabled;
         returnToVideo.clear();
         waking = true;
         clearDrive();
@@ -241,6 +242,7 @@ final class StandbyNotices implements WsClient.Listener {
     void stop() { stop(false); }
 
     void stop(boolean toStandby) {
+        waking = false;
         clearDrive();
         returnToVideo.clear();
         prompts.clear();
@@ -310,15 +312,19 @@ final class StandbyNotices implements WsClient.Listener {
         else if (opened) resumeVideo.accept(PhoneSession.Origin.GAME);
     }
 
-    // A mod can send a text before the game first draws the phone. Borrow
-    // only the preview view. The opening session still owns the connection.
+    // The opening session owns the connection. Borrow the standby views
+    // without handing off the socket or changing the pending wake.
     void waiting(CompanionClient.Status status, boolean feedback) {
         if (socket != null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (waking) {
+            if (status != null && status.waitingDrive()) refreshDrive(status, now);
+            else clearDrive();
+        }
         if (status == null || !status.waitingMessage()) {
             if (preview) clear();
             return;
         }
-        long now = SystemClock.elapsedRealtime();
         NoticeState.Change change = state.update(status, now);
         if (!state.visible(status, now)) {
             if (preview) clear();

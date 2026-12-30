@@ -34,7 +34,32 @@ public final class NoticeStateTest {
         require(state.update(snapshot(130, sms), 4130) == NoticeState.Change.HIDE, "expired en route");
     }
 
+    private static void waitingDashboard() {
+        CompanionClient.Status s = snapshot(50, null);
+        s.drive = new Handset.Drive(620, 340, 0, 3000);
+        require(!s.waitingDrive(), "require authenticated dashboard capability");
+        s.driveCapable = true;
+        require(s.waitingDrive(), "vehicle updates with controls and viewer unavailable");
+        s.viewer = true;
+        require(s.waitingDrive(), "viewer present while game map is open");
+        s.promptPresent = true;
+        require(!s.waitingDrive(), "prompt takes priority");
+        s.promptPresent = false;
+        s.callHandoff = true;
+        require(!s.waitingDrive(), "call handoff takes priority");
+        s.callHandoff = false;
+        s.stowing = true;
+        require(!s.waitingDrive(), "stowing belongs to standby");
+        s.stowing = false;
+        s.phoneVisible = true;
+        require(!s.waitingDrive(), "opening game phone takes priority");
+        s.phoneVisible = false;
+        s.gameHooked = true;
+        require(s.waitingDrive(), "keep guidance until the game phone actually appears");
+    }
+
     public static void main(String[] args) {
+        waitingDashboard();
         NoticeState state = new NoticeState();
         CompanionClient.Notice call = CompanionClient.Notice.from(4, 10000, "call", "Marina", "");
         CompanionClient.Notice sms = CompanionClient.Notice.from(5, 4000, "notice", "Test", "Hello");

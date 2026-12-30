@@ -1,8 +1,47 @@
-# Driving without background alerts · build 42
+# Driving without background alerts
 
 [Set up the dashboard](driving.md) · [Test the signed app](../android/tests/dashboard_emulator.py)
 
 A player who declines notifications can still see vehicle speed, turns and the remaining distance while iFruit is open. **Driving dashboard on standby** defaults to on. It does not grant notification access, enable background alerts or change the follow setting.
+
+## Pairing with the game map open in build 66
+
+In [build 65](drive-fold.md#what-matched-the-host), both physical phones lacked the driving panel at first pairing. We reproduced that symptom with the signed APK in a disposable Android 16 foldable emulator. The opening session showed **Waiting for the game…** and accepted fresh vehicle readings, but only messages could appear before the first video frame.
+
+Build 66 uses the current authenticated session to show speed and guidance while the phone is hidden. It uses the same dashboard switch, units, expiry and prompt priority as standby. The app keeps waiting for the game phone and yields the display when it opens. There is no new subscription or permission.
+
+![Android build 66 showing a left turn in 61 m and 977 m remaining above Waiting for the game](images/drive-66-waiting.png)
+
+The screenshot uses synthetic guidance. To repeat the signed Android check, run the following from the repository root with the foldable emulator set up.
+
+```sh
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/dashboard_emulator.py --waiting
+```
+
+The test opens the bundled APK through the local relay with notifications denied. It checks guidance with and without a video viewer, changing units, vehicle exit, the dashboard switch, and the size, label visibility and separation of the four standby buttons. A single 150 ms ready pulse between unavailable states caused no wake. Once controls returned, the fixture recorded one unlock and the panel yielded to video.
+
+The signed build 65 to 66 upgrade kept pairing, miles and notification denial in the foldable emulator. The foreground test also covered a missing viewer, backgrounding, a disconnect and vehicle exit. The compact test restored directions after calls and offers at 200% text in 960 × 840, 1080 × 960 and 1728 × 930 windows.
+
+### Closing the map on PengVIn
+
+An early build 66 preview displayed directions on both phones but stalled on **Tap to reconnect** after closing the map. The host reported controls available for one poll, unavailable again, then available. Tapping reconnect on one phone opened the game phone. The trace alone cannot identify exactly when the game received the original command.
+
+After seeing fresh vehicle status with controls unavailable, the revised app waits for ready snapshots at least 350 ms apart before requesting a native phone wake. An intervening unavailable status resets the wait. This adds a short delay after a map interruption. A normal launch with controls already available skips the delay. The app retains fresh guidance during the wait and keeps the existing protection against duplicate wake requests.
+
+We repeated four closes on December 29, 2026. Both phones used the same PengVIn game. Each row represents **one shared game transition**.
+
+| Starting state | First brief ready poll | Sustained ready from | First visible phone poll | Both dashboards after stowing |
+| --- | ---: | ---: | ---: | --- |
+| Preview update | 227,546 ms | 228,820 ms | 229,547 ms | Direct to pin, ahead right, 1.0 km |
+| Both apps restarted, pin replaced | 267,923 ms | 269,198 ms | 269,743 ms | Left in 61 m, 648 m remaining |
+| Fresh pairing with an active route | 308,565 ms | 309,834 ms | 310,561 ms | Left in 61 m, 554 m remaining |
+| Fresh pairing without a pin, then pin added | 362,705 ms | 363,978 ms | 364,704 ms | Left in 61 m, 1.3 km remaining |
+
+The game phone opened automatically all four times. These times are offsets in the [host trace](drive-wait-pg.csv.gz), sampled approximately every 182 ms. They cannot measure touch latency or count wake commands from each phone. We stowed the game phone through the host after each opening. On the last run, both handsets initially showed **Set a waypoint** twice with the map still open, then changed to the new turn before the game resumed.
+
+All 20 [accessibility readings](drive-wait-screens.csv) matched a host poll in their own capture window. Run `bash android/tests/run.sh` to replay them through the Android dashboard formatter. The same test feeds the four readiness transitions into Android’s wake logic with a simulated viewer. It uses the host poll times as receipt times, so it checks the decision independently of handset delivery delays. The earlier build 65 discrepancies remain in the [original replay](drive-fold.md#what-matched-the-host).
+
+The physical phones used removable previews with the final Android bytecode and resources, a separate application ID and a temporary signing key. The desktop ran the earlier build 66 package during this Android-only revision. We used pinned Wi-Fi sessions with notifications denied, wireless ADB on Fold7 and USB on REDMAGIC, without port forwarding. The game ran in a copied profile. Afterward we removed the previews and verified the app inventories, recordings and 108 original save hashes. This test did not cover a physical fold, live Vodka map recovery or sustained driving during startup.
 
 ## How the connection works
 
@@ -13,6 +52,8 @@ With the dashboard enabled, the foreground listener takes readings directly from
 When the user has enabled background alerts, the service maintains its own subscription for notifications. An older host without foreground standby support can still supply the panel through that service. A periodic service refresh cannot override an active foreground subscription.
 
 ## Android 16 checks
+
+The following emulator and physical results cover the earlier build 42 standby behavior.
 
 The signed app came from a local native relay in a disposable emulator. In the `--foreground` case the test denied notification access, checked that background alerts were off and verified that no notification or handset service appeared.
 

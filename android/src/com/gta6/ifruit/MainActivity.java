@@ -1127,7 +1127,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         editing = sleeping = false;
-        notices.waking(origin != PhoneSession.Origin.HANDSET);
+        notices.waking(origin != PhoneSession.Origin.HANDSET, prefs.getBoolean("dashboard", true));
         standbyCapable = false;
         hideKeyboard();
         setup.setVisibility(View.GONE);

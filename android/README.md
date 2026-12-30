@@ -95,6 +95,8 @@ Previews stay off the camera, protected screens and menus that are still loading
 
 ## In-app standby with background alerts off
 
+If you pair or open the app while the game map is open, **Waiting for the game…** refers to phone controls. You can still see [speed and navigation](../docs/driving.md) while the game sends fresh vehicle data. Tap the panel to change units. Close the map to finish opening the phone. Stow it in the game to keep using the dashboard.
+
 After you put iFruit away, leave the Android app open to see brief message previews and incoming call alerts from PengVIn. Texts can also appear on **Waiting for the game…** before you open iFruit for the first time. Long messages use the space between the clock and the wake prompt. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. On standby, tap the wallpaper to wake iFruit.
 
 **Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. For outgoing PhoneComms calls, tap **Cancel** while dialing or **End call** once connected. The timer follows the game when the host supplies it. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.

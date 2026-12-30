@@ -212,6 +212,13 @@ public final class CompanionClient {
                     && notice != null && !notice.call;
         }
 
+        // The game map can pause phone controls while vehicle status stays live.
+        // A viewer is needed to wake the phone, not to read the dashboard.
+        boolean waitingDrive() {
+            return driveCapable && !phoneVisible && !stowing
+                    && !promptPresent && !callHandoff;
+        }
+
         boolean waitingMessage() { return !gameHooked && !phoneVisible && plainMessage(); }
 
         boolean liveMessage() { return gameHooked && phoneVisible && plainMessage(); }

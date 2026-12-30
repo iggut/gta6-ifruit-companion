@@ -435,6 +435,107 @@ def compact_prompts(f, panel, no_service):
     assert not f.events
 
 
+def waiting(f, port, code, local, apk):
+    """Open directly onto a paused game map with fresh authenticated status."""
+    shell('settings put secure immersive_mode_confirmations confirmed')
+    shell('wm density 420')
+    posture(False)
+    shell('wm dismiss-keyguard')
+    adb('install', '--no-incremental', '-r', apk)
+    adb('reverse', 'tcp:' + port, 'tcp:' + port)
+    permission = 'android.permission.POST_NOTIFICATIONS'
+    shell('pm set-permission-flags', APP, permission, 'user-fixed')
+    f.ws = f.drive_dashboard = f.standby_notices = f.viewer = True
+    f.ready = f.visible = False
+    parked = dict(vehicle=True, vehicle_mps=0, remaining_ms=3000)
+    f.drive = parked
+    shell('am', 'start', '-W', '-n', APP + '/.MainActivity', '--es', 'host',
+          'http://127.0.0.1:' + port, '--es', 'token', 'fixture-0123456789', '--es', 'pin', '1234')
+    tap(views()['connectBtn'])
+    wait_for(lambda: f.ws_connections, timeout=15)
+    stop = threading.Event()
+
+    pulse = threading.Event()
+
+    def update():
+        while not stop.wait(.35):
+            if f.ws_connection not in f.ws_closed:
+                try:
+                    status = dict(emulator.Fixture.status(f), t='status')
+                    if pulse.is_set():
+                        # A single ready status between the two map-close transitions.
+                        push_json(f, dict(status, game_hooked=True))
+                        time.sleep(.15)
+                        pulse.clear()
+                    push_json(f, status)
+                except OSError:
+                    pass
+
+    def panel(text):
+        ui = views()
+        assert ui['status'].get('text') == 'Waiting for the game…'
+        assert not f.events and 'handle' not in ui, f.events
+        if text:
+            assert 'driveInfo' in ui, ('missing waiting dashboard', text)
+            assert text in ui['driveInfo'].get('content-desc', ''), ui['driveInfo'].attrib
+        else:
+            assert 'driveInfo' not in ui
+        return ui
+
+    worker = threading.Thread(target=update, daemon=True)
+    worker.start()
+    try:
+        wait_for(lambda: views()['status'].get('text') == 'Waiting for the game…')
+        capture('waiting-map')
+        panel('0 kilometres per hour. Set a waypoint')
+        f.drive = dict(parked, distance=620, bearing=340, road_m=977, turn='left', turn_m=61)
+        time.sleep(.7)
+        route = panel('Turn left in 61 m')
+        capture('waiting-turn')
+        check_actions(route, 420, emulator.screenshot())
+        tap(route['driveInfo'])
+        panel('Turn left in 200 ft')
+        f.drive = dict(vehicle=False)
+        time.sleep(.7)
+        panel(None)
+        f.viewer = f.standby_notices = False
+        f.drive = parked
+        time.sleep(.7)
+        panel('0 miles per hour. Set a waypoint')
+        assert not f.bad_auth and f.upgrades == 1 and not ids()
+        assert permission + ': granted=false' in shell('dumpsys package ' + APP)
+        print('Fresh guidance during startup with and without a viewer, no wake or notification', flush=True)
+        f.viewer = True
+        pulse.set()
+        wait_for(lambda: not pulse.is_set())
+        time.sleep(.7)
+        panel('0 miles per hour. Set a waypoint')
+        print('Brief ready signal did not spend the wake', flush=True)
+        f.ready = True
+        wait_for(lambda: 'handle' in views(), timeout=18)
+        assert 'driveInfo' not in views()
+        assert [path for path, _ in f.events] == ['/api/unlock'], f.events
+        print('One normal wake after controls returned, dashboard yielded to video', flush=True)
+        f.ready = f.visible = False
+        wait_for(lambda: 'standbySetup' in views())
+        tap(views()['standbySetup'])
+        ui = views()
+        if 'chkDashboard' not in ui:
+            shell('input swipe 540 1970 540 1280 450')
+            ui = views()
+        assert ui['chkDashboard'].get('checked') == 'true'
+        tap(ui['chkDashboard'])
+        f.events.clear()
+        tap(views()['connectBtn'])
+        wait_for(lambda: views()['status'].get('text') == 'Waiting for the game…')
+        panel(None)
+        assert f.drive == parked and f.ws_connection not in f.ws_closed
+        print('Dashboard opt-out honored during a new wait', flush=True)
+    finally:
+        stop.set()
+        worker.join(2)
+
+
 def foreground(f, port, code, local, apk, *, compact=False):
     """No notification grant, foreground service, second connection or wake input."""
     shell('settings put secure immersive_mode_confirmations confirmed')
@@ -544,7 +645,7 @@ def foreground(f, port, code, local, apk, *, compact=False):
         wait_for(lambda: f.streams > streams)
         f.drive = dict(route, turn='keep_right', turn_m=140)
         panel('Keep right in 459 ft')
-        assert views()['status'].get('text') == 'Tap to wake'
+        wait_for(lambda: views()['status'].get('text') == 'Tap to wake')
         assert not f.events, f.events
         streams = f.streams
         print('Missing viewer returned to live guidance without a game command', flush=True)
@@ -601,9 +702,12 @@ if __name__ == '__main__':
     variant.add_argument('--large-text', action='store_true', help='exercise 200% text and touch bounds')
     variant.add_argument('--fold', action='store_true', help='exercise the disposable foldable AVD')
     variant.add_argument('--foreground', action='store_true', help='test without notification permission')
+    variant.add_argument('--waiting', action='store_true', help='pair while game controls are unavailable')
     variant.add_argument('--compact', action='store_true', help='test prompts in short, narrow windows')
     args = parser.parse_args()
-    if args.compact:
+    if args.waiting:
+        emulator.main(waiting, profile='pixel_9_pro_fold')
+    elif args.compact:
         emulator.main(lambda *params: foreground(*params, compact=True), profile='pixel_9_pro_fold')
     elif args.foreground:
         emulator.main(foreground, profile='pixel_9_pro_fold')

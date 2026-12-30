@@ -19,7 +19,29 @@ public class DriveTraceTest {
         return field.isEmpty() ? Double.NaN : Double.parseDouble(field);
     }
 
+    // Replay host polling times as synthetic receipt times. This checks the wake
+    // decision even with a viewer ready throughout, independently of Wi-Fi jitter.
+    private static void mapClose(TreeMap<Integer, CompanionClient.Status> trace,
+                                 int pulse, int stable, int visible) {
+        PhoneSession session = new PhoneSession("", "", "");
+        if (!trace.get(pulse).gameHooked || !trace.get(stable).gameHooked)
+            throw new AssertionError("Missing ready transition " + pulse);
+        for (var sample : trace.subMap(pulse - 1000, true, visible, false).entrySet()) {
+            int t = sample.getKey();
+            CompanionClient.Status s = sample.getValue();
+            if (!s.waitingDrive() || s.driveDeadline() <= t)
+                throw new AssertionError("Missing guidance before wake " + t);
+            if (session.needsWake(s, t)) {
+                if (t < stable + 350 || session.wakeSent)
+                    throw new AssertionError("Premature or repeated wake " + t);
+                session.wakeSent = true;
+            }
+        }
+        if (!session.wakeSent) throw new AssertionError("No wake before " + visible);
+    }
+
     private static TreeMap<Integer, String> readings(String run) throws IOException {
+        TreeMap<Integer, CompanionClient.Status> waiting = new TreeMap<>();
         TreeMap<Integer, String> result = new TreeMap<>();
         Path path = DOCS.resolve("drive-" + run + ".csv.gz");
         try (BufferedReader in = new BufferedReader(new InputStreamReader(
@@ -42,7 +64,21 @@ public class DriveTraceTest {
                 Handset.Drive drive = new Handset.Drive(number(f[9]), number(f[10]), number(f[8]),
                         ttl, number(f[7]), number(f[11]), f[12], number(f[13]));
                 result.put(t, new Handset.Drive.Display(drive, false).description);
+                if (run.equals("wait-pg")) {
+                    CompanionClient.Status s = new CompanionClient.Status();
+                    s.drive = drive;
+                    s.gameHooked = f[2].equals("1");
+                    s.viewer = s.batchInput = s.driveCapable = true;
+                    s.receivedAt = t;
+                    waiting.put(t, s);
+                }
             }
+        }
+        if (run.equals("wait-pg")) {
+            mapClose(waiting, 227546, 228820, 229547);
+            mapClose(waiting, 267923, 269198, 269743);
+            mapClose(waiting, 308565, 309834, 310561);
+            mapClose(waiting, 362705, 363978, 364704);
         }
         return result;
     }
@@ -54,7 +90,10 @@ public class DriveTraceTest {
             HashSet<String> seen = new HashSet<>();
             int descriptions = 0, images = 0, mismatches = 0;
             for (String row : observations) {
-                String[] f = row.split(",", -1);
+                // Only the last field can contain commas (direct waypoint bearings).
+                String[] f = row.split(",", 7);
+                if (f[6].startsWith("\"") && f[6].endsWith("\""))
+                    f[6] = f[6].substring(1, f[6].length() - 1);
                 if (!f[0].equals(game) || !f[2].equals(device)) continue;
                 if (!seen.add(f[1])) throw new AssertionError("Duplicate trial " + row);
                 int start = Integer.parseInt(f[4]), end = Integer.parseInt(f[5]);
@@ -91,6 +130,7 @@ public class DriveTraceTest {
         replay("switch", "pg", 10, 3);
         replay("switch", "vod", 12, 5);
         replay("fold", "pg", 24, 3);
-        System.out.println("Drive replay verified 111 in-window matches and 3 documented differences");
+        replay("wait", "pg", 10, 0);
+        System.out.println("Drive replay verified 131 in-window matches and 3 documented differences");
     }
 }

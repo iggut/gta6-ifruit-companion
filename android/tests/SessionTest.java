@@ -790,6 +790,26 @@ public class SessionTest {
     }
 
     private static void missingViewer() {
+        PhoneSession paused = new PhoneSession("", "", "");
+        CompanionClient.Status map = driving(10);
+        map.gameHooked = false;
+        map.viewer = true;
+        if (paused.needsWake(map, 10)) throw new AssertionError("wake while paused");
+        CompanionClient.Status ready = driving(400);
+        ready.viewer = true;
+        if (paused.needsWake(ready, 400) || paused.needsWake(ready, 850))
+            throw new AssertionError("first ready snapshot or repeated stale status spent wake");
+        map = driving(900);
+        map.gameHooked = false;
+        if (paused.needsWake(map, 900)) throw new AssertionError("map transition");
+        ready.receivedAt = 1600;
+        if (paused.needsWake(ready, 1600)) throw new AssertionError("readiness did not reset");
+        ready.receivedAt = 1950;
+        if (!paused.needsWake(ready, 1950)) throw new AssertionError("controls did not recover");
+        paused.wakeSent = true;
+        ready.receivedAt = 2450;
+        if (paused.needsWake(ready, 2450)) throw new AssertionError("duplicate wake after map");
+
         // Case 15 uses a legacy client against a host that also supports headers.
         for (int i = 0; i < 16; i++) {
             PhoneSession session = new PhoneSession(new CompanionClient("", "", "", i == 15),

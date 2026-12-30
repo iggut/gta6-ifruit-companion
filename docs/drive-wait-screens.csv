@@ -1,0 +1,21 @@
+runner,trial,device,source,start_ms,end_ms,dashboard
+pg,revised-restow,Fold7,accessibility,237160,239179,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,revised-restow,REDMAGIC,accessibility,237140,239262,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,restart-1,Fold7,accessibility,258201,260223,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,restart-1,REDMAGIC,accessibility,258155,260320,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,changed,Fold7,accessibility,265152,267177,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,changed,REDMAGIC,accessibility,265129,267237,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,restow-1,Fold7,accessibility,277519,280180,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,restow-1,REDMAGIC,accessibility,277518,279655,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,fresh-route,Fold7,accessibility,305814,307846,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-route,REDMAGIC,accessibility,305816,307952,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-restow,Fold7,accessibility,318249,320261,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-restow,REDMAGIC,accessibility,318147,320261,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,blank-map,Fold7,accessibility,348411,350434,0 kilometres per hour. Set a waypoint
+pg,blank-map,REDMAGIC,accessibility,348400,350579,0 kilometres per hour. Set a waypoint
+pg,blank-repeat,Fold7,accessibility,352989,355015,0 kilometres per hour. Set a waypoint
+pg,blank-repeat,REDMAGIC,accessibility,352944,355046,0 kilometres per hour. Set a waypoint
+pg,final-route,Fold7,accessibility,359895,361914,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-route,REDMAGIC,accessibility,359856,362012,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-restow,Fold7,accessibility,372266,374319,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-restow,REDMAGIC,accessibility,372226,374337,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining

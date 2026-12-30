@@ -59,6 +59,8 @@ final class PhoneSession {
     private boolean fruitBowlAimActive; // command executor only
     private long stillSince;
     private long missingViewerSince, previousDriveDeadline;
+    private boolean waitingForMap;
+    private long controlsReadySince = -1;
     private int lastCounter = -1;
     private boolean fruitBowlFramesAdvancing;
 
@@ -328,7 +330,19 @@ final class PhoneSession {
 
     // Called on the UI thread. A video timeout after the first frame is never a wake command.
     boolean needsWake(CompanionClient.Status s, long now) {
-        if (!active || phoneWasOpen() || s.stowing || !s.nativeControls() || !s.gameHooked) return false;
+        if (!active || phoneWasOpen()) return false;
+        // The map can report a brief ready state between its two closing
+        // transitions. Confirm recovery before spending the single wake.
+        if (s.batchInput && !s.gameHooked && s.waitingDrive() && s.driveDeadline() > now)
+            waitingForMap = true;
+        if (s.stowing || !s.nativeControls() || !s.gameHooked) {
+            controlsReadySince = -1;
+            return false;
+        }
+        if (waitingForMap && s.batchInput) {
+            if (controlsReadySince < 0) controlsReadySince = s.receivedAt;
+            if (s.receivedAt - controlsReadySince < 350) return false;
+        }
         if (!s.batchInput && s.frames != lastCounter) {
             fruitBowlFramesAdvancing = lastCounter >= 0 && s.frames > lastCounter;
             lastCounter = s.frames;
