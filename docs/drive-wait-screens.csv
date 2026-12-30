@@ -1,21 +1,125 @@
-runner,trial,device,source,start_ms,end_ms,dashboard
-pg,revised-restow,Fold7,accessibility,237160,239179,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
-pg,revised-restow,REDMAGIC,accessibility,237140,239262,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
-pg,restart-1,Fold7,accessibility,258201,260223,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
-pg,restart-1,REDMAGIC,accessibility,258155,260320,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
-pg,changed,Fold7,accessibility,265152,267177,0 kilometres per hour. Turn left in 61 m · 648 m remaining
-pg,changed,REDMAGIC,accessibility,265129,267237,0 kilometres per hour. Turn left in 61 m · 648 m remaining
-pg,restow-1,Fold7,accessibility,277519,280180,0 kilometres per hour. Turn left in 61 m · 648 m remaining
-pg,restow-1,REDMAGIC,accessibility,277518,279655,0 kilometres per hour. Turn left in 61 m · 648 m remaining
-pg,fresh-route,Fold7,accessibility,305814,307846,0 kilometres per hour. Turn left in 61 m · 554 m remaining
-pg,fresh-route,REDMAGIC,accessibility,305816,307952,0 kilometres per hour. Turn left in 61 m · 554 m remaining
-pg,fresh-restow,Fold7,accessibility,318249,320261,0 kilometres per hour. Turn left in 61 m · 554 m remaining
-pg,fresh-restow,REDMAGIC,accessibility,318147,320261,0 kilometres per hour. Turn left in 61 m · 554 m remaining
-pg,blank-map,Fold7,accessibility,348411,350434,0 kilometres per hour. Set a waypoint
-pg,blank-map,REDMAGIC,accessibility,348400,350579,0 kilometres per hour. Set a waypoint
-pg,blank-repeat,Fold7,accessibility,352989,355015,0 kilometres per hour. Set a waypoint
-pg,blank-repeat,REDMAGIC,accessibility,352944,355046,0 kilometres per hour. Set a waypoint
-pg,final-route,Fold7,accessibility,359895,361914,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
-pg,final-route,REDMAGIC,accessibility,359856,362012,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
-pg,final-restow,Fold7,accessibility,372266,374319,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
-pg,final-restow,REDMAGIC,accessibility,372226,374337,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+runner,trial,device,source,start_ms,end_ms,units,dashboard
+pg,revised-restow,Fold7,accessibility,237160,239179,km,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,revised-restow,REDMAGIC,accessibility,237140,239262,km,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,restart-1,Fold7,accessibility,258201,260223,km,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,restart-1,REDMAGIC,accessibility,258155,260320,km,"0 kilometres per hour. Direct to waypoint, Ahead right, 1.0 km"
+pg,changed,Fold7,accessibility,265152,267177,km,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,changed,REDMAGIC,accessibility,265129,267237,km,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,restow-1,Fold7,accessibility,277519,280180,km,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,restow-1,REDMAGIC,accessibility,277518,279655,km,0 kilometres per hour. Turn left in 61 m · 648 m remaining
+pg,fresh-route,Fold7,accessibility,305814,307846,km,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-route,REDMAGIC,accessibility,305816,307952,km,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-restow,Fold7,accessibility,318249,320261,km,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,fresh-restow,REDMAGIC,accessibility,318147,320261,km,0 kilometres per hour. Turn left in 61 m · 554 m remaining
+pg,blank-map,Fold7,accessibility,348411,350434,km,0 kilometres per hour. Set a waypoint
+pg,blank-map,REDMAGIC,accessibility,348400,350579,km,0 kilometres per hour. Set a waypoint
+pg,blank-repeat,Fold7,accessibility,352989,355015,km,0 kilometres per hour. Set a waypoint
+pg,blank-repeat,REDMAGIC,accessibility,352944,355046,km,0 kilometres per hour. Set a waypoint
+pg,final-route,Fold7,accessibility,359895,361914,km,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-route,REDMAGIC,accessibility,359856,362012,km,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-restow,Fold7,accessibility,372266,374319,km,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+pg,final-restow,REDMAGIC,accessibility,372226,374337,km,0 kilometres per hour. Turn left in 61 m · 1.3 km remaining
+vod,pairing-map,Fold7,accessibility,47524,49553,km,
+vod,pairing-map,REDMAGIC,accessibility,47527,49629,km,
+vod,first-pin,Fold7,accessibility,57021,59063,km,
+vod,first-pin,REDMAGIC,accessibility,56974,59094,km,
+vod,ready,Fold7,accessibility,91462,93487,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,ready,REDMAGIC,accessibility,91482,93604,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-1,Fold7,accessibility,100335,102369,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-1,REDMAGIC,accessibility,100322,102450,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-2,Fold7,accessibility,103278,105308,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-2,REDMAGIC,accessibility,103267,105423,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-3,Fold7,accessibility,106320,108353,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-3,REDMAGIC,accessibility,106332,108487,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-4,Fold7,accessibility,109376,111408,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-4,REDMAGIC,accessibility,109387,112048,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-5,Fold7,accessibility,112777,114735,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-5,REDMAGIC,accessibility,112885,115035,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-6,Fold7,accessibility,115858,117888,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-6,REDMAGIC,accessibility,115877,118004,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-7,Fold7,accessibility,118804,120828,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-7,REDMAGIC,accessibility,118821,120989,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-8,Fold7,accessibility,121822,123859,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-8,REDMAGIC,accessibility,121816,123933,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-9,Fold7,accessibility,124792,126817,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-9,REDMAGIC,accessibility,124771,126901,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-10,Fold7,accessibility,127800,129840,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-10,REDMAGIC,accessibility,127822,129931,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-11,Fold7,accessibility,130797,132826,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-11,REDMAGIC,accessibility,130762,132895,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-12,Fold7,accessibility,133787,135814,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-12,REDMAGIC,accessibility,133770,135958,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-13,Fold7,accessibility,136838,138876,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-13,REDMAGIC,accessibility,136859,139000,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-14,Fold7,accessibility,139835,141866,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-14,REDMAGIC,accessibility,139836,141954,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-15,Fold7,accessibility,142774,144805,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-15,REDMAGIC,accessibility,142769,144928,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-16,Fold7,accessibility,145819,147845,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-16,REDMAGIC,accessibility,145833,147973,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-17,Fold7,accessibility,148949,150966,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-17,REDMAGIC,accessibility,148939,151095,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-18,Fold7,accessibility,152044,154072,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-18,REDMAGIC,accessibility,152022,154179,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-19,Fold7,accessibility,155136,157167,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-19,REDMAGIC,accessibility,155072,157205,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-20,Fold7,accessibility,158025,160060,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-20,REDMAGIC,accessibility,158057,160195,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-21,Fold7,accessibility,161072,163127,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-21,REDMAGIC,accessibility,161050,163200,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-22,Fold7,accessibility,164089,166122,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-22,REDMAGIC,accessibility,164089,166229,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-23,Fold7,accessibility,167097,170646,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-23,REDMAGIC,accessibility,167130,169270,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-24,Fold7,accessibility,171464,173576,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-24,REDMAGIC,accessibility,171506,173622,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-25,Fold7,accessibility,174439,176477,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-25,REDMAGIC,accessibility,174448,176572,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-27,Fold7,accessibility,182562,184606,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-27,REDMAGIC,accessibility,182628,184773,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-28,Fold7,accessibility,185600,187647,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-28,REDMAGIC,accessibility,185611,187765,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-29,Fold7,accessibility,188567,190625,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-29,REDMAGIC,accessibility,188592,190749,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-30,Fold7,accessibility,191606,193674,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-30,REDMAGIC,accessibility,191609,193731,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-31,Fold7,accessibility,194566,196634,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-31,REDMAGIC,accessibility,194576,196711,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-32,Fold7,accessibility,197600,199657,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-32,REDMAGIC,accessibility,197593,199732,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-33,Fold7,accessibility,200633,202672,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-33,REDMAGIC,accessibility,200609,202719,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-34,Fold7,accessibility,203582,205627,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-34,REDMAGIC,accessibility,203578,205704,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-35,Fold7,accessibility,206549,208589,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-35,REDMAGIC,accessibility,206575,208729,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-36,Fold7,accessibility,209541,211571,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,sample-36,REDMAGIC,accessibility,209574,211692,km,0 kilometres per hour. Turn left in 61 m · 701 m remaining
+vod,returned,Fold7,accessibility,233329,235366,km,0 kilometres per hour. Turn left in 59 m · 699 m remaining
+vod,returned,REDMAGIC,accessibility,233330,235444,km,0 kilometres per hour. Turn left in 59 m · 699 m remaining
+vod,paused,Fold7,accessibility,244151,246187,km,
+vod,paused,REDMAGIC,accessibility,244155,246264,km,
+vod,changed,Fold7,accessibility,263883,265910,km,0 kilometres per hour. Turn left in 59 m · 3.4 km remaining
+vod,changed,REDMAGIC,accessibility,263867,266002,km,0 kilometres per hour. Turn left in 59 m · 3.4 km remaining
+vod,restarted,Fold7,accessibility,279711,281728,km,
+vod,restarted,REDMAGIC,accessibility,279677,281847,km,
+vod,after-restart,Fold7,accessibility,300831,302864,km,0 kilometres per hour. Turn left in 59 m · 3.4 km remaining
+vod,after-restart,REDMAGIC,accessibility,300827,302946,km,0 kilometres per hour. Turn left in 59 m · 3.4 km remaining
+vod,approach,Fold7,accessibility,319376,322212,km,0 kilometres per hour. Turn left in 38 m · 3.4 km remaining
+vod,approach,REDMAGIC,accessibility,319344,322228,km,0 kilometres per hour. Turn left in 38 m · 3.4 km remaining
+vod,mixed,Fold7,accessibility,330873,332914,km,0 kilometres per hour. Turn left in 38 m · 3.4 km remaining
+vod,mixed,REDMAGIC,accessibility,330855,333014,mi,0 miles per hour. Turn left in 124 ft · 2.08 mi remaining
+vod,mixed-next,Fold7,accessibility,343983,346014,km,0 kilometres per hour. Turn left in 22 m · 3.3 km remaining
+vod,mixed-next,REDMAGIC,accessibility,343884,346013,mi,0 miles per hour. Turn left in 74 ft · 2.08 mi remaining
+vod,mixed-back,Fold7,accessibility,364468,366539,km,0 kilometres per hour. Turn right in 54 m · 3.4 km remaining
+vod,mixed-back,REDMAGIC,accessibility,364469,366629,mi,0 miles per hour. Turn right in 177 ft · 2.08 mi remaining
+vod,paused-again,Fold7,accessibility,377666,379691,km,
+vod,paused-again,REDMAGIC,accessibility,377642,379774,mi,
+vod,cold-again,Fold7,accessibility,387768,389803,km,
+vod,cold-again,REDMAGIC,accessibility,387714,389874,mi,
+vod,restored,Fold7,accessibility,401408,403441,km,0 kilometres per hour. Turn right in 54 m · 3.4 km remaining
+vod,restored,REDMAGIC,accessibility,401395,403545,mi,0 miles per hour. Turn right in 177 ft · 2.08 mi remaining
+vod,exited,Fold7,accessibility,415851,417893,km,
+vod,exited,REDMAGIC,accessibility,415805,417970,mi,
+vod,reentered,Fold7,accessibility,424451,426487,km,0 kilometres per hour. Turn right in 54 m · 3.4 km remaining
+vod,reentered,REDMAGIC,accessibility,424332,426503,mi,0 miles per hour. Turn right in 177 ft · 2.08 mi remaining

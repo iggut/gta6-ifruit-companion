@@ -40,9 +40,26 @@ public class DriveTraceTest {
         if (!session.wakeSent) throw new AssertionError("No wake before " + visible);
     }
 
-    private static TreeMap<Integer, String> readings(String run) throws IOException {
-        TreeMap<Integer, CompanionClient.Status> waiting = new TreeMap<>();
-        TreeMap<Integer, String> result = new TreeMap<>();
+    // Vodka stops publishing navigation on the map. The old reading must
+    // expire. A cold launch after that has no fresh vehicle to debounce.
+    private static void vodkaRestart(TreeMap<Integer, CompanionClient.Status> trace,
+                                     int paused, int expired, int restart, int ready) {
+        var before = trace.get(paused);
+        if (before.gameHooked || before.driveDeadline() < trace.lowerKey(expired)
+                || before.driveDeadline() > expired || trace.get(expired).drive != null)
+            throw new AssertionError("Unexpected vehicle expiry at " + expired);
+        PhoneSession cold = new PhoneSession("", "", "");
+        for (var s : trace.subMap(restart, true, ready, false).values()) {
+            if (s.drive != null || s.gameHooked || cold.needsWake(s, s.receivedAt))
+                throw new AssertionError("Stale route or early wake at " + s.receivedAt);
+        }
+        var resumed = trace.get(ready);
+        if (resumed.driveDeadline() <= ready || !cold.needsWake(resumed, ready))
+            throw new AssertionError("Cold launch missed the first ready snapshot at " + ready);
+    }
+
+    private static TreeMap<Integer, CompanionClient.Status> readings(String run) throws IOException {
+        TreeMap<Integer, CompanionClient.Status> result = new TreeMap<>();
         Path path = DOCS.resolve("drive-" + run + ".csv.gz");
         try (BufferedReader in = new BufferedReader(new InputStreamReader(
                 new GZIPInputStream(Files.newInputStream(path)), StandardCharsets.UTF_8))) {
@@ -55,46 +72,52 @@ public class DriveTraceTest {
                 String[] f = line.split(",", -1);
                 if (!f[3].equals("1") || !f[5].equals("0")) continue;
                 int t = Integer.parseInt(f[0]);
-                if (f[6].equals("0")) {
-                    result.put(t, "");
-                    continue;
-                }
-                int ttl = Integer.parseInt(f[4]);
-                if (ttl <= 0 || ttl > 3000) throw new AssertionError(line);
-                Handset.Drive drive = new Handset.Drive(number(f[9]), number(f[10]), number(f[8]),
-                        ttl, number(f[7]), number(f[11]), f[12], number(f[13]));
-                result.put(t, new Handset.Drive.Display(drive, false).description);
-                if (run.equals("wait-pg")) {
-                    CompanionClient.Status s = new CompanionClient.Status();
-                    s.drive = drive;
-                    s.gameHooked = f[2].equals("1");
-                    s.viewer = s.batchInput = s.driveCapable = true;
-                    s.receivedAt = t;
-                    waiting.put(t, s);
-                }
+                CompanionClient.Status s = new CompanionClient.Status();
+                s.gameHooked = f[2].equals("1");
+                s.viewer = s.batchInput = s.driveCapable = true;
+                s.receivedAt = t;
+                if (f[6].equals("1")) {
+                    int ttl = Integer.parseInt(f[4]);
+                    if (ttl <= 0 || ttl > 3000) throw new AssertionError(line);
+                    s.drive = new Handset.Drive(number(f[9]), number(f[10]), number(f[8]),
+                            ttl, number(f[7]), number(f[11]), f[12], number(f[13]));
+                } else if (!f[6].equals("0")) throw new AssertionError(line);
+                result.put(t, s);
             }
         }
         if (run.equals("wait-pg")) {
-            mapClose(waiting, 227546, 228820, 229547);
-            mapClose(waiting, 267923, 269198, 269743);
-            mapClose(waiting, 308565, 309834, 310561);
-            mapClose(waiting, 362705, 363978, 364704);
+            mapClose(result, 227546, 228820, 229547);
+            mapClose(result, 267923, 269198, 269743);
+            mapClose(result, 308565, 309834, 310561);
+            mapClose(result, 362705, 363978, 364704);
+        }
+        if (run.equals("wait-vod")) {
+            vodkaRestart(result, 266315, 269224, 279677, 282698);
+            vodkaRestart(result, 372198, 375111, 387714, 390797);
         }
         return result;
     }
 
+    private static String label(CompanionClient.Status s, boolean miles) {
+        return s.drive == null ? "" : new Handset.Drive.Display(s.drive, miles).description;
+    }
+
     private static void replay(String run, String game, int labels, int crops) throws IOException {
         List<String> observations = Files.readAllLines(DOCS.resolve("drive-" + run + "-screens.csv"));
-        TreeMap<Integer, String> trace = readings(run + "-" + game);
+        var trace = readings(run + "-" + game);
+        boolean hasUnits = observations.get(0).endsWith(",units,dashboard");
         for (String device : List.of("Fold7", "REDMAGIC")) {
             HashSet<String> seen = new HashSet<>();
             int descriptions = 0, images = 0, mismatches = 0;
             for (String row : observations) {
                 // Only the last field can contain commas (direct waypoint bearings).
-                String[] f = row.split(",", 7);
-                if (f[6].startsWith("\"") && f[6].endsWith("\""))
-                    f[6] = f[6].substring(1, f[6].length() - 1);
+                String[] f = row.split(",", hasUnits ? 8 : 7);
                 if (!f[0].equals(game) || !f[2].equals(device)) continue;
+                boolean miles = hasUnits && f[6].equals("mi");
+                if (hasUnits && !miles && !f[6].equals("km")) throw new AssertionError(row);
+                String field = f[f.length - 1];
+                String expectedLabel = field.startsWith("\"") && field.endsWith("\"")
+                        ? field.substring(1, field.length() - 1) : field;
                 if (!seen.add(f[1])) throw new AssertionError("Duplicate trial " + row);
                 int start = Integer.parseInt(f[4]), end = Integer.parseInt(f[5]);
                 // A capture can straddle updates. Only count polls inside its own window.
@@ -104,19 +127,21 @@ public class DriveTraceTest {
                 else if (f[3].equals("crop")) images++;
                 else throw new AssertionError(row);
 
+                boolean matches = window.values().stream().anyMatch(s -> expectedLabel.equals(label(s, miles)));
+
                 // Preserve the three observed discrepancies without widening other windows.
                 if (run.equals("fold") && f[1].equals("pairing-map")) {
-                    if (!f[6].isEmpty() || !window.values().stream().allMatch(
-                            "0 kilometres per hour. Set a waypoint"::equals))
+                    if (!expectedLabel.isEmpty() || !window.values().stream().allMatch(
+                            s -> "0 kilometres per hour. Set a waypoint".equals(label(s, miles))))
                         throw new AssertionError("Unexpected initial pairing state " + row);
                     mismatches++;
                 } else if (run.equals("fold") && f[1].equals("next") && device.equals("REDMAGIC")) {
-                    if (!f[6].equals("32 kilometres per hour. Set a waypoint")
-                            || !f[6].equals(trace.lowerEntry(start).getValue())
-                            || window.containsValue(f[6]))
+                    if (!expectedLabel.equals("32 kilometres per hour. Set a waypoint")
+                            || !expectedLabel.equals(label(trace.lowerEntry(start).getValue(), miles))
+                            || matches)
                         throw new AssertionError("Expected the preceding speed only for " + row);
                     mismatches++;
-                } else if (!window.containsValue(f[6])) {
+                } else if (!matches) {
                     throw new AssertionError("No matching dashboard during " + row);
                 }
             }
@@ -131,6 +156,7 @@ public class DriveTraceTest {
         replay("switch", "vod", 12, 5);
         replay("fold", "pg", 24, 3);
         replay("wait", "pg", 10, 0);
-        System.out.println("Drive replay verified 131 in-window matches and 3 documented differences");
+        replay("wait", "vod", 52, 0);
+        System.out.println("Drive replay verified 235 in-window matches and 3 documented differences");
     }
 }

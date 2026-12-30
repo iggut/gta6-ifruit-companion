@@ -12,7 +12,7 @@
 | Closed, 8–12 | 1080 × 2520 | No usable paired readings during the lock and unlock interval |
 | After unlocking, 13–14 | 1080 × 2520 | Left in 34 m, 951 m remaining |
 
-The trace cannot rule out a brief blank frame or establish continuous display while locked. The Fold7 used wireless ADB and the REDMAGIC used USB for inspection. Companion traffic used router Wi-Fi with no ADB port mappings. Both temporary build 65 apps kept the screen awake during testing, used separate application IDs from the regular installs and had notifications denied. This checks the packaged PengVIn plugin with a preview client. It leaves the signed APK, repeated cycles and a live Vodka fold to verify.
+The trace cannot rule out a brief blank frame or establish continuous display while locked. The Fold7 used wireless ADB and the REDMAGIC used USB for inspection. Companion traffic used router Wi-Fi with no ADB port mappings. Both temporary build 65 apps kept the screen awake during testing, used separate application IDs from the regular installs and had notifications denied. This checks the packaged PengVIn plugin with a preview client. The [build 66 Vodka check](standby-drive.md#live-vodka-recovery-in-build-66) also captured one physical fold and unlock with live guidance. Repeated instrumented cycles using the release-signed app remain to be verified on both runners.
 
 ### Longer route and recovery
 

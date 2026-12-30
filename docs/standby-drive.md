@@ -39,9 +39,37 @@ We repeated four closes on December 29, 2026. Both phones used the same PengVIn 
 
 The game phone opened automatically all four times. These times are offsets in the [host trace](drive-wait-pg.csv.gz), sampled approximately every 182 ms. They cannot measure touch latency or count wake commands from each phone. We stowed the game phone through the host after each opening. On the last run, both handsets initially showed **Set a waypoint** twice with the map still open, then changed to the new turn before the game resumed.
 
-All 20 [accessibility readings](drive-wait-screens.csv) matched a host poll in their own capture window. Run `bash android/tests/run.sh` to replay them through the Android dashboard formatter. The same test feeds the four readiness transitions into Android’s wake logic with a simulated viewer. It uses the host poll times as receipt times, so it checks the decision independently of handset delivery delays. The earlier build 65 discrepancies remain in the [original replay](drive-fold.md#what-matched-the-host).
+All 20 PengVIn [accessibility readings](drive-wait-screens.csv) matched a host poll in their own capture window. Run `bash android/tests/run.sh` to replay them through the Android dashboard formatter. The same test feeds the four readiness transitions into Android’s wake logic with a simulated viewer. It uses the host poll times as receipt times, so it checks the decision independently of handset delivery delays. The earlier build 65 discrepancies remain in the [original replay](drive-fold.md#what-matched-the-host).
 
-The physical phones used removable previews with the final Android bytecode and resources, a separate application ID and a temporary signing key. The desktop ran the earlier build 66 package during this Android-only revision. We used pinned Wi-Fi sessions with notifications denied, wireless ADB on Fold7 and USB on REDMAGIC, without port forwarding. The game ran in a copied profile. Afterward we removed the previews and verified the app inventories, recordings and 108 original save hashes. This test did not cover a physical fold, live Vodka map recovery or sustained driving during startup.
+The physical phones used removable previews with the final Android bytecode and resources, a separate application ID and a temporary signing key. The desktop ran the earlier build 66 package during this Android-only revision. We used pinned Wi-Fi sessions with notifications denied, wireless ADB on Fold7 and USB on REDMAGIC, without port forwarding. The game ran in a copied profile. Afterward we removed the previews and verified the app inventories, recordings and 108 original save hashes. This PengVIn run did not cover a physical fold or sustained driving during startup.
+
+### Live Vodka recovery in build 66
+
+On December 29, 2026, both phones followed the same vehicle in stock Vodka over router Wi-Fi. **Opening the map can clear the dashboard.** Vodka stopped refreshing the vehicle reading during a pause. Within about three seconds the last direction expired. Both phones cleared it and recovered current guidance after play resumed without pairing again.
+
+| Game and app state | Fold7 | REDMAGIC |
+| --- | --- | --- |
+| First pairing and pin set while paused | Waiting, no panel | Waiting, no panel |
+| Back in play, game phone stowed | Left in 61 m, 701 m remaining | Same |
+| Both apps returned from the background after the vehicle moved | Left in 59 m, 699 m remaining | Same |
+| Pin replaced, then both apps restarted on the paused map and play resumed | Left in 59 m, 3.4 km remaining | Same |
+| REDMAGIC switched to miles | Left in 38 m | Left in 124 ft |
+| After advancing | Left in 22 m | Left in 74 ft |
+| After reversing off the line | Right in 54 m, 3.4 km remaining | Right in 177 ft, 2.08 mi remaining |
+| Second restart and resume | Right in 54 m | Right in 177 ft |
+| Vehicle exit and re-entry | Cleared, then right in 54 m | Cleared, then right in 177 ft |
+
+At the first mixed-unit stop the desktop HUD read **123 ft**. Android rounded the host's 37.659 m to **124 ft**. This comparison checks Android against the host reading. The HUD's rounding rule is unknown.
+
+**Map recovery.** An initial automated sequence sent Escape twice and left the game paused. The expected standby screen was unavailable, so we excluded that attempt from the screen comparisons. Exiting the menu fully restored vehicle data. On two later trials we waited for the reading to expire, stopped and relaunched both apps and resumed play with one Escape. Both apps waited without displaying an old turn. The [host trace](drive-wait-vod.csv.gz) shows fresh data at 282,698 and 390,797 ms and the game phone visible at 282,880 and 390,980 ms respectively. Both devices showed the live controls. We stowed the phone from the host to check the dashboards.
+
+**Physical fold.** The tester reported guidance stayed visible or returned after unlocking on both cycles. The [display samples](drive-wait-vod-displays.csv) independently captured one complete cycle. The cover at 1080 × 2520 gave way to the inner display at 1968 × 2184 at 168,118 ms. The cover was locked at 178,594 ms and unlocked by 181,137 ms. Samples 24–25 on the inner display and 27–28 after unlocking showed the same left turn in 61 m. Sample 26 was unavailable during lock and excluded on both phones. Sampling cannot rule out a brief blank screen.
+
+**Replay.** Run `bash android/tests/run.sh` from the repository root. For each of the 104 [Vodka screen readings](drive-wait-screens.csv), the Android formatter matched at least one host poll inside the capture window. There were 52 readings per device, with 90 populated panels and 14 expected absences overall. Of the 104, 70 were repeated observations of the original turn during the fold check. The test also replays expiry and wake decisions for both restarts with a simulated viewer. Capture windows of roughly two seconds cannot establish display latency.
+
+All populated screen samples showed zero speed. Running `python3 scripts/benchmark/drive_trace.py docs/drive-wait-vod.csv.gz` compares speed with displacement during 31 moving intervals. The median absolute difference was 0.199 m/s and the 95th percentile was 1.409 m/s. Both values come from game data. Independent calibration, a full trip and recovery from a Wi-Fi outage remain unverified here.
+
+**Setup and cleanup.** The packaged build 66 VISE plugin ran in a new Proton Experimental 11.0 (20261209) prefix with copied settings, saves and a warm shader cache. This was one launch with an existing game profile. The desktop helper served the bundled signed APK. Both physical phones ran removable previews matching its bytecode and compiled resources, with a separate application ID and temporary signature. We used pinned QR sessions with notifications denied, wireless ADB on Fold7 and USB on REDMAGIC for inspection, and no port forwarding. After removing the previews we verified the original app inventories, recording lists, runner files, package checksums and 108 save hashes.
 
 ## How the connection works
 
