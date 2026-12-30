@@ -263,6 +263,13 @@ def verify_standalone_relay(kit):
                 f"Missing or stale standalone relay file: {name}")
 
 
+def verify_embedded_assets(payload, name):
+    """Catch outdated relay UI even when version and signed APK are unchanged."""
+    for filename in ("desktop.html", "setup.html", "web.html", "icon.svg", "apk.sha256"):
+        data = (NATIVE / "assets" / filename).read_bytes()
+        require(data and data in payload, f"Missing or stale {filename} in {name}")
+
+
 def verify():
     versions()
     for name in ASSETS:
@@ -285,11 +292,14 @@ def verify():
     for name in ("ifruit-relay-linux-x86_64", "ifruit-relay.py"):
         require(output(OUT / name, "--version") == VERSION, f"Wrong version in {name}")
     for name in ("ifruit-relay-linux-x86_64", "ifruit-relay-windows-x86_64.exe"):
-        require(signed in (OUT / name).read_bytes(), f"Wrong APK in {name}")
+        payload = (OUT / name).read_bytes()
+        require(signed in payload, f"Wrong APK in {name}")
+        verify_embedded_assets(payload, name)
     verify_pengvin()
     with zipfile.ZipFile(OUT / VISE) as z:
         plugin = z.read("plugins/ifruit-companion.asi")
         verify_build_paths(plugin, "VISE plugin")
+        verify_embedded_assets(plugin, "VISE plugin")
         require(
             signed in plugin and f"iFruit {VERSION} ready".encode() in plugin,
             "Stale ASI",

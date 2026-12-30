@@ -10,6 +10,8 @@ Use a Linux checkout with GitHub CLI signed in to the project, the [Android SDK 
 
 The standalone Vodka installer compiles the Go relay locally. The release verifier compares the archive’s Go sources, module files, bundled assets and QR license with the checkout. After changing the relay, rebuild the source ZIP along with the other artifacts. The [delivery test](delivery.md#reproducing-the-distinction) exercises the packaged Linux binary separately.
 
+The verifier also checks for the current desktop setup page, download page, browser companion, icon and APK checksum in the Linux and Windows relay binaries and the VISE plugin. PengVIn must contain the matching Linux relay. A mixed build with the earlier Windows relay passed the version, APK and regenerated checksum checks but lacked the [keyboard recovery fix](desktop-pairing.md#keyboard-recovery). The embedded asset check rejected that build. Run the [packaged setup test](development.md#verification) separately to check behavior.
+
 ## Check repeat packaging
 
 With the same checkout, build tools, compiled inputs and pinned signed APK, two packaging runs should produce identical distribution checksums. Run these commands in Bash from the project root. The output folders are separate from the release directory.
@@ -50,3 +52,5 @@ python3 scripts/test_packaged_upgrade.py "$PREVIOUS_BUILD" "$CURRENT_BUILD" --ma
 ```
 
 The test extracts the earlier PengVIn tree or copies its VISE plugin into each temporary profile. It checks status, uses the earlier tarball with `--previous` on PengVIn or the explicit `upgrade-manual` action for VISE, then repeats the regular install, rollback, reinstall, removal and restore checks. The input folders stay outside the temporary profile. For a release with its own installer, run the regular test too. See the [build 65 upgrade results](installer-recovery.md#upgrading-from-rc1).
+
+The December 29 build 67 packages with keyboard recovery passed the manual upgrade sequence on disposable Linux profiles for PengVIn, stock Vodka and experimental Bogdy from each of 0.8.0, 0.9.0 and 1.0.0-rc.1. The regular managed sequence also passed from RC1 and the preceding local build. VISE rejected a manually copied unpublished development plugin. Use the manager that installed such a plugin. These checks cover installation and recovery, leaving gameplay and native Windows to separate tests.

@@ -62,6 +62,22 @@ class ReleaseTests(unittest.TestCase):
                 release.verify_build_paths(b"event " + path + b"/source.rs", "VISE plugin")
         release.verify_build_paths(b"/target/out/runtime.rs /cargo/registry/src", "VISE plugin")
 
+    def test_same_version_relay_with_stale_setup(self):
+        assets = release.NATIVE / "assets"
+        names = ["desktop.html", "setup.html", "web.html", "icon.svg", "apk.sha256"]
+        for name in names:
+            (assets / name).write_bytes(f"current {name}".encode())
+        payload = b"same APK\0" + b"\0".join((assets / name).read_bytes() for name in names)
+        release.verify_embedded_assets(payload, "relay")
+        for name in names:
+            with self.subTest(name=name):
+                stale = payload.replace((assets / name).read_bytes(), b"old")
+                with self.assertRaisesRegex(SystemExit, f"{name} in relay"):
+                    release.verify_embedded_assets(stale, "relay")
+        (assets / "desktop.html").write_bytes(b"")
+        with self.assertRaisesRegex(SystemExit, "desktop.html"):
+            release.verify_embedded_assets(payload, "VISE")
+
     def test_missing_and_stale_packages(self):
         with self.assertRaisesRegex(SystemExit, "Missing"):
             release.verify()
