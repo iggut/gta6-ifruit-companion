@@ -201,6 +201,7 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
         gameplay,
         larp_gpu::pipeline::holding_input(),
         larp_gpu::world_drawn_for().is_some(),
+        || bridge.notices.ringing(now),
     );
     // Preserve the recording route across a short render gap, but stop
     // publishing and release held input until the target is drawn again.

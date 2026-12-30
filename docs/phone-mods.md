@@ -37,7 +37,7 @@ With no video viewer, two authenticated WebSocket runs delivered each change onc
 
 The Fold7 cover display and REDMAGIC 9 Pro paired simultaneously over router Wi-Fi using HTTPS. ADB handled automation over wireless debugging and USB respectively, with no forwarding or reverse tunnels. On standby, both displayed all three banners below the navigation dashboard and returned to **Tap to wake**. With the game phone open, a separate `shop:notify("Open QA")` appeared above the home screen on both phones without a route change.
 
-**Startup limitation.** Both previews paired while the game loaded. They stayed on **Tap to reconnect** after play began and missed the first in-game alerts. We paused the script and tapped reconnect on REDMAGIC. Both displays opened the same native phone screen. We then put iFruit away and restarted the script for the standby checks. The cause of the missed wake remains open.
+**Earlier startup failure.** Both previews paired while the game loaded. They stayed on **Tap to reconnect** after play began and missed the first in-game alerts. We paused the script and tapped reconnect on REDMAGIC. Both displays opened the same native phone screen. We then put iFruit away and restarted the script for the standby checks. The [first wake retest](#first-wake-during-a-call) covers the subsequent fix.
 
 The separate preview packages were removed. Both installed app inventories and paths matched their starting values. The live save and selected mod checksums matched before and after each session. This covers foreground banners. Call controls, timed replies, lock-screen delivery, mod-specific audio, the VISE Apps folder and other runner builds still need separate checks.
 
@@ -47,6 +47,31 @@ The separate preview packages were removed. Both installed app inventories and p
 | Extracted ASI | `2b8b19c7b5c78b499f409736765d3f5105036eb58433cb8fc0cfc3781163e492` |
 | PhoneComms library | `e7725e50f019aeddd12a7e5b820fd47c9dedd5f8b1b07669f1a6d265be8f0b19` |
 | Build 69 preview | `aeb6ccd04b0bc7f5a526fb51041bd1ef2bfe7d72046f0b4e08c103850bf48d4f` |
+
+### First wake during a call
+
+The earlier pairing failure occurred when an incoming PhoneComms call overlapped the first wake. We tested the ASI above on four fresh launches of stock Vodka using copies of the same save. A local authenticated client kept a video subscription open, polled status about every 50 ms and sent one unlock 450 ms after readiness or the beginning of the later call, whichever came last. The test used a single seven-second PhoneComms ring. A successful unlock response only confirms receipt.
+
+| Before the fix | Observed time to `phone_visible` | Fresh unlock after hang-up |
+| --- | --- | --- |
+| No call | 1.397 s | — |
+| First unlock with 1.04 s of ringing left | Still hidden after 3 s | 0.156 s |
+| First unlock with 4.45 s of ringing left | Still hidden after 3 s | 0.208 s |
+| Call began 7.24 s after readiness, before first unlock | Still hidden after 3 s | 0.156 s |
+
+In the second row's session we then closed and reopened iFruit during three more calls. All three opens worked in 1.394–1.398 s. This isolates the failure to the first opening in these trials. It does not identify which part of the game consumed the input.
+
+**Current behavior.** Until a phone screen has been visible, the VISE plugin withholds wake readiness while PhoneComms reports an incoming call. A matching end event releases it. The ten-second expiry protects against missing events. A text can replace the card without ending the call. Clients still have to request the wake once the game accepts input. An open phone and later wakes keep their normal controls.
+
+We ran the updated plugin with the longer overlap again. The same desktop client saw readiness return when the call ended. It sent its single unlock and observed a visible phone 1.399 s later. This is a desktop status measurement, not time to physical display.
+
+We repeated the longer overlap with the same two build 69 previews over router Wi-Fi. Both paired during loading. The desktop observed `phone_visible` 1.86 s after the call ended. Both handsets showed the live grid without a reconnect tap. After putting iFruit away, both showed a later incoming call on standby, and the game stayed ready on the same route with no video viewer. Both previews were removed and the installed package paths matched. This verifies automatic opening after the call. Build 69 still leaves call controls and incoming caller details to the game during loading.
+
+A separate run began the call **after** the game had signaled readiness. An early unlock received HTTP 503 (`loading`). After hang-up we waited another 1.81 s with the viewer attached. The phone stayed closed until a fresh request opened it in 1.401 s. This check covers stale requests across the readiness change.
+
+To reproduce the overlap, use the same disposable setup as above. Keep the test contact, replace the repeating stages with a single `shop:call_incoming({timeout_ms=9000, missed_text=false})` after 14 seconds of script ticks, then call `shop:hangup()` seven seconds later. For the later call, start after 23 seconds instead. Confirm the overlap by checking the actual status and event order. Load times vary.
+
+The updated ZIP had SHA-256 `650380b436ea51630c24e79ea8983be22eda7109dc5391f0724369512e337223`. The ASI was `18e7a87150f7e35f3482e3392d98f51623b5eee8fd9a30fa89cf773ddcdebbdc`. These runs used stock Vodka only. Other VISE runners need their own in-game verification.
 
 ## PandaMart and Pandakea 8.0.0
 

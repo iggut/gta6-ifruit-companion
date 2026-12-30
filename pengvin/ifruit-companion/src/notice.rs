@@ -616,6 +616,24 @@ mod tests {
     }
 
     #[test]
+    fn first_wake_tracks_call_ownership_even_when_a_text_replaces_the_banner() {
+        let notices = Notices::with_sequence(0);
+        let now = Instant::now();
+        notices.receive(CALL_STARTED, CALL, now);
+        notices.receive(NOTIFY, MESSAGE, now);
+        notices.receive(CALL_ENDED, &END.replace("contact_one", "other"), now);
+        let later = now + Duration::from_secs(5);
+        assert!(notices.json(later).is_null());
+        assert!(notices.ringing(later));
+        notices.receive(CALL_ENDED, END, later);
+        assert!(!notices.ringing(later));
+
+        // Missing call_ended cannot strand the first connection.
+        notices.receive(CALL_STARTED, CALL, later);
+        assert!(!notices.ringing(later + Duration::from_secs(10)));
+    }
+
+    #[test]
     fn only_a_matching_incoming_call_ends_the_current_banner() {
         let notices = Notices::with_sequence(0);
         let now = Instant::now();

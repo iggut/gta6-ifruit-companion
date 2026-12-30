@@ -30,27 +30,48 @@ impl UpBindings {
     }
 }
 
-pub(crate) struct WakeGate(AtomicBool);
+pub(crate) struct WakeGate {
+    owns_up: AtomicBool,
+    opened: AtomicBool,
+}
 
 impl WakeGate {
     pub(crate) const fn new() -> Self {
-        Self(AtomicBool::new(false))
+        Self {
+            owns_up: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
+        }
     }
 
     // Publish a complete sample, including empty/invalid tables, on every
     // title input update. Never carry the last good binding through a cut.
     pub(crate) fn publish(&self, bindings: UpBindings) {
-        self.0
+        self.owns_up
             .store(bindings.phone && !bindings.script, Ordering::Release);
     }
 
-    pub(crate) fn ready(&self, visible: bool, gameplay: bool, held: bool, world: bool) -> bool {
+    pub(crate) fn ready(
+        &self,
+        visible: bool,
+        gameplay: bool,
+        held: bool,
+        world: bool,
+        ringing: impl FnOnce() -> bool,
+    ) -> bool {
+        if visible {
+            self.opened.store(true, Ordering::Relaxed);
+        }
         if !gameplay || held || !world {
             // Polling can resume before the title updates the bindings.
-            self.0.store(false, Ordering::Release);
+            self.owns_up.store(false, Ordering::Release);
             return visible;
         }
-        visible || self.0.load(Ordering::Acquire)
+        // On VISE, a call armed before the first phone screen can consume
+        // both Up attempts. Withhold readiness so the client retains its
+        // conditional wake. Never queue a key to replay after the call.
+        visible
+            || (self.owns_up.load(Ordering::Acquire)
+                && (self.opened.load(Ordering::Relaxed) || !ringing()))
     }
 }
 
@@ -67,7 +88,35 @@ mod tests {
     }
 
     fn can_wake(gate: &WakeGate) -> bool {
-        gate.ready(false, true, false, true)
+        gate.ready(false, true, false, true, || false)
+    }
+
+    #[test]
+    fn ringing_blocks_the_first_open_even_after_an_idle_ready_tick() {
+        let gate = WakeGate::new();
+        gate.publish(sample(&[(INPUT_PHONE, 1)]));
+        assert!(can_wake(&gate));
+        // The client may have connected during loading, or the call may
+        // have arrived after readiness but before the first unlock.
+        for _ in 0..500 {
+            gate.publish(sample(&[(INPUT_PHONE, 1)]));
+            assert!(!gate.ready(false, true, false, true, || true));
+        }
+        assert!(can_wake(&gate));
+        // A readiness check alone never proves that the phone opened.
+        assert!(!gate.ready(false, true, false, true, || true));
+    }
+
+    #[test]
+    fn a_visible_phone_and_later_wakes_keep_their_normal_controls() {
+        let gate = WakeGate::new();
+        gate.publish(sample(&[(INPUT_PHONE, 1)]));
+        assert!(!gate.ready(false, true, false, true, || true));
+        assert!(gate.ready(true, true, false, true, || true));
+        assert!(gate.ready(false, true, false, true, || true));
+        gate.publish(sample(&[(INPUT_SCRIPT_PAD_UP, 1)]));
+        assert!(!gate.ready(false, true, false, true, || true));
+        assert!(!can_wake(&gate));
     }
 
     #[test]
@@ -127,7 +176,7 @@ mod tests {
             (true, false, false),
         ] {
             gate.publish(sample(&[(INPUT_PHONE, 1)]));
-            assert!(!gate.ready(false, gameplay, held, world));
+            assert!(!gate.ready(false, gameplay, held, world, || false));
             assert!(!can_wake(&gate), "stale phone mapping after interruption");
             gate.publish(sample(&[(INPUT_PHONE, 1)]));
             assert!(can_wake(&gate));
@@ -137,7 +186,7 @@ mod tests {
     #[test]
     fn visible_phone_can_still_stow_without_a_wake_binding() {
         let gate = WakeGate::new();
-        assert!(gate.ready(true, false, true, false));
+        assert!(gate.ready(true, false, true, false, || false));
         assert!(!can_wake(&gate));
     }
 }
