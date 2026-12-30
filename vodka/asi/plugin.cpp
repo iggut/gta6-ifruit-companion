@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <xinput.h>
 #include <vise.h>
+#include "phone_events.hpp"
 #include <MinHook.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_init.h>
@@ -23,6 +24,7 @@ extern "C" State companion_tick(bool);
 extern "C" void portrait_activity();
 extern "C" bool companion_start(uintptr_t, size_t);
 extern "C" void companion_stop();
+extern "C" void companion_phone_events(bool);
 extern "C" void RelayOpenSetup();
 bool graphics();
 void capture_enabled(bool);
@@ -35,6 +37,7 @@ std::atomic<const vise_host_api_v1 *> api{};
 vise_handle_t tickHandle{};
 vise_handle_t pauseHandle{};
 vise_handle_t keyHandle{};
+PhoneEvents phoneEvents;
 bool attached = false;
 
 std::atomic<PadMode> padMode{PadMode::None};
@@ -524,6 +527,9 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         api = nullptr;
         return VISE_ERR_UNAVAILABLE;
     }
+    const bool notices = hasCapability(h, "events") && phoneEvents.start(h);
+    companion_phone_events(notices);
+    logInfo(notices ? "iFruit Companion: phone notices ready" : "iFruit Companion: phone notices unavailable");
     if (hasCapability(h, "pause_menu") && h->register_pause_entry) {
         vise_pause_entry_desc_v1 desc{};
         desc.size = VISE_PAUSE_ENTRY_DESC_V15_SIZE;
@@ -549,6 +555,8 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
 extern "C" __declspec(dllexport) void vise_plugin_shutdown(const vise_host_api_v1 *h) {
     if (!h || !api.compare_exchange_strong(h, nullptr))
         return;
+    phoneEvents.stop(h);
+    companion_phone_events(false);
     h->unregister_tick(h->ctx, tickHandle);
     if (vise_handle_valid(pauseHandle) && h->unregister_pause_entry) {
         h->unregister_pause_entry(h->ctx, pauseHandle);

@@ -86,7 +86,7 @@ def exercise(f, port, code, local, apk):
         f.events.clear()
         print(port_name, 'one shutter on hold, Save/Retake protected', flush=True)
         if port_name == 'PengVIn':
-            # Vodka has no standby_notices or route-stamped JPEGs.
+            # Simulate an older Vodka build without notices or route-stamped JPEGs.
             f.standby_notices, f.frame_route, f.image = False, None, HOME
             push()
 

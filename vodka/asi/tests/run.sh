@@ -11,3 +11,6 @@ c++ -std=c++20 -Wall -Wextra -Werror -I VISE-*/sdk/include -I VISE-*/core/includ
    ../tests/android_tile.cpp -o tests/android_tile
 python3 -c 'from pathlib import Path; import zlib; Path("tests/setup.rgba").write_bytes(zlib.decompress(Path("../../../pengvin/ifruit-companion/src/android_setup.z").read_bytes()))'
 ./tests/android_tile
+c++ -std=c++20 -Wall -Wextra -Werror -I VISE-*/sdk/include \
+   ../tests/phone_events.cpp -o tests/phone_events
+./tests/phone_events

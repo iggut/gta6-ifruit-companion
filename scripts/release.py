@@ -325,7 +325,7 @@ def verify():
                 str(path) in z.namelist() and z.read(str(path)) == path.read_bytes(),
                 f"Missing or stale Vodka source: {path.name}",
             )
-        for name in ("server.rs", "camera_motion.rs", "handset.rs", "handset_observer.rs", "gps.rs"):
+        for name in ("server.rs", "notice.rs", "camera_motion.rs", "handset.rs", "handset_observer.rs", "gps.rs"):
             path = MOD / "src" / name
             require(
                 str(path) in z.namelist() and z.read(str(path)) == path.read_bytes(),

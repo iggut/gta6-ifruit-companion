@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Disposable game profile only. See docs/phone-mods.md. Repeats until unloaded.
+-- Uses the host's scripts/lib/phone_comms.luau. Never ship in the plugin ZIP.
+local phone = require("phone_comms")
+local shop = phone.contact({id = "qa_local", name = "Companion QA", callable = false})
+local elapsed = -3
+local stage = 0
+local function advance()
+    if stage == 0 then
+        assert(shop:send_text("Silent QA", {silent = true}))
+    elseif stage == 1 then
+        assert(shop:send_text("Open QA"))
+    elseif stage == 2 then
+        assert(shop:send_text("Silent QA", {silent = true}))
+    elseif stage == 3 then
+        assert(shop:start_call({connect_ms=9000}))
+    elseif stage == 4 then
+        assert(shop:hangup())
+    elseif stage == 5 then
+        assert(shop:call_incoming({timeout_ms=9500, missed_text=false}))
+    elseif stage == 6 then
+        vise.events.emit("vise.phone.call_ended", {id="wrong", name="Companion QA", direction="in"})
+        vise.events.emit("ifruit:notice_v1", {id="preview", name="Companion QA", body="Hidden QA"})
+    elseif stage == 7 then
+        assert(shop:hangup())
+    elseif stage == 8 then
+        vise.events.emit("ifruit:notice_v1", {id="preview", name="Companion QA", body="Preview QA", vibrate=false, duration_ms=1250})
+    end
+    vise.log("IFRUIT_QA stage " .. tostring(stage))
+    stage = (stage + 1) % 10
+end
+vise.on_tick(function(dt)
+    elapsed += math.clamp(dt, 0, 0.25)
+    if elapsed >= 2 then
+        elapsed = 0
+        advance()
+    end
+end)

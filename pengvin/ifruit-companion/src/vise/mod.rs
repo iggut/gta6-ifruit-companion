@@ -8,7 +8,6 @@ mod fruitbridge;
 mod garage;
 mod help_me;
 mod marv;
-mod notice;
 mod palmshift;
 mod plugin;
 mod session;
@@ -20,7 +19,7 @@ mod trap;
 mod trap_offer;
 mod trap_ring;
 mod vicenet;
-pub(crate) use notice::Notices;
+use crate::server::notice;
 pub(crate) use session::{CatalogBox, Page, Session};
 pub(crate) use standby::Actions;
 

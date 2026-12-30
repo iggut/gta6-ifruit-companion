@@ -1,6 +1,6 @@
 //! Only the current phone banner lives here. It never owns a screen or
 //! input. The status watch holds its local sequence number, not contact data.
-use crate::cues::Cue;
+use super::cues::Cue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{
@@ -9,11 +9,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub(super) const NOTIFY: &str = "vise.phone.notify";
-pub(super) const PREVIEW: &str = "ifruit:notice_v1";
-pub(super) const CALL_STARTED: &str = "vise.phone.call_started";
-pub(super) const CALL_ENDED: &str = "vise.phone.call_ended";
-pub(super) const MAX_EVENT: usize = 2048;
+pub(crate) const NOTIFY: &str = "vise.phone.notify";
+pub(crate) const PREVIEW: &str = "ifruit:notice_v1";
+pub(crate) const CALL_STARTED: &str = "vise.phone.call_started";
+pub(crate) const CALL_ENDED: &str = "vise.phone.call_ended";
+pub(crate) const MAX_EVENT: usize = 2048;
 
 #[derive(Deserialize)]
 struct Event {
@@ -112,11 +112,11 @@ impl Default for Notices {
         // Android can remain on the waiting screen across game restarts.
         // It keeps the last ID and deadline to avoid replaying a dismissed
         // preview on reconnect. Start each game in a fresh sequence.
-        Self::with_sequence(crate::cues::session_sequence())
+        Self::with_sequence(super::cues::session_sequence())
     }
 }
 
-pub(super) fn plain(text: &str, max_bytes: usize) -> String {
+pub(crate) fn plain(text: &str, max_bytes: usize) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         let ch = if ch.is_whitespace() { ' ' } else { ch };
@@ -287,7 +287,7 @@ impl Notices {
     }
 
     /// A live PhoneComms control card replaces that caller's passive preview.
-    pub(super) fn claim_call(&self, name: &str) {
+    pub(crate) fn claim_call(&self, name: &str) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if slot.incoming.as_ref().is_some_and(|c| c.name == name) {
             slot.end_incoming();
@@ -295,7 +295,7 @@ impl Notices {
         }
     }
 
-    pub(super) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         // VISE is unloading. A native title ring has its own lifetime.
         slot.incoming = None;
@@ -318,7 +318,7 @@ impl Notices {
         Some(read(slot.sequence, slot.current.as_ref()?))
     }
 
-    pub(super) fn ringing(&self, now: Instant) -> bool {
+    pub(crate) fn ringing(&self, now: Instant) -> bool {
         if !self.active.load(Ordering::Acquire) {
             return false;
         }

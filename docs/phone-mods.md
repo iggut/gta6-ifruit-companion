@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | Verify the folder, call controls and handoff separately from the native Android tile. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). Check startup, folder, call controls and handoff. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -19,6 +19,34 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## Vodka PhoneComms banners
+
+**Tested with Vodka 0.9.0-rc.2, VISE 0.9.8 and Android build 69.** We used two private Proton sessions and copies of the same save. The runner, VISE core, Luau plugin and PhoneComms library matched the installed files. We installed the ASI from the local ZIP. The test contact used real PhoneComms calls and texts. A separate script event supplied the optional preview.
+
+To repeat, use a disposable profile with the same library in `scripts/lib`. Copy [the test script](../vodka/asi/tests/phone_events.luau.example) to `scripts/ifruit_qa.luau` in that profile only. It repeats every 20 seconds of game ticks. Wait for play to start, put iFruit away and follow the numbered stages in `vise.log`. Remove the script after the run.
+
+| Stages | Stimulus | Observed result |
+| --- | --- | --- |
+| 0–2 | Silent text, visible text, silent text | Only **Open QA** appeared. Its ID and four-second deadline survived the second silent text. |
+| 3–4 | Outgoing call and hang-up | No incoming banner. |
+| 5–7 | Incoming call, unrelated end event, preview, matching hang-up | **Companion QA** stayed visible through the unrelated end and preview. The matching end cleared it. No call controls were advertised. |
+| 8–9 | Optional preview with vibration disabled | **Preview QA** appeared and cleared. The payload kept the vibration opt-out. |
+
+With no video viewer, two authenticated WebSocket runs delivered each change once. The visible text, incoming call and preview lasted 4.00, 4.01 and 1.25 seconds on the first run and 4.01, 4.02 and 1.25 seconds on the second. These are client-observed banner lifetimes. They do not measure input or network latency.
+
+The Fold7 cover display and REDMAGIC 9 Pro paired simultaneously over router Wi-Fi using HTTPS. ADB handled automation over wireless debugging and USB respectively, with no forwarding or reverse tunnels. On standby, both displayed all three banners below the navigation dashboard and returned to **Tap to wake**. With the game phone open, a separate `shop:notify("Open QA")` appeared above the home screen on both phones without a route change.
+
+**Startup limitation.** Both previews paired while the game loaded. They stayed on **Tap to reconnect** after play began and missed the first in-game alerts. We paused the script and tapped reconnect on REDMAGIC. Both displays opened the same native phone screen. We then put iFruit away and restarted the script for the standby checks. The cause of the missed wake remains open.
+
+The separate preview packages were removed. Both installed app inventories and paths matched their starting values. The live save and selected mod checksums matched before and after each session. This covers foreground banners. Call controls, timed replies, lock-screen delivery, mod-specific audio, the VISE Apps folder and other runner builds still need separate checks.
+
+| Component | SHA-256 |
+| --- | --- |
+| Vodka VISE ZIP | `df3e8a793099d5498060658e6bc32e99e9b482179405318636b386fbbb147452` |
+| Extracted ASI | `2b8b19c7b5c78b499f409736765d3f5105036eb58433cb8fc0cfc3781163e492` |
+| PhoneComms library | `e7725e50f019aeddd12a7e5b820fd47c9dedd5f8b1b07669f1a6d265be8f0b19` |
+| Build 69 preview | `aeb6ccd04b0bc7f5a526fb51041bd1ef2bfe7d72046f0b4e08c103850bf48d4f` |
 
 ## PandaMart and Pandakea 8.0.0
 

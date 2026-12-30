@@ -268,6 +268,36 @@ extern "C" fn companion_start(base: usize, image_size: usize) -> bool {
     }
 }
 #[unsafe(no_mangle)]
+extern "C" fn companion_phone_events(enabled: bool) {
+    if let Some(bridge) = ifruit::INSTANCE.get() {
+        bridge.set_phone_events(enabled);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn companion_phone_event(
+    name: *const u8,
+    len: usize,
+    data: *const u8,
+    size: usize,
+) {
+    if name.is_null()
+        || data.is_null()
+        || !(1..=64).contains(&len)
+        || !(1..=server::notice::MAX_EVENT).contains(&size)
+    {
+        return;
+    }
+    if let Some(bridge) = ifruit::INSTANCE.get() {
+        // SAFETY: VISE lends these two byte views until this synchronous
+        // callback returns. Parsing retains only a bounded, sanitized banner.
+        let topic = unsafe { std::slice::from_raw_parts(name, len) };
+        let payload = unsafe { std::slice::from_raw_parts(data, size) };
+        bridge.phone_event(topic, payload, Instant::now());
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn companion_stop() {
     android_tile::stop();
     SESSION.lock().unwrap().take();

@@ -4,6 +4,9 @@ pub(crate) mod camera_motion;
 pub(crate) mod cues;
 #[path = "handset.rs"]
 pub(crate) mod handset;
+#[path = "notice.rs"]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) mod notice;
 #[path = "reverse.rs"]
 pub(crate) mod reverse;
 
@@ -532,8 +535,7 @@ pub struct StatusSnapshot {
     pub text_input: bool,
     pub text_clear: bool,
     pub route_id: u32,
-    #[cfg(unix)]
-    notice_id: u32,
+    notice_id: Option<u32>,
     #[cfg(unix)]
     call_version: Option<(u32, u32)>,
     #[cfg(unix)]
@@ -608,8 +610,8 @@ pub struct Bridge {
     pub app_screen: AtomicBool,
     #[cfg(unix)]
     pub(crate) vise_overlay: AtomicBool,
-    #[cfg(unix)]
-    pub(crate) notices: crate::vise::Notices,
+    pub(crate) notices: notice::Notices,
+    notice_support: AtomicBool,
     #[cfg(unix)]
     pub(crate) calls: crate::vise::Actions,
     #[cfg(unix)]
@@ -696,8 +698,7 @@ impl Bridge {
             landscape: false,
             app_controls: 0,
             route_id: 1,
-            #[cfg(unix)]
-            notice_id: 0,
+            notice_id: cfg!(unix).then_some(0),
             #[cfg(unix)]
             call_version: None,
             #[cfg(unix)]
@@ -766,8 +767,8 @@ impl Bridge {
             app_screen: AtomicBool::new(false),
             #[cfg(unix)]
             vise_overlay: AtomicBool::new(false),
-            #[cfg(unix)]
-            notices: crate::vise::Notices::default(),
+            notices: notice::Notices::default(),
+            notice_support: AtomicBool::new(cfg!(unix)),
             #[cfg(unix)]
             calls: crate::vise::Actions::default(),
             #[cfg(unix)]
@@ -870,8 +871,10 @@ impl Bridge {
 
     pub fn status_snapshot(&self) -> StatusSnapshot {
         // A change or expiry warrants a push. The countdown alone does not.
-        #[cfg(unix)]
-        let notice_id = self.notices.id(Instant::now());
+        let notice_id = self
+            .notice_support
+            .load(Ordering::Acquire)
+            .then(|| self.notices.id(Instant::now()));
         #[cfg(unix)]
         let call = self.calls.version(Instant::now());
         #[cfg(unix)]
@@ -1000,7 +1003,6 @@ impl Bridge {
             key_capture,
             managed_app,
             route_id: pending.route(),
-            #[cfg(unix)]
             notice_id,
             #[cfg(unix)]
             call_version,
@@ -1047,6 +1049,32 @@ impl Bridge {
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
             jpeg_quality: self.jpeg_quality.load(Ordering::Relaxed),
             has_frames: self.frames.load(Ordering::Relaxed) > 0,
+        }
+    }
+
+    // The source kit has no event bus. The ASI opts in only after the
+    // host has accepted every subscription, including call teardown.
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_phone_events(&self, enabled: bool) {
+        self.notice_support.store(enabled, Ordering::Release);
+        if !enabled {
+            self.notices.clear();
+        }
+        self.notify_status();
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn phone_event(&self, topic: &[u8], payload: &[u8], now: Instant) {
+        if !self.notice_support.load(Ordering::Acquire)
+            || topic.len() > 64
+            || payload.len() > notice::MAX_EVENT
+        {
+            return;
+        }
+        if let (Ok(topic), Ok(body)) = (std::str::from_utf8(topic), std::str::from_utf8(payload)) {
+            // The next script tick publishes the sequence number. Never
+            // forward the original payload, contact ID or script metadata.
+            self.notices.receive(topic, body, now);
         }
     }
 
@@ -1172,8 +1200,6 @@ impl Bridge {
             if let Some(area) = snap.catalog_search {
                 status["catalog_search"] = json!(area);
             }
-            status["standby_notices"] = Value::Bool(true);
-            status["notice"] = self.notices.json(Instant::now());
             if snap.call_handoff {
                 status["call_handoff"] = Value::Bool(true);
             } else if snap.call_version.is_some() {
@@ -1186,6 +1212,10 @@ impl Bridge {
             status
         };
         let mut status = status;
+        if snap.notice_id.is_some() {
+            status["standby_notices"] = Value::Bool(true);
+            status["notice"] = self.notices.json(Instant::now());
+        }
         status["drive_dashboard"] = Value::Bool(true);
         self.events.write(&mut status);
         status["android_tile"] = json!(reverse::active());
@@ -3188,6 +3218,43 @@ mod tests {
     }
 
     #[test]
+    fn optional_phone_events_do_not_grant_call_controls_or_replay_alerts() {
+        let (bridge, _) = paired();
+        let now = Instant::now();
+        let body = br#"{"id":"shop","name":"Shop","body":"Open"}"#;
+        let notify = b"vise.phone.notify";
+        bridge.set_phone_events(false);
+        bridge.phone_event(notify, body, now);
+        let off = bridge.status_json();
+        assert!(off.get("standby_notices").is_none() && off.get("notice").is_none());
+        bridge.set_phone_events(true);
+        for (topic, data) in [
+            (notify.as_slice(), b"\xff".as_slice()),
+            (b"vise.phone.sms_received", body),
+            (b"vise.phone.notify\0", body),
+            (b"ifruit:call_v1", body),
+        ] {
+            bridge.phone_event(topic, data, now);
+        }
+        assert!(bridge.status_json()["notice"].is_null());
+        bridge.phone_event(notify, body, now);
+        let status = bridge.status_json();
+        assert_eq!(status["notice"]["body"], "Open");
+        assert!(status["notice"].get("native_id").is_none());
+        let call = br#"{"id":"shop","name":"Shop","direction":"in"}"#;
+        bridge.phone_event(b"vise.phone.call_started", call, now);
+        let status = bridge.status_json();
+        assert_eq!(status["notice"]["kind"], "call");
+        assert!(status.get("phone_call").is_none());
+        bridge.phone_event(b"vise.phone.call_ended", call, now);
+        assert!(bridge.status_json()["notice"].is_null());
+        bridge.phone_event(notify, body, now);
+        bridge.set_phone_events(false);
+        bridge.set_phone_events(true);
+        assert!(bridge.status_json()["notice"].is_null());
+    }
+
+    #[test]
     fn standby_notice_pushes_changes_without_a_viewer_or_route_switch() {
         let (bridge, _) = paired();
         let mut rx = bridge.status_tx.subscribe();
@@ -3205,15 +3272,18 @@ mod tests {
         bridge.notify_status();
         assert!(rx.has_changed().unwrap());
         let alert = *rx.borrow_and_update();
-        assert_ne!(alert.notice_id, 0);
+        assert!(alert.notice_id.is_some_and(|id| id != 0));
         assert_eq!(
             alert,
             StatusSnapshot {
-                notice_id: bridge.notices.id(now),
+                notice_id: Some(bridge.notices.id(now)),
                 ..initial
             }
         );
-        assert_eq!(bridge.status_json()["notice"]["id"], alert.notice_id);
+        assert_eq!(
+            bridge.status_json()["notice"]["id"],
+            alert.notice_id.unwrap()
+        );
         bridge.notify_status();
         assert!(!rx.has_changed().unwrap());
 
