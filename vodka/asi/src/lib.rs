@@ -303,12 +303,18 @@ unsafe extern "C" fn companion_phone_event(
             #[derive(serde::Deserialize)]
             struct Page {
                 revision: u32,
+                #[serde(default)]
+                editor: bool,
+                #[serde(default)]
+                full: bool,
             }
             if let Ok(page) = serde_json::from_slice::<Page>(payload) {
-                wallpaper::INPUT
-                    .lock()
-                    .unwrap()
-                    .report(page.revision, mono_ms());
+                wallpaper::INPUT.lock().unwrap().report(
+                    page.revision,
+                    page.editor,
+                    page.full,
+                    mono_ms(),
+                );
             }
             return;
         }

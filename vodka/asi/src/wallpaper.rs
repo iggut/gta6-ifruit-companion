@@ -6,11 +6,15 @@
 pub(crate) static INPUT: std::sync::LazyLock<std::sync::Mutex<Input>> =
     std::sync::LazyLock::new(Default::default);
 
+#[derive(Default)]
 #[cfg_attr(windows, derive(serde::Serialize))]
 pub(crate) struct Action {
     key: &'static str,
     x: u16,
     y: u16,
+    to_x: u16,
+    to_y: u16,
+    gesture: u32,
     revision: u32,
 }
 
@@ -20,18 +24,23 @@ pub(crate) struct Input {
     seen: u64,
     route: u32,
     displayed: u32,
+    editor: bool,
+    full: bool,
+    gesture: u32,
     finger: Option<(f32, f32, u64, Option<&'static str>)>,
     pending: Option<(u64, Action)>,
 }
 
 impl Input {
-    pub(crate) fn report(&mut self, revision: u32, now: u64) {
+    pub(crate) fn report(&mut self, revision: u32, editor: bool, full: bool, now: u64) {
         if revision == 0 || revision < self.revision {
             return;
         }
         if revision != self.revision || now.saturating_sub(self.seen) > 800 {
             self.cancel();
         }
+        self.editor = editor;
+        self.full = full;
         self.revision = revision;
         self.seen = now;
     }
@@ -55,6 +64,17 @@ impl Input {
             .then(|| !self.changed(route) && now.saturating_sub(self.seen) <= 800)
     }
 
+    pub(crate) fn photo_rows(&self, route: u32, now: u64) -> usize {
+        if !self.editor || self.available(route, now) != Some(true) {
+            0
+        } else if self.full {
+            1024
+        } else {
+            // gpu.cpp samples floor(y * 1206 / 1024). The toolbar begins at 900.
+            (900usize * 1024).div_ceil(1206)
+        }
+    }
+
     pub(crate) fn cancel(&mut self) {
         self.finger = None;
         self.pending = None;
@@ -69,6 +89,7 @@ impl Input {
                     x: 0,
                     y: 0,
                     revision: self.revision,
+                    ..Action::default()
                 },
             ));
         }
@@ -76,7 +97,10 @@ impl Input {
 
     pub(crate) fn contact(&mut self, route: u32, (x, y, down): (f32, f32, bool), now: u64) {
         if self.available(route, now) != Some(true)
-            || self.pending.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, a)| a.key != "drag" || self.finger.is_none())
             || !(0.0..=1.0).contains(&x)
             || !(0.0..=1.0).contains(&y)
         {
@@ -85,6 +109,7 @@ impl Input {
         }
         let Some((sx, sy, start, direction)) = self.finger.take() else {
             if down {
+                self.gesture = self.gesture.wrapping_add(1).max(1);
                 self.finger = Some((x, y, now, None));
             }
             return;
@@ -101,7 +126,24 @@ impl Input {
         });
         if down {
             self.finger = Some((sx, sy, start, dir));
-        } else if now.saturating_sub(start) < 1200 {
+        }
+        // Only editor pages accept continuous drags. Send the original
+        // anchor and latest endpoint together, including the final lift.
+        // Coalescing a move must not accumulate rounding error or lose travel.
+        if self.editor && dir.is_some() {
+            self.pending = Some((
+                now,
+                Action {
+                    key: "drag",
+                    x: (sx * 690.0) as u16,
+                    y: (sy * 1206.0) as u16,
+                    to_x: (x * 690.0) as u16,
+                    to_y: (y * 1206.0) as u16,
+                    gesture: self.gesture,
+                    revision: self.revision,
+                },
+            ));
+        } else if !down && now.saturating_sub(start) < 1200 {
             if let Some(key) = dir {
                 self.queue(route, key, now);
             } else if now.saturating_sub(start) < 500 {
@@ -112,6 +154,7 @@ impl Input {
                         x: (sx * 690.0) as u16,
                         y: (sy * 1206.0) as u16,
                         revision: self.revision,
+                        ..Action::default()
                     },
                 ));
             }
@@ -124,17 +167,99 @@ impl Input {
     }
 }
 
+// Phone Wallpaper 1.0.0 pre-darkens the photo for the game's phone
+// display. Its PNG controls already carry display values. Only reverse
+// that curve on the captured photo, leaving the mod and its Save untouched.
+pub(crate) fn correct_photo(rgba: &mut [u8], rows: usize) {
+    static DISPLAY: std::sync::LazyLock<[u8; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| ((i as f32 / 255.0).powf(1.0 / 2.2) * 255.0).round() as u8)
+    });
+    let table = &*DISPLAY;
+    for pixel in rgba[..rows * 512 * 4].chunks_exact_mut(4) {
+        for channel in &mut pixel[..3] {
+            *channel = table[*channel as usize];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn page() -> Input {
         let mut i = Input::default();
-        i.report(9, 10);
+        i.report(9, false, false, 10);
         assert_eq!(i.available(4, 20), None);
         i.bind(4, 20);
         assert_eq!(i.available(4, 50), Some(true));
         i
+    }
+
+    #[test]
+    fn photo_correction_requires_the_current_editor_and_preserves_the_toolbar() {
+        let mut i = page();
+        assert_eq!(i.photo_rows(4, 50), 0);
+        i.report(10, true, false, 60);
+        assert_eq!(i.photo_rows(4, 61), 0);
+        i.bind(5, 70);
+        assert_eq!(i.photo_rows(4, 80), 0);
+        let rows = i.photo_rows(5, 80);
+        assert_eq!(rows, 765);
+        let mut frame = [0, 56, 255, 37].repeat(512 * 1024);
+        correct_photo(&mut frame, rows);
+        let at = 512 * rows * 4;
+        assert_eq!(&frame[at - 4..at], &[0, 128, 255, 37]);
+        assert_eq!(&frame[at..at + 4], &[0, 56, 255, 37]);
+        i.report(10, true, true, 90);
+        assert_eq!(i.photo_rows(5, 100), 1024);
+        assert_eq!(i.photo_rows(5, 900), 0);
+        i.report(11, false, true, 920);
+        i.bind(6, 930);
+        assert_eq!(i.photo_rows(6, 940), 0);
+    }
+
+    #[test]
+    fn editor_drag_streams_absolute_endpoints_and_preserves_lift() {
+        let mut i = Input::default();
+        i.report(9, true, false, 10);
+        i.bind(4, 20);
+        i.contact(4, (0.5, 0.25, true), 50);
+        i.contact(4, (0.52, 0.25, true), 65);
+        assert!(i.take(4, 66).is_none());
+        i.contact(4, (0.6, 0.3, true), 70);
+        i.contact(4, (0.7, 0.4, true), 75);
+        let a = i.take(4, 80).unwrap();
+        assert_eq!(
+            (a.key, a.x, a.y, a.to_x, a.to_y),
+            ("drag", 345, 301, 483, 482)
+        );
+        i.report(9, true, false, 300);
+        i.contact(4, (0.75, 0.45, true), 310);
+        i.contact(4, (0.5, 0.25, false), 320);
+        let b = i.take(4, 335).unwrap();
+        assert_eq!(
+            (b.key, b.gesture, b.to_x, b.to_y),
+            ("drag", a.gesture, 345, 301)
+        );
+        i.contact(4, (0.5, 0.25, true), 340);
+        i.contact(4, (0.75, 0.4, false), 430);
+        assert_ne!(i.take(4, 432).unwrap().gesture, b.gesture);
+    }
+
+    #[test]
+    fn editor_motion_cannot_become_save_after_cancellation() {
+        let mut i = Input::default();
+        i.report(1, true, false, 0);
+        i.bind(1, 10);
+        i.contact(1, (0.5, 0.3, true), 30);
+        i.contact(1, (0.55, 0.92, true), 50);
+        i.cancel();
+        i.contact(1, (0.55, 0.92, false), 60);
+        assert!(i.take(1, 65).is_none());
+        i.contact(1, (0.3, 0.3, true), 70);
+        i.contact(1, (0.55, 0.92, true), 90);
+        i.report(2, false, false, 100);
+        assert!(i.take(1, 120).is_none());
     }
 
     #[test]
@@ -146,7 +271,7 @@ mod tests {
         assert_eq!((a.key, a.x, a.y, a.revision), ("tap", 552, 301, 9));
         assert!(i.take(4, 100).is_none());
         i.contact(4, (0.3, 0.2, true), 110);
-        i.report(10, 120);
+        i.report(10, false, false, 120);
         assert!(i.changed(4));
         assert_eq!(i.available(4, 130), Some(false));
         i.bind(5, 130);
@@ -175,9 +300,9 @@ mod tests {
         i.queue(4, "B", 510);
         assert!(i.take(5, 520).is_none());
         assert_eq!(i.available(4, 1300), Some(false));
-        i.report(9, 1400);
+        i.report(9, false, false, 1400);
         i.queue(4, "B", 1410);
-        i.report(10, 1420);
+        i.report(10, false, false, 1420);
         assert!(i.take(4, 1430).is_none());
         i.bind(5, 1450);
         i.queue(5, "A", 1460);

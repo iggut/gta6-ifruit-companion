@@ -59,7 +59,9 @@ With Phone Wallpaper 1.0.0 installed on stock Vodka, Companion points **Select f
 
 **Optional direct touch** requires the checked installer and the original Phone Wallpaper 1.0.0 script. Close the game. From the extracted ZIP run `python3 install.py enable-wallpaper "/path/to/runner"`. On Windows use `py -3` in place of `python3`. Keep `wallpaper_controls.txt` beside the installer.
 
-This option backs up and adapts `scripts/phone_background.luau`. The standard install leaves it unchanged. In **Settings → Wallpaper**, tap **Select from Camera Roll** and tap a thumbnail. Tap the labeled **Save** or **Back** control in the editor. The PC keyboard and controller still work. Without the adapter, swipe to highlight an item and tap to confirm it.
+This option backs up and adapts `scripts/phone_background.luau`. The standard install leaves it unchanged. In **Settings → Wallpaper**, tap **Select from Camera Roll** and tap a thumbnail. In the editor, drag the picture to position it. Tap **+** or **−** for small zoom adjustments, or move the slider from 1× to 8×. Tap the picture to hide the controls and check the whole crop. Tap again to bring them back. Choose **Save** or **Back**. A two-finger tap still goes back. The PC keyboard and controller still work. Without the adapter, swipe to highlight an item and tap to confirm it.
+
+If **status** reports older wallpaper controls after a Companion upgrade, run **enable-wallpaper** again. The installer checks the previously adapted file and keeps its original backup.
 
 Before updating Phone Wallpaper, close the game and run `python3 install.py disable-wallpaper "/path/to/runner"`. Removal and rollback also restore the original script. If the script changed externally, keep the backup and review the changes before retrying.
 

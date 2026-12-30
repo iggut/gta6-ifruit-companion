@@ -460,7 +460,10 @@ def with_controls(original):
 
 
 WALLPAPER = "9ab3bf3e5f59e4c107dc9c68becda644feaae7e8a6f8d7344121b9058c89b8d9"
-WIRED_WALLPAPER = "614eb202be735e66ed5ad8d3ebb38e848a8e085d1076662999fd19120fa43183"
+PREVIOUS_WALLPAPER = "614eb202be735e66ed5ad8d3ebb38e848a8e085d1076662999fd19120fa43183"
+
+
+WIRED_WALLPAPER = "05da2a3c2edc8e7e9c98bb9b17460dd41ddfb66c767b2752b852b9aed1a6df61"
 
 
 def wallpaper_script(root):
@@ -479,7 +482,9 @@ def with_wallpaper(original):
     helper = read(Path(__file__).with_name("wallpaper_controls.txt")).replace(b"\r\n", b"\n")
     result = data
     for anchor, before in (
-        (b"local function on(...", helper + b"\n"),
+        (b"local function paint()", helper + b"\n"),
+        (b'        if clock - view.touched > 0.6 then art("edit")',
+         b'        if remote.hidden then return end\n        if clock - view.touched > 0.6 then zoom_bar() end\n'),
         (b"    return yes\n", b'    if not yes and remote.key and select(1, ...) == remote.key then return true end\n'),
         (b'    if dir == "" then', b'    if dir == "" and remote.step then return remote.step end\n'),
         (b"    read_input(math.min", b"    remote_input()\n"),
@@ -506,9 +511,11 @@ def manage_adapter(root, vault, action):
     adapted = with_wallpaper(original) if wallpaper else with_controls(original)
     # Only upgrade the exact earlier adapter with its verified backup.
     # Mixed or externally changed line endings still count as edits.
-    previous = not wallpaper and saved and digest(current.replace(b"\r\n", b"\n")) == PREVIOUS_CONTROLLED
+    previous_digest = PREVIOUS_WALLPAPER if wallpaper else PREVIOUS_CONTROLLED
+    previous = saved and digest(current.replace(b"\r\n", b"\n")) == previous_digest
     if previous:
-        check(digest(original.replace(b"\r\n", b"\n")) == COMMS, "PhoneComms backup version mismatch.")
+        check(digest(original.replace(b"\r\n", b"\n")) == (WALLPAPER if wallpaper else COMMS),
+              f"{name} backup version mismatch.")
         lf = current.replace(b"\r\n", b"\n")
         previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
     check(previous or current in (original, adapted), f"{name} changed. Preserved the library and backup.")
@@ -614,7 +621,9 @@ def manage(action, root):
                 print("Installed release:", MANUAL_RELEASES[current])
         if plain(vault, directory=True) and plain(member(vault, "wallpaper-original.bin")):
             wired = digest(read(wallpaper_script(root)).replace(b"\r\n", b"\n"))
-            print("Wallpaper touch enabled." if wired == WIRED_WALLPAPER else "Check Phone Wallpaper backup.")
+            print({WIRED_WALLPAPER: "Wallpaper touch enabled.",
+                   PREVIOUS_WALLPAPER: "Found older wallpaper controls. Run enable-wallpaper to update."}
+                  .get(wired, "Check Phone Wallpaper backup."))
         if plain(vault, directory=True) and plain(member(vault, "phone-comms-original.bin")):
             library = read(call_library(root)).replace(b"\r\n", b"\n")
             known = {pin: "original library" for pin in CALL_ADAPTERS}

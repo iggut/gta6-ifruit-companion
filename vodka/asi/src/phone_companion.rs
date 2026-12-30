@@ -171,6 +171,8 @@ pub fn start_encoder() -> std::io::Result<()> {
         .spawn(|| {
             let mut rgba = vec![0; 512 * 1024 * 4];
             let mut last = vec![0; rgba.len()];
+            let mut corrected = Vec::new();
+            let mut previous_rows = 0;
             let mut quality = 0;
             let mut previous_route = 0;
             let mut wallpaper = super::display::Wallpaper::default();
@@ -261,24 +263,44 @@ pub fn start_encoder() -> std::io::Result<()> {
                         continue;
                     }
                 }
+                let rows = if frame == 2 && wallpaper.owns(route) {
+                    crate::wallpaper::INPUT
+                        .lock()
+                        .unwrap()
+                        .photo_rows(route, mono_ms())
+                } else {
+                    0
+                };
                 let q = jpeg_quality();
                 if CADENCE.repeated(
                     mono_ms(),
                     frame == 1,
-                    REFRESH.swap(false, Relaxed) || previous_route != route,
+                    REFRESH.swap(false, Relaxed)
+                        || previous_route != route
+                        || previous_rows != rows,
                     (&last, quality),
                     (&rgba, q),
                 ) {
                     continue;
                 }
+                // Compare the raw readbacks first. Static crops skip both
+                // the color conversion and the JPEG encode.
+                let pixels = if rows == 0 {
+                    &rgba
+                } else {
+                    corrected.clone_from(&rgba);
+                    crate::wallpaper::correct_photo(&mut corrected, rows);
+                    &corrected
+                };
                 let mut bytes = Vec::with_capacity(64000);
-                if crate::stream_jpeg::encode(&mut bytes, &rgba, q, camera).is_ok() {
+                if crate::stream_jpeg::encode(&mut bytes, pixels, q, camera).is_ok() {
                     if crate::android_tile::capture_blocked() || route != capture_route(camera) {
                         continue;
                     }
                     // Keep the unmodified JPEG and its generation together.
                     // The shared bridge adds IFRT1 and camera-only IFTS1.
                     previous_route = route;
+                    previous_rows = rows;
                     quality = q;
                     std::mem::swap(&mut last, &mut rgba);
                     let mut b = BUS.lock().unwrap();

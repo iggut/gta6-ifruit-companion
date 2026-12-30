@@ -150,6 +150,36 @@ class Installer(unittest.TestCase):
         self.assertIn("regular", self.invoke("enable-wallpaper", False))
         self.assertFalse((self.vault / "wallpaper-original.bin").exists())
 
+    def test_migrate_wallpaper_from_original_touch_adapter(self):
+        if not all(k in os.environ for k in ("IFRUIT_WALLPAPER", "IFRUIT_WALLPAPER_PREVIOUS")):
+            self.skipTest("provide both original and previous adapted wallpaper fixtures")
+        original, old = [Path(os.environ[k]).read_bytes().replace(b"\r\n", b"\n")
+                         for k in ("IFRUIT_WALLPAPER", "IFRUIT_WALLPAPER_PREVIOUS")]
+        path = self.wallpaper_fixture(old)
+        self.invoke("install")
+        backup = self.vault / "wallpaper-original.bin"
+        self.invoke("enable-wallpaper", False)
+        self.assertFalse(backup.exists())
+        for eol in (b"\n", b"\r\n"):
+            source = original.replace(b"\n", eol)
+            previous = old.replace(b"\n", eol)
+            backup.write_bytes(source)
+            for bad in (previous + b" ", old if eol != b"\n" else old.replace(b"\n", b"\r\n")):
+                path.write_bytes(bad)
+                self.invoke("enable-wallpaper", False)
+                self.assertEqual(path.read_bytes(), bad)
+            path.write_bytes(previous)
+            self.assertIn("older wallpaper controls", self.invoke("status"))
+            self.invoke("enable-wallpaper")
+            self.assertNotEqual(path.read_bytes(), previous)
+            self.assertEqual(backup.read_bytes(), source)
+            self.invoke("disable-wallpaper")
+            self.assertEqual(path.read_bytes(), source)
+        backup.write_bytes(original)
+        path.write_bytes(old)
+        self.invoke("remove")
+        self.assertEqual(path.read_bytes(), original)
+
     def test_wallpaper_roundtrip(self):
         if "IFRUIT_WALLPAPER" not in os.environ:
             self.skipTest("provide IFRUIT_WALLPAPER from Phone Wallpaper 1.0.0")

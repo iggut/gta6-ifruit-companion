@@ -92,7 +92,30 @@ Stock Vodka 0.9.0-rc.2, VISE 1.2.1, Phone Wallpaper 1.0.0, Companion ASI `3c33a9
 
 REDMAGIC first exposed a failure to reopen after Save. Phone Wallpaper keeps the editor busy until the next page loads. The corrected adapter permits the menu to load that page. We reloaded the script in the isolated session, saved photo five and reopened the roll on REDMAGIC, then repeated the full selection and reopen sequence on Fold7. The final ZIP reproduced the tested ASI and corrected script byte for byte. Both original scripts were restored on removal.
 
-**Remaining limits.** Use the desktop controls for pan and zoom. We did not test File Explorer, the default wallpaper list, multiple pages in game, the Fold7 inner display, third-party callers, other phone replacements or Windows outside Proton. The script replay covers a later page and ignores gutters, empty cells, stale Save commands and repeated Save while busy. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
+### Cropping on the handset
+
+With [direct touch enabled](../vodka/asi/INSTALL.md#phone-wallpaper), drag the photo to pan, use **+** and **−** or drag the 1×–8× slider. Tap the photo to hide the toolbar and tap again to restore it. Save uses Phone Wallpaper’s existing crop operation. Updating from the first adapter requires running **enable-wallpaper** again with its original backup present.
+
+**December 30 comparison.** Automated gestures ran through the build 73 preview over router Wi-Fi without ADB tunnels on stock Vodka 0.9.0-rc.2 under Proton, VISE 1.2.1 and Phone Wallpaper 1.0.0. The first package (`ecc2f1995eea`) exposed a dark editor image. The new package (`6110364042c7`) reverses the 2.2 gamma curve on the editor photo only. The toolbar, original photos and Save path are unchanged.
+
+We measured motion by matching a central patch before and after the drag on the 512 × 1024 stream. Color error is the mean absolute RGB difference on a 0–255 scale between the control-free handset viewport and the 1080 × 1888 saved JPEG, both sampled at stream size. This measures image data before physical panel display.
+
+
+| Handset and photo | Measured movement | First package | Corrected package |
+| --- | --- | ---: | ---: |
+| Fold7 cover, photo five | 84 px left, 67 px up | 59.13 | 3.89 |
+| REDMAGIC 9 Pro, photo four | 85 px right, 73 px down | 61.85 | Awaiting a live retest |
+| Fold7 cover repeating the photo four crop | 85 px right, 73 px down | — | 2.55 |
+
+Both phones matched the requested drags, showed the new background on the grid and returned to live video after answering and ending a synthetic PhoneComms call. On the corrected package, the Fold7 handled another call, reopened the editor and repeated the REDMAGIC crop. Both final Fold7 JPEGs matched the original runs byte for byte. On photo five the plus and minus sequence returned the original image. The toolbar pixels below the slider matched the earlier capture.
+
+The second REDMAGIC preview install stopped at Play Protect review. We canceled the pending install and left protection enabled. Replaying the correction on its earlier screenshot gave 3.06 mean error. This excludes the live JPEG encoder, network and handset rendering. The Fold7 repeat checks the same photo on a different device.
+
+Rust tests cover event coalescing, cancellation and the boundary between photo and toolbar. The Luau replay checks both zoom limits, hidden controls and all four normalized edges passed to Save. The installer tests cover LF and CRLF scripts, changed files and missing backups. The isolated upgrade preserved the original backup, and disabling the adapter restored the original file.
+
+One cold launch of the corrected package stalled during VISE initialization. The last log line reported that the pause rows were ready. No Companion startup line appeared. The same plugin loaded on the next two launches. After restarting the game, the script loaded the last saved JPEG and a local stream showed the expected background on the grid. The cause of the first stall remains open.
+
+**Remaining limits.** We did not test File Explorer, the default wallpaper list, multiple pages in game, the Fold7 inner display, third-party callers, other phone replacements or Windows outside Proton. The script replay covers a later page and ignores gutters, empty cells, stale Save commands and repeated Save while busy. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
 
 ## Heist Hotline and Contacts on PengVIn
 
