@@ -3,6 +3,7 @@
 mod boat;
 mod comms;
 mod contractor;
+mod estate;
 mod flatbed;
 mod folder;
 mod fruitbridge;
@@ -148,6 +149,9 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
     }
     if let Some(mail) = marv::overlays(|path| original("real-garages-vi", path)) {
         files.extend(mail);
+    }
+    if let Some(script) = estate::adapt(|path| original("grand-land-lord", path)) {
+        files.push((estate::PATH, script));
     }
     for &(id, path, adapt) in APPS {
         let adapted = original(id, path).and_then(|input| adapt(path, &input));
@@ -369,6 +373,7 @@ fn remove_stage(temp: &Path) {
         .iter()
         .map(|(_, path, _)| *path)
         .chain(marv::OUTPUTS)
+        .chain([estate::PATH])
         .chain(extra)
     {
         if path.starts_with("lib/") && !real_lib {
