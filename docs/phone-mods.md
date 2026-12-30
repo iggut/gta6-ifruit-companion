@@ -54,7 +54,7 @@ Vice-Versa 1.1 and Vice Real Phone 1.1.0 declare a mutual conflict. Both version
 
 ## Phone Wallpaper on stock Vodka
 
-The local Windows installer accepts [VISE 1.2.1](https://github.com/letilav0/VISE/releases/tag/v1.2.1) on stock Vodka with the retail 1.0.2.1 x64 bundle and XInput proxy. The optional call controls check the original and patched PhoneComms files against separate hashes for 0.9.8 and 1.2.1. Run **disable-calls** before replacing VISE. Keep Bogdy on its tested 0.9.8 bundle.
+The local Windows installer accepts [VISE 1.2.1](https://github.com/letilav0/VISE/releases/tag/v1.2.1) and [VISE 1.2.2](#vise-122-on-stock-vodka) on stock Vodka with the retail 1.0.2.1 x64 bundle and XInput proxy. The optional call controls check the original and patched PhoneComms files against the expected hashes for 0.9.8, 1.2.1 and 1.2.2. Run **disable-calls** before replacing VISE. Keep Bogdy on its tested 0.9.8 bundle.
 
 With [Phone Wallpaper 1.0.0](https://github.com/CodeChrisB/PhoneWallpaperMod) alone on Vodka 0.9.0-rc.2 under Proton, **Settings → Wallpaper → Select from Camera Roll** showed **No Photos**. The isolated profile contained five GA811 and five GA411 records. The mod scans GA8 records under a Roaming AppData folder by default. This runner stores them in Local AppData.
 
@@ -96,7 +96,7 @@ REDMAGIC first exposed a failure to reopen after Save. Phone Wallpaper keeps the
 
 With [direct touch enabled](../vodka/asi/INSTALL.md#phone-wallpaper), drag the photo to pan, use **+** and **−** or drag the 1×–8× slider. Tap the photo to hide the toolbar and tap again to restore it. Save uses Phone Wallpaper’s existing crop operation. Updating from the first adapter requires running **enable-wallpaper** again with its original backup present.
 
-**December 30 comparison.** Automated gestures ran through the build 73 preview over router Wi-Fi without ADB tunnels on stock Vodka 0.9.0-rc.2 under Proton, VISE 1.2.1 and Phone Wallpaper 1.0.0. The first package (`ecc2f1995eea`) exposed a dark editor image. The new package (`6110364042c7`) reverses the 2.2 gamma curve on the editor photo only. The toolbar, original photos and Save path are unchanged.
+**December 30 comparison.** Automated gestures ran through the build 73 preview over router Wi-Fi without ADB tunnels on stock Vodka 0.9.0-rc.2 under Proton, VISE 1.2.1 and Phone Wallpaper 1.0.0. The first package (`ecc2f1995eea`) exposed a dark editor image. The new package (`6110364042c7`) reverses the 2.2 gamma curve on the editor photo only. The REDMAGIC retest used the same correction in a later package on VISE 1.2.2. The toolbar, original photos and Save path are unchanged.
 
 We measured motion by matching a central patch before and after the drag on the 512 × 1024 stream. Color error is the mean absolute RGB difference on a 0–255 scale between the control-free handset viewport and the 1080 × 1888 saved JPEG, both sampled at stream size. This measures image data before physical panel display.
 
@@ -104,18 +104,24 @@ We measured motion by matching a central patch before and after the drag on the 
 | Handset and photo | Measured movement | First package | Corrected package |
 | --- | --- | ---: | ---: |
 | Fold7 cover, photo five | 84 px left, 67 px up | 59.13 | 3.89 |
-| REDMAGIC 9 Pro, photo four | 85 px right, 73 px down | 61.85 | Awaiting a live retest |
+| REDMAGIC 9 Pro, photo four | 85 px right, 73 px down | 61.85 | 2.55 on [VISE 1.2.2](#vise-122-on-stock-vodka) |
 | Fold7 cover repeating the photo four crop | 85 px right, 73 px down | — | 2.55 |
 
 Both phones matched the requested drags, showed the new background on the grid and returned to live video after answering and ending a synthetic PhoneComms call. On the corrected package, the Fold7 handled another call, reopened the editor and repeated the REDMAGIC crop. Both final Fold7 JPEGs matched the original runs byte for byte. On photo five the plus and minus sequence returned the original image. The toolbar pixels below the slider matched the earlier capture.
 
-The second REDMAGIC preview install stopped at Play Protect review. We canceled the pending install and left protection enabled. Replaying the correction on its earlier screenshot gave 3.06 mean error. This excludes the live JPEG encoder, network and handset rendering. The Fold7 repeat checks the same photo on a different device.
+The first attempt to retest REDMAGIC stopped at Play Protect review. Replaying the correction on a saved screenshot gave 3.06 mean error. A later [live run on REDMAGIC](#vise-122-on-stock-vodka) measured 2.55 through the full streaming path. Both VISE and the ASI changed between the two live tests.
 
 Rust tests cover event coalescing, cancellation and the boundary between photo and toolbar. The Luau replay checks both zoom limits, hidden controls and all four normalized edges passed to Save. The installer tests cover LF and CRLF scripts, changed files and missing backups. The isolated upgrade preserved the original backup, and disabling the adapter restored the original file.
 
 One cold launch of the corrected package stalled during VISE initialization. The last log line reported that the pause rows were ready. No Companion startup line appeared. The same plugin loaded on the next two launches. After restarting the game, the script loaded the last saved JPEG and a local stream showed the expected background on the grid. The cause of the first stall remains open.
 
 **Remaining limits.** We did not test File Explorer, the default wallpaper list, multiple pages in game, the Fold7 inner display, third-party callers, other phone replacements or Windows outside Proton. The script replay covers a later page and ignores gutters, empty cells, stale Save commands and repeated Save while busy. This test does not qualify the full streaming and recording matrix on VISE 1.2.1.
+
+### VISE 1.2.2 on stock Vodka
+
+The [stock Vodka upgrade test](vise-startup.md#stock-vodka-with-vise-122) used Phone Wallpaper 1.0.0 with direct touch and the PhoneComms controls enabled. Companion ASI `6110364042c7` and the Android build 73 preview ran over router Wi-Fi without ADB port forwarding. Automated input on the Fold7 cover screen opened Settings, Wallpaper and Camera Roll, selected photo five, zoomed in and out, moved the slider and dragged the photo 84 px left and 67 px up. Those three menus, the initial editor, zoom, pan and full preview matched the seven corresponding 1.2.1 screenshots byte for byte. The 1080 × 1888 saved JPEG matched as well. Answering and ending a synthetic incoming call returned the handset to live video.
+
+On a separate profile, REDMAGIC 9 Pro paired over router Wi-Fi with the same Android preview and final ASI `ac126df1f5c0`. No ADB forwarding was active. The preview opened the same three menus and selected photo four. Zooming in and out restored the initial viewport. After slider adjustment and a drag, the measured displacement was 85 px right and 73 px down. The saved 1080 × 1888 JPEG matched the earlier REDMAGIC file byte for byte. The phone returned to live video after answering and ending a synthetic PhoneComms call. The [color comparison](#cropping-on-the-handset) uses the same photo and gestures across versions.
 
 ## Heist Hotline and Contacts on PengVIn
 

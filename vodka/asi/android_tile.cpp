@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "android_tile.hpp"
 #include <windows.h>
+#include <cwchar>
+
+static ifruit::BackLetters vodka_back_letters() {
+    wchar_t path[MAX_PATH]{};
+    const auto n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return {};
+    auto base = std::wcsrchr(path, L'\\');
+    if (!base || _wcsicmp(base + 1, L"vodka.exe") != 0) return {};
+    if (wcscpy_s(base + 1, MAX_PATH - (base + 1 - path), L"bindings.ini")) return {};
+    auto *file = _wfopen(path, L"rb");
+    if (!file) return {};
+    char text[16384];
+    const auto size = std::fread(text, 1, sizeof text, file);
+    const bool complete = std::feof(file) && !std::ferror(file);
+    std::fclose(file);
+    return complete ? ifruit::back_letters({text, size}) : ifruit::BackLetters{};
+}
 
 // Only the script tick calls GameUI. Plugin shutdown runs on a different
 // thread, where VISE rejects all game natives. This ASI is process-pinned.
@@ -12,7 +29,13 @@ extern "C" bool android_tick(bool playable) {
     const auto get = tile.id ? nullptr : std::bit_cast<ifruit::AndroidTile::GetUI>(
         GetProcAddress(GetModuleHandleW(L"vise_core.dll"), "vise_core_get_gameui_api"));
     const auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    // Reload on entry only. The runner allows editing bindings while playing.
+    static ifruit::BackLetters letters;
+    static bool opened = false;
     const bool keys = playable && tile.session.owner;
+    if (keys && !opened) letters = vodka_back_letters();
+    opened = keys;
     return tile.tick(host, get, GetTickCount64(), playable, keys && held(VK_RETURN),
-                     keys && (held(VK_ESCAPE) || held(VK_BACK)));
+                     playable && (tile.session.owner || tile.back_until) &&
+                         (held(VK_ESCAPE) || held(VK_BACK) || letters.held(held)));
 }

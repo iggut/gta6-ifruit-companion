@@ -7,6 +7,7 @@
 #include <vise/game_ui.hpp>
 #include "phone_surface.hpp"
 #include <array>
+#include <string_view>
 
 extern "C" bool android_direct(uint64_t owner);
 extern "C" bool android_draw_due(uint64_t owner, uint64_t now, phone_surface::DrawBudget *budget);
@@ -34,7 +35,55 @@ constexpr uint32_t navigation[] = {
     0xAD7FCC5B, 0x1AF81D9E, 0xA65EBAB4, 0x65F9EC5B, 0x82A9B758, 0xDEB34313,
 };
 constexpr uint32_t accept[] = {0x43DBF61F, 0x37933367, 0xC7B5340A};
-constexpr uint32_t back[] = {0x308588E6, 0x22A3B800, 0x156F7119};
+// A single B/Backspace press can also be routed to the underlying phone.
+// Escape is a separate pause action in the stock Vodka bindings.
+constexpr uint32_t back[] = {
+    0x308588E6, 0x22A3B800, 0x156F7119, joaat32("INPUT_CELLPHONE_CANCEL"),
+    joaat32("INPUT_FRONTEND_PAUSE"), joaat32("INPUT_FRONTEND_PAUSE_ALTERNATE"),
+};
+
+// Vodka can map a letter directly to B without reporting a menu action
+// to VISE. Only consider explicit single letters on the B line.
+struct BackLetters {
+    std::array<char, 2> keys{};
+    bool held(auto pressed) const {
+        for (auto key : keys)
+            if (key && pressed(key)) return true;
+        return false;
+    }
+};
+
+inline BackLetters back_letters(std::string_view text) {
+    auto trim = [](std::string_view s) {
+        s = s.substr(0, s.find_last_not_of(" \t\r") + 1);
+        if (!s.empty()) s.remove_prefix(s.find_first_not_of(" \t"));
+        return s;
+    };
+    BackLetters result;
+    bool found = false;
+    while (!text.empty()) {
+        auto line = text.substr(0, text.find('\n'));
+        text.remove_prefix(line.size() + (line.size() < text.size()));
+        line = line.substr(0, line.find_first_of("#;"));
+        auto eq = line.find('=');
+        if (eq == line.npos || trim(line.substr(0, eq)) != "B") continue;
+        if (found) return {};
+        found = true;
+        line.remove_prefix(eq + 1);
+        for (auto &key : result.keys) {
+            auto comma = line.find(',');
+            auto token = trim(line.substr(0, comma));
+            if (token.size() == 1) {
+                char c = token.front();
+                if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+                if (c >= 'A' && c <= 'Z') key = c;
+            }
+            if (comma == line.npos) break;
+            line.remove_prefix(comma + 1);
+        }
+    }
+    return result;
+}
 
 struct AndroidTile {
     using GetUI = int(VISE_CALL *)(void *, uint32_t);
@@ -43,6 +92,7 @@ struct AndroidTile {
     uint64_t icon = 0;
     uint32_t id = 0;
     uint64_t retry = 0;
+    uint64_t back_until = 0;
     bool unsupported = false;
 
     // Hold each dictionary for several draws before replacing it. The
@@ -228,6 +278,23 @@ struct AndroidTile {
     bool tick(const vise_host_api_v1 *host, GetUI get, uint64_t now,
               bool playable, bool select, bool cancel) {
         game.bind(host);
+        auto consume = [&](const auto &actions, bool *pressed) {
+            for (auto action : actions) {
+                if (pressed && game.call<bool>(PAD::IS_CONTROL_PRESSED, 0, action)) *pressed = true;
+                if (!game.invoke_void(PAD::DISABLE_CONTROL_ACTION, 0, action, false)) return false;
+            }
+            return true;
+        };
+        // Tile teardown can finish before the runner delivers the end of
+        // the key press. Keep just the exit actions disabled through release.
+        // This must not keep ownership of the display or outlive focus.
+        if (back_until) {
+            if (!playable || now >= back_until || !consume(back, &cancel)) {
+                back_until = 0;
+            } else if (cancel) {
+                back_until = now + 120;
+            }
+        }
         auto &s = session;
         if (!s.owner && s.target >= 0) {
             restore();
@@ -270,16 +337,12 @@ struct AndroidTile {
             report("Android tile opened");
         }
 
-        auto consume = [&](const auto &actions, bool *pressed) {
-            for (auto action : actions) {
-                if (pressed && game.call<bool>(PAD::IS_CONTROL_PRESSED, 0, action)) *pressed = true;
-                if (!game.invoke_void(PAD::DISABLE_CONTROL_ACTION, 0, action, false)) return false;
-            }
-            return true;
-        };
         if (!consume(accept, &select) || !consume(back, &cancel) || !consume(navigation, nullptr))
             return close("Android tile closed: input unavailable");
-        if (cancel) return close("Android tile closed: Back");
+        if (cancel) {
+            back_until = now + 120;
+            return close("Android tile closed: Back");
+        }
         if (s.attached && select && !s.held) android_setup(s.owner);
         s.held = select || !s.attached;
 

@@ -9,7 +9,8 @@ constexpr unsigned app = 42;
 constexpr int home = 7, screen = 8;
 struct {
     unsigned opens, closes, setup, uploads, draws, releases, freed, restores;
-    uint32_t overlay;
+    uint32_t overlay, pressed;
+    bool phone_cancel, pause;
     bool launch, call, original_slot, fail_upload, fail_restore, busy, missing, unsupported;
     bool unavailable, fail_free;
     uint64_t revision = 1;
@@ -55,8 +56,11 @@ vise_status_t native(void *, uint64_t hash, vise_native_ctx_v1 *ctx) {
         if (sim.fail_free) return VISE_ERR_UNAVAILABLE;
         ++sim.freed;
         break;
-    case PAD::IS_CONTROL_PRESSED: value = 0; break;
-    case PAD::DISABLE_CONTROL_ACTION: break;
+    case PAD::IS_CONTROL_PRESSED: value = ctx->args[1] == sim.pressed; break;
+    case PAD::DISABLE_CONTROL_ACTION:
+        if (ctx->args[1] == 0xDD833287) sim.phone_cancel = true;
+        if (ctx->args[1] == 0xD82E0BD2) sim.pause = true;
+        break;
     default: assert(false);
     }
     return VISE_OK;
@@ -140,6 +144,7 @@ struct Fixture {
         sim.launch = true;
     }
     bool tick(bool select = false, bool cancel = false, bool play = true) {
+        sim.phone_cancel = sim.pause = false;
         now += 20;
         const auto active = tile.tick(&host, get_ui, now, play, select, cancel);
         assert(sim.drawing == 0);
@@ -180,6 +185,42 @@ extern "C" uint64_t android_frame(uint64_t owner, uint64_t previous, void *ctx, 
 }
 
 int main() {
+    {
+        using ifruit::back_letters;
+        const auto r = [](int key) { return key == 'R'; };
+        assert(back_letters("# Example\r\nA = Shift, Enter\r\nB = R, Backspace\r\n").held(r));
+        assert(!back_letters("RB = R\nB = none\n").held(r));
+        assert(!back_letters("B = Right, Backspace # R\n").held(r));
+        assert(!back_letters("A = R\nB = G").held(r));
+        assert(back_letters("B = Backspace, g  # remapped").held([](int k) { return k == 'G'; }));
+        assert(!back_letters("B = R\nB = G").held(r)); // ambiguous
+    }
+    // Back must not also stow the phone or open the pause menu. Continue
+    // consuming the same press across detach, then give the game control.
+    for (uint32_t button : {0xDD833287u, 0xD82E0BD2u, 0x156F7119u}) {
+        Fixture f;
+        f.attach();
+        assert(sim.phone_cancel && sim.pause);
+        sim.pressed = button;
+        assert(f.tick() && sim.closes == 1 && !sim.overlay && sim.current == home);
+        for (int i = 0; i < 20; ++i) {
+            const bool detaching = !sim.freed;
+            assert(f.tick() == detaching);
+            assert(sim.phone_cancel && sim.pause);
+        }
+        sim.pressed = 0;
+        assert(!f.tick() && sim.phone_cancel);
+        f.now += 300;
+        assert(!f.tick() && !sim.phone_cancel && !sim.pause);
+    }
+    {
+        Fixture f;
+        f.attach();
+        assert(f.tick(false, true));
+        assert(f.tick(false, false, false) && !sim.phone_cancel && !sim.pause);
+        f.detached();
+        assert(!f.tick() && !sim.phone_cancel && !sim.pause);
+    }
     {
         phone_surface::DrawBudget budget;
         assert(budget.due(100, 1, 0, 0));

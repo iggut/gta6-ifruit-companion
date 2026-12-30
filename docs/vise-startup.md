@@ -11,7 +11,7 @@ Compare the displayed UTC modification time with your launch. Keep the raw log p
 
 | What the last recorded launch shows | What you can do |
 | --- | --- |
-| The log ends at phone home and grid setup, phone flow setup, phone UI readiness, map sprite setup or vehicle native setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
+| The log ends at pause menu row setup, phone home and grid setup, phone flow setup, phone UI readiness, map sprite setup or vehicle native setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
 | VISE finished scanning plugins without confirming iFruit | Check the launcher profile, active plugins folder and whether the manager enabled iFruit. |
 | iFruit initialization failed | Check the reported stage, runner version and conflicting plugins in the [installation guide](../vodka/asi/INSTALL.md#troubleshooting-and-removal). |
 | VISE loaded iFruit, gamepad readiness unconfirmed | If the shader percentage looks stuck, watch the number of pipelines ready. Let a rising count continue. Check again in Story Mode. |
@@ -21,6 +21,32 @@ Compare the displayed UTC modification time with your launch. Keep the raw log p
 | No usable log or incomplete startup | Check the folder and log level, then retry after loading finishes. A missing marker alone does not establish a failure. |
 
 Only the last startup header within the final 4 MiB of a regular log file is used. A newer iFruit host entry supersedes earlier readiness messages. A changing file, missing header, incomplete line, duplicate name or link can prevent diagnosis. The installer also shows the report during **status** and guided setup after the installation checks succeed. Close the game for those commands. When a plugins folder is present, **diagnose** also checks for a missing plugin or a log older than the plugin. A copied log without a plugins folder still works for historical review. File times alone cannot identify which build ran. Close the game and use **status** to check the installed file against the ZIP.
+
+## Stock Vodka with VISE 1.2.2
+
+We upgraded an isolated Vodka 0.9.0-rc.2 profile from 1.2.1 to the [VISE 1.2.2 Windows x64 runner bundle](https://github.com/letilav0/VISE/releases/tag/v1.2.2) on Proton with retail 1.0.2.1. The archive matched the GitHub release digest and the published SHA256SUMS. We verified the unpacked file list against the bundle’s checksums. The PhoneComms library matched 1.2.1 byte for byte.
+
+Upstream describes a Wine hang during hook installation. Our earlier 1.2.1 log stopped at pause menu row setup, before a confirmed Companion load. The same marker occurs on successful starts. We could not establish that the upstream fix addresses that particular stall.
+
+The packaged **diagnose** command identified the pause step in the stalled log and Android tile registration in both later 1.2.1 logs. The installer recognized only a complete final marker. It left a log with additional text on that line, or later activity, unclassified at that step.
+
+**December 30 live runs.** We started stock Vodka four times with the same warmed profile and separate copies of the same save. Phone Wallpaper 1.0.0 and both optional script adapters were enabled. Each run reached gameplay, registered the Android tile and virtual gamepad, served the packaged Android app on the local setup port and showed the phone grid. The last three launches restored the wallpaper saved on the Fold7 during the [first run](phone-mods.md#vise-122-on-stock-vodka). The readiness monitor polled every 250 ms starting after the game service launched. It reported 51.34, 51.06, 51.57 and 50.81 seconds to the first ready response. These are loading measurements. They do not establish a change in frame latency or a startup failure rate.
+
+**Android tile exit.** On the same profile we opened the Android tile from a local viewer. With ASI `6110364042c7`, Backspace closed the tile and also stowed the phone. Escape opened the pause menu. This happened even when the viewer stayed connected. A first test with an eight-second read timeout had disconnected during the private display interval. We repeated it with a 35-second read timeout and checked that the viewer was still connected.
+
+The corrected tile consumes phone cancel and pause while open, and keeps those controls disabled through key release. It checks for single-letter aliases on the stock Vodka **B** line in `bindings.ini` when the tile opens. It leaves that file unchanged. The setup QR appeared after a separate Enter press. During setup the game API rejected a touch with HTTP 409, and the local viewer received no additional video frames between the two settled samples. Back returned to the grid on the same viewer, and another Backspace stowed the phone.
+
+The first two launches used ASI `6110364042c7`. The third (`8180fd5ecee0`) handled Backspace and Escape but missed R. The final build (`ac126df1f5c0`) passed all six checks below. We changed the letter in the disposable profile while the game was running and restored the original file byte for byte.
+
+| Exit input | Duration | VISE 1.2.2 |
+| --- | --- | --- |
+| Backspace | 42, 165 and 750 ms | Returned to grid all three times |
+| Escape | 165 ms | Returned to grid without pausing |
+| Default R and remapped K | 165 ms each | Returned to grid with each binding |
+
+**Older bundle.** We installed the same final ASI on VISE 0.9.8 in the isolated stock runner without the optional script adapters. Backspace, Escape and R each passed the same setup, privacy, grid return and subsequent stow checks at 165 ms. We captured the grid reference before closing the phone to avoid comparing against its closing animation.
+
+These checks used a virtual keyboard with the game focused. They did not exercise a physical controller, non-letter remaps, Android video upload or every mod combination. The Fold7 wallpaper and call checks used the first ASI. We tested REDMAGIC on the final binary in a fifth launch from a separate profile. It reached readiness in 55.08 seconds. We did not repeat the Fold7 run on this binary.
 
 ## When startup stops during phone setup
 

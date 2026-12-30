@@ -86,32 +86,43 @@ class Installer(unittest.TestCase):
         (self.base / "phone_controls.txt").write_bytes(helper.read_bytes())
         return library
 
-    def test_vise_121_only_for_matching_stock_vodka_bundle(self):
+    def test_vise_12_only_for_matching_stock_vodka_bundles(self):
         manifest = json.loads(self.bundle.read_text())
-        manifest.update(schema="vise.bundle_manifest.v1", version="1.2.1")
-        for key, value in (("version", "1.2.0"), ("version", "1.2.2"), ("version", "2.0.0"),
-                           ("schema", "other"), ("target_build", "1.0.2.2")):
-            self.bundle.write_text(json.dumps({**manifest, key: value}))
-            self.invoke("install", False)
-            self.assertFalse(self.target.exists())
-        self.bundle.write_text(json.dumps(manifest))
+        manifest.update(schema="vise.bundle_manifest.v1")
         stock = self.root / "vodka.exe"
-        other = stock.rename(self.root / "victory-amd.exe")
-        self.invoke("install", False)
-        other.rename(stock)
-        self.assertIn("VISE 1.2.1", self.invoke("install"))
-        self.assertIn("matches this package", self.invoke("status"))
-        self.invoke("remove")
+        for version in ("1.2.1", "1.2.2"):
+            with self.subTest(version=version):
+                manifest["version"] = version
+                for key, value in (("version", "1.2.0"), ("version", "1.2.3"), ("version", "2.0.0"),
+                                   ("version", "1.2.2-rc.1"), ("schema", "other"),
+                                   ("target_build", "1.0.2.2"), ("platform", "linux-x64"),
+                                   ("entry_proxy", "version.dll")):
+                    self.bundle.write_text(json.dumps({**manifest, key: value}))
+                    self.invoke("install", False)
+                    self.assertFalse(self.target.exists())
+                self.bundle.write_text(json.dumps(manifest))
+                other = stock.rename(self.root / "victory-amd.exe")
+                self.invoke("install", False)
+                other.rename(stock)
+                self.assertIn(f"VISE {version}", self.invoke("install"))
+                self.assertIn("matches this package", self.invoke("status"))
+                self.invoke("remove")
 
     def test_vise_121_call_controls_keep_utf8_preview_and_restore(self):
-        fixture = os.environ.get("IFRUIT_PHONE_COMMS_121")
+        self.check_vise_12_calls("1.2.1", "IFRUIT_PHONE_COMMS_121")
+
+    def test_vise_122_call_controls_keep_utf8_preview_and_restore(self):
+        self.check_vise_12_calls("1.2.2", "IFRUIT_PHONE_COMMS_122")
+
+    def check_vise_12_calls(self, version, variable):
+        fixture = os.environ.get(variable)
         if not fixture:
-            self.skipTest("set IFRUIT_PHONE_COMMS_121 to the VISE 1.2.1 bundle library")
+            self.skipTest(f"set {variable} to the VISE {version} bundle library")
         source = Path(fixture).read_bytes().replace(b"\r\n", b"\n")
         replacement = "while cut > 0 do"
         self.assertEqual(digest(source), '26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a')
         self.bundle.write_text(json.dumps({**json.loads(self.bundle.read_text()),
-            "schema": "vise.bundle_manifest.v1", "version": "1.2.1"}))
+            "schema": "vise.bundle_manifest.v1", "version": version}))
         library = self.call_fixture(source)
         self.invoke("install")
         for data in (source, source.replace(b"\n", b"\r\n")):
@@ -381,6 +392,7 @@ class Installer(unittest.TestCase):
     def test_phone_setup_before_load_and_after_retry(self):
         self.invoke("install")
         for marker, label in [
+            ("game ui pause rows: ready", "pause menu row setup"),
             ("game ui: phone home and grid hooks installed", "phone home and grid setup"),
             ("game ui: phone flow hook installed", "phone flow setup"),
             ("game ui phone: ready", "phone UI readiness"),
@@ -411,6 +423,8 @@ class Installer(unittest.TestCase):
         for messages, expected in [
             ((VEHICLE_READY + " PRIVATE",), "load unconfirmed"),
             ((VEHICLE_READY, "PRIVATE"), "load unconfirmed"),
+            (("game ui pause rows: ready PRIVATE",), "load unconfirmed"),
+            (("game ui pause rows: ready", "game ui settings rows: ready"), "load unconfirmed"),
             ((marker + " PRIVATE",), "load unconfirmed"),
             (("game ui phone: ready PRIVATE",), "load unconfirmed"),
             (("game ui phone: ready", "PRIVATE"), "load unconfirmed"),

@@ -92,14 +92,15 @@ def preflight(root):
     version = bundle.get("version", "") if isinstance(bundle, dict) else ""
     legacy = (isinstance(version, str) and re.fullmatch(r"0\.\d+\.\d+", version)
               and tuple(map(int, version.split("."))) >= (0, 9, 8))
-    stock_121 = (version == "1.2.1" and matches[0].name.casefold() == "vodka.exe"
-                 and bundle.get("schema") == "vise.bundle_manifest.v1")
-    check((legacy or stock_121)
+    stock_12 = (version in ("1.2.1", "1.2.2")
+                and matches[0].name.casefold() == "vodka.exe"
+                and bundle.get("schema") == "vise.bundle_manifest.v1")
+    check((legacy or stock_12)
           and bundle.get("target_build") == "1.0.2.1"
           and bundle.get("platform") == "windows-x64"
           and bundle.get("entry_proxy") == "xinput1_4.dll"
           and bundle.get("core_library") == "vise_core.dll",
-          "Use x64 VISE 0.9.8 or, on stock Vodka, 1.2.1 for retail 1.0.2.1 with the XInput proxy.")
+          "Use x64 VISE 0.9.8 or, on stock Vodka, 1.2.1 or 1.2.2 for retail 1.0.2.1 with the XInput proxy.")
     x64(matches[0])
     for name in ("SDL3.dll", "vise_core.dll", "xinput1_4.dll"):
         x64(member(root, name))
@@ -159,6 +160,7 @@ def startup_report(lines):
         # These markers occur during normal launches too. Only name a stage
         # when the log ends there, and never print arbitrary text from the log.
         stage = {
+            b"[INFO] game ui pause rows: ready": "pause menu row setup",
             b"[INFO] game ui: phone home and grid hooks installed": "phone home and grid setup",
             b"[INFO] game ui: phone flow hook installed": "phone flow setup",
             b"[INFO] game ui phone: ready": "phone UI readiness",
@@ -405,8 +407,8 @@ PREVIOUS_CONTROLLED = "3863947093259cfe7b56f7e3015663cadc9e00f07bf0ece0eb61fd908
 CONTROLLED = "0ff03ee37d67d2cdeed5fa2d55ca9bdfc957d9b78ceab45ee252ad4b1779d75f"
 
 
-# VISE 1.2.1 adds UTF-8-safe preview truncation. Never substitute another
-# bundle's library or accept the old adapter against a 1.2.1 backup.
+# VISE 1.2.1 and 1.2.2 ship the same UTF-8-safe preview truncation.
+# Do not accept the 0.9.8 adapter against either newer backup.
 CALL_ADAPTERS = {
     COMMS: CONTROLLED,
     "26d9898e08c9e30b056e9644c61b832889c0a9945ea0b4e3420c76b937f1cd5a":
