@@ -20,7 +20,7 @@ Choose **Pair a browser** in [desktop setup](guide.md#scan-the-qr), then **Use t
 - Open **Setup** and clear **Driving dashboard on standby** to hide the panel. The change takes effect immediately. Use **Save and connect** to return to standby. Your browser remembers this choice and the units for this relay address.
 - On wider screens speed and directions sit on opposite sides of the centre. The arrow has a text equivalent. The dashboard button gives the speed, directions and unit action in its accessible name.
 
-The page uses the existing game status connection. Hiding the tab stops browser video and clears the reading. Returning reconnects automatically and requests the current reading. The browser does not provide Android's background navigation notifications. For test results and limitations see [browser dashboard checks](web-driving.md).
+The page uses the existing game status connection. If a turn expires during a stall, leave the page open. Directions return with a fresh vehicle reading after the connection check. Hiding the tab stops browser video and clears the reading. Returning reconnects automatically and requests the current reading. The browser does not provide Android's background navigation notifications. For test results and limitations see [browser dashboard checks](web-driving.md).
 
 ![Browser standby showing 13 mph and a left turn in 0.27 miles in PengVIn](images/web-drive-pengvin.png)
 

@@ -192,8 +192,15 @@ def check(request, local, public, android, blocked, expiry):
 
 
 class DrivingGame(BaseHTTPRequestHandler):
-    # Decline WebSocket upgrades to exercise the packaged HTTP polling path.
     def do_GET(self):
+        # Browser WebSockets use the query on upgrade. HTTP polling uses
+        # the Authorization header. Decline upgrades until polling is tested.
+        url = urlsplit(self.path)
+        if (self.server.allow_ws and url.path == '/api/ws'
+                and self.headers.get('Upgrade', '').lower() == 'websocket'
+                and parse_qs(url.query) == {'t': ['fixture-0123456789'], 'pin': ['0123']}):
+            self.dashboard_socket()
+            return
         if self.path != '/api/status' or self.headers.get('Authorization') != 'Bearer fixture-0123456789:0123':
             self.send_error(404)
             return
@@ -201,6 +208,37 @@ class DrivingGame(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         self.wfile.write(json.dumps({'game_hooked':True, 'drive':self.server.reading}).encode())
+
+    def dashboard_socket(self):
+        key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+        self.protocol_version = 'HTTP/1.1'
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+        self.end_headers()
+        self.close_connection = True
+        self.server.sockets.append(self.connection)
+        # Only short, masked JSON pings are expected from browser standby.
+        try:
+            while True:
+                header = self.rfile.read(2)
+                if len(header) < 2 or header[0] == 0x88:
+                    return
+                size = header[1] & 127
+                if header[0] != 0x81 or not header[1] & 128 or size >= 126:
+                    self.server.actions.append('unexpected WebSocket frame')
+                    return
+                mask, data = self.rfile.read(4), self.rfile.read(size)
+                if len(mask) != 4 or len(data) != size:
+                    return
+                message = json.loads(bytes(v ^ mask[i % 4] for i, v in enumerate(data)))
+                if message == {'t': 'ping'}:
+                    self.server.pings.append(self.connection)
+                else:
+                    self.server.actions.append('unexpected WebSocket command')
+        except OSError:
+            pass
 
     def do_POST(self):
         self.server.actions.append(self.path)
@@ -214,6 +252,8 @@ class DrivingGame(BaseHTTPRequestHandler):
 def driving_game():
     with ThreadingHTTPServer(('127.0.0.1', 0), DrivingGame) as server:
         server.reading = None
+        server.allow_ws = False
+        server.sockets, server.pings = [], []
         server.actions = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -277,6 +317,50 @@ def check_dashboard(request, game):
     print('Packaged browser dashboard, HTTP fallback, layouts, keyboard, unit preference, opt-out and exit passed')
 
 
+def check_dashboard_gap(request, game):
+    def send(**msg):
+        data = json.dumps(msg).encode()
+        length = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
+        game.sockets[-1].sendall(b'\x81' + length + data)
+
+    def label():
+        return request('/execute/sync', {'script': 'return document.getElementById("drive").ariaLabel',
+                                         'args': []}) or ''
+
+    game.reading = None
+    request('/refresh', {})
+    game.allow_ws = True
+    wait_for(lambda: game.sockets)
+    first = game.sockets[0]
+    car = dict(vehicle=True, remaining_ms=1200, vehicle_mps=0, distance=220,
+               bearing=31, road_m=245, turn='right', turn_m=90)
+    send(t='status', game_hooked=True, drive=car)
+    wait_for(lambda: 'Turn right. 295 ft' in label())
+    wait_for(lambda: not label())
+    # Deliver an entire old message after expiry, ahead of the pong.
+    send(t='status', game_hooked=True, drive=car)
+    time.sleep(.3)
+    assert not label(), 'queued direction became visible again'
+    assert game.pings == [first]
+    send(t='pong')
+    send(t='status', game_hooked=True, drive=dict(car, turn='left'))
+    wait_for(lambda: 'Turn left. 295 ft' in label())
+    assert len(game.sockets) == 1
+    wait_for(lambda: game.pings == [first, first])
+    # Withhold this reply while the old connection delivers more messages.
+    for _ in range(4):
+        send(t='status', game_hooked=True, drive=car)
+        time.sleep(.35)
+        assert not label()
+    wait_for(lambda: len(game.sockets) == 2)
+    send(t='status', game_hooked=True, drive=dict(car, distance=25, road_m=28))
+    wait_for(lambda: 'At waypoint' in label())
+    send(t='status', game_hooked=True, drive={'vehicle': False})
+    wait_for(lambda: not label())
+    assert not game.actions, game.actions
+    print('Packaged browser rejected queued turns, recovered on a new socket and reached the waypoint')
+
+
 def run(blocked, expiry):
     with tempfile.TemporaryDirectory() as temporary, driving_game() as game:
         folder = Path(temporary)
@@ -295,6 +379,7 @@ def run(blocked, expiry):
                     check(request, 'http://' + local, 'http://' + public, android, blocked, expiry)
                     if not blocked:
                         check_dashboard(request, game)
+                        check_dashboard_gap(request, game)
             finally:
                 relay.terminate()
     print('Chromium setup passed with Android', 'unavailable' if blocked else 'available')

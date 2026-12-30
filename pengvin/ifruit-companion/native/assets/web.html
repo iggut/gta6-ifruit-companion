@@ -752,29 +752,54 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     // deserves a ping before we switch to HTTP and retry the upgrade.
     let opened = false;
     const socket = ws;
-    function armHeartbeat() {
+    let driveDue = 0, drainingUntil = 0, pongsDue = 0;
+    function timedOut() {
+      if (ws !== socket) return;
+      // Closing a half-open TCP socket can itself take many seconds.
+      socket.onopen = socket.onmessage = socket.onclose = null;
+      ws = null;
+      disconnected();
+      socket.close();
+    }
+    function probe() {
+      if (ws !== socket || socket.readyState !== 1) return;
       clearTimeout(heartbeat);
-      heartbeat = setTimeout(() => {
-        if (ws !== socket || socket.readyState !== 1) return;
-        heartbeat = setTimeout(() => {
-          if (ws !== socket) return;
-          // Closing a half-open TCP socket can itself take many seconds.
-          socket.onopen = socket.onmessage = socket.onclose = null;
-          ws = null;
-          disconnected();
-          socket.close();
-        }, 2000);
-        send({t:'ping'});
-      }, 4000);
+      if (driveDue) {
+        // An entire old snapshot can arrive with a fresh event timestamp.
+        // Wait for the game's ordered reply before accepting directions.
+        clearDrive();
+        driveDue = 0;
+        drainingUntil = performance.now() + 2000;
+      }
+      // The JSON protocol has unnumbered replies. An earlier idle ping
+      // may still be in flight when a short driving reading expires.
+      ++pongsDue;
+      heartbeat = setTimeout(timedOut, 2000);
+      send({t:'ping'});
+    }
+    function armHeartbeat() {
+      if (drainingUntil) return;
+      clearTimeout(heartbeat);
+      heartbeat = setTimeout(probe, driveDue ? Math.ceil(driveDue - performance.now()) : 4000);
     }
     ws.onopen = () => { opened = true; stopPoll(); ensureStream(); armHeartbeat(); };
     ws.onmessage = ev => {
-      armHeartbeat();
+      // A busy tab can deliver messages before overdue timers.
+      const now = performance.now();
+      if (drainingUntil && now >= drainingUntil) { timedOut(); return; }
+      const hadPing = pongsDue > 0;
+      if (driveDue && now >= driveDue) probe();
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.t === 'status') applyStatus(msg, ev.timeStamp > 0 ? Math.max(0, performance.now() - ev.timeStamp) : 0);
-        else if (msg.t === 'error') declined(msg.error);
+        if (msg.t === 'pong' && hadPing) {
+          if (--pongsDue === 0) drainingUntil = 0;
+        } else if (msg.t === 'status') {
+          if (drainingUntil) delete msg.drive;
+          applyStatus(msg, ev.timeStamp > 0 ? Math.max(0, performance.now() - ev.timeStamp) : 0);
+          driveDue = reading ? driveDeadline : 0;
+        } else if (msg.t === 'error') declined(msg.error);
       } catch {}
+      armHeartbeat();
     };
     ws.onclose = disconnected;
     function disconnected() {

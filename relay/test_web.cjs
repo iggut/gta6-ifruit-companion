@@ -24,7 +24,7 @@ function page(onRequest, browser = {}) {
       addEventListener(type, fn) { this[type] = fn; },
       setPointerCapture() {},
       setAttribute(name,value) { this[name] = value; },
-      removeAttribute(name) { if (name === "src") streams.push(null); },
+      removeAttribute(name) { if (name === "src") streams.push(null); else delete this[name]; },
       getBoundingClientRect() { return {left:0, top:0, width:360, height:720}; }
     };
   }
@@ -79,7 +79,7 @@ function page(onRequest, browser = {}) {
     ids.screen.onload();
   }
   function hide(hidden) { document.hidden = hidden; document.visibilitychange(); }
-  return {ids, storage, buttons, cameras, window, hide, socket:()=>ws, advance, open, close:() => ws.close(), message, sent, requests, streams};
+  return {ids, storage, buttons, cameras, window, hide, socket:()=>ws, stall:ms=>{now+=ms;}, advance, open, close:() => ws.close(), message, sent, requests, streams};
 }
 
 test('fast socket failures cannot postpone HTTP polling or churn a pending stream', async () => {
@@ -1315,12 +1315,16 @@ test('driving deadlines survive unit changes and video failure but clear on exit
   assert.ok(card.hidden);
   assert.equal(p.ids['drive-range'].textContent,'');
   assert.equal(p.ids['status-text'].textContent,'Waiting for the game…');
+  p.message({t:'pong'});
   for (const fields of [{remaining_ms:0},{remaining_ms:'999'},{remaining_ms:undefined},{vehicle:1}]) {
     p.drive(fields);assert.ok(card.hidden);
   }
   p.drive({remaining_ms:90000});
-  await p.advance(3500);
+  await p.advance(3499);
+  assert.ok(!card.hidden);
+  await p.advance(1);
   assert.ok(card.hidden);
+  p.message({t:'pong'});
   p.drive({}, {phone_visible:true});assert.ok(card.hidden);
   p.drive();assert.ok(!card.hidden);
   p.drive({vehicle:false});assert.ok(card.hidden);
@@ -1340,6 +1344,113 @@ test('browser dashboard opt-out, page hide and forget all retire the visible rea
   p.window.pagehide();assert.ok(p.ids.drive.hidden);
   p.window.pageshow();p.open();p.drive();p.ids['btn-forget'].click();
   assert.ok(p.ids.drive.hidden);
+});
+
+test('replay nine live browser interruptions on PengVIn and Vodka', async () => {
+  const trials = require('../docs/web-drive-gaps.json');
+  assert.equal(trials.length, 9);
+  for (const trial of trials) {
+    const p = drivePage(), socket = p.socket();
+    const check = ({drive, label}) => {
+      p.message({t:'status', game_hooked:true, phone_visible:false, drive});
+      assert.equal(p.ids.drive.hidden, !label);
+      assert.equal(p.ids.drive['aria-label'] ?? '', label, trial.runner + ' ' + trial.trial);
+    };
+    check(trial.before);
+    await p.advance(trial.hold_ms);
+    assert.ok(p.ids.drive.hidden && !p.ids.drive['aria-label']);
+    if (trial.trial === 'forward-long') {
+      assert.equal(socket.readyState, 3);
+      assert.notEqual(p.socket(), socket);
+      p.open();
+    } else {
+      assert.equal(p.socket(), socket);
+      // The game kept moving. Feed a held status before the ordered pong.
+      check(trial.during);
+      p.message({t:'pong'});
+    }
+    check(trial.after);
+    if (trial.trial === 'exit') check(trial.reentered);
+  }
+});
+
+test('a delayed turn cannot return before the driving ping reply', async () => {
+  const p=drivePage(), socket=p.socket();
+  p.drive();
+  await p.advance(2800);
+  assert.ok(p.ids.drive.hidden);
+  p.drive();
+  assert.ok(p.ids.drive.hidden, 'expired turn returned from backlog');
+  assert.deepEqual(p.sent, [{t:'ping'}]);
+  p.message({t:'pong'});
+  assert.ok(p.ids.drive.hidden);
+  p.drive({turn:'left',turn_m:90});
+  assert.equal(p.labels()[2], 'Turn left');
+  assert.equal(p.socket(), socket);
+  p.drive({vehicle:false});
+  await p.advance(3500);
+  assert.equal(p.sent.length, 1, 'exit should leave only the normal idle timer');
+});
+
+test('queued updates cannot extend the driving probe or block HTTP fallback', async () => {
+  const p=page(()=>({ok:true,json:async()=>({drive:{...trip,turn:'left'}})}));
+  p.open();
+  const socket=p.socket();
+  const old=()=>p.message({t:'status',phone_visible:false,drive:trip});
+  old();
+  await p.advance(2800);
+  for(let i=0;i<4;i++) {
+    old();
+    await p.advance(500);
+    assert.ok(p.ids.drive.hidden);
+  }
+  assert.equal(socket.readyState,3);
+  await p.advance(1500);
+  assert.equal(p.requests.filter(r=>r.url==='/api/status').length,1);
+  assert.equal(p.ids['drive-heading'].textContent,'Turn left');
+});
+
+test('a busy browser can dispatch an old turn before its overdue expiry timer', () => {
+  const p=drivePage();
+  p.drive();
+  p.stall(3400);
+  p.drive();
+  assert.ok(p.ids.drive.hidden);
+  assert.deepEqual(p.sent,[{t:'ping'}]);
+  p.stall(2100);
+  const socket=p.socket();
+  p.message({t:'pong'});
+  assert.equal(socket.readyState,3, 'late pong revived a timed-out socket');
+});
+
+test('an earlier idle pong cannot release queued directions after expiry', async () => {
+  const p=drivePage();
+  await p.advance(4000);
+  p.drive({remaining_ms:300});
+  await p.advance(310);
+  p.message({t:'pong'});
+  p.drive();
+  assert.ok(p.ids.drive.hidden);
+  p.message({t:'pong'});
+  p.drive();
+  assert.ok(!p.ids.drive.hidden);
+  assert.deepEqual(p.sent,[{t:'ping'},{t:'ping'}]);
+});
+
+test('a new reading postpones the check and hiding the tab retires it', async () => {
+  const p=drivePage();
+  p.drive();
+  await p.advance(2600);
+  p.drive();
+  await p.advance(500);
+  assert.ok(!p.ids.drive.hidden && !p.sent.length);
+  await p.advance(2300);
+  assert.deepEqual(p.sent,[{t:'ping'}]);
+  p.hide(true);
+  await p.advance(6500);
+  assert.equal(p.requests.length,0);
+  p.hide(false);p.open();p.drive();
+  assert.ok(!p.ids.drive.hidden);
 });
 
 test('HTTP drive readings survive failed socket retries and expire against the request start', async () => {
