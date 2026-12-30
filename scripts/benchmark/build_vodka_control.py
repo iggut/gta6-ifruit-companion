@@ -71,7 +71,7 @@ def prepare(dest):
            "\n        crate::bench::bench_point(4, code.into(), down.into());")
     inject(runtime, "let hud_viewfinder = crate::mouselook::hud_component_visible(0x85f4_84de);",
            "\n    crate::bench::bench_point(5, hud_viewfinder.into(), capture::is_viewfinder_mode().into());")
-    inject(runtime, "bridge.retire_capture(&mut pending);",
+    inject(shared / "server.rs", "self.retire_capture(&mut pending);",
            "\n            crate::bench::bench_point(6, pending.route(), camera.into());")
     gpu = asi / "gpu.cpp"
     inject(gpu, 'extern "C" void portrait_seen();',

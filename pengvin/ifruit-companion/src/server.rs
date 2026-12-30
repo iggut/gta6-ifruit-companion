@@ -1267,6 +1267,41 @@ impl Bridge {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn transition_capture(
+        &self,
+        call: bool,
+        camera: bool,
+        visibility_change: Option<bool>,
+        now: Instant,
+        invalidate: impl FnOnce(),
+    ) -> bool {
+        // A status reader must never see the call end on the old route.
+        // Android resumes video only on the immediate successor of that route.
+        let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.call_only == call
+            && self.camera_active.load(Ordering::Relaxed) == camera
+            && !(self.frame_routes && visibility_change.is_some())
+        {
+            return false;
+        }
+        pending.call_only = call;
+        invalidate();
+        if self.frame_routes {
+            self.retire_capture(&mut pending);
+            if visibility_change == Some(true) && !camera {
+                pending.begin_home_wait(now);
+            }
+        } else {
+            pending.queue.retain(|control| !control.is_button());
+            pending.advance_route();
+        }
+        #[cfg(windows)]
+        self.camera.clear();
+        self.camera_active.store(camera, Ordering::Release);
+        true
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn retire_capture(&self, pending: &mut PendingControls) {
         let retired = pending.route();
         pending.advance_route();
@@ -4119,6 +4154,65 @@ mod tests {
             touch(session, 0);
         }
         assert!(bridge.try_routed(&select, false, route_id).is_ok());
+    }
+
+    #[test]
+    fn vise_call_and_capture_generation_change_under_one_lock() {
+        let bridge = native_phone();
+        let now = Instant::now();
+        let route = bridge.capture_route();
+        for (call, camera, visibility) in [
+            (true, false, None),
+            (false, false, None),
+            (true, true, Some(false)),
+            (false, false, Some(true)),
+        ] {
+            let before = route.load(Ordering::Acquire);
+            let mut invalidated = false;
+            assert!(
+                bridge.transition_capture(call, camera, visibility, now, || {
+                    // A socket reading here must wait for the new generation.
+                    assert!(matches!(
+                        bridge.commands.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    assert_eq!(route.load(Ordering::Acquire), before);
+                    invalidated = true;
+                })
+            );
+            assert!(invalidated);
+            let snapshot = bridge.status_snapshot();
+            assert_eq!(snapshot.route_id, before + 1);
+            assert_eq!(snapshot.camera, camera);
+            assert_eq!(snapshot.native_waiting, visibility == Some(true));
+            assert_eq!(snapshot.view_only, call || snapshot.native_waiting);
+            assert!(!bridge.transition_capture(call, camera, None, now, || panic!()));
+            assert_eq!(route.load(Ordering::Acquire), before + 1);
+        }
+    }
+
+    #[test]
+    fn standalone_visibility_alone_keeps_input_but_camera_retires_buttons() {
+        let mut bridge = Bridge::new(Config::generate().unwrap());
+        bridge.frame_routes = false;
+        let now = Instant::now();
+        let button = Control::Button(0x0d, Duration::from_millis(60));
+        let route = {
+            let mut pending = bridge.commands.lock().unwrap();
+            pending.queue.extend([button, Control::Stow]);
+            pending.route()
+        };
+        assert!(!bridge.transition_capture(false, false, Some(true), now, || panic!()));
+        {
+            let pending = bridge.commands.lock().unwrap();
+            assert_eq!(pending.route(), route);
+            assert_eq!(pending.queue.front(), Some(&button));
+            assert!(pending.home_wait.is_none());
+        }
+        assert!(bridge.transition_capture(false, true, None, now, || {}));
+        let pending = bridge.commands.lock().unwrap();
+        assert_eq!(pending.route(), route + 1);
+        assert_eq!(pending.queue, [Control::Stow]);
     }
 
     #[test]

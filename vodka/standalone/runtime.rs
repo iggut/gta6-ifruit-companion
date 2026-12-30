@@ -220,30 +220,12 @@ pub(crate) fn poll(input_focused: bool, gameplay: bool) -> Input {
         key: 0,
     })).lock().unwrap_or_else(|error| error.into_inner());
     let Controls { queue, key } = &mut *controls;
-    let camera_changed = bridge.camera_active.load(Relaxed) != camera;
-    let call_changed = {
-        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = pending.call_only != call;
-        pending.call_only = call;
-        changed
-    };
-    if call_changed || camera_changed || (capture::FRAME_ROUTES && previously_visible != visible) {
-        // Invalidate both capture paths while changing owners. Old GPU slots
-        // retain their original generation even across a rapid hide/reopen.
+    let visibility_change = (previously_visible != visible).then_some(visible);
+    if bridge.transition_capture(call, camera, visibility_change, now, || {
+        // Old GPU slots retain their generation across a rapid hide/reopen.
         PORTRAIT_ROUTE.store(0, std::sync::atomic::Ordering::Release);
         VIEWFINDER_ROUTE.store(0, std::sync::atomic::Ordering::Release);
-        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-        if capture::FRAME_ROUTES {
-            bridge.retire_capture(&mut pending);
-            if visible && !previously_visible && !camera {
-                pending.begin_home_wait(now);
-            }
-        } else {
-            pending.queue.retain(|control| !control.is_button());
-            pending.advance_route();
-        }
-        bridge.camera.clear();
-        bridge.camera_active.store(camera, std::sync::atomic::Ordering::Release);
+    }) {
         if let Some((_, release, _)) = &mut queue.held {
             *release = now;
         }

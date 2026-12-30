@@ -8,7 +8,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) missed one [live REDMAGIC hang-up on stock Vodka](#live-call-handoff-after-upgrading). Verify the Apps folder and individual mods. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. An [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) remains open. Verify the Apps folder and individual mods. |
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
@@ -136,6 +136,25 @@ For each attempt, open the live grid and run just the first incoming call in [th
 **Timing check.** With video stowed, an authenticated desktop client retained the preceding revision on each runner. For each Answer and Hang Up it waited 135 ms after seeing a renewal before sending the old revision. The call stayed in the same phase. At the next renewal it repeated with the immediately preceding revision after 70 ms on the first call and 84 ms on the second. Host receipt offsets were 73–86 ms. All four timely actions on each runner reached the script once. None of the four late attempts per runner reached it. Four successful REDMAGIC taps also exercised this path at 1, 2, 23 and 39 ms. These offsets measure time since a call refresh, not touch latency.
 
 We removed both previews and verified the original package paths and checksums for the monitored saves and mods. The new PengVIn adapter passed local script replay. Its live behavior with this change still needs a separate game run.
+
+### Tracing calls and returning to video
+
+We traced REDMAGIC on two fresh stock Vodka launches with temporary diagnostic copies of the app and plugin. Both used the same incoming call script and router Wi-Fi. The Android trace recorded dispatch, click and socket write. The desktop recorded receipt, validation, game tick and script delivery. The traces excluded caller names, call IDs, message content and credentials.
+
+All 21 answers and 21 hang-ups reached the script once. Android logged 0–3 ms from click handling to completion of the socket write. The PC measured 0–22 ms from receipt to the game tick. These intervals use separate clocks and exclude network transit, physical contact and display latency. Eleven actions used the preceding revision. In the last five trials of the first launch, the test waited an extra 60 ms before pressing End call to vary the timing.
+
+One of the first eleven calls ended correctly but left Android on standby. The game still showed iFruit. Tapping the wallpaper brought the mirror back. The second launch logged the checks for resuming video. All ten calls returned automatically. The earlier missed End call did not recur in these traces. A missing tap and a missed video return have different symptoms and need separate counts.
+
+We found a race in the Vodka runtime. It released the lock between changing call ownership and retiring the old screen. A status reader could see the end of a call with the wrong screen number. The [new transition](../pengvin/ifruit-companion/src/server.rs) keeps the lock through both changes. A regression test checks the lock at the exact point the old capture is invalidated and verifies a single screen change even when multiple conditions change together. The traces do not establish that this race caused the missed return.
+
+**Packaged retest.** We removed the diagnostics and repeated the single-call procedure above over router Wi-Fi with the ordinary build 69 previews. Both profiles used the same VISE ZIP (`c7f32e010817ebb2711705699381a4134c3ac47f5dd97be85ba362b42bd7a34a`) and ASI (`afc6e7c7f17638310683306c260b858b26f4f82db2e6870746abb8b2d3eb4148`). Each runner started fresh with REDMAGIC first. We then stowed the phone, disconnected that preview and paired the Fold7 cover display.
+
+| Runner | REDMAGIC 9 Pro | Fold7 | End call on the preceding revision |
+| --- | --- | --- | --- |
+| Stock Vodka 0.9.0-rc.2 | 3 of 3 | 2 of 2 | 76 ms after renewal |
+| Experimental Bogdy VIctory AMD fac3da1a | 3 of 3 | 2 of 2 | 76, 51 and 22 ms after renewal |
+
+Each call produced one Answer and one Hang Up, the matching script callbacks and an automatic return to the grid. The test logged no watchdog or duplicate event. These are synthetic calls, with one fresh launch per runner. The earlier missed tap remains open. If the timer keeps running, end the call in the game. If the call has ended and the game still shows iFruit, tap the wallpaper to resume the mirror.
 
 ## PandaMart and Pandakea 8.0.0
 
