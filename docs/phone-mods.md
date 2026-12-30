@@ -79,7 +79,7 @@ The first fix brought the catalog back to home twice, but Back from the folder a
 
 ### Palmshift touch on stock Vodka
 
-**Setup.** Stock Vodka 0.9.0-rc.2 under Proton, VISE 1.2.2, VISE Apps 0.2.0, Palmshift RT 2.0.0 and VICEHUSTLING 1.7.1 shared a disposable profile. We enabled Apps, TRAP and [Palmshift touch](../vodka/asi/INSTALL.md#tap-cars-in-palmshift-rt) separately. The script check recognizes Palmshift by its normalized SHA-256 prefix `90cf41e7214c`. The current local VISE archive begins with `8829459df9eb` and its plugin with `d7b18a619662`.
+**Setup.** Stock Vodka 0.9.0-rc.2 under Proton, VISE 1.2.2, VISE Apps 0.2.0, Palmshift RT 2.0.0 and VICEHUSTLING 1.7.1 shared a disposable profile. We enabled Apps, TRAP and [Palmshift touch](../vodka/asi/INSTALL.md#tap-cars-in-palmshift-rt) separately. The script check recognizes Palmshift by its normalized SHA-256 prefix `90cf41e7214c`. The current local VISE archive begins with `797dd4e00a85` and its plugin with `d7b18a619662`.
 
 **Why Search matters.** On the first run we opened Search from Filters and tapped C, O and M. The results showed Comet S2 and ’88 Comet. We reset the filters, visited both garage tabs and returned home. After switching viewers, taps on REDMAGIC changed the highlighted icon but Apps failed to open. Desktop Enter also failed. VICEHUSTLING logged that it held 844 controls before the viewer switch. Palmshift queried the left bracket key while reading Search input. The same key [caused a conflict on PengVIn](#palmshift-search-with-trap-installed). The revised adapter uses the sampled X button and skips that keyboard shortcut.
 

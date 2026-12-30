@@ -672,11 +672,12 @@ def with_apps(original):
     return result if original == data else result.replace(b"\n", b"\r\n")
 
 
-ADAPTERS = ("enable-palmshift", "disable-palmshift", "enable-calls", "disable-calls", "enable-wallpaper", "disable-wallpaper",
-            "enable-trap", "disable-trap", "enable-apps", "disable-apps")
+CONTROLS = ("palmshift", "apps", "trap", "wallpaper", "calls")
+ADAPTERS = tuple(f"{verb}-{name}" for name in CONTROLS for verb in ("enable", "disable"))
 
 
-def manage_adapter(root, vault, action):
+def plan_adapter(root, vault, action, *, optional=False):
+    """Validate now, then recheck the files when applying the change under the setup lock."""
     if action.endswith("-palmshift"):
         name, locate, adapt = "Palmshift", palmshift_script, with_palmshift
         filename, expected, previous_digest = "palmshift-original.bin", PALMSHIFT, None
@@ -697,10 +698,12 @@ def manage_adapter(root, vault, action):
         name, locate, adapt = "PhoneComms", call_library, with_controls
         filename, expected, previous_digest = "phone-comms-original.bin", COMMS, PREVIOUS_CONTROLLED
         enabled = "PhoneComms call controls enabled."
-    path = locate(root)
-    current = read(path)
     backup = member(vault, filename)
     saved = plain(backup)
+    if optional and not saved:
+        return None
+    path = locate(root)
+    current = read(path)
     if saved:
         check(backup.stat().st_nlink == 1 and backup.stat().st_size <= 256 * 1024,
               f"Unexpected {name} backup.")
@@ -715,29 +718,31 @@ def manage_adapter(root, vault, action):
         lf = current.replace(b"\r\n", b"\n")
         previous = current == (lf.replace(b"\n", b"\r\n") if b"\r\n" in original else lf)
     check(previous or current in (original, adapted), f"{name} changed. Preserved the library and backup.")
-    if action.startswith("enable-"):
+    enabling = action.startswith("enable-")
+    check(enabling or saved, f"No managed {name} backup to restore.")
+    wanted = adapted if enabling else original
+
+    def apply():
         if not saved:
             with backup.open("xb") as file:
                 file.write(original)
                 file.flush()
                 os.fsync(file.fileno())
-        wanted = adapted
-    else:
-        check(saved, f"No managed {name} backup to restore.")
-        wanted = original
-    check(read(backup) == original and locate(root) == path and read(path) == current,
-          f"{name} changed during setup.")
-    if current != wanted:
-        write(path, wanted)
-    check(read(path) == wanted, f"Could not verify the {name} library.")
-    if action.startswith("disable-"):
-        # Only retire the active backup after the exact original is back.
-        # A later VISE upgrade must not strand the plugin removal command.
-        check(read(backup) == original, f"{name} backup changed during restore.")
-        backup.unlink()
-        print(f"Original {name} restored.")
-    else:
-        print(enabled)
+        check(read(backup) == original and locate(root) == path and read(path) == current,
+              f"{name} changed during setup.")
+        if current != wanted:
+            write(path, wanted)
+        check(read(path) == wanted, f"Could not verify the {name} library.")
+        if not enabling:
+            # Only retire the active backup after the exact original is back.
+            # A later VISE upgrade must not strand the plugin removal command.
+            check(read(backup) == original, f"{name} backup changed during restore.")
+            backup.unlink()
+            print(f"Original {name} restored.")
+        else:
+            print(enabled)
+
+    return apply
 
 
 def manage(action, root):
@@ -796,7 +801,7 @@ def manage(action, root):
     resume = record.operation if applied else None
     if resume == "install" and current != EXPECTED:
         resume = None
-    if action not in ("remove", "disable-calls", "disable-wallpaper", "disable-trap", "disable-apps"):
+    if action != "remove" and not action.startswith("disable-"):
         preflight(root)
     if action in ("install", "status", "setup"):
         payload = verified_package()
@@ -899,34 +904,35 @@ def manage(action, root):
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         recheck()
         if action in ADAPTERS:
-            manage_adapter(root, vault, action)
+            apply = plan_adapter(root, vault, action)
+            apply()
             return
-        if action in ("remove", "rollback") and plain(member(vault, "palmshift-original.bin")):
-            manage_adapter(root, vault, "disable-palmshift")
-        if action in ("remove", "rollback") and plain(member(vault, "apps-original.bin")):
-            manage_adapter(root, vault, "disable-apps")
-        if action in ("remove", "rollback") and plain(member(vault, "trap-original.bin")):
-            manage_adapter(root, vault, "disable-trap")
-        if action in ("remove", "rollback") and plain(member(vault, "wallpaper-original.bin")):
-            manage_adapter(root, vault, "disable-wallpaper")
-        if action in ("remove", "rollback") and plain(member(vault, "phone-comms-original.bin")):
-            manage_adapter(root, vault, "disable-calls")
+        # Check every managed script and plugin backup before restoring any
+        # controls. A later conflict must not disable earlier integrations.
+        restores = []
+        if action in ("remove", "rollback"):
+            for name in CONTROLS:
+                restore = plan_adapter(root, vault, "disable-" + name, optional=True)
+                if restore is not None:
+                    restores.append(restore)
+        if finish and previous:
+            verified_backup(vault, previous)
+        if not finish and old is not None:
+            backup = member(vault, current + ".bak")
+            if not plain(backup):
+                write(backup, old)
+            check(read(backup) == old, "Backup verification failed. No files replaced.")
+        for restore in restores:
+            restore()
         if finish:
-            if previous:
-                verified_backup(vault, previous)
             write(receipt, json.dumps(dict(installed=current, previous=previous)).encode())
             print(f"Completed interrupted {action}. Plugin already matched the requested state.")
             return
-        replace(target, vault, receipt, old, current, previous, payload, action)
+        replace(target, receipt, current, previous, payload, action)
     print(f"Verified {action} at {target}. Backups and receipt in {vault}.")
 
 
-def replace(target, vault, receipt, old, current, previous, payload, action):
-    if old is not None:
-        backup = member(vault, current + ".bak")
-        if not plain(backup):
-            write(backup, old)
-        check(read(backup) == old, "Backup verification failed. No files replaced.")
+def replace(target, receipt, current, previous, payload, action):
     new = digest(payload) if payload is not None else None
 
     def save(**fields):

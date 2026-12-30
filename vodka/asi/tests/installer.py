@@ -243,6 +243,57 @@ class Installer(unittest.TestCase):
         self.invoke("remove")
         self.assertEqual(script.read_bytes(), original)
 
+    @unittest.skipUnless(os.environ.get("IFRUIT_PALMSHIFT"), "provide Palmshift RT 2.0.0")
+    def test_disable_palmshift_after_runner_update(self):
+        data = Path(os.environ["IFRUIT_PALMSHIFT"]).read_bytes()
+        script = self.palmshift_fixture(data)
+        self.invoke("enable-palmshift")
+        self.bundle.unlink()
+        self.invoke("enable-palmshift", False)
+        self.invoke("disable-palmshift")
+        self.assertEqual(script.read_bytes(), data)
+        self.assertFalse((self.vault / "palmshift-original.bin").exists())
+
+    @unittest.skipUnless(all(os.environ.get(key) for key in
+                            ("IFRUIT_PALMSHIFT", "IFRUIT_APPS_FOLDER", "IFRUIT_TRAP")),
+                         "provide Palmshift, VISE Apps and VICEHUSTLING")
+    def test_adapter_conflict_preserves_other_controls_on_remove_and_rollback(self):
+        palm = self.palmshift_fixture(Path(os.environ["IFRUIT_PALMSHIFT"]).read_bytes())
+        apps = self.folder_fixture(Path(os.environ["IFRUIT_APPS_FOLDER"]).read_bytes())
+        trap = self.trap_fixture(Path(os.environ["IFRUIT_TRAP"]).read_bytes())
+        originals = {p: p.read_bytes() for p in (palm, apps, trap)}
+        self.package(b"two")
+        self.invoke("install")
+        for name in ("palmshift", "apps", "trap"):
+            self.invoke("enable-" + name)
+        wired = trap.read_bytes()
+        trap.write_bytes(wired + b"-- local edit\n")
+
+        def snapshot():
+            return {p: digest(p.read_bytes()) for p in self.root.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        for action in ("remove", "rollback"):
+            with self.subTest(action=action):
+                self.assertIn("TRAP changed", self.invoke(action, False))
+                self.assertEqual(snapshot(), before)
+        trap.write_bytes(wired)
+        self.invoke("rollback")
+        self.assertEqual(self.target.read_bytes(), b"one")
+        for path, data in originals.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    @unittest.skipUnless(os.environ.get("IFRUIT_PALMSHIFT"), "provide Palmshift RT 2.0.0")
+    def test_plugin_backup_conflict_preserves_palmshift(self):
+        script = self.palmshift_fixture(Path(os.environ["IFRUIT_PALMSHIFT"]).read_bytes())
+        self.invoke("enable-palmshift")
+        wired = script.read_bytes()
+        backup = self.vault / (digest(self.target.read_bytes()) + ".bak")
+        backup.write_bytes(b"damaged")
+        self.assertIn("Backup verification failed", self.invoke("remove", False))
+        self.assertEqual(script.read_bytes(), wired)
+        self.assertTrue((self.vault / "palmshift-original.bin").exists())
+
     def trap_fixture(self, source):
         script = self.root / "Scripts" / "Drug_Menu.luau"
         script.parent.mkdir(exist_ok=True)

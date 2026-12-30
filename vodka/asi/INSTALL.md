@@ -105,6 +105,8 @@ This option covers standard PhoneComms calls. Story calls and mods with their ow
 
 ### Undo or recover a change
 
+**If you enabled several touch controls**, removal and rollback check all managed scripts and their backups before restoring any of them. If setup reports a changed script, keep a copy of your edits and the entire `.ifruit-companion` folder. Restore the matching script from your own backup or the original mod version, then retry with the same Companion ZIP. Reapply custom edits only after setup finishes.
+
 - **Undo the last upgrade or removal** with `python3 install.py rollback "/path/to/runner"`. The installer verifies the previous managed plugin before restoring it. Rollback uses that undo step once and leaves backups on disk. To switch back to the newer build, install it again from its ZIP. For the very first install, use **remove**.
 - **Remove** with `python3 install.py remove "/path/to/runner"`. The installer keeps its receipt and checksum-named backups under `.ifruit-companion` next to the EXE. Keep this directory for recovery. Pairing and game data stay in place.
 - **Recover** from an interrupted install by running **status** and repeating the interrupted action with the same extracted package. If the plugin file already changed, setup finishes the receipt without swapping the plugin again. Older interrupted receipts do not name the action. If the destination matches the backup, setup treats it as a restore to avoid reversing it. If a plugin or backup was changed externally, preserve both files and reconcile the installation manually. Never combine a manager update with an installer update.
