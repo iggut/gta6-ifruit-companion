@@ -100,18 +100,25 @@ The offline build checks pinned sources, tests the modified library and copies y
 
 ## PandaMart and Pandakea
 
-Leering’s PandaMart 7.0.1 supplies both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.
+Leering’s PandaMart 8.0.0 and 7.0.1 each supply both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.
 
 ### Build a separate copy
 
-Use Linux x86-64, Python 3.10+, Git, Rust 1.100.1 and a local clone of the PengVIn community catalog containing commit `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Cargo needs the locked dependencies cached locally. If needed, run `cargo fetch --locked --manifest-path pandamart/Cargo.toml` from a trusted checkout of that revision before building. Run the following from this SDK directory with your local path to the catalog.
+Use Linux x86-64, Python 3.10+, Git, Rust 1.100.1 and a local clone of the PengVIn community catalog containing the matching commit. Choose the version listed in your PandaMart `mod.toml`.
+
+| PandaMart | Catalog commit | Shop integration |
+| --- | --- | --- |
+| 8.0.0 | `6781d7315aa2f83913c953dc3605f3a7469ff34b` | [8.0.0 patch](pandamart-8.0.0.patch) |
+| 7.0.1 | `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1` | [7.0.1 patch](pandamart-7.0.1.patch) |
+
+Cargo needs the locked dependencies cached locally. If needed, run `cargo fetch --locked --manifest-path pandamart/Cargo.toml` from a trusted checkout of that revision before building. Run the following from this SDK directory with your local path to the catalog.
 
 ```sh
 out=$(mktemp -d)
-python3 build_pandamart.py /path/to/pengvin-community-mods "$out/pandamart"
+python3 build_pandamart.py --version 8.0.0 /path/to/pengvin-community-mods "$out/pandamart"
 ```
 
-The script reads only the pinned Git objects, checks the catalog and SDK, applies the [source patch](pandamart-7.0.1.patch) in a temporary directory and runs the shop, renderer and VISE launch tests. It builds offline and puts the library, default settings, generated catalog and license files in a new folder. The destination must have an existing parent outside Git worktrees. A failed build leaves no partial mod.
+For 7.0.1, use `--version 7.0.1` or omit the flag. The script reads only the pinned Git objects, checks the catalog and SDK, applies the [shared patch](pandamart-common.patch) and matching version patch in a temporary directory and runs the shop, renderer and VISE launch tests. It builds offline and puts the library, default settings, generated catalog and license files in a new folder. The destination must have an existing parent outside Git worktrees. A failed build leaves no partial mod.
 
 If a shop flashes back to Home on an older touch build, rebuild it with this script. A launch now waits up to 250 ms for the game script to open the shop. A call, a rebuilt grid or another screen taking over cancels the pending launch.
 
@@ -120,8 +127,9 @@ Use this folder as the only `pandamart` in a separate test profile. Enable it wi
 ### On the phone
 
 - Tap a tab, department or listing to browse. Swipe vertically to move by up to five rows or sideways to navigate.
-- In PandaMart’s Vehicles tab, scroll to **The full list**. Tapping it or using the companion’s Select opens a flat list of the current phone listings. Tap an index tab to jump directly to a section. The index uses row numbers for price ordering or titles outside the supported alphabet. Tap Sort to switch order. Back returns through item details, the list and the shop.
+- In PandaMart’s Vehicles tab, scroll to **The full list**. Tapping it or using the companion’s Select opens a flat list of the current phone listings. Tap an index tab to jump directly to a section. The index uses row numbers for price ordering or titles outside the supported alphabet. Tap Sort to switch order. Back follows the same listing if the order changes while you read its details. If the listing disappears, Back returns to categories.
 - Actions belonging to an item stay on its detail page. Tapping a purchase, setting or waypoint highlights it. Open the controls sheet and use **Select** to confirm. Back leaves without confirming.
+- In 8.0.0, tapping **Buy** on a building plot highlights it. Read the price, then use **Select** to submit. The shop requires at least half a second of continuous price display on the in-game phone. A changed or withdrawn offer cancels the old selection. Tap **Back** to leave without buying.
 - If the shop changes a category, the price setting, or an offer while you select it, the phone refreshes the page. Check the updated selection and price before confirming again.
 - Physical controls keep their original behavior, including opening the desktop text panel from Vehicles. That panel, furniture placement and gameplay outside the handset use the game controls.
 

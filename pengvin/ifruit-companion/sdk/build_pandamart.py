@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a separate PandaMart 7.0.1 mod from a local PengVIn community Git catalog."""
+"""Build a separate PandaMart and Pandakea mod from a local PengVIn community Git catalog."""
 import argparse
 import hashlib
 import os
@@ -10,13 +10,22 @@ import tempfile
 
 
 SDK = Path(__file__).resolve().parent
-COMMIT = "4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1"
-PINNED = {
-    "pandamart": "6b4ac2837816a995e600a335ce4ef07b9d44e301",
+COMMON = {
     "sdk": "85792a0fa01c541a996dcedf607ca6c8a62ae6a3",
-    "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9",
     "Cargo.lock": "29b8d5b35bba63c1974e4daf24baf5e47cdb7acd",
     "rust-toolchain.toml": "c8afd14d5eb5b9e47a2aebd44229f6ed36b54265",
+}
+RELEASES = {
+    "7.0.1": ("4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1", {
+        **COMMON,
+        "pandamart": "6b4ac2837816a995e600a335ce4ef07b9d44e301",
+        "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9",
+    }),
+    "8.0.0": ("6781d7315aa2f83913c953dc3605f3a7469ff34b", {
+        **COMMON,
+        "pandamart": "f8633dbfb92eab8b9462bd1c21c1a8fef850768e",
+        "Cargo.toml": "5323f75e9a1d2336fe22f516666fdeb162fd7ef7",
+    }),
 }
 FILES = ("mod.toml", "pandamart.ini", "README.md", "NOTICE.txt",
          "LICENSE-PandaMart-MIT.txt", "LICENSE-VODKA.txt", "LICENSE-GPL-3.0.txt")
@@ -103,22 +112,30 @@ def destination(path, catalog):
     return path
 
 
-def build(catalog, output):
+def build(catalog, output, *, version="7.0.1"):
+    if version not in RELEASES:
+        raise ValueError(f"Unsupported PandaMart version {version}")
+    commit, pinned = RELEASES[version]
+    files = FILES + (("LICENSE-VISE.txt",) if version == "8.0.0" else ())
     catalog = Path(catalog).expanduser().resolve(strict=True)
     output = destination(output, catalog)
     if output.exists() or not output.parent.is_dir():
         raise ValueError(f"Provide a NEW mod folder under an existing directory, got {output}")
-    patch = regular(SDK / "pandamart-7.0.1.patch").read_bytes()
+    patches = [regular(SDK / f"pandamart-{name}.patch").read_bytes()
+               for name in ("common", version)]
     adapter = regular(SDK / "ifruit_phone.rs").read_bytes()
     with tempfile.TemporaryDirectory(prefix="ifruit-pandamart-") as tmp:
         root = Path(tmp)
         source = root / "pandamart"
         target = root / "target"
-        extract(catalog, root, COMMIT, PINNED)
+        extract(catalog, root, commit, pinned)
+        if f'version = "{version}"' not in regular(source / "mod.toml").read_text().splitlines():
+            raise ValueError("PandaMart manifest does not match the requested release")
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
-        subprocess.run(["git", "apply", "--directory=pandamart"], cwd=root, input=patch,
-                       env=env, check=True)
+        for patch in patches:
+            subprocess.run(["git", "apply", "--directory=pandamart"], cwd=root, input=patch,
+                           env=env, check=True)
         if any(p.is_symlink() for p in root.rglob("*")):
             raise ValueError("Refusing a symlink in the patched source")
         with (source / "port/crates/phonemod-hle/src/ifruit_phone.rs").open("xb") as out:
@@ -152,7 +169,7 @@ def build(catalog, output):
         with tempfile.TemporaryDirectory(prefix=".pandamart-", dir=output.parent) as stage:
             package = Path(stage) / "pandamart"
             package.mkdir()
-            for name in FILES:
+            for name in files:
                 shutil.copy2(regular(source / name), package / name)
             shutil.copy2(library, package / library.name)
             for image in images:
@@ -174,12 +191,14 @@ def main():
                                      "Build artifacts stay in a fresh temporary directory.")
     parser.add_argument("catalog", type=Path, help="local community catalog repository")
     parser.add_argument("output", type=Path, help="new mod folder, e.g. /tmp/test-profile/pandamart")
+    parser.add_argument("--version", choices=RELEASES, default="7.0.1",
+                        help="PandaMart version to build (default: %(default)s)")
     args = parser.parse_args()
     try:
-        build(args.catalog, args.output)
+        build(args.catalog, args.output, version=args.version)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed. {error}\n")
-    print(f"Built PandaMart and Pandakea in {args.output}")
+    print(f"Built PandaMart {args.version} and Pandakea in {args.output}")
 
 
 if __name__ == "__main__":

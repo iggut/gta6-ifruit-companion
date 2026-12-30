@@ -14,11 +14,51 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
-| PandaMart 8.0.0 and Pandakea | Verify catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
+| PandaMart 8.0.0 and Pandakea | [Direct touch opened both shops in game](#pandamart-and-pandakea-800). Stock stayed view-only without the renderer helper. Verify both handsets and payment confirmation. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
 | Phone2D, FruitBowl and other phone camera replacements | Inventory ports, file ownership and display conflicts. | [Existing installer conflicts](../vodka/asi/INSTALL.md) remain open. FruitBowl shares an ASI filename. Keep conflict protection until safe coexistence is demonstrated. |
+
+## PandaMart and Pandakea 8.0.0
+
+The [packaged SDK](../pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea) builds a separate copy of either release from pinned catalog objects. Use `--version 8.0.0` for the new shops. The default stays at 7.0.1 for existing build commands. The stock mod and the touch build have the same mod ID. Use one per profile.
+
+### Build checks
+
+| Version | Renderer tests | Shop and input tests | VISE launch and ownership tests | Catalog images |
+| --- | ---: | ---: | ---: | ---: |
+| 7.0.1 | 13 | 56 | 19 | 233 |
+| 8.0.0 | 15 | 73 | 19 | 272 |
+
+Both builds ran offline from the SDK extracted from the local release archive. The shared patch reproduced the previous 7.0.1 Rust sources before the Back fix. Both versions now test that Back follows the same item after a reorder and returns to categories if the item disappears. The 8.0.0 package retained the original settings, notices and licenses, including the VISE license. All 272 generated images matched the installed 8.0.0 catalog byte for byte.
+
+The 8.0.0 plot tests check that a Buy tap only highlights the row, the on-screen Back row exits without payment, and Select cannot use a missing, differently priced or substituted offer. The shop still measures how long the game phone has shown the price before permitting payment. Those are automated checks.
+
+### PengVIn game comparison
+
+We used isolated copies of the same save, VISE 1.2.1-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and the local PengVIn package. The viewer used loopback MJPEG. Companion reported pre-paint frames only on this runner.
+
+- **Installed 8.0.0 copied into the test profile.** Both shops registered in Apps alongside The Contractor. VISE confirmed each shop opened. The mirrored image stayed on the game phone grid. The viewer was marked view-only, and Down returned HTTP 409 in both shops. Keyboard Escape released each shop.
+- **First touch build.** PandaMart showed 81 cars. Tapping Buy highlighted the action and asked for Select. An old Select and touch both returned HTTP 409. Back left the balance at $19,274. A swipe moved the highlight from row two to row six and Sort put the $1,650 Asterope GZ first by price. Services opened the private office. In Pandakea, page two opened Study, then Corner desk #047 at $329. Back returned through the collection and departments to the phone. After both shops closed, Down moved The Contractor from Story Mode to Contracts.
+- **Back after a catalog refresh.** In the first touch build we opened `asterope2` before the display names arrived. The shop resorted the list and Back highlighted ’32 Hustler. The shared patch now finds the same item by ID when handling Back from the handset.
+- **Updated touch build.** The same $1,650 vehicle moved from row 2 to row 30 of 81. The open detail page still showed the original internal name. Back highlighted Asterope GZ at row 30 and reopening the car showed the new name and matching price. Pandakea again opened the $329 desk and returned to the grid. All eight pairs of stale Select and touch requests were rejected.
+
+All three sessions exited normally. Save and mod checksums matched immediately before and after each test. VISE changed to 1.2.2-pengvin.2 on the host between sessions. We kept the isolated test copies at 1.2.1-pengvin.1 throughout. During the first touch run the test client tried to capture a frame before it arrived. A subsequent tap opened the in-game Camera from the grid. We closed Camera without taking a photo and verified the grid before opening Apps on the last run.
+
+**Open checks** include the stock renderer helper, VISE 1.2.2-pengvin.2, both physical phones over Wi-Fi, completed purchases, building plots, furniture placement and ports on other runners. Only 8.0.0 ran in game here.
+
+The comparison used the same PengVIn executable and Companion library throughout. The SHA-256 digests below identify the local builds.
+
+| Component | SHA-256 |
+| --- | --- |
+| PengVIn | `2573eecd884db3263912d60eb192463bad6bcfc4c2df4e219c8bea07a3891f09` |
+| Companion library | `d241e8e067fa90aa9c77d3eaccb41c1d314bd1443dd42cf892a1ab8f7cb24a27` |
+| Stock PandaMart | `6aeb3ea81ac23ce045a928b3ae1d14950cf97a8f7ac49f4d6284b3988b64caa3` |
+| First touch library | `b11b9d75836bb8b3bdf1fbf3007f3e56bbb92d7e4ec0c2a87168ec99c93bc4a4` |
+| First local archive | `37936d1dadb162b8d0a9188bd798229d7edb0487e3bccd5a863669a1ae49c12f` |
+| Updated touch library | `6af0fb7bd9c23c7ff8b288fe04f0c1fb28a08574a657030558f05d8cc7a98051` |
+| Updated local archive | `545dfe9079e06ce77dd65c09a0175207ac7961102483bd0a44e91c63f56b1b34` |
 
 ## Garage Lens preview checks
 

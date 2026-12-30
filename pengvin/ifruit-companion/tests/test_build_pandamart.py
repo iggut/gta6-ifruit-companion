@@ -18,15 +18,14 @@ class PandaMartBuilder(unittest.TestCase):
              "-c", "commit.gpgsign=false", *args], cwd=self.repo, env=builder.git_env()
         ).decode().strip()
 
-    def pin(self):
+    def pin(self, version="7.0.1"):
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
         commit = self.git("rev-parse", "HEAD")
-        pins = {name: self.git("rev-parse", f"{commit}:{name}") for name in builder.PINNED}
-        for key, value in [("COMMIT", commit), ("PINNED", pins)]:
-            mock = patch.object(builder, key, value)
-            mock.start()
-            self.addCleanup(mock.stop)
+        pins = {name: self.git("rev-parse", f"{commit}:{name}") for name in builder.RELEASES[version][1]}
+        mock = patch.dict(builder.RELEASES, {version: (commit, pins)})
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -38,10 +37,15 @@ class PandaMartBuilder(unittest.TestCase):
         self.sdk.mkdir()
         self.adapter = self.sdk / "ifruit_phone.rs"
         self.adapter.write_text("adapter")
-        self.diff = self.sdk / "pandamart-7.0.1.patch"
+        self.diff = self.sdk / "pandamart-common.patch"
         self.diff.write_text("--- a/port/crates/phonemod-hle/src/lib.rs\n"
                              "+++ b/port/crates/phonemod-hle/src/lib.rs\n"
-                             "@@ -1 +1 @@\n-stock\n+patched\n")
+                             "@@ -1 +1 @@\n-stock\n+common\n")
+        for version in builder.RELEASES:
+            (self.sdk / f"pandamart-{version}.patch").write_text(
+                "--- a/port/crates/phonemod-hle/src/lib.rs\n"
+                "+++ b/port/crates/phonemod-hle/src/lib.rs\n"
+                "@@ -1 +1 @@\n-common\n+patched\n")
         sdk = patch.object(builder, "SDK", self.sdk)
         sdk.start()
         self.addCleanup(sdk.stop)
@@ -61,6 +65,7 @@ class PandaMartBuilder(unittest.TestCase):
             (self.repo / name).write_text(name)
         for name in builder.FILES:
             (self.source / name).write_text(name)
+        (self.source / "mod.toml").write_text('version = "7.0.1"\n')
         self.pin()
 
         self.log = self.root / "log"
@@ -104,7 +109,7 @@ if os.environ["STUB_FAIL"] != "catalog":
     def test_build_uses_pinned_objects_even_with_replacements_and_dirty_checkout(self):
         self.lib.write_text("switched\n")
         self.git("commit", "-qam", "later version")
-        self.git("replace", builder.COMMIT, "HEAD")
+        self.git("replace", builder.RELEASES["7.0.1"][0], "HEAD")
         self.lib.write_text("local change\n")
         before = self.git("status", "--porcelain")
         os.environ["CARGO_TARGET_DIR"] = str(self.root / "cache")
@@ -123,10 +128,30 @@ if os.environ["STUB_FAIL"] != "catalog":
         self.assertIn("-p pandamart shopphonepage::visephone", calls[1])
         self.assertFalse(Path(calls[0].split()[0]).exists())
 
+    def test_v8_uses_separate_pins_patch_and_vise_notice(self):
+        manifest = self.source / "mod.toml"
+        manifest.write_text('version = "8.0.0"\n')
+        notice = self.source / "LICENSE-VISE.txt"
+        notice.write_text("original notice")
+        self.pin("8.0.0")
+        notice.write_text("modified")
+        (self.sdk / "pandamart-7.0.1.patch").unlink()
+        builder.build(self.repo, self.out, version="8.0.0")
+        self.assertEqual((self.out / notice.name).read_text(), "original notice")
+        self.assertEqual((self.out / "mod.toml").read_text(), 'version = "8.0.0"\n')
+
+    def test_unknown_or_mismatched_release_never_reaches_cargo(self):
+        with self.assertRaises(ValueError):
+            builder.build(self.repo, self.out, version="9.0.0")
+        with patch.dict(builder.RELEASES, {"8.0.0": builder.RELEASES["7.0.1"]}), self.assertRaises(ValueError):
+            builder.build(self.repo, self.out, version="8.0.0")
+        self.assertFalse(self.log.exists() or self.out.exists())
+
     def test_wrong_pin_and_missing_commit_fail_before_cargo(self):
-        with patch.dict(builder.PINNED, sdk="0" * 40), self.assertRaises(ValueError):
+        _, pins = builder.RELEASES["7.0.1"]
+        with patch.dict(pins, sdk="0" * 40), self.assertRaises(ValueError):
             builder.build(self.repo, self.out)
-        with patch.object(builder, "COMMIT", "1" * 40), self.assertRaises(ValueError):
+        with patch.dict(builder.RELEASES, {"7.0.1": ("1" * 40, pins)}), self.assertRaises(ValueError):
             builder.build(self.repo, self.out)
         self.assertFalse(self.log.exists() or self.out.exists())
 
