@@ -252,7 +252,9 @@ PhoneComms checks the tap again on the next input poll. The usual wait for that 
 
 A notification, ringtone or `vise.phone.call_started` event alone can only create a preview. For outgoing calls started with `contact:start_call`, Android offers **Cancel** while the game’s call slot is idle. A successful cancellation runs the usual `on_hangup` callback with reason `cancel`. An instant connection can skip this step. Once the game confirms the script owns the connected call, Android offers **End call** with a fresh ID. Releasing a held Cancel button after connection leaves the conversation running. If the mod supplies its own call UI, leave that UI in control.
 
-For a supported call over the native iFruit screen, the companion can pause a single viewer and switch to standby. Keep using the same PhoneComms callbacks. Android waits for the game to identify the call again after the video stream closes.
+For a supported call over the native iFruit screen or a readable attached phone display, the companion can pause a single viewer and switch to standby. Keep using the same PhoneComms callbacks. Android waits for the stream to close, the display observer to detach and the host to confirm a current call. A private display or a second viewer prevents this handoff.
+
+A call cancels pending menu input. When the viewer returns, respond to a fresh page probe before accepting input. In Palmshift Search an unsubmitted Android draft closes, and the last applied filter stays in the game. A message preview alone leaves the draft open.
 
 To test with a copied save and a disposable VISE profile, copy [phone-actions.luau](tests/phone-actions.luau) into the profile's `.pengvin/data/vise/user-scripts` directory. Open iFruit and stow it with Android in the foreground. Answer the first test call, end it and decline the second. Check the VISE log for one answer, one hangup and one decline.
 

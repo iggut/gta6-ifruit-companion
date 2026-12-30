@@ -89,6 +89,10 @@ impl Route {
             self
         }
     }
+    pub fn readable_attachment(self) -> bool {
+        matches!(self, Self::Attached(d) if d.readable)
+    }
+
     pub fn managed(self) -> u32 {
         if let Self::Managed { app, .. } = self {
             app

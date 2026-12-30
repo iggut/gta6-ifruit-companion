@@ -279,7 +279,7 @@ When a mod places a standard PhoneComms call, tap **Cancel** while Android shows
 
 **On stock Vodka**, check that the call timer stops after tapping **End call**. We saw a [missed tap on REDMAGIC](phone-mods.md#live-call-handoff-after-upgrading). If the same call stays connected, use the in-game controls to hang up.
 
-If a call interrupts the native iFruit screen on one device, Android pauses the picture and shows the call controls. With both ends updated, the picture returns automatically when the call ends if iFruit is still open in the game. A call taken from standby leaves you on standby. If you see the wallpaper, tap it to open iFruit.
+If a call interrupts the native iFruit screen on one device, Android pauses the picture and shows the call controls. On PengVIn this also works during [Palmshift Search](phone-mods.md#redmagic-search-and-call-interruptions). A call closes the search editor and discards unsubmitted text. Your applied filter stays in the game. Tap the search field again to type. With both ends updated, the picture returns automatically when the call ends if iFruit is still open in the game. A call taken from standby leaves you on standby. If you see the wallpaper, tap it to open iFruit.
 
 Texts can still chime while the phone rings. When there’s room, you’ll see the message below the call buttons. Tapping it dismisses the preview and leaves the call alone. An undismissed text can stay visible for the rest of its original time when the picture returns.
 

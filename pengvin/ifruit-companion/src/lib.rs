@@ -1586,11 +1586,15 @@ impl NativeMod for Companion {
         }
         // Observed title and VISE call states are not launcher pages. They
         // can suppress stale input, never authorize an answer or a decline.
-        let call_only = !app
-            && !camera_mode
-            && (state_sample
-                .is_some_and(|(_, state, ..)| phone_touch::observer::game_call_state(state))
-                || self.bridge.calls.protected(Instant::now()));
+        let native_call = !app
+            && state_sample
+                .is_some_and(|(_, state, ..)| phone_touch::observer::game_call_state(state));
+        // An attached phone mod can keep drawing over a real PhoneComms
+        // call. A title state alone cannot interrupt an attached display.
+        let call_only = !camera_mode
+            && (native_call
+                || ((!app || route.readable_attachment())
+                    && self.bridge.calls.protected(Instant::now())));
         self.bridge.protect_call(call_only);
         if watching {
             // Reconfigure the mailbox before registering a new callback.
@@ -1660,12 +1664,13 @@ impl NativeMod for Companion {
         let focused = self
             .bridge
             .update_phone_focus(ready, window && !self.host.input_ext().focus_held());
-        let touch_active = visible && interactive_open && !camera_mode && !call_only && !private;
+        let phone_active = visible && interactive_open && !camera_mode && !private;
+        let touch_active = phone_active && !call_only;
         // Palmshift reads the physical keys directly via VISE. Keep the
         // editor alphabet out of title shortcuts (M opens the map, P pauses).
         // A page must renew on every draw, even when no viewer is connected.
         if self.bridge.palmshift_search.swap(false, Ordering::AcqRel)
-            && touch_active
+            && phone_active
             && focused
             && !self.bridge.vise_overlay.load(Ordering::Acquire)
         {

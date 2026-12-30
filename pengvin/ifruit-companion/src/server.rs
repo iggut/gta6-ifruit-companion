@@ -426,6 +426,8 @@ pub struct PendingControls {
     route_id: Arc<AtomicU32>,
     pub(crate) call_only: bool,
     #[cfg(unix)]
+    readable_attachment: bool,
+    #[cfg(unix)]
     pub(crate) photo: Option<crate::gallery::Press>,
     #[cfg(unix)]
     pub(crate) browse: Option<crate::preview::Step>,
@@ -732,6 +734,8 @@ impl Bridge {
                 route_id: Arc::new(AtomicU32::new(1)),
                 call_only: false,
                 #[cfg(unix)]
+                readable_attachment: false,
+                #[cfg(unix)]
                 photo: None,
                 #[cfg(unix)]
                 browse: None,
@@ -899,21 +903,17 @@ impl Bridge {
             key_capture,
             confirm_touch,
             catalog_search,
-        ) = if self.menu_ready() {
+        ) = if !pending.call_only && self.menu_ready() {
             let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
             let active = menu.active() && self.page_visible(&menu, pending.route());
             (
                 active,
                 active && menu.tap_select(),
-                active && !pending.call_only && menu.swipe_pages(),
+                active && menu.swipe_pages(),
                 active && menu.back_only(),
                 active && menu.key_capture(),
-                active && !pending.call_only && menu.confirms_touch(),
-                if active && !pending.call_only {
-                    menu.catalog_box()
-                } else {
-                    None
-                },
+                active && menu.confirms_touch(),
+                if active { menu.catalog_box() } else { None },
             )
         } else {
             (false, false, false, false, false, false, None)
@@ -936,6 +936,15 @@ impl Bridge {
         #[cfg(windows)]
         let gallery = false;
         let app = self.app_screen.load(Ordering::Acquire);
+        // Only the request to stop viewing may cross an attached display.
+        // call_available still requires both the viewer and app to be gone.
+        #[cfg(unix)]
+        let can_yield = !app
+            || (pending.readable_attachment
+                && self.ready.load(Ordering::Acquire)
+                && !self.vise_overlay.load(Ordering::Acquire));
+        #[cfg(windows)]
+        let can_yield = !app;
         #[cfg(all(windows, not(feature = "standalone")))]
         let wallpaper = if app {
             crate::wallpaper::INPUT
@@ -1039,7 +1048,7 @@ impl Bridge {
                 && viewer
                 && self.latest.receiver_count() == 1
                 && visible
-                && !app
+                && can_yield
                 && !camera
                 && !cell_cam
                 && !stowing
@@ -1458,6 +1467,12 @@ impl Bridge {
         pending.list_back = None;
         self.stow_active.store(false, Ordering::Release);
         if active {
+            // Drop any edit already accepted by the previous app. A fresh
+            // page handshake is required after the call, even on timeout.
+            self.handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset();
             self.interactive.store(false, Ordering::Release);
             let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
             if pointer.interrupt(None) {
@@ -1525,6 +1540,7 @@ impl Bridge {
         pending.next_route();
         pending.landscape = route.landscape();
         pending.app_ticket = route.ticket();
+        pending.readable_attachment = route.readable_attachment();
         pending.editor = matches!(route, Route::Editor { .. }).then_some(route);
         pending.queue.clear();
         pending.opening_until = None;
@@ -2541,7 +2557,7 @@ impl Bridge {
     ) -> Option<Value> {
         // Serialize the picture check and dequeue with acknowledge_page.
         let mut pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
-        let display = display.filter(|_| self.menu_ready());
+        let display = display.filter(|_| !pending.call_only && self.menu_ready());
         let current = display.and_then(|_| self.picture_current(pending.route()));
         let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
         let event = menu.viewer_tick(display, now, current)?;
@@ -3003,7 +3019,11 @@ fn apply_touch(
         if menu.requires_route() && route_id.is_none() {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
         }
-        if !bridge.menu_ready() || !menu.active() || (*owner == Some(id) && !menu.touching()) {
+        if pending.call_only
+            || !bridge.menu_ready()
+            || !menu.active()
+            || (*owner == Some(id) && !menu.touching())
+        {
             if *owner != Some(id)
                 && let (Some(socket), Some(route), Some((_, _, true))) = (socket, route_id, point)
             {
@@ -4845,6 +4865,91 @@ mod tests {
             assert!(sounds.try_recv().is_err());
             assert!(next(route(22), Some(id)).is_none());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attached_call_yields_only_video_and_discards_a_queued_search() {
+        let b = native_phone();
+        let viewer = b.latest.subscribe();
+        let session = TouchSession::new(&b);
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let tick = || b.handset_event(Some(screen), Instant::now());
+        let publish = || assert!(b.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        b.switch_route(Route::Attached(screen));
+        publish();
+        let probe = tick().unwrap();
+        b.acknowledge_page(
+            serde_json::from_value(json!({
+                "app":"palmshift_rt","target":11,"challenge":probe["challenge"],"revision":1,
+                "open":true,"action_receipts":true,
+                "catalog_search":{"left":45,"top":145,"right":955,"bottom":220}
+            }))
+            .unwrap(),
+        );
+        publish();
+        let old = b.status_snapshot().route_id;
+        assert!(
+            session
+                .catalog_search(Some(old), Some("COMET".into()))
+                .is_ok()
+        );
+        b.calls.report(
+            &json!({"owner":43,"name":"Harbor","phase":"ringing","revision":1}).to_string(),
+            &b.notices,
+            Instant::now(),
+        );
+        let yield_requested = || b.status_json()["call_handoff"] == true;
+        assert!(!yield_requested(), "input must retire first");
+        b.protect_call(true);
+        assert!(yield_requested());
+        let protected = b.status_json();
+        assert!(protected["phone_call"].is_null());
+        assert!(protected["catalog_search"].is_null());
+        assert_eq!(protected["view_only"], true);
+        assert_ne!(b.status_snapshot().route_id, old);
+        assert!(
+            session
+                .catalog_search(Some(old), Some("LATE".into()))
+                .is_err()
+        );
+        publish();
+        assert!(tick().is_none());
+        let other = b.latest.subscribe();
+        assert!(!yield_requested());
+        drop(other);
+        b.vise_overlay.store(true, Ordering::Release);
+        assert!(!yield_requested());
+        b.vise_overlay.store(false, Ordering::Release);
+        for blocked in [
+            Route::Protected,
+            Route::Layer,
+            Route::Attached(crate::phone_display::Display {
+                readable: false,
+                ..screen
+            }),
+        ] {
+            b.switch_route(blocked);
+            assert!(!yield_requested());
+        }
+        b.switch_route(Route::Attached(screen));
+        assert!(yield_requested());
+        drop(viewer);
+        assert!(
+            b.status_json()["phone_call"].is_null(),
+            "attachment is still active"
+        );
+        b.switch_route(Route::Native);
+        assert_eq!(b.status_json()["phone_call"]["phase"], "ringing");
+        b.protect_call(false);
+        assert!(tick().is_none());
+        assert_eq!(b.pop_command(), None);
     }
 
     #[cfg(unix)]
