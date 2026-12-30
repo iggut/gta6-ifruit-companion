@@ -9,7 +9,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
 | VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). [Both phones returned to video on all 16 live calls](#pengvin-phonecomms-calls). [Build 70 addresses missed standby taps](#standby-call-timing-on-redmagic). Verify audio and real mod conversations separately. | [Both phones displayed banners with VISE 0.9.8](#vodka-phonecomms-banners). [First wake passed on stock Vodka and experimental Bogdy](#first-wake-on-stock-vodka-and-bogdy). [Optional Android call controls](#android-call-controls-on-vise) passed [ten live calls](#tracing-calls-and-returning-to-video) after a route fix. The [earlier REDMAGIC hang-up miss](#live-call-handoff-after-upgrading) did not recur in the [build 70 retest](#build-70-live-call-retest). Its cause remains open. Verify the Apps folder and individual mods. |
-| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
+| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). [Job acceptance, location, abort, banners and binding cancellation](#the-contractor-on-two-phones) passed in one on-foot session. Verify payouts, physical gamepad input and garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
@@ -298,6 +298,30 @@ On the uninterrupted run, the open detail changed from `asterope2` at 2 of 81 to
 | --- | --- |
 | 8.0.0 with automatic title refresh | `890711518f6ace557a6afe76f9e9fe57ad3e49065a9ba49a5d8a63eee3e11ee1` |
 | Local PengVIn archive with the revised SDK | `66d8e40287d3e62f7a97f23b79d57fababd1958ec08dc59fdc362749cc5c1c22` |
+
+## The Contractor on two phones
+
+**PengVIn with build 70.** We ran The Contractor 2.0.0-beta.9.1-pengvin.4 and VISE 1.2.2-pengvin.2 alongside the [PandaMart and Pandakea touch build](#two-phones-on-vise-122). The VISE and Contractor hashes match that table. REDMAGIC 9 Pro and the Fold7 cover display shared one game over router Wi-Fi with HTTPS. ADB drove the [separate Android previews](#build-70-live-call-retest) over USB and wireless debugging respectively, without port forwarding. The packaged PengVIn library had SHA-256 `7092b58ed715944f17d54476ef266e9d68fee28b5d05d88ee7ff456f0851c973`.
+
+**Use a disposable profile and a save copy.** Aborting a job records a failure. Test controls before taking a job. Check each result on the mirror, in the VISE log and in the disposable profile's Contractor data.
+
+| Action | Observed result |
+| --- | --- |
+| Open **More → Controls → Open App / Key** on REDMAGIC. Wait for **Press it now** and use Android Back. | Android showed **Back to cancel**. The prompt cleared, **Nothing changed** appeared and the key stayed Q. |
+| Start **Open App / Pad** on Fold7. Tap another row on REDMAGIC, then use Back on Fold7. | Both screens stayed on the pending assignment until Back. The controller button stayed LB. Neither cancellation created a Contractor key override. |
+| Select the keyboard row on REDMAGIC and send K through the isolated desktop keyboard. Select it again on Fold7 and cancel. | The mod saved K. Cancelling preserved the saved file byte for byte. |
+| Assign Q again. Press Android Back during the desktop key hold. | The mirror was temporarily view-only. Android opened its controls and the game kept Q. Another Back dismissed the controls. The log contained exactly two saved changes, K and Q. |
+| Open **Story Mode** on REDMAGIC and **The Courier** on Fold7. Tap the displayed **Back** row on REDMAGIC. Reopen the file. | Both screens showed the same confirmation. Back returned to the highlighted chapter without starting a job. Reopening showed a different target. The host rejected both Select and touch from the previous confirmation with HTTP 409. |
+| Tap **Accept Contract** on Fold7. Wait for the active file. Use **Locate Target** on REDMAGIC. | VISE logged one acceptance. Both screens displayed the same job and updated directions. REDMAGIC also showed the introductory message. |
+| Tap **Abort Contract** on REDMAGIC. Reopen the file list and try a locked chapter on both devices. | Both mirrors returned to the grid with the failure banner. The copied profile recorded one failure and zero earnings. The locked chapter showed its unlock requirement and no new offer. |
+
+The [Luau replay](../pengvin/ifruit-companion/tests/contractor.luau) uses the installed mod's row layouts for regular and story offers, acceptance and the active job. It checks both a queued and a late Close tap when the second row changes to Abort. Run it from `pengvin/ifruit-companion` with the [local adapter fixtures](../pengvin/ifruit-companion/VISE.md) available.
+
+```sh
+IFRUIT_LUAU=/path/to/luau IFRUIT_VISE_TEST_MODS=/path/to/mods cargo test --locked installed_adapters_and_unknown_revision_fallback -- --ignored --nocapture
+```
+
+This was one on-foot session with a virtual desktop keyboard, game audio muted and no physical gamepad input. Successful job completion, payouts, physical gamepad priority, in-car behavior and a comparison without Companion still need live checks. Both previews were removed, the game exited cleanly and all 928 protected file checksums matched.
 
 ## Garage Lens preview checks
 

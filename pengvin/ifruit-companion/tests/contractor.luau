@@ -206,12 +206,13 @@ finish()
 old = arm()
 
 -- The action array can stay the same while the enabled state or identity changes.
-local function changed(row)
+local function changed(row, y)
+    y = y or 111
     partial(row)
-    assert(not page.open and send("tap", 111) == nil)
+    assert(not page.open and send("tap", y) == nil)
     finish()
     local revision = arm()
-    assert(revision > old and send("tap", 111, old) == nil)
+    assert(revision > old and send("tap", y, old) == nil)
     old = revision
 end
 disabled[1] = true
@@ -242,7 +243,7 @@ changed(2)
 CONTRACTS, is_open, closed = {}, yes, no
 app.page, app.cat, app.acts, app.files = "cat", "hit", {}, {}
 for i = 1, 8 do
-    CONTRACTS[i] = {code="FILE", minutes=8, armour=0, heat=0, note={}}
+    CONTRACTS[i] = {code="FILE", minutes=8, armour=0, heat=0, driver=0, note={}}
     app.acts[i], app.files[i] = "file", i
 end
 changed(1)
@@ -255,14 +256,14 @@ app.files[2], app.files[3] = app.files[3], app.files[2]
 changed(4)
 
 -- Never reuse even a geometrically identical confirmation while painting.
-draw_confirm = function()
-    band(92, 196)
-    page_rows(113, {"ACCEPT CONTRACT", "BACK"})
+-- Use the mod's own confirmation, accepted and active job row positions.
+local function offer(index, who)
+    return {index=index, c=CONTRACTS[index], who=who, pay=15000, where="EAST"}
 end
-app.page, app.acts, app.offer = "confirm", {"take","back"}, {index=2}
-changed(1)
+app.page, app.acts, app.offer = "confirm", {"take","back"}, offer(1, "REGULAR")
+changed(1, 315)
 partial(2)
-assert(send("tap", 115) == nil and send("accept") == nil and send("back").kind == "back")
+assert(send("tap", 315) == nil and send("accept") == nil and send("back").kind == "back")
 local before = page.revision
 finish()
 assert(send("accept", nil, before) == nil and page.revision ~= before, "stale Select followed the highlight")
@@ -271,9 +272,50 @@ focus = 1
 assert(send("accept") == nil, "Select used a different physical highlight")
 focus = nil
 assert(send("accept").kind == "accept")
-expect_row(115, 1)
-check_button(115, 1, false)
-check_button(129, 2, true)
+expect_row(315, 1)
+check_button(315, 1, false)
+check_button(331, 2, true)
+
+-- Reopening a story file can generate another offer for the same chapter.
+-- A second viewer can still be looking at the previous confirmation.
+do
+    CONTRACTS[2].story, CONTRACTS[2].dossier = 1, "FILE"
+    app.acts, app.offer = {"take","back"}, offer(2, "FIRST")
+    changed(1, 315)
+    local first = page.revision
+    app.offer = offer(2, "SECOND")
+    assert(send("accept") == nil and not page.open, "confirmed an unseen offer")
+    changed(1, 315)
+    assert(send("tap", 315, first) == nil and send("accept", nil, first) == nil)
+    expect_row(315, 1)
+    check_button(331, 2, true)
+
+    local confirmation = page.revision
+    job, phase, clock = table.clone(app.offer), "travel", 0
+    job.deadline = job.c.minutes * 60
+    app.page, app.acts = "accepted", {"job","bye"}
+    changed(1, 315)
+    assert(send("tap", 315, confirmation) == nil)
+    expect_row(315, 1)
+    expect_row(331, 2)
+
+    -- The Close row becomes Abort when the accepted page times out.
+    local accepted = page.revision
+    seq += 1
+    listener({target=321, kind="tap", app="contractor", revision=accepted,
+        challenge=challenge, seq=seq, x=0.5, y=331/402})
+    app.page, app.acts = "job", {"where","abort","bye"}
+    assert(M.phone_action(menu, app, false) == nil and not page.open, "queued Close became Abort")
+    changed(1, 331)
+    assert(send("tap", 331, accepted) == nil, "old Close became Abort")
+    expect_row(315, 1)
+    expect_row(331, 2)
+    expect_row(347, 3)
+    assert(send("tap", 339) == nil, "gap between Abort and Close")
+    job, phase = nil, nil
+    assert(send("tap", 331) == nil and not page.open, "action survived job removal")
+end
+print("Contractor offer replacement, job handoff and Close versus Abort passed")
 print("Contractor highlight hit reuse, scrolled layouts, action identity, vehicle and confirmation guards passed")
 
 -- Exercise the real binding scanner. Only a matching capture can be cancelled.
