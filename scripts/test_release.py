@@ -55,6 +55,29 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Version drift"):
             release.versions()
 
+    def test_stable_listing_preserves_catalog_date_and_pins_source(self):
+        (self.root / release.VISE).write_bytes(b"plugin")
+        info = dict(tag_name=release.TAG, draft=False, prerelease=False,
+                    published_at="2026-12-30T12:00:00Z")
+        with patch.object(release, "output", return_value="a" * 40):
+            release.listings(info)
+        mod = release.load("pengvin-linked.json")
+        self.assertEqual(mod["added"], "2026-12-23T01:14:53Z")
+        self.assertEqual(mod["updated"], info["published_at"])
+        self.assertTrue(mod["source"].endswith("/" + "a" * 40 + "/" + str(release.MOD)))
+        self.assertEqual(mod["prebuilt"]["tag"], info["tag_name"])
+        self.assertNotIn("path", mod)
+        self.assertNotIn("workspace", mod)
+
+    def test_never_list_candidate_as_stable(self):
+        info = dict(tag_name=release.TAG, draft=False, prerelease=False,
+                    published_at="2026-12-30T12:00:00Z")
+        for change in (dict(prerelease=True), dict(draft=True),
+                       dict(tag_name=release.TAG + "-rc.1")):
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, "stable"):
+                release.listings({**info, **change})
+        self.assertFalse(Path("pengvin-linked.json").exists())
+
     def test_plugin_build_paths(self):
         for path in (b"/home/test user/project", b"/tmp/.cargo/registry/src",
                      os.fsencode(release.ROOT), os.fsencode(Path.home())):

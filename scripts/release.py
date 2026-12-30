@@ -433,11 +433,20 @@ def fingerprint():
 
 
 def listings(release):
+    require(
+        release.get("tag_name") == TAG
+        and release.get("draft") is False
+        and release.get("prerelease") is False,
+        f"Expected a published stable release for {TAG}",
+    )
+    versions()
     mod = load("catalog.json")["mods"][0]
     del mod["path"], mod["workspace"]
     commit = output("git", "rev-parse", f"{TAG}^{{commit}}")
     mod.update(
         source=f"https://github.com/{REPO}/tree/{commit}/{MOD}",
+        # Preserve the original PengVIn listing date across updates.
+        added="2026-12-23T01:14:53Z",
         updated=release["published_at"],
     )
     dump(OUT / "pengvin-linked.json", mod)

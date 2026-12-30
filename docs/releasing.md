@@ -8,6 +8,14 @@ Use a Linux checkout with GitHub CLI signed in to the project, the [Android SDK 
 4. Run `./scripts/release.py publish --notes /path/to/notes.md`. This checks the build record, tags and pushes main atomically, uploads only the named assets to a draft, checks their hashes, publishes as latest and compares every anonymous latest download to the local build. If an upload fails, inspect the draft and tag before retrying. Keep published assets immutable.
 5. Run `./scripts/release.py remote-check` to repeat the download verification and regenerate manager files under `dist/v<version>/`. Replace only the linked iFruit entry in the PengVIn community catalog with `pengvin-linked.json`. Update the existing VIper listing with the ZIP under `VIper/` and the stock Vodka instructions. PortWatch reads the repository manifest. Append the new version from `aVIary/mods/ifruit-companion.json` to the registry entry, preserving its history and curator fields. Verify the catalog after the upstream review. These external review and listing steps are separate from GitHub publication.
 
+### Catalog updates after RC1
+
+Keep [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1) immutable. Its tag contains the suffix, but its manifests say 1.0.0. [PengVIn review 447](https://git.gtahub.st/pengvin-community/pengvin-community-mods/pulls/447) explains why the update prompt hid the prerelease status. For the next stable release, compare the release tag, Cargo manifest and lockfile, mod manifest, catalog version, source commit, archive hash and byte size. Preserve the original listing date. The stable listing generator rejects draft and prerelease metadata.
+
+[aVIary review 523](https://github.com/CrumbleCode/aVIary-registry/pull/523#issuecomment-8224364819) confirms there is one update channel. After stable publication check the automated import before updating the existing submission. Leave both catalog submissions unchanged during local qualification.
+
+### Package verification
+
 The standalone Vodka installer compiles the Go relay locally. The release verifier compares the archive’s Go sources, module files, bundled assets and QR license with the checkout. After changing the relay, rebuild the source ZIP along with the other artifacts. The [delivery test](delivery.md#reproducing-the-distinction) exercises the packaged Linux binary separately.
 
 The verifier also checks for the current desktop setup page, download page, browser companion, icon and APK checksum in the Linux and Windows relay binaries and the VISE plugin. PengVIn must contain the matching Linux relay. A mixed build with the earlier Windows relay passed the version, APK and regenerated checksum checks but lacked the [keyboard recovery fix](desktop-pairing.md#keyboard-recovery). The embedded asset check rejected that build. Run the [packaged setup test](development.md#verification) separately to check behavior.

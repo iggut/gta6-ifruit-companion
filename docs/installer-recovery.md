@@ -134,6 +134,19 @@ On VISE, both RC1 and build 65 can log `1.0.0`. The RC1 ZIP digest starts with `
 
 These checks used disposable profiles. The next section covers gameplay. Native Windows and manager-driven upgrades still need separate tests.
 
+### Local package checks on December 30, 2026
+
+We compared the earlier Linux and VISE archives with the SHA-256 digests on the [0.9.0 release](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v0.9.0) and [RC1](https://github.com/iggut/gta6-ifruit-companion/releases/tag/v1.0.0-rc.1). The new Linux archive began with `a780821ef214` and the VISE archive with `2bef4a4214b6`. Both bundled signed Android build 73. Its package name and signing certificate matched the published build 63 APK.
+
+On disposable Linux profiles, the [packaged upgrade test](../scripts/test_packaged_upgrade.py) verified the installed payload and unrelated files through upgrade, rollback, reinstall, removal and restore.
+
+| Earlier installation | Profiles that passed |
+| --- | --- |
+| Manual 0.9.0 or manual RC1 | PengVIn, stock Vodka with VISE 0.9.8 and 1.2.2, experimental Bogdy with VISE 0.9.8 |
+| Installer-managed RC1 | PengVIn, stock Vodka and experimental Bogdy with VISE 0.9.8 |
+
+The fixture used copied runner files, test settings and a placeholder save. These results cover the desktop installers. They do not establish game behavior, an Android upgrade or a manager-driven update.
+
 ### Playing after an RC1 upgrade
 
 On stock Vodka and experimental Bogdy under Proton, Android **kept its pairing and recordings through both the upgrade and desktop rollback**. We paired once per runner. RC1 served Android build 63. After the desktop update the app upgraded in place to build 65. When we rolled the desktop back, setup served build 63 again. We kept the newer Android app installed and reopened Camera without a second QR.
