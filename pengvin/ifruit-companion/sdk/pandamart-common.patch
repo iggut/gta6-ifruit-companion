@@ -487,7 +487,7 @@ index 7fe6816..4e6f3c5 100644
      fn buying_an_extra_copy_is_a_separate_choice_and_requires_space() {
          let mut b = Browser::default();
 diff --git a/port/crates/larp-hle/src/settings/phoneapp.rs b/port/crates/larp-hle/src/settings/phoneapp.rs
-index 7fb4785..3830fa4 100644
+index 7fb4785..d55258a 100644
 --- a/port/crates/larp-hle/src/settings/phoneapp.rs
 +++ b/port/crates/larp-hle/src/settings/phoneapp.rs
 @@ -85,6 +85,8 @@ struct App {
@@ -499,7 +499,23 @@ index 7fb4785..3830fa4 100644
      item: u32,
      /// The exact offer being reviewed. Only a second press at this price may submit it.
      acquisition: Option<u64>,
-@@ -194,6 +196,77 @@ fn groups(by_price: bool) -> Vec<Group> {
+@@ -109,6 +111,15 @@ static APP: std::sync::Mutex<Option<App>> = std::sync::Mutex::new(None);
+ /// The row the cursor is on (for tests that move to a row by its name).
+ static AT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
++// The game resolves names after opening the shop. An item has a
++// stable key, so repaint its title and position on the input thread.
++// Leave lists alone until navigation to avoid reordering under a tap.
++pub(super) fn names_changed() {
++    if with(|a| a.open && a.level == Level::Item && a.pandakea.is_none() && !a.lot.open) {
++        DIRTY.store(true, std::sync::atomic::Ordering::Release);
++    }
++}
++
+ pub(super) fn showing_item(key: u32) -> bool {
+     with(|a| a.open && matches!(a.level, Level::Item) && a.item == key)
+ }
+@@ -194,6 +205,77 @@ fn groups(by_price: bool) -> Vec<Group> {
      groups
  }
 
@@ -577,7 +593,7 @@ index 7fb4785..3830fa4 100644
  /// The buttons of entry `key`'s page: its own, then its actions'.
  fn buttons(key: u32) -> Vec<u32> {
      let mut v = vec![key];
-@@ -271,6 +344,34 @@ struct Action {
+@@ -271,6 +353,34 @@ struct Action {
      detail: Option<String>,
  }
 
@@ -612,7 +628,7 @@ index 7fb4785..3830fa4 100644
  /// Whether row `key` has actions of its own: its button opens its page (a
  /// home's Customize) instead of asking.
  fn opens(key: u32) -> bool {
-@@ -451,6 +552,9 @@ fn open_app(browser: Option<pandakea::Browser>) {
+@@ -451,6 +561,9 @@ fn open_app(browser: Option<pandakea::Browser>) {
              return false;
          }
          a.pandakea = browser;
@@ -622,10 +638,33 @@ index 7fb4785..3830fa4 100644
          a.open = true;
          a.acquisition = None;
          a.lot = Default::default();
-@@ -928,6 +1032,194 @@ impl App {
+@@ -928,6 +1041,217 @@ impl App {
  mod navigation_tests {
      use super::*;
 
++    #[test]
++    fn catalog_names_refresh_an_open_detail_without_moving_its_action() {
++        use std::sync::atomic::Ordering::AcqRel;
++        let key = 0xfefefefe;
++        let old = with(|a| std::mem::replace(a, App {
++            open: true, level: Level::Item, item: key, item_at: 2, ..App::default()
++        }));
++        let dirty = DIRTY.swap(false, AcqRel);
++        names_changed();
++        let repaint = DIRTY.swap(false, AcqRel);
++        let cursor = with(|a| {
++            a.level = Level::List;
++            (a.item, a.item_at)
++        });
++        // A new sort must not replace rows underneath a finger.
++        names_changed();
++        let list_repaint = DIRTY.swap(dirty, AcqRel);
++        with(|a| *a = old);
++        assert!(repaint);
++        assert_eq!(cursor, (key, 2));
++        assert!(!list_repaint);
++    }
++
 +    #[test]
 +    fn handset_back_tracks_the_listing_when_names_arrive_or_a_price_changes() {
 +        let mut app = App { level: Level::Item, item: 47, list_at: 2, ..App::default() };
@@ -817,7 +856,7 @@ index 7fb4785..3830fa4 100644
      #[test]
      fn layout_editor_is_an_explicit_non_purchase_action_on_the_owned_page() {
          let mut buttons = Vec::new();
-@@ -1040,9 +1332,179 @@ mod navigation_tests {
+@@ -1040,9 +1364,179 @@ mod navigation_tests {
      }
  }
 
@@ -998,7 +1037,7 @@ index 7fb4785..3830fa4 100644
      // A second A within this of the last is taken as the pad's chatter, not
      // a press: the owner's first play, 2026-12-12, had three asks for one
      // lounge table 50 and 44 ms apart from a real controller (a person
-@@ -1050,7 +1512,8 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1050,7 +1544,8 @@ pub(super) fn input(held: u32) -> bool {
      const CONFIRM_GAP: Duration = Duration::from_millis(250);
      static LAST_CONFIRM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
      let now = Instant::now();
@@ -1008,7 +1047,7 @@ index 7fb4785..3830fa4 100644
          let mut act = a.pressed(held);
          if act & CONFIRM != 0 {
              let mut last = LAST_CONFIRM.lock().unwrap_or_else(|e| e.into_inner());
-@@ -1061,10 +1524,39 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1061,10 +1556,39 @@ pub(super) fn input(held: u32) -> bool {
                  *last = Some(now);
              }
          }
@@ -1051,7 +1090,7 @@ index 7fb4785..3830fa4 100644
          redraw();
      } else if with(|a| a.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE_FOR)) {
          with(|a| a.notice = None);
-@@ -1120,13 +1612,25 @@ fn act_on(act: u32) {
+@@ -1120,13 +1644,25 @@ fn act_on(act: u32) {
                  let shown = on_tab(&groups, a.tab);
                  // (The price switch and the text list: on the Vehicles tab only.)
                  let extra = if a.tab == 0 { 2 } else { 0 };
@@ -1078,7 +1117,7 @@ index 7fb4785..3830fa4 100644
                      PANEL.store(true, std::sync::atomic::Ordering::Release);
                      close_now = true;
                  } else if act & CONFIRM != 0 && a.home_at < shown.len() {
-@@ -1145,6 +1649,8 @@ fn act_on(act: u32) {
+@@ -1145,6 +1681,8 @@ fn act_on(act: u32) {
                      return;
                  };
                  // Row 0 sorts; the items follow.
@@ -1087,7 +1126,7 @@ index 7fb4785..3830fa4 100644
                  let n = g.items.len() + 1;
                  a.list_at = a.list_at.min(n - 1);
                  if act & moves != 0 {
-@@ -1160,9 +1666,16 @@ fn act_on(act: u32) {
+@@ -1160,9 +1698,16 @@ fn act_on(act: u32) {
                  } else if act & BACK != 0 {
                      a.level = Level::Home;
                  }
@@ -1104,7 +1143,7 @@ index 7fb4785..3830fa4 100644
                  let act = if a.item == shop::PANDAMART {
                      let next = a.review_acquisition(act, acquisition_price());
                      if next == 0 { return; }
-@@ -1171,10 +1684,14 @@ fn act_on(act: u32) {
+@@ -1171,10 +1716,14 @@ fn act_on(act: u32) {
                      act
                  };
                  // The cursor moves over the buttons only.
@@ -1120,7 +1159,7 @@ index 7fb4785..3830fa4 100644
                  if act & (UP | DOWN) != 0 && !live.is_empty() {
                      a.item_at = moved(a.item_at, live.len(), act & (UP | DOWN));
                  } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Furniture) {
-@@ -1210,6 +1727,8 @@ fn act_on(act: u32) {
+@@ -1210,6 +1759,8 @@ fn act_on(act: u32) {
                              a.item = item;
                              a.item_at = at;
                          }
@@ -1129,7 +1168,7 @@ index 7fb4785..3830fa4 100644
                          None => a.level = Level::List,
                      }
                  }
-@@ -1279,8 +1798,7 @@ fn redraw() {
+@@ -1279,8 +1830,7 @@ fn redraw() {
          }
          return;
      }
@@ -1139,7 +1178,7 @@ index 7fb4785..3830fa4 100644
      let details = shop::details();
      let cash = shop::money_now().map(|m| money(m.max(0) as u64));
      let page = with(|a| {
-@@ -1338,10 +1856,11 @@ fn redraw() {
+@@ -1338,10 +1888,11 @@ fn redraw() {
                          rows.push(Row { detail: Some(tr(line)), ..Row::of(RowKind::Note, None, "") });
                      }
                  }
@@ -1153,7 +1192,7 @@ index 7fb4785..3830fa4 100644
                          ..Row::item(None, tr("Price"))
                      });
                      rows.push(Row { detail: Some(tr("Every listing on one plain page")), more: true, ..Row::item(None, tr("The full list")) });
-@@ -1359,6 +1878,9 @@ fn redraw() {
+@@ -1359,6 +1910,9 @@ fn redraw() {
                      })),
                      footer: Some(tr(FOOT)),
                      chosen: Some(chosen.min(rows.len() - 1)),
@@ -1163,7 +1202,7 @@ index 7fb4785..3830fa4 100644
                      rows,
                      notice,
                      notice_refused,
-@@ -1371,6 +1893,7 @@ fn redraw() {
+@@ -1371,6 +1925,7 @@ fn redraw() {
              }
              Level::List => {
                  let g = groups.get(a.group)?;
@@ -1171,7 +1210,7 @@ index 7fb4785..3830fa4 100644
                  let mut rows = vec![Row { value: Some(if a.by_price { tr("By price") } else { tr("A to Z") }), ..Row::item(None, tr("Sort")) }];
                  rows.extend(g.items.iter().map(|(key, name)| {
                      let live = shop::live(*key);
-@@ -1394,7 +1917,14 @@ fn redraw() {
+@@ -1394,7 +1949,14 @@ fn redraw() {
                      tr_args("{0} of {1}", &[at.as_str(), of.as_str()])
                  });
                  let kicker = Some(tr_n("1 listing", "{0} listings", n as u64, &[]));
@@ -1187,7 +1226,7 @@ index 7fb4785..3830fa4 100644
              }
              Level::Item => {
                  let name = groups.iter().flat_map(|g| &g.items).find(|i| i.0 == a.item).map_or_else(|| title_of(a.item), |i| i.1.clone());
-@@ -1424,6 +1954,7 @@ fn redraw() {
+@@ -1424,6 +1986,7 @@ fn redraw() {
                  }
                  let price = price_text(a.item);
                  let mut all = actions(a.item);
@@ -1195,7 +1234,7 @@ index 7fb4785..3830fa4 100644
                  if a.item == shop::PANDAMART && let Some(quote) = a.acquisition {
                      if acquisition_price() == Some(quote)
                          && let Some(button) = all.iter_mut().find(|x| x.key == shop::PANDAMART && x.enabled)
-@@ -1509,6 +2040,9 @@ fn redraw() {
+@@ -1509,6 +2072,9 @@ fn redraw() {
                      .or_else(|| Some(tr("Back")));
                  Page {
                      title: tr(&name),
@@ -1205,6 +1244,18 @@ index 7fb4785..3830fa4 100644
                      back: true,
                      back_to,
                      kicker,
+diff --git a/port/crates/larp-hle/src/settings/shop.rs b/port/crates/larp-hle/src/settings/shop.rs
+index 5046d18..1430a8a 100644
+--- a/port/crates/larp-hle/src/settings/shop.rs
++++ b/port/crates/larp-hle/src/settings/shop.rs
+@@ -141,6 +141,7 @@ pub fn rename(names: Vec<(u32, String)>) {
+         }
+     }
+     super::menu::refresh();
++    super::phoneapp::names_changed();
+ }
+
+ /// The name the menu shows for `e`.
 diff --git a/port/crates/phonemod-gpu/src/phonescreen.rs b/port/crates/phonemod-gpu/src/phonescreen.rs
 index 6253f44..d1a45c1 100644
 --- a/port/crates/phonemod-gpu/src/phonescreen.rs

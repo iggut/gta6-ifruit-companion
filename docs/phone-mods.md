@@ -8,13 +8,13 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 
 | Mod or shared feature | PengVIn evidence and open work | Vodka and other runners |
 | --- | --- | --- |
-| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | Verify the folder, call controls and handoff separately from the native Android tile. |
-| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. Repeat navigation, confirmations, binding cancellation and job messages with the packaged plugin. | Verify shared menu ownership, confirmation and Back on available ports. |
+| VISE Apps and PhoneComms | 1.2.1-pengvin.1 opened Sunshine and The Contractor in game. [1.2.2-pengvin.2 opened both shops and The Contractor over Wi-Fi](#two-phones-on-vise-122). Call scripts passed replay. Check live audio, answer, reject, end, missed calls and texts. | Verify the folder, call controls and handoff separately from the native Android tile. |
+| ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. [Both phones navigated The Contractor](#two-phones-on-vise-122). Verify job actions, binding cancellation, messages and the garage menus separately. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
 | Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
-| PandaMart 8.0.0 and Pandakea | [Direct touch opened both shops in game](#pandamart-and-pandakea-800). Stock stayed view-only without the renderer helper. Verify both handsets and payment confirmation. | Check for corresponding ports and verify their phone UI. |
+| PandaMart 8.0.0 and Pandakea | [Direct touch opened both shops in game](#pandamart-and-pandakea-800). Stock stayed view-only without the renderer helper. [Both handsets navigated the catalogs](#two-phones-on-vise-122). Verify payment confirmation. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
 | PengTube 1.1.0 and Game DeVIce 0.6.3 | Check registered input, orientation, text entry, playback and return to the native phone. Use disposable saves for any state changes. | Check port availability before assigning coverage. |
 | Flying Cars 1.1.0 and Real Florida Overhaul 3.2.0 | Catalog candidates for contact actions and renamed phone UI. Verify dialing, icons, labels and localization. | Check port availability and equivalent actions. |
@@ -46,7 +46,7 @@ We used isolated copies of the same save, VISE 1.2.1-pengvin.1, The Contractor 2
 
 All three sessions exited normally. Save and mod checksums matched immediately before and after each test. VISE changed to 1.2.2-pengvin.2 on the host between sessions. We kept the isolated test copies at 1.2.1-pengvin.1 throughout. During the first touch run the test client tried to capture a frame before it arrived. A subsequent tap opened the in-game Camera from the grid. We closed Camera without taking a photo and verified the grid before opening Apps on the last run.
 
-**Open checks** include the stock renderer helper, VISE 1.2.2-pengvin.2, both physical phones over Wi-Fi, completed purchases, building plots, furniture placement and ports on other runners. Only 8.0.0 ran in game here.
+**Open checks** include the stock renderer helper, completed purchases, building plots, furniture placement and ports on other runners. Only 8.0.0 ran in game here.
 
 The comparison used the same PengVIn executable and Companion library throughout. The SHA-256 digests below identify the local builds.
 
@@ -59,6 +59,42 @@ The comparison used the same PengVIn executable and Companion library throughout
 | First local archive | `37936d1dadb162b8d0a9188bd798229d7edb0487e3bccd5a863669a1ae49c12f` |
 | Updated touch library | `6af0fb7bd9c23c7ff8b288fe04f0c1fb28a08574a657030558f05d8cc7a98051` |
 | Updated local archive | `545dfe9079e06ce77dd65c09a0175207ac7961102483bd0a44e91c63f56b1b34` |
+
+### Two phones on VISE 1.2.2
+
+We used a private PengVIn profile with VISE 1.2.2-pengvin.2, The Contractor 2.0.0-beta.9.1-pengvin.4 and the updated touch library above. Both phones paired with the packaged Android HTTPS listener over router Wi-Fi. ADB automated Android input and screen capture, over USB for REDMAGIC and wireless debugging for Fold7. No ADB ports were forwarded or reversed. The Fold7 used its cover display.
+
+The temporary APK used build 69 sources and resources with a separate package name and test signature. We checked its installed hash on each handset. Both previews were removed after the run and the installed iFruit package lists and paths matched their starting values.
+
+| In-game action | Visible result |
+| --- | --- |
+| REDMAGIC opened the second car before names loaded and tapped Cars after the refresh. | Back highlighted Asterope GZ at 30 of 81. Fold7 joined on that row and reopened it. Both displayed the same $1,650 car. |
+| Fold7 opened Pandakea. REDMAGIC changed pages. Fold7 tapped Study and REDMAGIC opened the corner desk. | Both showed #047 at $329. Back to collection highlighted that desk. Departments restored Study on page 2 of 16. The balance stayed at $19,274. |
+| REDMAGIC opened The Contractor. Fold7 swiped up 15% of its screen height. | Both showed Record, two rows below Story Mode. A 5% downward swipe on each phone stayed put. An 8% downward swipe on REDMAGIC moved to Contracts and another on Fold7 moved to Story Mode. These match the [6.7% row step](../pengvin/ifruit-companion/src/vise/session.rs) measured against the displayed frame. Android Back on Fold7 returned both to the phone grid. |
+| We force-stopped the REDMAGIC preview. Fold7 reopened PandaMart and sorted Cars by price. | REDMAGIC reconnected without pairing again and showed the live price order. It opened the first listing. Both showed Asterope GZ at $1,650. Android Back on REDMAGIC returned through the list and categories to the phone grid. |
+
+The VISE adapter suite passed 80 regular tests and four additional tests with local mod files. The latter included Luau replays of the folder and PhoneComms. Live calls, audio, job actions, hinge changes and payment confirmation remain separate checks.
+
+| Component | SHA-256 |
+| --- | --- |
+| VISE 1.2.2-pengvin.2 | `042c57d2d93fa04f385693afac09df82e7796bec50039706cc0b2585c278b57f` |
+| The Contractor | `cbf32c203c5af4b5d5eebce1f6fb3a0322a6b6426d193f129faee949d435af7a` |
+| Build 69 preview | `aeb6ccd04b0bc7f5a526fb51041bd1ef2bfe7d72046f0b4e08c103850bf48d4f` |
+
+### Live vehicle name refresh
+
+In the Wi-Fi test the first car detail page still read `asterope2`, listing 2 of 81, after the game resolved the vehicle names. The shop refreshed its text menu but missed the open phone detail. The shared SDK patch now schedules a repaint on the phone input thread when a catalog name changes while an item is open. The item key and highlighted action stay intact. A name change alone does not resort an open list under the player's finger.
+
+The new SDK extracted from the local package passed 13 renderer, 57 shop and input, and 19 VISE checks on 7.0.1. The corresponding counts were 15, 74 and 19 on 8.0.0. The additional shop test checks that the refresh leaves the action in place and skips a list. All 272 catalog images for 8.0.0 still matched stock.
+
+We tested 8.0.0 in two fresh PengVIn sessions using VISE 1.2.2-pengvin.2 and loopback MJPEG. Both used the same private save and companion library as the Wi-Fi test. In the first run the viewer process stopped partway through the check. The game stayed open. After reconnecting, the detail showed Asterope GZ at row 30 and its decoded pixels matched the reopened listing. We repeated the check to isolate the refresh from the reconnect.
+
+On the uninterrupted run, the open detail changed from `asterope2` at 2 of 81 to Asterope GZ at 30 of 81 without any input. The price stayed at $1,650. The input route advanced from 10 to 11. Select and touch using route 10 each received HTTP 409 with `stale_route`. Back on the current route highlighted Asterope GZ at row 30. The balance was still $19,274. The physical Wi-Fi run above predates this automatic title update.
+
+| Component | SHA-256 |
+| --- | --- |
+| 8.0.0 with automatic title refresh | `890711518f6ace557a6afe76f9e9fe57ad3e49065a9ba49a5d8a63eee3e11ee1` |
+| Local PengVIn archive with the revised SDK | `66d8e40287d3e62f7a97f23b79d57fababd1958ec08dc59fdc362749cc5c1c22` |
 
 ## Garage Lens preview checks
 
