@@ -70,10 +70,15 @@ local function exercise(direct, receipts)
     end
     app()
     local host = listeners["rgvi_phone.host"]
-    local function frame(n, conflict)
+    local function frame(n, conflict, badSize)
         local touch = if conflict then not direct else direct
         local small = clamps and n == 1
-        host({t="frame", seq=n, key="texture"..n, name="page", w=if small then 345 else 690, h=if small then 603 else 1206, ifruit=if touch then 1 else nil, ifruit_ack=if receipts then 1 else nil})
+        -- Stock 0.23.1 cycles texture padding even on an idle status redraw.
+        local padding = if clamps then n % 8192 else 0
+        host({t="frame", seq=n, key="texture"..n, name="page",
+            w=if small then 345 else 690 + math.floor(padding / 128),
+            h=if small then 603 elseif badSize then 1206 else 1206 + padding % 128,
+            ifruit=if touch then 1 else nil, ifruit_ack=if receipts then 1 else nil})
     end
     local function step(dt)
         now += dt or 0.03
@@ -196,6 +201,91 @@ local function exercise(direct, receipts)
     step() probe()
     assert(events.event.name == "ssr.stick" and not page.open and #commands == 0)
     step(0.5) probe() active()
+
+    -- A stock status reply always produces a worker frame, even on a
+    -- completely unchanged list. Exercise both observed event orders.
+    if clamps and not direct then
+        local id = 100
+        local function pollStatus(n, balance, extra, delay, badSize)
+            step(1.46)
+            id += 1
+            host({t="call", app="sunshine", id=id, fn="ssr.status", args={}})
+            local v = {open=true, bank=balance, lots={{id="one", slots=1, price=extra}}}
+            listeners["rgvi_phone.reply"]({id=id, ok=true, v=v})
+            assert(events.reply.v == v and events.reply.id == id)
+            step(delay or 0.04)
+            frame(n, false, badSize)
+        end
+        local function prime(n)
+            pollStatus(n, 100, 7)
+            step()
+            probe()
+            active()
+            return page
+        end
+        local saved = prime(11)
+        pollStatus(12, 100, 7)
+        press("down", saved) -- already queued before poll observes the image
+        step()
+        expect(12, "down")
+        assert(page.revision == saved.revision, "unchanged refresh dropped a queued move")
+        press("accept", saved) step()
+        assert(#commands == 0, "same logical frame cannot confirm a second press")
+
+        frame(13) step()
+        saved = prime(14)
+        pollStatus(15, 100, 7) step()
+        press("up", saved) step() -- arrived after the draw
+        expect(15, "up")
+        frame(16) step()
+        saved = prime(17)
+        pollStatus(18, 100, 8)
+        press("accept", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "quote changed")
+        saved = page
+        pollStatus(19, 100, nil) step()
+        press("accept", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "removed field")
+        saved = prime(20)
+        pollStatus(21, 100, 7, 0.75) step()
+        press("back", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "late reply frame")
+        saved = prime(22)
+        pollStatus(24, 100, 7) step()
+        press("down", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "missing frame")
+        saved = prime(25)
+        pollStatus(26, 100, 7)
+        held = "A"
+        press("accept", saved) step()
+        assert(not page.open and #commands == 1 and commands[1].b == "a")
+        table.clear(commands)
+        held = nil
+        frame(27) step() probe() active()
+        saved = prime(28)
+        pollStatus(29, 100, 7, nil, true) step()
+        press("accept", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "unexpected texture dimensions")
+        saved = prime(30)
+        press("down", saved) step()
+        expect(30, "down")
+        pollStatus(31, 100, 7) step()
+        press("accept", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "input invalidates the snapshot")
+        saved = prime(32)
+        id += 1
+        host({t="call", app="sunshine", id=id, fn="ssr.version", args={}})
+        listeners["rgvi_phone.reply"]({id=id, ok=true, v="0.23.1"})
+        pollStatus(33, 100, 7) step()
+        press("accept", saved) step()
+        assert(#commands == 0 and page.revision ~= saved.revision, "unrelated reply")
+        frame(126) step()
+        saved = prime(127)
+        pollStatus(128, 100, 7) step()
+        press("up", saved) step()
+        expect(128, "up") -- spare rows wrap, one more column
+        frame(129) step() probe() active()
+    end
 
     press("tap")
     open = false

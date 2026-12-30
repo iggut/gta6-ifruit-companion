@@ -17,6 +17,7 @@ For every milestone, check the signed or packaged artifacts separately from inst
 
 - Keep a [versioned compatibility matrix](phone-mods.md) for PengVIn, stock Vodka and additional supported runners. Refresh it against current catalogs, downloads, active community use and user reports before release. Include popular mods missing from the original list.
 - Verify each mod on every runner it supports, alone and in common combinations. Compare it with the same mod running without Companion. Preserve in-game controls, saved state, notifications, audio, confirmation steps and every supported action on the mirrored phone.
+- Verify the visible result of each action, including during a menu refresh. A queued press only proves receipt. Check for missed or duplicated actions and reject stale input when the selection, price or confirmation changes.
 - Use isolated game profiles. Exercise touch, physical input, typing, focus changes, folding, reconnects and app switching on Fold7 and REDMAGIC. Check that no input leaks to another app and no action fires twice.
 - Test install, upgrade, rollback and removal without overwriting a mod, its settings or a save. Resolve conflicts and retain regression coverage. A blocked install, disabled mod, view-only fallback or untested combination remains an open gap.
 

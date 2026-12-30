@@ -12,7 +12,7 @@ The starting list combines the [documented integrations](../README.md#phone-mods
 | ViceGarage 0.5.0, Boats 0.2.0, Pics 0.3.3 and The Contractor 2.0.0-beta.9.1-pengvin.4 | [Earlier VISE 1.1.0 game tests](release-checklist.md#vise-110-compatibility) and script replays. Repeat navigation, confirmations, binding cancellation and job messages with the packaged plugin. | Verify shared menu ownership, confirmation and Back on available ports. |
 | Palmshift 2.0.0, VICEHUSTLING 1.7.1, VI-Stance 0.8.7 | Replay covered shared key handling, expiring offers and hold actions. Test search while TRAP is active. | Check input and alerts on supported versions. |
 | Help Me 1.1.0, Boat Hoes, Trailer Hoes 0.5.1, FruitBridge 0.2.2 | Replays cover 911 prompts, list selection and launcher handoff. Verify physical priority and return from external displays. | Check call and launcher ownership per port. |
-| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. | Check the matching garage app and message delivery where available. |
+| Real Garages VI (Sunshine) 0.23.1-pengvin.1 | Stock and [direct touch](../pengvin/ifruit-companion/sdk/README.md#sunshine) changed Marv’s preference in game. [Both briefly became view-only](#sunshine-0231-in-game). [Scoped Back returned to the grid](#stock-sunshine-in-game-comparison), but some accepted actions missed. [Timed navigation checks](#stock-sunshine-refresh-timing) cover identical redraws. Verify confirmations and both handsets separately. | Check the matching garage app and message delivery where available. |
 | Garage Lens 0.6.0-pengvin.1 and .2 | [Packaged SDK builds and card replays](#garage-lens-preview-checks) passed. Verify My Vehicles in game with both phones. | Verify preview support on available ports. |
 | PandaMart 8.0.0 and Pandakea | Verify catalog input and payment confirmation. Earlier helpers need separate version checks. | Check for corresponding ports and verify their phone UI. |
 | ViceNet 2.2.3 and 2.2.40 | Verify stability, conversation selection, typing and sending. [Existing support](../pengvin/ifruit-companion/sdk/README.md#vicenet) leaves composition to game controls. | Identify and test supported messaging integrations. |
@@ -130,7 +130,7 @@ Each session included three 15-second windows without input. The Settings images
 
 Every interruption began on a sample with a new route. Four interruptions on the earlier build spanned two samples. Each candidate interruption lasted for one observed sample. Shorter gaps can fall between polls. The control ran first, each build had one game launch and swap stayed nearly full. The difference of 0.83 percentage points is descriptive. These counters cannot establish touch latency or reliable input over Wi-Fi.
 
-**Accepted input still needs investigation.** Before sampling, the candidate accepted Select, Down and Select from the highlighted Settings row and ended on About. After returning to Settings, Down and Select left **All** checked. Checking the highlight after each individual press let us select the intended preference. The responses confirm queue acceptance only. The sequence does not identify which action was lost. Trace each press through the controller and worker before changing input policy. Never retry a confirmation automatically.
+**Earlier missed input.** Before sampling, the candidate accepted Select, Down and Select from the highlighted Settings row and ended on About. After returning to Settings, Down and Select left **All** checked. Checking the highlight after each individual press let us select the intended preference. The responses confirm queue acceptance only. The sequence does not identify which action was lost. The [follow-up](#stock-sunshine-refresh-timing) traced individual Up and Down presses. Never retry a confirmation automatically.
 
 Both games exited with code 0. The checked live save trees, installed mods, VISE and garage data, runner and enabled-mod settings retained their original checksums. Only the Companion library differed among the loaded mod binaries. Neither handset participated.
 
@@ -140,6 +140,41 @@ Both games exited with code 0. The checked live save trees, installed mods, VISE
 | Candidate | `0e2c4d2615610a05f54797b7783d95274d91dca0f61feab004bf00c82d637da4` | `1830485934aeb4eccdadc7b2ebf9abb5626d95d23beedc9acde46af493dd6132` |
 
 Recalculate individual windows with `python3 scripts/benchmark/menu_availability.py select docs/sunshine-pengvin/candidate-1.csv`. The [regression test](../scripts/benchmark/test_menu_availability.py) checks all six traces and their alignment with route changes.
+
+## Stock Sunshine refresh timing
+
+With stock Real Garages VI 0.23.1-pengvin.1, a status poll about every 1.5 seconds can repaint the very same menu. The worker also changes the size of the backing texture on every frame. It pads the fixed 690 × 1206 picture with up to 63 columns and 127 rows. Comparing raw texture sizes failed even when every status field matched.
+
+The controller now checks that padding against the frame number. It keeps the current input route only across consecutive idle frames from successful, identical open status replies. Replies must be at least one second and less than two seconds apart. Each frame must follow its reply by less than 250 ms. The comparison includes nested fields and packed lists. Input, unrelated replies, a frame gap or unexpected dimensions invalidate the match. A change of price alone is enough to reject an old press. The controller never resends an action.
+
+### Navigation near a refresh
+
+We ran isolated PengVIn sessions with the [same runner and mods](#tested-artifacts), including The Contractor. The local model was paused and swap remained nearly full. Temporary diagnostics recorded each action at dispatch, receipt and forwarding. We sent one route-scoped Up or Down at each of 20 scheduled offsets, moving only between Jason’s Place (0) and Form LLC (1). The [per-press results](sunshine-navigation.csv) use the orange outline in the loopback MJPEG picture sampled about 540 ms after the request. No purchase or confirmation was attempted.
+
+| Diagnostic build | Accepted | Stale on arrival | Cleared by redraw | Forwarded and visibly moved | Other |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Before | 19 | 3 | 4 | 12 | 1 refused (409) |
+| Comparing raw dimensions | 19 | 1 | 3 | 15 | 1 unavailable |
+| Validating expected padding | 20 | 0 | 0 | 20 | 0 |
+
+Each row is one run. The control measured offsets from the first observed route change. The other two runs measured from the incoming worker frame because an identical refresh can keep the route. The runs deliberately targeted the redraw boundary and used different timing references. They demonstrate how a press can be lost and exercise the fix. They cannot estimate a general failure rate or explain the earlier About selection.
+
+During a [15-second idle window](sunshine-pengvin/refresh.csv) after the first post-input refresh, all 323 samples kept the same route with Select available. The worker delivered ten more pictures on that route. The [raw-dimension version](sunshine-pengvin/raw-size.csv) showed ten route changes and five view-only samples in 323 polls. Gaps shorter than the polling interval may go undetected.
+
+| Diagnostic library | Companion SHA-256 |
+| --- | --- |
+| `control` | `0c7a209655b448493516750dc18ce6cc685db6e608ef4c9f9c6cdb562d3c9f0e` |
+| `raw-size` | `a929e360f1521b2ddd1ea3e03bb6c7e795f485bcab32a284abc73139e0897950` |
+| `padding` | `8fac14191a13f764c3a31b98b229daeb1e55b823f00157325e1da685165f0ca5` |
+
+### Packaged navigation check
+
+In a fresh game session the uninstrumented PengVIn package rejected button and touch input from the previous Apps screen. [All 20 Up and Down presses](sunshine-pengvin/packaged-navigation.csv) moved the visible highlight. We used the same waits from the start of each trial, without synchronizing to the worker. After two seconds to settle, [all 323 idle samples](sunshine-pengvin/packaged-idle.csv) showed Select available on one route over 15 seconds.
+
+- Package SHA-256 `a0176dc38244ee874427085f6b72780266907d8876e493a3382178501d905536`
+- Loaded Companion SHA-256 `d241e8e067fa90aa9c77d3eaccb41c1d314bd1443dd42cf892a1ab8f7cb24a27`
+
+All five sessions, including a separate check of status fields, exited with code 0. Checked live saves, enabled mods, runner and mod data retained their original checksums. These trials used a local viewer. Both handsets, Wi-Fi, other runners, direct touch, rapid sequences and purchase confirmation still need separate checks for this change.
 
 ## Reproducing the PengVIn checks
 

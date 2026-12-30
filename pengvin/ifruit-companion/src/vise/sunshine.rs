@@ -19,11 +19,33 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         return None;
     }
     let mut s = source.to_owned();
+    // Only the pinned 0.23.1 controller clamps its frame dimensions.
+    if source.contains("if msg.w >= W then msg.w else W") {
+        edit(
+            &mut s,
+            "calls[id] = { app = open_app, at = vise.time.clock() }",
+            r#"if fn ~= "ssr.status" or next(calls) then forgetStatus() end
+        calls[id] = { app = open_app, at = vise.time.clock(), poll = fn == "ssr.status" }"#,
+        )?;
+        edit(
+            &mut s,
+            "calls[msg.id] = nil",
+            r#"local poll = calls[msg.id].poll
+    calls[msg.id] = nil
+    statusReply(msg, poll)"#,
+        )?;
+        edit(
+            &mut s,
+            "if now - c.at > CALL_TIMEOUT then",
+            "if now - c.at > CALL_TIMEOUT then\n            forgetStatus()",
+        )?;
+    }
     edit(
         &mut s,
         "local function close(reason: string)",
         r#"local remote, direct, compatible = nil, nil, false
 local receipts, confirm, used
+-- STATUS TRACKER
 local function handsetFrame(msg)
     if not open_app or msg.seq <= newest_seq then return end
     local touch = msg.ifruit == 1
@@ -38,6 +60,7 @@ local function handsetFrame(msg)
         if ok and type(h) == "table" and h.step and h.close then remote = h end
     end
     compatible = direct == touch and receipts == ack
+    statusDraw(msg)
     if not compatible and remote then remote.close() end
 end
 local allowed = { up = true, down = true, left = true, right = true, accept = true, back = true }
@@ -55,13 +78,16 @@ local function remoteInput(drawn)
     if not remote then return end
     if not compatible or open_app ~= "sunshine" or closing or lost_at or not rt.attached or rt.restoring
         or not frame or newest_seq <= 0 or physical or vise.time.clock() < stickUntil then
+        forgetStatus()
         remote.close()
         return
     end
-    -- Only an actual redraw can expose a new focus or a confirmation.
+    -- A frame that arrived during render has not been shown yet.
     -- Drop queued repeats instead of letting another press answer a dialog.
-    local key, point, held, handled, receipt = remote.step(rt.id, drawn, newest_seq, false, allowed, hit)
+    local key, point, held, handled, receipt = remote.step(
+        rt.id, if drawn == newest_seq then pageToken else nil, pageToken, false, allowed, hit)
     if not key or (held and held > 0) or used == newest_seq then return end
+    forgetStatus()
     used, confirm = newest_seq, handled
     local button = if key == "accept" then "a" elseif key == "back" then "b" else key
     if not direct then
@@ -75,6 +101,7 @@ end
 
 local function close(reason: string)
     if remote then remote.close() end
+    forgetStatus()
     used, stickUntil, confirm = nil, 0, nil"#,
     )?;
     edit(
@@ -97,7 +124,8 @@ local function close(reason: string)
     edit(
         &mut s,
         r#"to_host({ t = "event", name = msg.name, v = msg.v })"#,
-        r#"if msg.name == "ssr.stick" then stickUntil = vise.time.clock() + 0.4 end
+        r#"forgetStatus()
+        if msg.name == "ssr.stick" then stickUntil = vise.time.clock() + 0.4 end
         to_host({ t = "event", name = msg.name, v = msg.v })"#,
     )?;
     // Observe the original reader once. A held button has priority even on
@@ -107,12 +135,18 @@ local function close(reason: string)
         "for _, press in buttons:step(vise.time.clock(), is_held) do",
         r#"physical = false
     for _, press in buttons:step(vise.time.clock(), observe) do
+        forgetStatus()
         physical, used, confirm = true, newest_seq, nil"#,
     )?;
     edit(
         &mut s,
         "\trender(dt)\nend",
         "\tlocal drawn = newest_seq\n\trender(dt)\n\tremoteInput(drawn)\nend",
+    )?;
+    edit(
+        &mut s,
+        "-- STATUS TRACKER",
+        include_str!("sunshine_refresh.luau"),
     )?;
     Some(s)
 }

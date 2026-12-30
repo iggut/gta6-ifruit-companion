@@ -56,3 +56,13 @@ class MenuAvailability(unittest.TestCase):
                     for previous, current in zip(rows, rows[1:]):
                         if current[2] and not previous[2]:
                             self.assertNotEqual(current[1], previous[1])
+
+    def test_stock_refresh_windows(self):
+        folder = Path(__file__).resolve().parents[2] / "docs" / "sunshine-pengvin"
+        for name, blocked, changes in [("raw-size", 5, 10), ("refresh", 0, 0),
+                                       ("packaged-idle", 0, 0)]:
+            with self.subTest(name=name):
+                rows = read_trace(folder / f"{name}.csv")
+                self.assertEqual(analyze(rows, "select"),
+                                 dict(samples=323, view_only=blocked, interruptions=blocked,
+                                      route_changes=changes, frames=changes, max_gap_ms=48))
