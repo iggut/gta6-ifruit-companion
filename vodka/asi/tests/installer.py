@@ -97,6 +97,7 @@ class Installer(unittest.TestCase):
         for marker, label in [
             ("game ui: phone home and grid hooks installed", "phone home and grid setup"),
             ("game ui: phone flow hook installed", "phone flow setup"),
+            ("game ui phone: ready", "phone UI readiness"),
         ]:
             with self.subTest(stage=label):
                 path = self.log("loaded plugin 'ifruit-companion.asi'", "Android tile registered",
@@ -122,6 +123,8 @@ class Installer(unittest.TestCase):
         marker = "game ui: phone flow hook installed"
         for messages, expected in [
             ((marker + " PRIVATE",), "load unconfirmed"),
+            (("game ui phone: ready PRIVATE",), "load unconfirmed"),
+            (("game ui phone: ready", "PRIVATE"), "load unconfirmed"),
             ((marker, "PRIVATE"), "load unconfirmed"),
             (("iFruit host: vodka.exe", marker), "initialization started"),
             (("plugin directory load complete: loaded=5, failed=0, plain=0", marker),

@@ -9,7 +9,7 @@ Compare the displayed UTC modification time with your launch. Keep the raw log p
 
 | What the last recorded launch shows | What you can do |
 | --- | --- |
-| The log ends at phone home and grid setup, phone flow setup or map sprite setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
+| The log ends at phone home and grid setup, phone flow setup, phone UI readiness or map sprite setup | Let loading continue while you see progress. If the screen stays blank and the log stops changing, save the log locally before another launch replaces it. Close the game and retry once with the same settings. Keep your pairing and saves. |
 | VISE finished scanning plugins without confirming iFruit | Check the launcher profile, active plugins folder and whether the manager enabled iFruit. |
 | iFruit initialization failed | Check the reported stage, runner version and conflicting plugins in the [installation guide](../vodka/asi/INSTALL.md#troubleshooting-and-removal). |
 | VISE loaded iFruit, gamepad readiness unconfirmed | If the shader percentage looks stuck, watch the number of pipelines ready. Let a rising count continue. Check again in Story Mode. |
@@ -26,7 +26,9 @@ On two separate stock Vodka starts under Proton Experimental, the game window di
 
 On the launch that stopped at phone home and grid setup, two checks of the game process about 95 seconds apart found VISE loaded without any ASI mapped. A second profile with the same copied save and cache reached gameplay on its first attempt. These observations leave the cause unresolved. The stage describes the last line in the log. It does not identify a faulty component or tell you whether the game is still running.
 
-The **v1.0.0-rc.1** ZIP reports only that the iFruit load is unconfirmed at these two phone stages. The updated helper names the stage only when the matching line is the final complete line in the latest startup and there is no later plugin result. Run **diagnose** again after loading to check for the plugin, controls and Android tile.
+A later stock Vodka launch stopped after VISE reported `game ui phone: ready`. The game window was still absent after 90 seconds and the log had no iFruit load entry. The same isolated profile reached gameplay on retry. **Phone UI readiness** refers to VISE finishing that setup step. Look for the separate Android tile result before testing the phone connection.
+
+The **v1.0.0-rc.1** ZIP reports only that the iFruit load is unconfirmed at these phone stages. The updated helper names the stage only when the matching line is the final complete line in the latest startup and there is no later plugin result. Run **diagnose** again after loading to check for the plugin, controls and Android tile.
 
 ## Starting with empty caches
 

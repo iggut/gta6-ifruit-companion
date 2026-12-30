@@ -155,6 +155,7 @@ def startup_report(lines):
         stage = {
             b"[INFO] game ui: phone home and grid hooks installed": "phone home and grid setup",
             b"[INFO] game ui: phone flow hook installed": "phone flow setup",
+            b"[INFO] game ui phone: ready": "phone UI readiness",
             b"[INFO] game ui map sprites: ready": "map sprite setup",
         }.get(lines[-1])
         if stage:
