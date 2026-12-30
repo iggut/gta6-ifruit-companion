@@ -43,6 +43,13 @@ pub(crate) fn signal(topic: &[u8], payload: &[u8]) -> Option<Signal> {
     }
 }
 
+struct NativeFrames {
+    since: u64,
+    fast_since: u64,
+    last: u64,
+    draws: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Canvas {
     request: Option<(Signal, u32, u64)>,
@@ -50,7 +57,7 @@ pub(crate) struct Canvas {
     previous_folder: Option<u32>,
     trap_closed: bool,
     route: u32,
-    native: Option<(u64, u64, u64)>,
+    native: Option<NativeFrames>,
 }
 
 impl Canvas {
@@ -146,10 +153,11 @@ impl Canvas {
         self.advance(route);
     }
 
-    // Called only for completed retail frames. A gap restarts confirmation,
-    // as does a canvas draw even if its readback was skipped or identical.
+    // Only completed native frames count. Even an app draw that missed
+    // readback cancels the return. Never release during a new app launch.
     pub(crate) fn restored(&mut self, route: u32, now: u64, draws: u64) -> bool {
         if self.owner.is_none()
+            || self.opening(route, now)
             || self.route != route
             || route == 0
             || (self.owner == Some(Signal::Trap) && !self.trap_closed)
@@ -157,16 +165,29 @@ impl Canvas {
             self.native = None;
             return false;
         }
-        let start = match self.native {
-            Some((since, last, previous))
-                if previous == draws && now.saturating_sub(last) < 200 =>
-            {
-                since
-            }
-            _ => now,
-        };
-        self.native = Some((start, now, draws));
-        if now.saturating_sub(start) < 450 {
+        // A 200 ms gap restarts the normal 450 ms test. At 4–5 fps that
+        // would prevent a return forever. Apps and Palmshift redraw every
+        // tick, so also accept 900 ms of native-only frames with no gap
+        // reaching the 350 ms portrait visibility timeout (at least four
+        // completed frames). Never apply this to a persistent static page.
+        let frames = self.native.get_or_insert(NativeFrames {
+            since: now,
+            fast_since: now,
+            last: now,
+            draws,
+        });
+        let gap = now.saturating_sub(frames.last);
+        if draws != frames.draws || gap >= 350 {
+            frames.since = now;
+        }
+        if draws != frames.draws || gap >= 200 {
+            frames.fast_since = now;
+        }
+        frames.last = now;
+        frames.draws = draws;
+        let slow_return = matches!(self.owner, Some(Signal::Folder | Signal::Palmshift))
+            && now.saturating_sub(frames.since) >= 900;
+        if !slow_return && now.saturating_sub(frames.fast_since) < 450 {
             return false;
         }
         *self = Self {
@@ -319,6 +340,90 @@ mod tests {
         }
         assert!(watch.restored(6, 8500, 99));
         assert!(!watch.restored(6, 8600, 99));
+    }
+
+    #[test]
+    fn slow_menu_exit_needs_a_continuous_run_of_native_frames() {
+        for owner in [Signal::Folder, Signal::Palmshift] {
+            for interval in [200, 223, 250, 273, 349] {
+                let mut c = Canvas::default();
+                c.signal(owner, 5, 10);
+                c.enter(5, 6, 20);
+                let mut now = 50;
+                while now - 50 < 900 {
+                    assert!(!c.restored(6, now, 8));
+                    now += interval;
+                }
+                assert!(c.restored(6, now, 8), "{owner:?} at {interval} ms");
+                c.advance(7);
+                assert_eq!(c.returned_folder(7), (owner == Signal::Folder).then_some(6));
+            }
+        }
+    }
+
+    #[test]
+    fn variable_frame_times_can_finish_either_confirmation() {
+        for (samples, end) in [
+            // One 200 ms gap, then 450 ms of normal frames.
+            ([50, 250, 400, 550, 699], 700),
+            // Repeated gaps keep restarting the fast path until 900 ms.
+            ([50, 249, 449, 648, 949], 950),
+        ] {
+            let mut c = Canvas::default();
+            c.signal(Signal::Folder, 1, 10);
+            c.enter(1, 2, 20);
+            for t in samples {
+                assert!(!c.restored(2, t, 7));
+            }
+            assert!(c.restored(2, end, 7));
+        }
+    }
+
+    #[test]
+    fn slow_return_resets_on_draw_stall_handoff_or_new_screen() {
+        let mut c = Canvas::default();
+        c.signal(Signal::Palmshift, 1, 10);
+        c.enter(1, 2, 20);
+        for (now, draws) in [
+            (100, 1),
+            (350, 1),
+            (600, 1),
+            (850, 1),
+            (1100, 2),
+            (1350, 2),
+            (1600, 2),
+            (1850, 2),
+            (2200, 2),
+            (2450, 2),
+            (2700, 2),
+            (2950, 2),
+        ] {
+            assert!(!c.restored(2, now, draws));
+        }
+        c.advance(3);
+        for t in [3200, 3450, 3700, 3950] {
+            assert!(!c.restored(3, t, 2));
+        }
+        c.signal(Signal::Folder, 3, 3960);
+        assert!(!c.restored(3, 4200, 2));
+        assert!(c.opening(3, 4201));
+        c.enter(3, 4, 4210);
+        c.signal(Signal::Handoff, 4, 4220);
+        for t in (4250..6250).step_by(250) {
+            assert!(!c.restored(4, t, 2));
+        }
+    }
+
+    #[test]
+    fn static_apps_and_wallpaper_keep_the_strict_stall_guard() {
+        for owner in [Signal::Wallpaper, Signal::Trap] {
+            let mut c = Canvas::default();
+            c.signal(owner, 1, 10);
+            c.enter(1, 2, 20);
+            for t in (100..4000).step_by(250) {
+                assert!(!c.restored(2, t, 4));
+            }
+        }
     }
 
     #[test]
