@@ -157,6 +157,22 @@ public final class GpsTest {
         check(voice.next(drive("right", 100, 12)) == GpsPlan.Cue.RIGHT_SOON);
         Handset.Drive arrived = new Handset.Drive(24, 0, 0, 1000);
         check(voice.next(arrived) == GpsPlan.Cue.ARRIVED && voice.next(arrived) == null);
+        // Route sampling around the arrival boundary must not alternate
+        // between "arrived" and an immediate turn.
+        Handset.Drive edge = new Handset.Drive(34, 0, -1, 1000, 5, 36, "right", 8);
+        check(voice.next(edge) == null);
+        check(voice.next(arrived) == null);
+        check(voice.next(new Handset.Drive(36, 0, -1, 1000)) == null);
+        check(voice.next(arrived) == null);
+        // A new route can be long even if the pin is across the street.
+        check(voice.next(new Handset.Drive(34, 0, -1, 1000, 5, 95, "right", 8))
+                == GpsPlan.Cue.RIGHT);
+        check(voice.next(arrived) == GpsPlan.Cue.ARRIVED);
+        voice.clear();
+        check(voice.next(arrived) == GpsPlan.Cue.ARRIVED);
+        // Leaving without a turn also re-arms arrival.
+        check(voice.next(new Handset.Drive(60, 0, -1, 1000)) == null);
+        check(voice.next(arrived) == GpsPlan.Cue.ARRIVED);
         // Every fixed prompt ships in the direct SDK build, without installing TTS.
         for (GpsPlan.Cue cue : GpsPlan.Cue.values()) {
             java.io.File asset = new java.io.File("../res/raw/gps_"

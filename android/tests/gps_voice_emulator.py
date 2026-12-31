@@ -82,7 +82,7 @@ def exercise(f, port, code, local, apk):
         while not end.wait(.15):
             ahead, road_after = junction
             if ahead:
-                f.drive = dict(vehicle=True, distance=200, bearing=45, vehicle_mps=10,
+                f.drive = dict(vehicle=True, distance=min(200, road_after+ahead), bearing=45, vehicle_mps=10,
                                road_m=road_after+ahead, turn='right', turn_m=ahead, then=following, then_m=40)
             e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
             for path, command in f.events[index:]:
@@ -140,6 +140,19 @@ def exercise(f, port, code, local, apk):
             assert events.count(text) == 1, text
         assert events.count('stale path=system') == 2
         assert 'unexpected phrase' not in events
+        # Oscillate across 35 m while the bundled arrival clip is playing.
+        arrival = 'path=bundled cue="You have arrived."'
+        junction = (8, 26)
+        wait_for(lambda: 'start ' + arrival in log())
+        junction = (8, 28)
+        time.sleep(.7)
+        junction = (8, 26)
+        wait_for(lambda: 'done ' + arrival in log())
+        time.sleep(.7)
+        events = log()
+        assert events.count('start ' + arrival) == 1
+        assert events.count('start path=bundled cue="Turn right now."') == 1
+        print('Arrival survived distance jitter without repeated speech')
         print('Two-turn speech, stale cancellation, quiet recovery and single urgent fallback passed')
     finally:
         end.set()

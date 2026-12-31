@@ -88,7 +88,7 @@ final class GpsVoice {
         if (pinCleared) guidance.clear();
         long at = PhoneSound.nowMs();
         if (live != null && (current == null || current.direct < 0
-                || (live == Cue.ARRIVED ? current.direct >= 35 || current.road >= 35
+                || (live == Cue.ARRIVED ? !guidance.stillArrived(current)
                 : current.ahead > 250
                         || ("system".equals(path) && live.followingChanged(reading, current))
                         || (!guidance.sameTurn(current)

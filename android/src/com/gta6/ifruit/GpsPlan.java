@@ -188,6 +188,13 @@ final class GpsPlan {
                     && Math.abs(previewDistance - drive.ahead) < 15;
         }
 
+        // Enter at 35 m, leave at 40 m so small route corrections cannot
+        // interrupt arrival speech or re-arm the final turn.
+        boolean stillArrived(Handset.Drive drive) {
+            return last.equals("arrived") && drive.direct >= 0
+                    && drive.direct < 40 && drive.road < 40;
+        }
+
         Cue next(Handset.Drive drive) {
             return next(drive, System.nanoTime() / 1_000_000L);
         }
@@ -199,8 +206,9 @@ final class GpsPlan {
                 clear();
                 return null;
             }
+            if (stillArrived(drive)) return null;
+            if (last.equals("arrived")) clear();
             if (drive.direct < 35 && drive.road < 35) {
-                if (last.equals("arrived")) return null;
                 last = "arrived";
                 stage = 0;
                 return Cue.ARRIVED;

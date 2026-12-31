@@ -107,3 +107,9 @@ We repeated the opening of the [build 82 Food drive](interactive-gps.md#build-82
 | Immediate left completed | 23.9 s | 24.6 s |
 
 The preview started once and was cancelled once on each runner. The first left remained valid. Its immediate cue played once on each runner. Both focused checks ended after the first immediate cue. The earlier build 82 runs covered arrival. These timestamps establish event order within each log. Different device clocks and the PC sampling interval limit comparisons across logs. We did not record the speaker, so we cannot say exactly how much of the interrupted sentence was audible.
+
+## Build 84 arrival boundary
+
+Voice announces arrival below 35 m when both the direct distance and any available road distance are inside that boundary. Once announced, small corrections no longer interrupt the phrase. Either distance reaching 40 m resumes normal guidance. Clearing the pin resets arrival immediately.
+
+The signed APK on a disposable Android emulator received a simulated drive from 34 m to 36 m and back to 34 m during bundled playback. The log showed one arrival start and one completion with no extra turn. The JVM regression also checks an alternate road route of 95 m to a pin 34 m away, leaving without a turn and clearing the pin. The previous planner failed the 36 m check. This test did not measure speaker output or repeat the in-game drives.
