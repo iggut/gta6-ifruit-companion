@@ -85,18 +85,30 @@ class Game(BaseHTTPRequestHandler):
         with self.server.lock:
             if self.path == "/link" and self.server.completed < 2:
                 self.server.restart()
-                port = self.server.desktop
-                link = DESKTOP(port, "/android-link", DESKTOP(port, "/secure-qr"))
-                expected = f"https://{self.server.host}:{self.server.mobile}"
-                if parse_qs(link.query)["host"] == [expected]:
-                    return self.reply(link.geturl().encode())
+            elif self.path == "/peer" and self.server.completed == 1 and not self.server.primary:
+                [primary] = DESKTOP(self.server.desktop, "/devices")["devices"]
+                self.server.primary = primary["id"]
             elif self.path == "/revoke":
                 port = self.server.desktop
-                [entry] = DESKTOP(port, "/devices")["devices"]
-                if entry["name"] == "iPhone" and (self.server.completed or entry["active"]):
+                entries = DESKTOP(port, "/devices")["devices"]
+                if self.server.completed == 1:
+                    if len(entries) != 2 or not all(item["active"] for item in entries):
+                        return self.send_error(409)
+                    [entry] = [item for item in entries if item["id"] == self.server.primary]
+                else:
+                    [entry] = entries
+                if entry["name"] == "iPhone" and entry["active"]:
                     DEVICES["revoke"](port, entry["id"])
                     self.server.completed += 1
                     return self.reply(entry["id"].encode())
+                return self.send_error(409)
+            else:
+                return self.send_error(400)
+            port = self.server.desktop
+            link = DESKTOP(port, "/android-link", DESKTOP(port, "/secure-qr"))
+            expected = f"https://{self.server.host}:{self.server.mobile}"
+            if parse_qs(link.query)["host"] == [expected]:
+                return self.reply(link.geturl().encode())
             self.send_error(400)
 
 
@@ -108,6 +120,7 @@ def fixture(exe, host):
         game.lock = threading.Lock()
         game.host = host
         game.completed = 0
+        game.primary = None
         with socket.socket() as probe:
             probe.bind((host, 0))
             game.mobile = probe.getsockname()[1]
@@ -165,8 +178,8 @@ def main():
                 json.dump(dict(control=game.server_port, mobile=game.mobile), f)
             try:
                 subprocess.run(["bash", IOS / "Checks/simulator.sh"], check=True)
-                if game.completed != 2:
-                    raise RuntimeError("Simulator did not finish both relay pairings")
+                if game.completed != 3:
+                    raise RuntimeError("Simulator did not finish all three relay pairings")
             finally:
                 rendezvous.unlink()
 

@@ -24,8 +24,8 @@ final class SimulatorTransportTests: XCTestCase {
             return String(decoding: data, as: UTF8.self)
         }
 
-        func link() async throws -> PairLink {
-            let value = try await command("link")
+        func link(peer: Bool = false) async throws -> PairLink {
+            let value = try await command(peer ? "peer" : "link")
             let link = try PairLink.parse(value)
             guard link.base.absoluteString == "https://192.168.254.229:\(mobile)", link.certificate != nil else {
                 throw ProtocolError(message: "Unexpected simulator relay address.")
@@ -73,7 +73,59 @@ final class SimulatorTransportTests: XCTestCase {
         let replacement = try await API.redeem(next)
         let second = try await API(replacement).status()
         XCTAssertTrue(second.ready)
-        try await fixture.revoke(replacement)
+        let peerLink = try await fixture.link(peer: true)
+        XCTAssertEqual(peerLink.base, next.base)
+        XCTAssertTrue(peerLink.certificate == next.certificate)
+        let peer = try await API.redeem(peerLink)
+        XCTAssertTrue(peer.deviceID != replacement.deviceID)
+        try await checkLifecycle(replacement, peer: peer, fixture: fixture)
+    }
+
+    @MainActor
+    private func checkLifecycle(_ primary: Pairing, peer: Pairing, fixture: Fixture) async throws {
+        let first = Companion()
+        let other = Companion()
+        defer { first.disconnect(); other.disconnect() }
+        first.pairing = primary
+        other.pairing = peer
+        first.setForeground(true, settingsOpen: false)
+        other.setForeground(true, settingsOpen: false)
+        try await waitFor { first.ready && other.ready }
+        first.setForeground(false, settingsOpen: false)
+        XCTAssertFalse(first.connected)
+        XCTAssertNil(first.frame)
+        XCTAssertNil(first.status)
+        first.setForeground(true, settingsOpen: false)
+        try await waitFor { first.ready && other.ready }
+
+        try await fixture.revoke(primary)
+        try await waitFor { !first.connected }
+        XCTAssertFalse(first.ready)
+        XCTAssertNil(first.frame)
+        XCTAssertNil(first.status)
+        XCTAssertTrue(first.message.contains("Pairing rejected"))
+        first.setForeground(false, settingsOpen: false)
+        first.setForeground(true, settingsOpen: false)
+        XCTAssertFalse(first.connected)
+
+        // A buffered image cannot prove that the surviving stream is still live.
+        let stamp = try XCTUnwrap(other.frame?.stamp)
+        try await waitFor { other.ready && (other.frame?.stamp ?? 0) > stamp }
+        XCTAssertEqual(other.frame?.route, 42)
+        let status = try await API(peer).status()
+        XCTAssertTrue(status.ready)
+        try await fixture.revoke(peer)
+        try await waitFor { !other.connected }
+        XCTAssertNil(other.frame)
+    }
+
+    @MainActor
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<160 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw ProtocolError(message: "Timed out waiting for the simulator client state.")
     }
 
     private func checkLiveChannels(_ pairing: Pairing, fixture: Fixture) async throws {
