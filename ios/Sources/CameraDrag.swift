@@ -10,7 +10,7 @@ struct CameraDrag {
     init(start: CGPoint) { sent = start }
 
     mutating func move(to point: CGPoint, now: TimeInterval, end: Bool) -> (dx: Double, dy: Double)? {
-        guard end || now >= nextSend, point != sent,
+        guard end || now >= nextSend, point.x != sent.x || point.y != sent.y,
               point.x.isFinite, point.y.isFinite else { return nil }
         let dx = Double(point.x - sent.x) * 512
         let dy = Double(point.y - sent.y) * 1024
