@@ -1,0 +1,129 @@
+"""Exercise the signed app with a test-only Android speech service on a fresh AVD."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+import zipfile
+
+import emulator as e
+from emulator import adb, shell, tap, views, wait_for
+from phone_alert_emulator import BT, verify_avd
+
+ENGINE = e.APP + '.testvoice'
+
+
+def install(out):
+    verify_avd()
+    platform = e.SDK / 'platforms' / ('android-' + os.getenv('ANDROID_PLATFORM', '35')) / 'android.jar'
+    src = Path(__file__).resolve().parent / 'gps-voice/FixtureVoice.java'
+
+    def run(*args):
+        subprocess.run(args, cwd=out, check=True, stdin=subprocess.DEVNULL)
+
+    run('javac', '--release', '11', '-cp', platform, '-d', '.', src)
+    run(BT / 'd8', '--lib', platform, '--min-api', '29', '--output', '.',
+        'com/gta6/ifruit/testvoice/FixtureVoice.class')
+    run('keytool', '-genkeypair', '-alias', 'fixture', '-keystore', 'test.p12', '-storepass',
+        'android', '-keyalg', 'EC', '-validity', '1', '-dname', 'CN=Disposable Fixture')
+    (out / 'AndroidManifest.xml').write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{ENGINE}">
+  <application android:testOnly="true" android:label="GPS speech fixture">
+    <service android:name=".FixtureVoice" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.TTS_SERVICE"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </service>
+  </application>
+</manifest>''')
+    run(BT / 'aapt2', 'link', '-o', 'raw.zip', '-I', platform, '--manifest', 'AndroidManifest.xml',
+        '--min-sdk-version', '29', '--target-sdk-version', '35')
+    with zipfile.ZipFile(out / 'raw.zip', 'a', zipfile.ZIP_DEFLATED) as archive:
+        archive.write(out / 'classes.dex', 'classes.dex')
+        for name, units in [('metric', '100 meters'), ('imperial', '325 feet')]:
+            run('espeak-ng', '-v', 'en-us', '-w', 'preview.wav', f'In {units}, turn right. Then turn left.')
+            with wave.open(str(out / 'preview.wav'), 'rb') as audio:
+                assert audio.getparams()[:3] == (1, 2, 22050)
+                archive.writestr('assets/' + name, audio.readframes(audio.getnframes()))
+    run(BT / 'zipalign', '-f', '4', 'raw.zip', 'aligned.zip')
+    run(BT / 'apksigner', 'sign', '--ks', 'test.p12', '--ks-pass', 'pass:android',
+        '--out', 'voice.apk', 'aligned.zip')
+    adb('install', '-t', '--no-incremental', out / 'voice.apk')
+    shell('settings put secure tts_default_synth', ENGINE)
+    shell('setprop log.tag.iFruitGPS DEBUG')
+
+
+def exercise(f, port, code, local, apk):
+    with tempfile.TemporaryDirectory() as folder:
+        install(Path(folder))
+    shell('settings put secure immersive_mode_confirmations confirmed')
+    shell('wm size 1080x2520')
+    shell('wm dismiss-keyguard')
+    e.pair_standby(f, local, apk)
+    e.push_json(f, dict(e.Fixture.status(f), t='status'))
+    wait_for(lambda: 'standbySetup' in views())
+    end = threading.Event()
+    paused = threading.Event()
+    road_after = 430
+    ahead = 0
+
+    def drive():
+        revision = 0
+        index = len(f.events)
+        while not end.wait(.15):
+            if ahead:
+                f.drive = dict(vehicle=True, distance=200, bearing=45, vehicle_mps=10,
+                               road_m=road_after+ahead, turn='right', turn_m=ahead, then='left', then_m=40)
+            e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+            for path, command in f.events[index:]:
+                index += 1
+                if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map'}):
+                    revision += 1
+                    e.push_json(f, dict(t='gps', ttl_ms=1500, revision=revision, heading=0,
+                                        route=[[0, 0], [0, ahead], [40, ahead]], pin=[140, 140], places=[]))
+
+    def log():
+        return shell("logcat -d -v brief -s iFruitGPS:D FixtureVoice:I")
+
+    worker = threading.Thread(target=drive, daemon=True)
+    worker.start()
+    try:
+        wait_for(lambda: 'standbyGps' in views())
+        tap(views()['standbyGps'])
+        wait_for(lambda: 'gpsVoice' in views())
+        tap(views()['gpsVoice'])
+        wait_for(lambda: 'done path=bundled' in log())
+        ahead = 100
+        wait_for(lambda: 'done path=system' in log(), timeout=12)
+        # A later right turn has a different remaining route beyond the junction.
+        # Drop only the GPS fixes during speech, while vehicle status stays live.
+        road_after = 250
+        wait_for(lambda: log().count('start path=system') == 2)
+        paused.set()
+        wait_for(lambda: 'stale path=system' in log())
+        paused.clear()
+        wait_for(lambda: views()['gpsClear'].get('enabled') == 'true')
+        time.sleep(1)
+        assert log().count('start path=system') == 2, 'Replayed preview after GPS recovery'
+        ahead = 15
+        wait_for(lambda: 'done path=bundled cue="Turn right now."' in log())
+        time.sleep(1)
+        events = log()
+        assert events.count('preview ') == events.count('start path=system') == 2
+        for text in ('done path=system', 'stale path=system', 'urgent error',
+                     'fallback path=system', 'start path=bundled cue="Turn right now."'):
+            assert events.count(text) == 1, text
+        assert 'unexpected phrase' not in events
+        print('Two-turn speech, stale cancellation, quiet recovery and single urgent fallback passed')
+    finally:
+        end.set()
+        worker.join(3)
+        print(log())
+
+
+if __name__ == '__main__':
+    if not __debug__ or os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
+        raise SystemExit('Run with assertions and IFRUIT_TEST_BUNDLED_APK=1')
+    e.main(exercise)

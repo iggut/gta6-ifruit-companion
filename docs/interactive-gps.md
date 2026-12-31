@@ -58,6 +58,8 @@ bash android/tests/run.sh
 node --test relay/test_web.cjs
 ```
 
+For a system speech check, install eSpeak NG on the test PC and run `IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/gps_voice_emulator.py` with the same emulator prerequisites. The test installs a temporary English speech service on its disposable Android 36 emulator. It exercises two-turn playback, loss and recovery of GPS during speech, and the bundled fallback after a speech error. No speech service or generated test audio is included in Companion.
+
 To check the one-time download with a signed build, run `IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/gps_map_emulator.py` with the [Android emulator prerequisites](../android/README.md#tests). A temporary Go build counts map requests. A fresh Android 36 emulator downloads a synthetic test card, then the test clears the PC copy and measures the card’s movement. It also checks a stale position, recovery, reopening GPS and forgetting the map. [Results from both drives and this test](voice-driving.md) cover different parts of the feature.
 
 For a live check, use a disposable game profile. Test a cancelled selection, a new waypoint, a replacement and a clear. Compare the actual pin with the game, then drive through two junctions. Change the waypoint in game during confirmation and verify the original selection cannot overwrite it. Check focus loss, calls, reconnection and leaving GPS. Repeat on both runners and distinguish scripted fixtures from live gameplay results.

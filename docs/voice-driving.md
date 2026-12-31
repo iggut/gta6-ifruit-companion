@@ -19,6 +19,12 @@ Both runs started from independent copies of the same save. Android **Nearby →
 
 The road data disappeared near the destination on both drives. Android switched to the direct pin and announced arrival within the 35 m threshold. The final distance comes from the game's rounded horizontal waypoint offsets. The phone's media player logged completion for every prompt in these two runs. This confirms the bundled voice playback path. No microphone recorded the speaker and the phone had no local English TTS engine.
 
+## Android system speech
+
+On December 31, signed build 76 passed a [separate speech test](../android/tests/gps_voice_emulator.py) with the native relay and simulated driving data. A test-only Android speech service returned locally synthesized English audio through the system playback interface. The app completed “In 100 meters, turn right. Then turn left.” at 10 m/s. At a second junction we interrupted GPS fixes mid-sentence while continuing to send vehicle status. The app stopped the stale preview and did not repeat it when fixes resumed. At 15 m the test engine returned an error. The bundled “Turn right now” started and finished once.
+
+These results cover the Android speech callbacks and the fallback on an emulator. The two live drives above used the bundled player throughout. A handset with its own offline voice still needs a listening check.
+
 ## One download per drive
 
 We opened each game's north-up 2D pause map, took a screenshot of the isolated game window and approved a square in desktop setup. Android downloaded and aligned the still while the truck was parked. **Clear PC map** removed the relay copy before either drive began. The phone continued to pan the roads beneath the live route, places and heading arrow. The paired connection remained active for telemetry. No map pixels are in the test fixtures or the shipped packages.
