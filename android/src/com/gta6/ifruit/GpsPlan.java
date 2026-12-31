@@ -192,7 +192,11 @@ final class GpsPlan {
                 last = drive.action;
             }
             if (ahead > Math.min(250, Math.max(150, 10 * drive.speed))) return null;
-            boolean now = ahead <= Math.min(75, Math.max(16, 3 * drive.speed));
+            double urgent = Math.min(75, Math.max(16, 3 * drive.speed));
+            boolean now = ahead <= urgent;
+            // A reroute can start just outside the urgent window. Leave time
+            // for a short preview to finish before the next instruction.
+            if (!now && ahead - urgent < 2 * drive.speed) return null;
             if (stage >= (now ? 2 : 1)) return null;
             stage = now ? 2 : 1;
             if (!now) {

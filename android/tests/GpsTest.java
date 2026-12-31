@@ -47,6 +47,12 @@ public final class GpsTest {
     }
     public static void main(String[] args) {
         missedMapSample();
+        // Both drives rerouted with just half a second between the first
+        // U-turn preview and the urgent threshold. A full preview won't fit.
+        GpsPlan.Voice reroute = new GpsPlan.Voice();
+        check(reroute.next(drive("u_turn", 42, 12.3)) == null);
+        check(reroute.next(drive("u_turn", 36, 12.2)) == GpsPlan.Cue.U_TURN);
+        check(reroute.next(drive("u_turn", 31, 12.2)) == null);
         changingApproach();
         Handset.Drive pair = new Handset.Drive(600, 0, 8, 2000, 8, 765, "left", 90, "right", 60);
         Handset.Drive.Display page = new Handset.Drive.Display(pair, false);
