@@ -23,8 +23,15 @@ final class ArMotion {
         pendingY += y;
         float distance = (float) Math.hypot(pendingX, pendingY);
         // Leave a small neutral zone to ignore hand tremor and tracking noise.
-        float gain = distance <= .006f ? 0
-                : (1 - .006f / distance) * (float) -Math.expm1(-seconds / .055f);
+        // Decay sub-deadband drift so slow residual bias never accumulates past the threshold.
+        if (distance <= .006f) {
+            float keep = (float) Math.exp(-seconds / .5f);
+            pendingX *= keep;
+            pendingY *= keep;
+            right = up = 0;
+            return true;
+        }
+        float gain = (1 - .006f / distance) * (float) -Math.expm1(-seconds / .055f);
         right = pendingX * gain;
         up = pendingY * gain;
         pendingX -= right;

@@ -169,6 +169,22 @@ The temporary test clip created during the PengVIn check was pulled for frame in
 
 For the optional [ARCore preview](../android/arcore/), build 85 passed all simulated tracking and hold-to-pan checks (`python3 android/arcore/tests/run.py`), compiled both debug APKs cleanly with Gradle 8.10.2, and passed `bash android/arcore/tests/support.sh` on both **REDMAGIC 9** and **Fold7** (`availability=SUPPORTED_INSTALLED`, `INSTRUMENTATION_CODE: -1`, camera permission denied before and after, test packages removed on exit). Physical rear-camera tracking was not opened on user handsets.
 
+### Build 86 Camera Pro single-tap restore, Vodka clip and ARCore drift decay
+
+On 31 December 2026 we verified the build 86 preview APK on **REDMAGIC 9** (`NX769J`) over Wi-Fi against both PengVIn and stock Vodka under Proton (Fold7 was left untouched during this pass):
+
+| Check | PengVIn | Stock Vodka under Proton |
+| --- | --- | --- |
+| Preset, horizon lock and guide | Steady, Horizon lock on, Center cross | Glide, Horizon lock on, Golden ratio |
+| Clean viewfinder | Centered square, controls hidden, toast shown | Centered square, controls hidden, toast shown |
+| Touch pan while hidden | Viewfinder panned cleanly; controls stayed hidden | Viewfinder panned cleanly; controls stayed hidden |
+| Single-tap restore | Single tap on viewfinder restored all controls without Back | Single tap on viewfinder restored all controls without Back |
+| Saved clip cleanliness | Verified on build 85 (`512×512` H.264, `37.6 s`, zero guide lines) | Recorded `512×512` H.264 (`5.23 s`, `137` frames, `353,734` bytes) with Golden ratio active; extracted frame showed zero guide lines |
+
+Only the newly recorded stock Vodka test clip was pulled for inspection and removed from REDMAGIC 9; pre-existing media stayed unchanged.
+
+In [ArMotion.java](../android/arcore/src/debug/java/com/gta6/ifruit/ArMotion.java), sub-deadband residual displacement (`<= 6 mm`) now decays exponentially (`exp(-seconds / 0.5)`) so slow drift cannot accumulate across the threshold. [ArMotionTest.java](../android/arcore/tests/ArMotionTest.java) verifies 90 frames (3 s) of `8 mm/s` drift emits zero movement while 30 frames (1 s) of `3 cm/s` pan emits `> 0.01`. Build 86 passed `python3 android/arcore/tests/run.py`, Gradle 8.10.2 `assembleDebug assembleDebugAndroidTest`, and `bash android/arcore/tests/support.sh` on **REDMAGIC 9** (`SUPPORTED_INSTALLED`, `INSTRUMENTATION_CODE: -1`, camera denied before/after, temp packages uninstalled). Physical rear-camera movement remains unverified.
+
 ## Build 85 everyday controls, privacy and alerts
 
 On 31 December 2026 we re-ran the everyday controls, privacy, sharing and notification checks on build 85 without enabling personal notification access on either physical handset:

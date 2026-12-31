@@ -33,6 +33,19 @@ public class ArMotionTest {
         check(motion.right == 0 && motion.up == 0);
         motion.sample(.05f, .02f, 0, .51f);
         check(motion.right == 0 && motion.up == 0);
+        // Slow sub-deadband drift (8 mm/s for 3 s) decays without triggering pan,
+        // while a deliberate 3 cm/s pan for 1 s still emits rightward input.
+        motion.reset();
+        for (int i = 0; i < 90; i++) {
+            motion.sample(.008f / 30f, 0, 0, 1f / 30f);
+            check(motion.right == 0 && motion.up == 0);
+        }
+        x = 0;
+        for (int i = 0; i < 30; i++) {
+            motion.sample(.03f / 30f, 0, 0, 1f / 30f);
+            x += motion.right;
+        }
+        check(x > .01);
         System.out.println("AR pan policy tests passed");
     }
 }
