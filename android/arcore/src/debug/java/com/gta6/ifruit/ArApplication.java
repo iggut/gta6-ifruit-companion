@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.text.method.LinkMovementMethod;
 import android.text.Html;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -38,7 +39,8 @@ public final class ArApplication extends Application implements CameraTracking.F
     private final class Tracker implements CameraTracking {
         private final Activity host;
         private final Pan pan;
-        private final Button indicator;
+        private final Button indicator, hold;
+        private boolean holdToPan = true;
         private boolean requested;
         private volatile Run current;
 
@@ -50,6 +52,26 @@ public final class ArApplication extends Application implements CameraTracking.F
             indicator.setVisibility(View.GONE);
             // Keep Save/Retake above the AR indicator and keep Stop visible in clean mode.
             bar.addView(indicator, 1);
+            hold = new Button(host);
+            hold.setText("Hold to pan");
+            hold.setVisibility(View.GONE);
+            hold.setOnTouchListener((v, e) -> {
+                Run run = current;
+                if (run != null && run.requiresHold) {
+                    switch (e.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            run.press = new Object();
+                            break;
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_POINTER_DOWN:
+                        case MotionEvent.ACTION_CANCEL:
+                            run.press = null;
+                            break;
+                    }
+                }
+                return false; // keep the button's normal pressed feedback
+            });
+            bar.addView(hold, 2);
         }
 
         @Override public CheckBox addOption(LinearLayout box) {
@@ -65,6 +87,12 @@ public final class ArApplication extends Application implements CameraTracking.F
             CheckBox option = new CheckBox(host);
             option.setText("Use rear camera for physical pan this session");
             box.addView(option);
+            CheckBox holdOption = new CheckBox(host);
+            holdOption.setText("Only pan while holding the button");
+            holdToPan = true;
+            holdOption.setChecked(true);
+            holdOption.setOnCheckedChangeListener((button, checked) -> holdToPan = checked);
+            box.addView(holdOption);
             return option;
         }
 
@@ -105,6 +133,7 @@ public final class ArApplication extends Application implements CameraTracking.F
                 View root = host.getWindow().getDecorView();
                 Run run = new Run(root.getDisplay().getRotation(), root.getWidth(), root.getHeight());
                 current = run;
+                hold.setVisibility(run.requiresHold ? View.VISIBLE : View.GONE);
                 indicator.setText("Finding AR features · Stop");
                 indicator.setVisibility(View.VISIBLE);
                 sessions.execute(run);
@@ -117,11 +146,14 @@ public final class ArApplication extends Application implements CameraTracking.F
         @Override public void stop() {
             requested = false;
             current = null;
+            hold.setVisibility(View.GONE);
             indicator.setVisibility(View.GONE);
         }
 
         private final class Run implements Runnable {
             final int rotation, width, height;
+            final boolean requiresHold = holdToPan;
+            private volatile Object press = requiresHold ? null : new Object();
             final ArMotion motion = new ArMotion();
             // A fast relocalization can finish before the UI handles old poses.
             // Give each uninterrupted tracking period its own identity.
@@ -143,11 +175,11 @@ public final class ArApplication extends Application implements CameraTracking.F
                 });
             }
 
-            private void push(float x, float y) {
+            private void push(Object gesture, float x, float y) {
                 Object period = tracking;
                 long received = SystemClock.elapsedRealtime();
                 host.runOnUiThread(() -> {
-                    if (current != this || period == null || tracking != period || !host.hasWindowFocus()) return;
+                    if (current != this || press != gesture || period == null || tracking != period || !host.hasWindowFocus()) return;
                     View root = host.getWindow().getDecorView();
                     if (root.getDisplay().getRotation() != rotation || root.getWidth() != width
                             || root.getHeight() != height) {
@@ -195,6 +227,7 @@ public final class ArApplication extends Application implements CameraTracking.F
 
             private void track(Session session) throws Exception {
                 Pose previous = null;
+                Object gesture = null;
                 Anchor origin = null;
                 long stamp = 0;
                 long lastTracking = SystemClock.elapsedRealtime();
@@ -220,6 +253,18 @@ public final class ArApplication extends Application implements CameraTracking.F
                         if (now <= stamp) continue;
                         lastTracking = received;
                         setTracking(true);
+                        // A new press starts at the current position, even if release
+                        // and re-press both happened between camera frames.
+                        Object active = press;
+                        if (active != gesture) {
+                            gesture = active;
+                            previous = null;
+                            motion.reset();
+                        }
+                        if (gesture == null) {
+                            stamp = now;
+                            continue;
+                        }
                         // ARCore may refine its world coordinates between frames. Keep both
                         // poses relative to one local anchor, then resolve travel in screen axes.
                         Pose pose = camera.getDisplayOrientedPose();
@@ -228,7 +273,7 @@ public final class ArApplication extends Application implements CameraTracking.F
                         if (previous != null) {
                             Pose delta = previous.inverse().compose(local);
                             motion.sample(delta.tx(), delta.ty(), delta.tz(), (now - stamp) * 1e-9f);
-                            if (motion.right != 0 || motion.up != 0) push(motion.right, motion.up);
+                            if (motion.right != 0 || motion.up != 0) push(gesture, motion.right, motion.up);
                         }
                         previous = local;
                         stamp = now;

@@ -17,6 +17,12 @@ public final class ArTrackingTest {
         static volatile long time = 10000;
         static long elapsedRealtime() { return time; }
     }
+    static class MotionEvent {
+        static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5;
+        final int action;
+        MotionEvent(int value) { action=value; }
+        int getActionMasked() { return action; }
+    }
     static class View {
         static final int VISIBLE = 0, GONE = 8;
         int width = 1000, visibility;
@@ -44,16 +50,33 @@ public final class ArTrackingTest {
         void setText(String value) {}
         void setMovementMethod(Object o) {}
     }
-    static class CheckBox extends TextView { CheckBox(Activity host) { super(host); } }
+    static class CheckBox extends TextView {
+        boolean checked;
+        CheckBox(Activity host) { super(host); }
+        java.util.function.BiConsumer<CheckBox,Boolean> listener;
+        void setOnCheckedChangeListener(java.util.function.BiConsumer<CheckBox,Boolean> value) {
+            listener = value;
+        }
+        void setChecked(boolean value) {
+            checked = value;
+            if (listener != null) listener.accept(this, value);
+        }
+        boolean isChecked() { return checked; }
+    }
     static class Button extends TextView {
         java.util.function.Consumer<Button> click;
+        interface Touch { boolean onTouch(View v, MotionEvent e); }
+        Touch touch;
+        void setOnTouchListener(Touch listener) { touch=listener; }
+        void send(int action) { touch.onTouch(this, new MotionEvent(action)); }
         Button(Activity host) { super(host); }
         void setOnClickListener(java.util.function.Consumer<Button> handler) { click = handler; }
     }
     static class LinearLayout {
-        Button stop;
-        void addView(View v) {}
-        void addView(Button button, int index) { stop = button; }
+        Button stop, hold;
+        CheckBox option;
+        void addView(View v) { if (v instanceof CheckBox) option=(CheckBox)v; }
+        void addView(Button button, int index) { if (index==1) stop=button; else hold=button; }
     }
     static class Html {
         static int FROM_HTML_MODE_COMPACT;
@@ -193,6 +216,7 @@ public final class ArTrackingTest {
         ArApplication app = new ArApplication();
         try {
             check(app);
+            checkHold(app);
         } finally {
             java.lang.reflect.Field field = ArApplication.class.getDeclaredField("sessions");
             field.setAccessible(true);
@@ -204,6 +228,9 @@ public final class ArTrackingTest {
         CameraBridge host = new CameraBridge();
         LinearLayout bar = new LinearLayout();
         CameraTracking tracker = app.create(host,bar,host.callback());
+        tracker.addOption(bar);
+        assert bar.option.checked : "hold mode should default on";
+        bar.option.setChecked(false); // existing hands-free checks
         tracker.focus(true);
         tracker.request();
         assert host.prompts == 1 && bar.stop.visibility == View.GONE;
@@ -302,5 +329,65 @@ public final class ArTrackingTest {
         host.drain();
         if (!failures.isEmpty()) throw new AssertionError(failures);
         System.out.println("AR loss, reacquisition, invalid timestamp and frozen-frame teardown passed");
+    }
+
+    static void checkHold(ArApplication app) throws Exception {
+        SystemClock.time = 10000;
+        CameraBridge host = new CameraBridge();
+        host.granted = true;
+        LinearLayout bar = new LinearLayout();
+        CameraTracking tracker = app.create(host,bar,host.callback());
+        tracker.addOption(bar);
+        tracker.request();
+        assert event().equals("waiting");
+        assert bar.hold.visibility == View.VISIBLE;
+        pose(1,0,0,0);
+        pose(2,.04f,0,0);
+        host.drain();
+        assert host.looks.isEmpty() : "idle drift reached game";
+        bar.hold.send(MotionEvent.ACTION_DOWN);
+        pose(3,.08f,0,0);
+        host.drain();
+        assert host.looks.isEmpty() : "press jumped to old position";
+        pose(4,.12f,0,0);
+        host.drain();
+        assert host.looks.size()==1;
+        host.looks.clear();
+        pose(5,.16f,0,0);
+        bar.hold.send(MotionEvent.ACTION_UP);
+        bar.hold.send(MotionEvent.ACTION_DOWN);
+        pose(6,.20f,0,0);
+        pose(7,.20f,0,0);
+        host.drain();
+        assert host.looks.isEmpty() : "queued movement leaked across release";
+        pose(8,.24f,0,0);
+        bar.hold.send(MotionEvent.ACTION_CANCEL);
+        pose(9,.28f,0,0);
+        host.drain();
+        assert host.looks.isEmpty() : "cancel did not mute input";
+        bar.hold.send(MotionEvent.ACTION_DOWN);
+        pose(10,.32f,0,0);
+        bar.hold.send(MotionEvent.ACTION_POINTER_DOWN);
+        pose(11,.36f,0,0);
+        host.drain();
+        assert host.looks.isEmpty() : "second finger did not cancel pan";
+        // Two seconds of continuous pose drift must be silent between takes.
+        for (int i=1; i<=60; i++) pose(11+i,.36f+i*.002f,.001f*i,0);
+        host.drain();
+        assert host.looks.isEmpty() : "continuous idle drift escaped";
+        bar.hold.send(MotionEvent.ACTION_DOWN);
+        pose(72,.48f,.06f,0);
+        for (int i=1; i<=30; i++) pose(72+i,.48f+.001f*i,.06f,0);
+        host.drain();
+        assert !host.looks.isEmpty() : "deliberate 3 cm/s movement suppressed";
+        host.looks.clear();
+        bar.hold.send(MotionEvent.ACTION_UP);
+        pose(103,.51f,.06f,0);
+        SystemClock.time += 15001;
+        Session.frames.add(new Frame(TrackingState.TRACKING,103,0,0,0));
+        assert event().equals("closed") : "idle camera did not time out on frozen frames";
+        host.drain();
+        assert bar.hold.visibility==View.GONE;
+        System.out.println("AR hold, idle drift, rebase, release and cancel passed");
     }
 }

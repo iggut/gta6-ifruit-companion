@@ -4,6 +4,7 @@ From the repository root run `python3 android/arcore/tests/run.py` with a JDK an
 
 The test substitutes a scripted camera and a manually drained UI queue for Android and ARCore imports in temporary copies. It compiles the real tracker, the pan callback extracted from MainActivity, and the production route gate and look serializer. It checks the callback at the input queue boundary. It does not send commands or test network delivery.
 
+- With the default hold control, two seconds of simulated drift must send nothing. The first pose of each press sets the reference. A 3 cm/s move while held must reach the camera callback. Release, cancellation and a second pointer must drop pending motion. Frozen frames must still end tracking while idle.
 - A 4 cm right, 3 cm up sample at 33 ms must send positive X and negative Y for the displayed route. Locking the horizon must preserve X and suppress Y. Moving in depth alone must produce no pan.
 - Pausing and reacquiring before UI delivery, stopping, losing focus, resizing, stowing or replacing the route must suppress stale motion. Reopening while the old camera update is blocked must wait for teardown.
 - Duplicate or backward frame times cannot provide new motion. Fifteen seconds without a fresh pose must end tracking when the frame pump next returns.
@@ -12,7 +13,7 @@ The test substitutes a scripted camera and a manually drained UI queue for Andro
 
 Use the [preview opt-in steps](../README.md#opt-in) with a separate secure pairing. Verify Android identifies **iFruit AR preview** as the app requesting camera access. Deny once and check the game camera still works. After granting access, confirm tracking waits for a fresh opt-in. Use a clear, textured scene with no people or sensitive details.
 
-1. Stand still in the game and face a fixed landmark. Turn gyro off to isolate translation. Start physical pan and wait for **AR physical pan**. Move the phone 20 cm right, then back, without rotating it. The landmark should travel left, then right. Compare vertical travel with horizon lock off and on. Forward motion alone should leave zoom unchanged.
+1. Stand still in the game and face a fixed landmark. Turn gyro off to isolate translation. Start physical pan and wait for **AR physical pan**. Move the phone with the button released and check the landmark stays still. Press **Hold to pan** and verify there is no jump. While holding, move the phone 20 cm right, then back, without rotating it. The landmark should travel left, then right. Compare vertical travel with horizon lock off and on. Forward motion alone should leave zoom unchanged.
 2. With gyro enabled, repeat a slow pan at each preset. Check that locking tilt still permits a deliberate vertical touch drag. Compare the final framing after the filters settle.
 3. Cover the rear lens until tracking pauses. Uncover it and hold the phone still. Check for a jump on reacquisition. Repeat with a longer loss and confirm tracking ends.
 4. Test Stop, leaving the camera, changing apps and opening another panel separately. Check the camera privacy indicator clears and focusing the app again does not silently restart tracking. A fast stop and restart must never open two camera sessions.
