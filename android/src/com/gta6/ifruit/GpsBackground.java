@@ -115,9 +115,14 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         bounds.set(x - half, y - half, x + half, y + half);
         image.setAlpha(195);
         canvas.drawBitmap(saved, null, bounds, image);
-        // Cover the baked-in arrow at the original capture point. Only the
-        // live cyan arrow should indicate the current heading when driving.
-        float radius = half * .036f;
+        // At close zoom on a regional map the captured arrow's footprint
+        // can exceed the viewport. Dim it, but keep roads under it visible.
+        float footprint = half * .036f;
+        float radius = Math.min(footprint, 12 * anchor.getResources().getDisplayMetrics().density);
+        if (footprint > radius) {
+            capturePoint.setColor(0x54191a31);
+            canvas.drawCircle(x, y, footprint, capturePoint);
+        }
         capturePoint.setColor(0xff191a31);
         canvas.drawCircle(x, y, radius, capturePoint);
         capturePoint.setColor(0xffa5a8b2);

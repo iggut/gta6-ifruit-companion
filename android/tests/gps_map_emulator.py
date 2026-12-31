@@ -36,6 +36,22 @@ def marker(canvas):
     return mask.crop((0, 0, mask.width, mask.height // 2)).getbbox()
 
 
+def check_close_zoom(canvas, metres):
+    # The red patch is five source pixels northwest of the capture point.
+    # Probe its inner square, away from the live arrow and eastbound route.
+    image = Image.open(io.BytesIO(e.screen_png())).crop(canvas).convert('RGB')
+    step = min(image.size) * metres / (680 * 150)
+    x, y = image.width / 2, image.height / 2
+    patch = image.crop((x - 5.5 * step, y - 5.5 * step, x - 4.5 * step, y - 4.5 * step))
+    red, green, blue = patch.split()
+    counts = ImageChops.subtract(red, ImageChops.lighter(green, blue)).histogram()
+    # A translucent tint and a few grid lines are fine. An opaque marker
+    # scaled to the full image hides the entire patch at this zoom.
+    visible = sum(counts[61:]) / sum(counts)
+    assert visible > .6, f'Capture marker obscured the road at 150 m zoom ({visible:.0%} red)'
+    print(f'{metres} m map at 150 m zoom retained the red road patch ({visible:.0%} red)')
+
+
 def exercise(f, port, code, local, apk):
     require_avd()
     shell('settings put secure immersive_mode_confirmations confirmed')
@@ -44,6 +60,7 @@ def exercise(f, port, code, local, apk):
     pair_standby(f, local, apk)
     card = Image.new('RGB', (680, 680), (68, 74, 90))
     card.paste((0, 255, 0), (430, 190, 490, 250))
+    card.paste((255, 0, 0), (332, 332, 338, 338))
     file = io.BytesIO()
     card.save(file, format='JPEG')
     publish(local, file.getvalue())
@@ -118,6 +135,32 @@ def exercise(f, port, code, local, apk):
         canvas = open_map()
         x3, y3 = locate(canvas)
         assert abs(x3 - x2) < 5 and abs(y3 - y2) < 5
+
+        # Reuse the same downloaded still. Recenter before adjusting it and
+        # hold the vehicle there through the zoom and removal checks.
+        east = 0
+        wait_for(lambda: responses[-2:] == [0, 0])
+        tap(views()['gpsMap'])
+        dialog_item('Adjust width')
+        wait_for(lambda: 'gpsAlignScale' in views())
+        bounds = views()['gpsAlignScale'].get('bounds')
+        left, top, right, bottom = map(int, re.findall(r'\d+', bounds))
+        shell('input', 'tap', left + (right - left) * 7 // 10, (top + bottom) // 2)
+        ui = views()
+        metres = int(re.search(r'(\d+) m', ui['gpsAlignWidth'].get('text'))[1])
+        assert 5000 <= metres <= 7600, metres
+        tap(ui['gpsAlignUse'])
+        wait_for(lambda: 'gpsIn' in views())
+        ui = views()
+        for _ in range(2):  # 600 -> 300 -> 150 metres
+            tap(ui['gpsIn'])
+        time.sleep(.4)
+        check_close_zoom(canvas, metres)
+        # Bring the original green marker back into view so Forget still
+        # has to remove a visibly present image.
+        for _ in range(5):
+            tap(ui['gpsOut'])
+        wait_for(lambda: marker(canvas))
         tap(views()['gpsMap'])
         dialog_item('Forget map')
         wait_for(lambda: 'gpsMap' in views())

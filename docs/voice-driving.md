@@ -30,7 +30,9 @@ These widths depend on game zoom and crop size. For better coverage zoom out ins
 
 ## Counting image requests
 
-A separate [Android 36 emulator test](../android/tests/gps_map_emulator.py) used signed build 75 and a synthetic card. A counter in a temporary relay build recorded **one GPS image request** over the whole test. After clearing the PC copy, an 80 m eastward movement shifted the card 136.5 pixels west at the 600 m view width. Pausing position updates hid the image and resuming them restored it. Closing and reopening GPS preserved alignment. Choosing **Forget map** removed the image and it stayed gone on the next open.
+A separate [Android 36 emulator test](../android/tests/gps_map_emulator.py) used a synthetic card and signed builds 75 and 76. A counter in a temporary relay build recorded **one GPS image request** over the whole test. After clearing the PC copy, an 80 m eastward movement shifted the card 136.5 pixels west at the 600 m view width. Pausing position updates hid the image and resuming them restored it. Closing and reopening GPS preserved alignment. Choosing **Forget map** removed the image and it stayed gone on the next open.
+
+We extended the test to adjust the same card to a width of 5,974 m and zoom in to the 150 m view. With build 75 the marker for the original capture covered every sampled pixel of a red test patch northwest of the player. Build 76 limits the opaque marker to a 12 dp radius and dims the rest of the captured icon area. All sampled pixels in the patch stayed visibly red. The relay counted **one image request** through movement, signal loss and recovery, reopening GPS, realignment, zoom and removal.
 
 The two live drives verified continued operation with the PC image removed. Only the emulator run counted requests. GPS still needs live telemetry from the game.
 
