@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -27,19 +28,40 @@ import (
 // The Android listener is pinned and has its own credentials. A previously
 // paired HTTP browser can neither redeem a tile QR nor upload a screen.
 type androidRelay struct {
-	copies              cameraCopies
-	videoContext        context.Context
-	videoMu             sync.Mutex
-	shareOwner, shareID string
-	udp                 *packetVideo
-	parent              *relay
-	public, cert        string
-	creds               credentials
-	ticket              ticket
-	mu                  sync.Mutex
-	generation          string
-	decoder             chan struct{}
-	videoClock          freshness
+	copies       cameraCopies
+	videoContext context.Context
+	videoMu      sync.Mutex
+	share        atomic.Pointer[screenShare]
+	udp          *packetVideo
+	parent       *relay
+	public, cert string
+	creds        credentials
+	ticket       ticket
+	mu           sync.Mutex
+	generation   string
+	decoder      chan struct{}
+	videoClock   freshness
+}
+
+// Only videoMu publishes or replaces a share. Stop and device revocation
+// must be able to interrupt a game write while that write holds videoMu.
+// A pipelined HTTP/1.1 upload can keep its request context alive even after
+// the phone has closed the upload socket.
+type screenShare struct {
+	owner, id string
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+// Tie the game request to both the transport and this specific share.
+// Queued TCP and UDP frames must not outlive a stop or a replacement.
+func (s *screenShare) upload(ctx context.Context) (context.Context, func()) {
+	if s.ctx.Err() != nil {
+		return s.ctx, func() {}
+	}
+	upload, cancel := context.WithCancel(ctx)
+	unregister := context.AfterFunc(s.ctx, cancel)
+	return upload, func() { unregister(); cancel() }
 }
 
 func newAndroid(s *relay, addr string, cfg *tls.Config) (*androidRelay, error) {
@@ -295,13 +317,24 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	start, stop := r.URL.Path == "/api/share/start", r.URL.Path == "/api/share/stop"
+	if stop && r.Context().Err() == nil {
+		if share := a.share.Load(); share != nil && share.id == id && share.owner == owner {
+			share.cancel()
+		}
+	}
 	a.videoMu.Lock()
 	defer a.videoMu.Unlock()
-	if r.Context().Err() != nil || (a.shareID == id && owner != a.shareOwner) {
+	share := a.share.Load()
+	if r.Context().Err() != nil || (share != nil && share.id == id && owner != share.owner) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if a.udp != nil && a.udp.id == id && (offer || len(pixels) != 0 || r.URL.Path == "/api/share/stop") {
+	if !start && (share == nil || share.id != id || (!stop && share.ctx.Err() != nil)) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if a.udp != nil && a.udp.id == id && (offer || len(pixels) != 0 || stop) {
 		a.closeVideo()
 	}
 	if video {
@@ -317,22 +350,32 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	resp, err := a.game(r.Context(), "POST", r.URL.Path[len("/api/share"):], id, pixels)
+	ctx := r.Context()
+	if !start && !stop {
+		var done func()
+		ctx, done = share.upload(ctx)
+		defer done()
+	}
+	resp, err := a.game(ctx, "POST", r.URL.Path[len("/api/share"):], id, pixels)
 	if err != nil {
 		w.WriteHeader(503)
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		if r.URL.Path == "/api/share/stop" {
-			a.shareOwner, a.shareID = "", ""
+	if resp.StatusCode == http.StatusNoContent && (start || stop) {
+		if share != nil {
+			share.cancel()
+		}
+		a.closeVideo()
+		if start {
+			lifetime, cancel := context.WithCancel(context.Background())
+			a.share.Store(&screenShare{owner: owner, id: id, ctx: lifetime, cancel: cancel})
 		} else {
-			a.shareOwner, a.shareID = owner, id
+			a.share.Store(nil)
 		}
 	}
-	if r.URL.Path == "/api/share/start" && resp.Header.Get("X-iFruit-AVC") == "1" {
+	if start && resp.Header.Get("X-iFruit-AVC") == "1" {
 		if resp.StatusCode == http.StatusNoContent {
-			a.closeVideo()
 			a.videoClock.begin(id, r.Header.Get("X-iFruit-Frame-Ms"), time.Now())
 		}
 		w.Header().Set("X-iFruit-AVC", "1")

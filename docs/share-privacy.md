@@ -12,6 +12,8 @@ This control ends the current screen share. Your pairing stays saved. It cannot 
 
 Run `bash android/tests/privacy/run.sh` from the project root to verify the stop-only state transitions, listener replacement and [Android tile binding](https://developer.android.com/develop/ui/views/quicksettings-tiles). The tile accepts binds only from callers holding Android’s system tile permission.
 
+To test a stalled game connection, run `go test -race -run '^TestAndroidStopDuringUpload$' .` from `pengvin/ifruit-companion/native`. The relay cancels the current share’s upload when it receives Stop from the owning device. The test holds back the game’s reply, queues a second picture, and checks that Stop reaches the game over a fresh connection. A delayed request for the previous share or a request from another phone must leave the replacement share running.
+
 Run `python3 android/tests/share_emulator.py` on a machine with the Android 36 emulator image and a built relay. It creates a disposable emulator, pairs the signed APK and shares a synthetic moving grid. It taps the tile in Quick Settings, checks that the projection and notification disappear, then taps the idle tile and checks that the relay receives no more frames.
 
 The [live checks on PengVIn and stock Vodka](live-110.md#android-privacy-controls-in-both-games) confirmed that both in-game tiles returned to **Ready to share**. On Vodka, the last frame was briefly visible after Android stopped capture.

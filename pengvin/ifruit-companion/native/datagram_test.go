@@ -98,6 +98,9 @@ func datagramSession(t *testing.T, delivery bool) {
 	if w := request("frame", false); w.Code != 403 || w.Header().Get(datagramHeader) != "" {
 		t.Fatal("unpaired offer")
 	}
+	if w := request("start", true); w.Code != http.StatusNoContent {
+		t.Fatal("could not start the share")
+	}
 	w := request("frame", true)
 	secret, err := hex.DecodeString(w.Header().Get(datagramHeader))
 	if err != nil || len(secret) != 64 || w.Code != 204 {

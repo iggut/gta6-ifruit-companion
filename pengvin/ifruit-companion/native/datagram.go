@@ -291,6 +291,11 @@ func (a *androidRelay) deliverVideo(v *packetVideo, unit []byte, stamp uint64, g
 	}
 	ctx, cancel := context.WithTimeout(a.videoContext, 750*time.Millisecond)
 	defer cancel()
+	if share := a.share.Load(); share != nil {
+		var done func()
+		ctx, done = share.upload(ctx)
+		defer done()
+	}
 	resp, err := a.game(ctx, "POST", "/avc", v.id, unit)
 	if err != nil {
 		return http.StatusServiceUnavailable

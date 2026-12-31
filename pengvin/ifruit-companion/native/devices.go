@@ -331,14 +331,19 @@ func (s *relay) deviceAdmin(w http.ResponseWriter, r *http.Request) {
 // Stop only this phone's upload. No further UDP frames can reach the game
 // after closeVideo. If the game is unavailable its own share lease expires.
 func (a *androidRelay) revokeShare(owner string) {
+	if share := a.share.Load(); share != nil && share.owner == owner {
+		share.cancel()
+	}
 	a.videoMu.Lock()
 	defer a.videoMu.Unlock()
-	if a.shareOwner != owner {
+	share := a.share.Load()
+	if share == nil || share.owner != owner {
 		return
 	}
+	share.cancel()
 	a.closeVideo()
-	id := a.shareID
-	a.shareOwner, a.shareID = "", ""
+	id := share.id
+	a.share.Store(nil)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if resp, err := a.game(ctx, "POST", "/stop", id, nil); err == nil {

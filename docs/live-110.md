@@ -79,6 +79,20 @@ The two [synthetic sender apps](../android/tests/phone-alert/AlertPost.java) pos
 
 For screen sharing we selected only the [moving grid](../android/tests/share-grid/) in Android’s system prompt. We repeated the stop test on Vodka to time the last frame. Sixty samples of the in-game display covered the stop and the next 3.5 seconds. Measured from issuing the Android tap command, the projection and notification were gone by 208 ms. The last sample showing the grid finished at 219 ms and the first idle sample finished at 299 ms. All further samples stayed idle. This was one local emulator run. It does not establish a delay bound for physical phones, congested Wi-Fi or a disconnected PC.
 
+### Stop during an upload
+
+We then changed the native relay to cancel outstanding uploads when the owner stops sharing or loses access. A [local transport test](../pengvin/ifruit-companion/native/android_stop_test.go) held the game’s response open while Android queued a second picture. Before the change, Stop timed out after two seconds. With the fix, ten repetitions each of the single-picture and queued-picture cases passed under the Go race detector. The 20 Stop responses took 12–17 ms on loopback, rounded to whole milliseconds. A delayed Stop and another phone’s request both left the next share running.
+
+We repeated the moving grid check in both games with the rebuilt relay and signed Android build 75. PengVIn used the matching Linux relay and Vodka used the relay inside the VISE plugin. We sampled a region of the in-game tile 63 times in each run and checked the frames before and after Stop. Times start when the test issued the Quick Settings tap over ADB.
+
+| First observation after Stop | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Android projection and notification both gone by | 232 ms | 373 ms |
+| First sample of the idle tile completed at | 272 ms | 289 ms |
+| Last sample, still idle | 3.599 s | 3.787 s |
+
+The Android status query and display sampling ran independently. Each time is an observation in a single emulator run. Only the transport test deliberately stalled the connection.
+
 ## Additional compatibility checks
 
 On this branch, `bash scripts/check.sh --mod-replays` passed all five optional VISE cases, including ViceGarage startup and the Grand Land Lord adapter. The local replay also exercised the VISE phone protocol, generic notification signal and ViceNet scripts for versions 2.2.3, 2.2.40 and 2.3.2. These checks used [local test inputs](development.md#replay-pengvin-phone-mods) without an active game or ViceNet service.
