@@ -47,11 +47,13 @@ The Swift tests cover native and legacy pairing, invalid input, device reference
 
 On macOS with XcodeGen and an installed iPhone simulator, run `bash ios/Checks/simulator.sh` from the repository root. This builds the app and runs XCTest without a signing team.
 
-The [Xcode 26.6 run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52912286757) passed 21 portable Swift tests and all 24 app-hosted tests on the simulator. The simulator suite includes the same 21 tests, covering interruptions, reconnects and call handoff among other cases. The three additional checks use Apple frameworks to verify the following.
+The [Xcode 26.6 run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52914799173) passed 21 portable Swift tests and all 25 app-hosted tests on the simulator. The simulator suite includes the same 21 tests, covering interruptions, reconnects and call handoff among other cases. The remaining four cover platform features and the real relay.
 
 * A native relay certificate matches its advertised fingerprint and host. Another certificate for the same host requires a new pairing. The fixtures contain only public certificates from temporary relays.
 * An isolated Keychain entry survives a new reader, accepts a replacement, rejects malformed updates and can be removed independently of another entry.
 * Every phone cue resolves to a bundled audio file that AVAudioPlayer can decode.
+
+The fourth check runs only in the [hosted workflow](../.github/workflows/ios-simulator.yml). The Swift client pairs with a temporary native Go relay backed by a simulated game. It receives status over HTTPS and WebSocket and decodes an MJPEG frame with the expected input route. Revoking the device closes both live channels and rejects the next status request. The test replaces the relay at the same address, verifies rejection of the old certificate pin and pairs using the new one. Running the simulator script locally skips this check.
 
 ### Physical device checks
 
