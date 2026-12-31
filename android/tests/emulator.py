@@ -2048,7 +2048,21 @@ def pair_standby(f, local, apk):
     endpoint = f'tcp:{host.port}'
     adb('reverse', endpoint, endpoint)
     shell('am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d', shlex.quote(link))
-    tap(views()['connectBtn'])
+    # At first boot the setup form can move as Android applies system insets.
+    # Wait for the proposal and stable bounds, then confirm exactly once.
+    previous = None
+    def ready():
+        nonlocal previous
+        button = views().get('connectBtn')
+        if button is None or button.get('enabled') != 'true' or button.get('text') != 'Pair this phone':
+            previous = None
+            return False
+        stable = previous == button.get('bounds')
+        previous = button.get('bounds')
+        if stable:
+            tap(button)
+        return stable
+    wait_for(ready, timeout=15)
     wait_for(lambda: f.upgrades and 'handle' in views(), timeout=20)
     f.visible = f.viewer = False
 

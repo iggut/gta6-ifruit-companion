@@ -28,6 +28,12 @@ We opened each game's north-up 2D pause map, took a screenshot of the isolated g
 
 These widths depend on game zoom and crop size. For better coverage zoom out inside the game before capturing. A single still covers only the visible area. See [capture and alignment](interactive-gps.md#download-the-game-map-on-android).
 
+## Counting image requests
+
+A separate [Android 36 emulator test](../android/tests/gps_map_emulator.py) used signed build 75 and a synthetic card. A counter in a temporary relay build recorded **one GPS image request** over the whole test. After clearing the PC copy, an 80 m eastward movement shifted the card 136.5 pixels west at the 600 m view width. Pausing position updates hid the image and resuming them restored it. Closing and reopening GPS preserved alignment. Choosing **Forget map** removed the image and it stayed gone on the next open.
+
+The two live drives verified continued operation with the PC image removed. Only the emulator run counted requests. GPS still needs live telemetry from the game.
+
 ## Fixes checked during the drives
 
 An earlier PengVIn run repeated the same right turn after a 1.776 s GPS gap. The app now remembers the junction across a brief outage while cancelling stale audio. The repeat runs on both hosts announced one immediate instruction at that right. A second issue affected fast reroutes. A short preview could be interrupted by the urgent cue. The phone now skips the preview when it has less than two seconds to finish. Vodka went straight to the urgent U-turn. PengVIn slowed enough for both cues to finish. [Regression samples](../android/tests/GpsTest.java) cover both cases.

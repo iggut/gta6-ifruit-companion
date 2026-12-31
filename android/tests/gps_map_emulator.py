@@ -1,0 +1,155 @@
+"""Verify the signed APK downloads a single synthetic still on a new Android 36 AVD."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import tempfile
+import threading
+import time
+import urllib.request
+
+from PIL import Image, ImageChops
+
+import emulator as e
+from camera_emulator import require_avd
+from emulator import dialog_item, pair_standby, shell, tap, views, wait_for
+
+
+def publish(local, data=None):
+    url = local + ('/gps-map/clear' if data is None else '/gps-map')
+    request = urllib.request.Request(url, method='POST', data=data, headers={
+        'Origin': local, 'X-iFruit-Setup': '1', 'Content-Type': 'image/jpeg'})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.status == 204
+
+
+def marker(canvas):
+    # No game pixels. Locate the saturated green rectangle on the synthetic
+    # test card independently of the Android display density and grid lines.
+    image = Image.open(io.BytesIO(e.screen_png())).crop(canvas).convert('RGB')
+    red, green, blue = image.split()
+    mask = ImageChops.subtract(green, ImageChops.lighter(red, blue)).point(lambda d: 255 if d > 120 else 0)
+    # The marker is north of the vehicle. Ignore the lower half, where the
+    # system's removal toast includes a small coloured app icon.
+    return mask.crop((0, 0, mask.width, mask.height // 2)).getbbox()
+
+
+def exercise(f, port, code, local, apk):
+    require_avd()
+    shell('settings put secure immersive_mode_confirmations confirmed')
+    shell('wm size 1080x2520')
+    shell('wm dismiss-keyguard')
+    pair_standby(f, local, apk)
+    card = Image.new('RGB', (680, 680), (68, 74, 90))
+    card.paste((0, 255, 0), (430, 190, 490, 250))
+    file = io.BytesIO()
+    card.save(file, format='JPEG')
+    publish(local, file.getvalue())
+    # Complete the live phone to standby handoff before advertising GPS.
+    e.push_json(f, dict(e.Fixture.status(f), t='status'))
+    wait_for(lambda: 'standbySetup' in views())
+    e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+
+    end = threading.Event()
+    paused = threading.Event()
+    east = 0
+    responses = []
+
+    def drive():
+        index = len(f.events)
+        while not end.wait(.02):
+            for path, command in f.events[index:]:
+                index += 1
+                if (path, command) != ('/api/ws', {'t': 'gps', 'action': 'map'}):
+                    continue
+                if paused.is_set():
+                    continue
+                position = east
+                responses.append(position)
+                e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
+                                    origin='fixture-one', offset=[position, 0], heading=90,
+                                    route=[[0, 0], [100 - position, 0], [100 - position, 70]],
+                                    pin=[100 - position, 70], places=[]))
+
+    def open_map():
+        start = len(responses)
+        wait_for(lambda: 'standbyGps' in views())
+        tap(views()['standbyGps'])
+        wait_for(lambda: len(responses) >= start + 2)
+        bounds = views()['gpsCanvas'].get('bounds')
+        return tuple(map(int, re.findall(r'\d+', bounds)))
+
+    def locate(canvas):
+        box = marker(canvas)
+        assert box, 'Downloaded pixels missing'
+        return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+
+    thread = threading.Thread(target=drive, daemon=True)
+    thread.start()
+    try:
+        canvas = open_map()
+        assert not marker(canvas)
+        tap(views()['gpsMap'])
+        dialog_item('Download')
+        wait_for(lambda: 'gpsAlignUse' in views())
+        tap(views()['gpsAlignUse'])
+        wait_for(lambda: 'gpsMap' in views())
+        x, y = locate(canvas)
+        publish(local)
+        print('Downloaded the approved test card and removed the PC copy')
+
+        for east in (20, 40, 60, 80):
+            wait_for(lambda: responses[-1] == east)
+        time.sleep(.4)
+        x2, y2 = locate(canvas)
+        side = min(canvas[2] - canvas[0], canvas[3] - canvas[1])
+        # A 680 m still opens at the next standard zoom level, 600 m.
+        assert abs(x - x2 - 80 * side / 600) < 5 and abs(y - y2) < 5, (x, y, x2, y2)
+        print('80 m east moved the downloaded pixels %.1f px west' % (x - x2))
+
+        paused.set()
+        wait_for(lambda: not marker(canvas))
+        paused.clear()
+        wait_for(lambda: marker(canvas))
+        print('Stale telemetry hid the map and a fresh fix restored it')
+        tap(views()['gpsDone'])
+        canvas = open_map()
+        x3, y3 = locate(canvas)
+        assert abs(x3 - x2) < 5 and abs(y3 - y2) < 5
+        tap(views()['gpsMap'])
+        dialog_item('Forget map')
+        wait_for(lambda: 'gpsMap' in views())
+        wait_for(lambda: not marker(canvas))
+        tap(views()['gpsDone'])
+        canvas = open_map()
+        assert not marker(canvas) and not f.bad_auth
+        print('GPS reopened with the same alignment, then stayed clear after Forget map')
+    finally:
+        end.set()
+        thread.join(timeout=3)
+
+
+def check_requests(log):
+    count = log.count('test:gps-map-request')
+    assert count == 1, f'Expected one map download, saw {count}'
+    print('The relay handled exactly one GPS image request')
+
+
+if __name__ == '__main__':
+    if not __debug__ or os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
+        raise SystemExit('Run with assertions and IFRUIT_TEST_BUNDLED_APK=1')
+    # A Go build overlay counts calls in the temporary relay only. No new
+    # logging, flags or test endpoints in the distributed relay or client.
+    with tempfile.TemporaryDirectory() as tmp:
+        source = e.ROOT / 'pengvin/ifruit-companion/native/gps_map.go'
+        handler = 'func (s *relay) sendGPSMap(w http.ResponseWriter, r *http.Request) {'
+        text = source.read_text()
+        assert text.count(handler) == 1
+        instrumented = Path(tmp) / source.name
+        instrumented.write_text(text.replace(handler, handler + '\n\tprintln("test:gps-map-request")'))
+        overlay = Path(tmp) / 'overlay.json'
+        overlay.write_text(json.dumps({'Replace': {str(source): str(instrumented)}}))
+        os.environ['GOFLAGS'] = (os.getenv('GOFLAGS', '') + ' ' + shlex.quote('-overlay=' + str(overlay))).strip()
+        e.main(exercise, check_log=check_requests)

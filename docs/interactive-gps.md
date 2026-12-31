@@ -58,6 +58,8 @@ bash android/tests/run.sh
 node --test relay/test_web.cjs
 ```
 
+To check the one-time download with a signed build, run `IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/gps_map_emulator.py` with the [Android emulator prerequisites](../android/README.md#tests). A temporary Go build counts map requests. A fresh Android 36 emulator downloads a synthetic test card, then the test clears the PC copy and measures the card’s movement. It also checks a stale position, recovery, reopening GPS and forgetting the map. [Results from both drives and this test](voice-driving.md) cover different parts of the feature.
+
 For a live check, use a disposable game profile. Test a cancelled selection, a new waypoint, a replacement and a clear. Compare the actual pin with the game, then drive through two junctions. Change the waypoint in game during confirmation and verify the original selection cannot overwrite it. Check focus loss, calls, reconnection and leaving GPS. Repeat on both runners and distinguish scripted fixtures from live gameplay results.
 
 To diagnose Android playback, opt in to the GPS debug log on a connected test phone.
