@@ -10,9 +10,21 @@ Use **GPS** on standby to put a waypoint on the game map, review the route or fi
 4. Choose **Set pin** to confirm. This replaces any player waypoint in the game. **Cancel** leaves the game alone. A successful change shows a new pin on a fresh reading from the game. If a selection expires or the game changes the waypoint, check the game map and choose the destination again.
 5. Use **Clear pin** and confirm to remove the player waypoint. **Done** closes the diagram and leaves the waypoint in place. The [standby driving panel](driving.md) continues to show directions while you drive.
 
+## Download the game map on Android
+
+The desktop can share **one still image** of your own pause map. The phone draws the roads locally while the game sends position, heading, route and marker updates. You can use the plain diagram without setting this up.
+
+1. Park and open the game's pause map. Select **2D** with north up, recenter on the player and zoom out far enough to include the drive. If the control offers **3D View**, you are already in 2D. Keep the player stationary.
+2. In desktop setup open **GPS map**. Choose **Capture game window** and select only the game. Capture stops after one frame. Alternatively choose a PNG, JPEG or WebP screenshot you just took. Use the sliders to center the player inside the white ring and exclude menus or personal details.
+3. Check the preview. **Use this crop** makes the square available to securely paired Android phones. **Discard** sends nothing. Close the pause menu and return to gameplay without moving the character.
+4. Stow the game phone. On Android tap **GPS → Map → Download**. Line up several purple dots with corresponding icons by adjusting the width. Check roads against the route as well. Some game icons represent a nearby entrance. Tap **Use map**. The cyan arrow is your live position. The grey dot marks where the image was captured.
+5. Drive. **+** and **−** change the view. For a scale correction use **Map → Adjust width**. If you captured the wrong center or moved before finishing, park and capture a fresh image. Outside the square the route and live markers continue on the grid.
+
+The desktop keeps one square JPEG in relay memory, at most 2048 pixels per side and 2 MiB. **Clear PC map** stops new downloads. Each phone keeps its own copy in memory. Use **Map → Forget map** to remove it. You can reopen GPS without downloading again in the same app and game session. A different pairing or game session invalidates the old alignment. A screenshot you selected remains in its original location. No game image is bundled with Companion.
+
 ## Read the route
 
-This is a simplified route diagram. On Android the pink dot marks the player waypoint, the continuous mint line shows a confirmed road path and a dashed line points to the pin across any remaining gap. A dashed line alone means the road path is unavailable. Check the in-game map for roads, buildings, water and precise junctions. Zoom out if the waypoint is beyond the visible edge.
+The default view is a simplified route diagram. On Android the pink dot marks the player waypoint, the continuous mint line shows a confirmed road path and a dashed line points to the pin across any remaining gap. A dashed line alone means the road path is unavailable. Check the in-game map for roads, buildings, water and precise junctions. Zoom out if the waypoint is beyond the visible edge.
 
 Pale dots represent nearby places. Android labels up to four at a time, hiding labels that would cover a route, marker or other label. Zoom in or open **Nearby** to choose from a crowded group.
 
@@ -28,7 +40,7 @@ English cues are bundled with the app. No speech engine installation, network vo
 
 ## Freshness and scope
 
-The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Player handles, absolute coordinates and map textures stay on the desktop. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
+The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Player handles and absolute coordinates stay on the desktop. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
 
 A tap refers to the position shown when you selected it. A separate confirmation requests one change over the same connection. The host checks the player, earlier waypoint, current controls and time again on the game tick. It drops stale actions on a disconnect, competing viewer, call or focus loss. The diagram expires after at most 1.6 seconds without an updated sample. Leave menus and return focus to the game if GPS keeps waiting.
 

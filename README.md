@@ -25,9 +25,11 @@
 
 ## Features
 
+Follow the [five development goals](docs/companion-goals.md) and [in-game checks](docs/live-110.md) for this branch. The [native iPhone client](docs/ios.md) and [ARCore preview](android/arcore/README.md) are experimental source builds.
+
 | Feature | What you get |
 | --- | --- |
-| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. Android also offers spoken directions. |
+| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. On Android, enable offline spoken directions and [download a still of your own game map](docs/interactive-gps.md#download-the-game-map-on-android) for local display. |
 | **[Saved PCs and paired devices](docs/device-management.md)** | Name separate games on Android and switch between them without scanning again. In desktop setup, identify and remove individual phones or browsers paired with a new code. |
 | **[Phone-kit apps](docs/phone-kit.md)** | Use standard phone-kit buttons, tabs, toggles and sliders with an optional local Chromium renderer on Linux. Supports PengVIn and Vodka through Proton with VISE. |
 | **Live iFruit display** | Native 512×1024 screen streamed up to 60 FPS over LAN or Tailscale with direct positional touch, low-latency WebSocket input, dynamic edge-colour fill on tall displays, and automatic landscape rotation for sideways apps. |
@@ -57,7 +59,7 @@ See the [1.1.0 in-game checks](docs/live-110.md) and the [release goals through 
 
 On current PengVIn and Vodka VISE builds, the [driving dashboard](docs/driving.md) shows speed and guidance on standby in Android and the [web companion](docs/driving.md#browser-standby). Neither needs location or notification access.
 
-[Set up Android lock-screen alerts and driving directions](android/README.md#android-handset-mode) to receive calls and texts while the app is in the background. Camera gyro smoothing is enabled by default. Android [Camera Pro](docs/camera-pro.md) records silent game videos. With PC copies enabled, **Last clip** lets you [compare both recordings](docs/camera-review.md) and play either one. For supported incoming calls the desktop plugin can read the caller picture and ringtone directly from your installed game.
+[Set up Android lock-screen alerts and driving directions](android/README.md#android-handset-mode) to receive calls and texts while the app is in the background. Camera gyro smoothing is enabled by default. Android [Camera Pro](docs/camera-pro.md) records silent game videos and has [stabilization and framing controls](docs/camera-framing.md). The [iFruit privacy tile](docs/share-privacy.md) stops Android screen sharing. With PC copies enabled, **Last clip** lets you [compare both recordings](docs/camera-review.md) and play either one. For supported incoming calls the desktop plugin can read the caller picture and ringtone directly from your installed game.
 
 ## Calls, notifications and timed requests
 
