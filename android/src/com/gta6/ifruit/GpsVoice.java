@@ -89,7 +89,9 @@ final class GpsVoice {
         long at = PhoneSound.nowMs();
         if (live != null && (current == null || current.direct < 0
                 || (live == Cue.ARRIVED ? current.direct >= 35 || current.road >= 35
-                : current.ahead > 250 || (!guidance.sameTurn(current)
+                : current.ahead > 250
+                        || ("system".equals(path) && live.followingChanged(reading, current))
+                        || (!guidance.sameTurn(current)
                         && !guidance.samePreview(current, at))))) stop("stale");
         Cue cue = guidance.next(current, at);
         if (cue != null) play(cue, current);

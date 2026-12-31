@@ -60,6 +60,13 @@ public final class GpsTest {
         check(reroute.next(drive("u_turn", 36, 12.2)) == GpsPlan.Cue.U_TURN);
         check(reroute.next(drive("u_turn", 31, 12.2)) == null);
         changingApproach();
+        // Stock Vodka replaced a nearby second left during the first sentence.
+        Handset.Drive original = new Handset.Drive(372, 0, 2, 2000, 2, 662, "left", 62, "left", 18);
+        Handset.Drive replanned = new Handset.Drive(375, 0, 2, 2000, 2, 638, "left", 54, "right", 384);
+        check(GpsPlan.Cue.LEFT_SOON.followingChanged(original, replanned));
+        check(!GpsPlan.Cue.LEFT.followingChanged(original, replanned));
+        check(!GpsPlan.Cue.LEFT_SOON.followingChanged(replanned, original));
+        check(!GpsPlan.Cue.LEFT_SOON.followingChanged(original, original));
         Handset.Drive pair = new Handset.Drive(600, 0, 8, 2000, 8, 765, "left", 90, "right", 60);
         Handset.Drive.Display page = new Handset.Drive.Display(pair, false);
         check(page.detail.equals("Then right in 60 m"));

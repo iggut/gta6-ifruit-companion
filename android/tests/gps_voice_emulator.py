@@ -74,6 +74,7 @@ def exercise(f, port, code, local, apk):
     end = threading.Event()
     paused = threading.Event()
     junction = (0, 0)
+    following = "left"
 
     def drive():
         revision = 0
@@ -82,7 +83,7 @@ def exercise(f, port, code, local, apk):
             ahead, road_after = junction
             if ahead:
                 f.drive = dict(vehicle=True, distance=200, bearing=45, vehicle_mps=10,
-                               road_m=road_after+ahead, turn='right', turn_m=ahead, then='left', then_m=40)
+                               road_m=road_after+ahead, turn='right', turn_m=ahead, then=following, then_m=40)
             e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
             for path, command in f.events[index:]:
                 index += 1
@@ -114,6 +115,14 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: views()['gpsClear'].get('enabled') == 'true')
         time.sleep(1)
         assert log().count('start path=system') == 2, 'Replayed preview after GPS recovery'
+        # Change only the second instruction while the first is being spoken.
+        junction = (100, 325)
+        wait_for(lambda: log().count('start path=system') == 3)
+        following = "right"
+        wait_for(lambda: log().count('stale path=system') == 2)
+        time.sleep(1)
+        assert log().count('start path=system') == 3, 'Repeated the first turn after a replan'
+        following = "left"
         # At 10 m/s the urgent threshold is 30 m. Leave four seconds,
         # then two, for the next two previews.
         junction = (70, 300)
@@ -124,11 +133,12 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: 'done path=bundled cue="Turn right now."' in log())
         time.sleep(1)
         events = log()
-        assert events.count('preview ') == events.count('start path=system') == 4
+        assert events.count('preview ') == events.count('start path=system') == 5
         assert events.count('done path=system') == 3
-        for text in ('preview single', 'preview short', 'stale path=system', 'urgent error',
+        for text in ('preview single', 'preview short', 'urgent error',
                      'fallback path=system', 'start path=bundled cue="Turn right now."'):
             assert events.count(text) == 1, text
+        assert events.count('stale path=system') == 2
         assert 'unexpected phrase' not in events
         print('Two-turn speech, stale cancellation, quiet recovery and single urgent fallback passed')
     finally:

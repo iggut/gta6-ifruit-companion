@@ -131,9 +131,22 @@ final class GpsPlan {
             if (room < 4 * drive.speed) return text;
             String distance = miles ? 25 * Math.round(drive.ahead / (.3048 * 25)) + " feet"
                     : 10 * Math.round(drive.ahead / 10) + " meters";
-            String then = room >= 5.5 * drive.speed && drive.gap <= 100 ? instruction(drive.following) : "";
+            String then = previewFollowing(drive) ? instruction(drive.following) : "";
             return "In " + distance + ", " + instruction(drive.action) + "."
                     + (then.isEmpty() ? "" : " Then " + then + ".");
+        }
+
+        private boolean previewFollowing(Handset.Drive drive) {
+            return name().endsWith("_SOON") && drive.gap <= 100
+                    && drive.ahead - urgentDistance(drive.speed) >= 5.5 * drive.speed
+                    && !instruction(drive.following).isEmpty();
+        }
+
+        // Only the original speech budget determines whether a second clause
+        // is playing. Slowing down or approaching the junction cannot add one.
+        boolean followingChanged(Handset.Drive spoken, Handset.Drive current) {
+            return previewFollowing(spoken)
+                    && (!spoken.following.equals(current.following) || current.gap > 100);
         }
 
         private static String instruction(String turn) {

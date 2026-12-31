@@ -84,6 +84,31 @@ The separate recorder had one gap longer than the 1.6 s map lifetime on PengVIn.
 
 The [Android 36 test](../android/tests/gps_map_emulator.py) placed a synthetic road southwest of a negative-X fix. It checked the pixels on screen, confirmed the completed block was requested once, then exercised the optional image download.
 
+### Build 82 on the Fold7 with voice and automatic roads
+
+On 31 December 2026 we tested commit `415b867` using a separate Fold7 preview installation. Each runner used a private copy of the same save. With the 600 m view and Voice enabled, we selected **Nearby → Food** and confirmed **Set pin** on the phone. A test-only VISE script assigned the game AI the driving task five seconds after waypoint selection. The phone used world coordinates and road samples throughout. No screenshot was imported.
+
+| Observation | PengVIn | Stock Vodka with VISE |
+| --- | ---: | ---: |
+| Initial road distance | 662 m | 662 m |
+| Peak vehicle speed | 48.2 km/h | 44.5 km/h |
+| First immediate left | 15 m | 16 m |
+| Rerouted U-turn | 36 m | 35 m |
+| First right warning / immediate instruction | 147 m / 34 m | 148 m / 34 m |
+| Following right warning | 147 m | 147 m |
+| Arrival cue | 34 m | 34 m |
+| Stopped distance from pin | 13 m | 13 m |
+| Observed system TTS starts / completions | 6 / 6 | 8 / 8 |
+| Largest interval between pinned PC samples | 1.774 s | 0.621 s |
+
+The phone displayed the same starting coordinates on both runners (X −6399, Y 2930). Road pixels were visible on the Fold7 at the start, during movement and after the vehicle stopped. Both drives rerouted. The right-turn warnings referred to successive junctions with about 198 m and 38 m left beyond them. Both drives lost the last turn before the immediate instruction threshold and switched to direct distance. Each logged one arrival. The two runs establish that road loading and voice can operate together. They do not measure a speed improvement over build 81.
+
+We compared Android speech callbacks to a separate PC observer. PengVIn logging began during the drive, before the immediate left. Vodka logging included the initial preview and a bundled voice confirmation excluded from the system TTS count. No microphone measured physical output. The PC sampling gap on PengVIn exceeded the map lifetime, so the observer cannot establish continuous handset updates.
+
+**Stale second instruction on build 82.** On Vodka the system started a two-left preview 5.7 seconds after the waypoint appeared. The game changed the second left 18 m away to a right 384 m away at 7.4 seconds. Android reported completion at 9.5 seconds. The first left was still correct, which allowed the outdated second clause to continue.
+
+Build 83 checks the second direction and whether it still falls within the 100 m preview range while a two-turn system utterance is active. It stops the whole utterance when that second instruction becomes invalid. The [Android 36 speech test](../android/tests/gps_voice_emulator.py) changed just the second turn during playback and verified cancellation without repeating the first preview. The same run exercised lost GPS fixes and bundled fallback on speech-engine failure.
+
 ### Road request order in build 82
 
 The Android 36 fixture moved 32 m east and verified that the phone requested the eastern square before the closer northern square. JVM tests cover reversals, turns, jitter, large jumps and clearing the motion sample.
