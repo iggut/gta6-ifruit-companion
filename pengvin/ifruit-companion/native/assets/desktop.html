@@ -30,6 +30,18 @@ a{color:#85e8de;text-underline-offset:.2em}
 #device-result{color:#ffcaab}
 #device-result.success{color:#8ef0ca}
 #device-result:empty{display:none}
+#gps-controls{margin:0;padding:0;border:0;min-width:0}
+#gps-controls button{min-height:44px;font-size:14px;padding:8px 14px}
+#gps-controls button:not(#gps-approve){background:#23354a;color:#85e8de}
+.gps-actions{display:flex;gap:6px;flex-wrap:wrap}
+#gps-crop{position:relative;width:min(100%,360px);margin:12px auto}
+#gps-preview{display:block;width:100%;border-radius:12px}
+#gps-crop::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:16px;height:16px;border:2px solid white;border-radius:50%;box-shadow:0 0 0 1px #111,inset 0 0 0 1px #111;pointer-events:none}
+#gps-editor label{display:flex;align-items:center;gap:8px;font-size:14px}
+#gps-editor input{flex:auto;min-width:0;height:30px;accent-color:#77e9db}
+#gps-result{color:#ffcaab}
+#gps-result.success{color:#8ef0ca}
+#gps-result:empty{display:none}
 #actions{display:flex;gap:6px;flex-wrap:wrap;margin:22px 0 16px}
 select{background:#182638;color:inherit;border:1px solid #61758e;max-width:100%}
 details{border-top:1px solid #314154;padding:12px 0}
@@ -76,6 +88,35 @@ Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 <button id="device-refresh" type="button">Refresh list</button>
 <p id="device-result" role="status"></p>
 <p>Pairings from before 1.1 share access and aren’t listed. If you lose a device with an older pairing, use <b>Unpair all devices</b> below.</p>
+</details>
+<details id="gps-map">
+<summary>GPS map</summary>
+<p>Stand still and open the <b>2D pause map</b> with north up. Recenter on your player and zoom out to the area you want. Stay there until you’ve aligned the map on Android.</p>
+<p>Choose the game window for one still frame, or use your own screenshot. Capture stops as soon as the frame is ready.</p>
+<fieldset id="gps-controls" aria-label="GPS map">
+<div class="gps-actions">
+<button type="button" id="gps-capture">Capture game window</button>
+<button type="button" id="gps-load">Choose screenshot</button>
+<input type="file" id="gps-file" accept="image/png,image/jpeg,image/webp" hidden>
+</div>
+<div id="gps-editor" hidden>
+<p>Check the square for menus or personal information. Center the player inside the white ring. The ring is only a guide.</p>
+<div id="gps-crop"><canvas id="gps-preview" width="0" height="0" aria-label="GPS map crop preview"></canvas></div>
+<label>Crop size <input type="range" id="gps-size" min="20" max="100" value="76"></label>
+<label>Horizontal <input type="range" id="gps-x" min="0" max="1000" value="500"></label>
+<label>Vertical <input type="range" id="gps-y" min="0" max="1000" value="500"></label>
+<p id="gps-dimensions"></p>
+<p>Approving shares only the square with securely paired Android phones. It replaces any previous map in this relay’s memory.</p>
+<div class="gps-actions">
+<button type="button" id="gps-approve">Use this crop</button>
+<button type="button" id="gps-reset">Reset crop</button>
+<button type="button" id="gps-discard">Discard</button>
+</div>
+</div>
+<p>The PC keeps the approved map until you clear it or the relay closes. Downloads on phones are separate.</p>
+<button type="button" id="gps-clear">Clear PC map</button>
+</fieldset>
+<p id="gps-result" role="status"></p>
 </details>
 <details id="android-options" hidden>
 <summary>Android connection help</summary>
@@ -276,6 +317,122 @@ tlsSel.onchange=async()=>{
  }catch{/* Helper restarts on TLS change. */}
 };
 const unpair=document.querySelector('#unpair');
+// Keep the original frame private to the local preview. Only the approved
+// JPEG can leave this tab, through the loopback setup endpoint.
+{
+ const el=id=>document.getElementById('gps-'+id);
+ const panel=el('map'),controls=el('controls'),result=el('result'),file=el('file');
+ const editor=el('editor'),view=el('preview'),size=el('size'),x=el('x'),y=el('y');
+ let source,stream;
+ function message(text,ok=false){
+  result.className=ok?'success':'';
+  result.textContent=text;
+ }
+ function stopCapture(){
+  stream?.getTracks().forEach(track=>track.stop());
+  stream=null;
+ }
+ function discard(){
+  source?.close();
+  source=null;
+  editor.hidden=true;
+  view.width=view.height=0;
+  file.value='';
+ }
+ function drawCrop(){
+  if(!source)return;
+  const side=Math.max(1,Math.round(Math.min(source.width,source.height)*size.value/100));
+  const left=Math.round((source.width-side)*x.value/1000);
+  const top=Math.round((source.height-side)*y.value/1000);
+  view.width=view.height=Math.min(side,2048);
+  const ctx=view.getContext('2d',{alpha:false});
+  ctx.imageSmoothingQuality='high';
+  ctx.drawImage(source,left,top,side,side,0,0,view.width,view.height);
+  el('dimensions').textContent=size.value+'% crop · '+view.width+' × '+view.height+' pixels';
+ }
+ function resetCrop(){
+  size.value=76;
+  x.value=y.value=500;
+  drawCrop();
+ }
+ for(const slider of [size,x,y])slider.oninput=drawCrop;
+ el('reset').onclick=resetCrop;
+ el('discard').onclick=()=>{discard();message('Preview discarded.');};
+ panel.addEventListener('toggle',()=>{
+  if(!panel.open){stopCapture();discard();message('');}
+ });
+ window.addEventListener('pagehide',()=>{stopCapture();discard();});
+ async function captureFrame(){
+  const video=document.createElement('video');
+  video.muted=true;
+  let timeout;
+  try{
+   stream=await navigator.mediaDevices.getDisplayMedia({
+    video:{displaySurface:'window'},audio:false,monitorTypeSurfaces:'exclude',selfBrowserSurface:'exclude'
+   });
+   if(!panel.open)throw Error();
+   video.srcObject=stream;
+   await Promise.race([video.play(),new Promise((_,reject)=>{timeout=setTimeout(reject,5000);})]);
+   return await createImageBitmap(video);
+  }finally{
+   stopCapture();
+   clearTimeout(timeout);
+   video.srcObject=null;
+  }
+ }
+ async function preview(load){
+  if(controls.disabled)return;
+  controls.disabled=true;
+  discard();
+  message('Preparing preview…');
+  try{
+   source=await load();
+   if(!panel.open){discard();return;}
+   resetCrop();
+   editor.hidden=false;
+   message('');
+  }catch(e){
+   discard();
+   message(e?.name==='NotAllowedError'?'Window capture canceled or unavailable. You can choose a screenshot.':'Could not load a frame. Choose a PNG, JPEG or WebP screenshot.');
+  }finally{controls.disabled=false;}
+ }
+ el('capture').onclick=()=>preview(captureFrame);
+ el('load').onclick=()=>file.click();
+ file.onchange=()=>{
+  const image=file.files[0];
+  if(!image)return;
+  if(!['image/png','image/jpeg','image/webp'].includes(image.type)){
+   file.value='';message('Choose a PNG, JPEG or WebP screenshot.');return;
+  }
+  preview(()=>createImageBitmap(image));
+ };
+ async function uploadCrop(){
+  for(const quality of [.93,.82,.7]){
+   const blob=await new Promise(resolve=>view.toBlob(resolve,'image/jpeg',quality));
+   if(blob?.type==='image/jpeg'&&blob.size<=2*1024*1024)return blob;
+  }
+  throw Error();
+ }
+ async function updateMap(clear){
+  if(controls.disabled||(!clear&&!source))return;
+  controls.disabled=true;
+  message(clear?'Clearing…':'Saving…');
+  try{
+   const body=clear?null:await uploadCrop();
+   if(!clear&&(!panel.open||!source))return;
+   const response=await fetch(clear?'/gps-map/clear':'/gps-map',{
+    method:'POST',body,headers:{'X-iFruit-Setup':'1'},redirect:'error'
+   });
+   if(response.status!==204)throw Error();
+   discard();
+   message(clear?'Cleared the PC map.':'Ready to download. Open GPS on Android and align the map before moving.',true);
+  }catch{
+   message(clear?'Could not confirm removal. Check setup and retry.':'Could not save this crop. Try a smaller square or reopen setup.');
+  }finally{controls.disabled=false;}
+ }
+ el('approve').onclick=()=>updateMap(false);
+ el('clear').onclick=()=>updateMap(true);
+}
 const devicesPanel=document.querySelector('#devices-panel'),deviceList=document.querySelector('#device-list');
 const deviceResult=document.querySelector('#device-result'),refreshDevices=document.querySelector('#device-refresh');
 async function deviceRequest(path,body){

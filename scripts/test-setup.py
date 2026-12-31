@@ -398,6 +398,80 @@ def check_device_removal(request, local, public):
     print('Device reference, rename, canceled revoke, confirmed revoke and denied reconnect passed')
 
 
+def check_gps_map(request, local):
+    """Exercise the picker with a synthetic canvas only. Never capture a real display."""
+    def js(script):
+        return request('/execute/sync', {'script': script, 'args': []})
+
+    def click(key):
+        obj = request('/element', {'using': 'css selector', 'value': '#gps-' + key})
+        request('/element/' + next(iter(obj.values())) + '/click', {})
+
+    def preview():
+        return js('return !document.querySelector("#gps-editor").hidden && !document.querySelector("#gps-controls").disabled')
+
+    request('/url', {'url': local + '/'})
+    assert js('return !!document.querySelector("#gps-map summary")'), 'Missing GPS map setup'
+    js("""
+        document.querySelector('#gps-map').open = true;
+        const source = document.createElement('canvas');
+        source.width = 1400; source.height = 1000;
+        const ctx = source.getContext('2d');
+        ctx.fillStyle = 'red'; ctx.fillRect(0, 0, 1400, 1000);
+        ctx.fillStyle = 'lime'; ctx.fillRect(320, 120, 760, 760);
+        window.shot = source;
+        const fetch = window.fetch;
+        window.sent = [];
+        window.fetch = (url, options) => {
+            if (url.startsWith('/gps-map')) sent.push([url, options.method, options.body?.type]);
+            return fetch(url, options);
+        };
+        navigator.mediaDevices.getDisplayMedia = options => {
+            if (options.audio !== false) throw Error('Requested audio');
+            const stream = source.captureStream(5);
+            window.track = stream.getVideoTracks()[0];
+            const frames = setInterval(() => {
+                if (track.readyState === 'ended') clearInterval(frames);
+                else ctx.fillRect(0, 0, 2, 2);
+            }, 50);
+            return Promise.resolve(stream);
+        };
+    """)
+    click('capture')
+    wait_for(preview)
+    assert js('return track.readyState') == 'ended'
+    assert js("""
+        const view = document.querySelector('#gps-preview');
+        return [view.width, view.height, ...view.getContext('2d').getImageData(1, 1, 1, 1).data];
+    """) == [760, 760, 0, 255, 0, 255]
+    js("""
+        const x = document.querySelector('#gps-x');
+        x.value = x.min; x.dispatchEvent(new Event('input'));
+    """)
+    assert js('return document.querySelector("#gps-preview").getContext("2d").getImageData(1,1,1,1).data[0]') == 255
+    click('discard')
+    assert not preview() and js('return sent') == []
+    js("""
+        shot.toBlob(blob => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([blob], 'test.png', {type:'image/png'}));
+            const input = document.querySelector('#gps-file');
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change'));
+        }, 'image/png');
+    """)
+    wait_for(preview)
+    assert js('return sent') == []
+    click('approve')
+    wait_for(lambda: js('return document.querySelector("#gps-result").classList.contains("success")'))
+    assert not preview()
+    assert js('return sent') == [['/gps-map', 'POST', 'image/jpeg']]
+    click('clear')
+    wait_for(lambda: js('return document.querySelector("#gps-result").textContent.includes("Cleared")'))
+    assert js('return sent[1].slice(0,2)') == ['/gps-map/clear', 'POST']
+    print('GPS still, stopped tracks, adjustable preview, discard, file selection, approval and clear passed')
+
+
 def run(blocked, expiry):
     with tempfile.TemporaryDirectory() as temporary, driving_game() as game:
         folder = Path(temporary)
@@ -418,6 +492,8 @@ def run(blocked, expiry):
                         check_dashboard(request, game)
                         check_dashboard_gap(request, game)
                     check_device_removal(request, 'http://' + local, 'http://' + public)
+                    if not blocked:
+                        check_gps_map(request, 'http://' + local)
             finally:
                 relay.terminate()
     print('Chromium setup passed with Android', 'unavailable' if blocked else 'available')

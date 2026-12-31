@@ -115,6 +115,7 @@ func (t *ticket) invalidate() {
 }
 
 type relay struct {
+	gps           gpsMap
 	devices       deviceStore
 	browser       webPorts
 	cameraPool    viewerPool
@@ -201,6 +202,10 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && (r.URL.Path == "/devices" || r.URL.Path == "/devices/revoke" || r.URL.Path == "/devices/rename") {
 		s.deviceAdmin(w, r)
+		return
+	}
+	if r.Method == "POST" && (r.URL.Path == "/gps-map" || r.URL.Path == "/gps-map/clear") {
+		s.updateGPSMap(w, r)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/camera-trace" {

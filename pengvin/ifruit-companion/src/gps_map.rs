@@ -66,6 +66,9 @@ struct Pending {
 }
 #[derive(Default)]
 struct State {
+    // Stable through pauses, reconnects and pin changes. A new bridge gets
+    // a new reference so clients can discard images anchored in an old game.
+    origin: Option<(Point, String)>,
     interested: Option<Instant>,
     sampled: Option<(Instant, Fix, Value)>,
     places: Option<(Instant, Vec<Place>)>,
@@ -228,6 +231,16 @@ impl Map {
         }
         let here = fix.position;
         let nearby = nearby(here, &s.places.as_ref().unwrap().1);
+        let (origin, tag) = s.origin.get_or_insert_with(|| {
+            use std::hash::{BuildHasher, RandomState};
+            let id = RandomState::new().hash_one("gps");
+            (here, format!("{id:016x}"))
+        });
+        let offset = [
+            (here.0 - origin.0).round() as i32,
+            (here.1 - origin.1).round() as i32,
+        ];
+        let tag = tag.clone();
         let pin = fix
             .pin
             .map(|p| [(p.0 - here.0).round() as i32, (p.1 - here.1).round() as i32]);
@@ -236,7 +249,7 @@ impl Map {
             now,
             fix,
             json!({"t":"gps","heading":fix.heading.round() as i32,
-            "pin":pin,"places":nearby,"route":line}),
+            "origin":tag,"offset":offset,"pin":pin,"places":nearby,"route":line}),
         ));
     }
 }
@@ -419,12 +432,13 @@ mod tests {
         let combine = |x: f32, y: f32| u64::from(x.to_bits()) | u64::from(y.to_bits()) << 32;
         let player = Cell::new([1234, 5678]);
         let x = Cell::new(345.);
+        let y = Cell::new(500.);
         let pin = Cell::new(None);
         let actions = RefCell::new(Vec::new());
         let native = |n, args: &[u64]| {
             Some(match n {
                 0x6471f11ff69d8a77 => player.get(),
-                0x6c660bb25792a0f9 => [combine(x.get(), 500.), 0],
+                0x6c660bb25792a0f9 => [combine(x.get(), y.get()), 0],
                 0x91d0aaf83dcf226a => [0, 0],
                 0x3954a11bdfd4e440 => [u64::from(pin.get().is_some()), 0],
                 0x3c0878c4d64cf2f8 => [pin.get()?, 0],
@@ -455,6 +469,9 @@ mod tests {
         };
         assert_eq!(rev(0), 0);
         tick(1);
+        let start = poll(1, now + Duration::from_millis(9));
+        assert_eq!(start["offset"], json!([0, 0]));
+        assert_eq!(start["origin"].as_str().unwrap().len(), 16);
         let r = rev(10);
         assert_ne!(r, 0);
         assert!(!set(2, r, 15));
@@ -482,6 +499,8 @@ mod tests {
         let current = rev(1100);
         let map = poll(1, now + Duration::from_millis(1100));
         assert_eq!(map["pin"], json!([152, -100]));
+        assert_eq!(map["origin"], start["origin"]);
+        assert_eq!(map["offset"], json!([3, 0]));
         assert!(map.get("player").is_none());
         assert!(
             b.gps
@@ -508,7 +527,11 @@ mod tests {
         b.window_focused.store(true, Ordering::Release);
         tick(3310);
         assert_eq!(rev(3320), 0);
+        y.set(480.);
         tick(3330);
+        let resumed = poll(1, now + Duration::from_millis(3335));
+        assert_eq!(resumed["origin"], start["origin"]);
+        assert_eq!(resumed["offset"], json!([3, -20]));
         let recent = rev(3340);
         assert!(set(1, recent, 3350));
         tick(3800); // A blocked game tick must not replay an old tap.

@@ -219,6 +219,10 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer detach()
 	}
+	if r.Method == "GET" && r.URL.Path == "/api/gps/background" {
+		a.parent.sendGPSMap(w, r)
+		return
+	}
 	if r.Method == "POST" && (r.URL.Path == "/api/clip/start" || r.URL.Path == "/api/clip/finish" || r.URL.Path == "/api/clip/cancel") {
 		if !a.parent.pairingCurrent() {
 			w.WriteHeader(403)
