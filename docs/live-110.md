@@ -52,15 +52,32 @@ After the [navigation drives](voice-driving.md) we launched both rebuilt plugin 
 
 The camera guide followed the square game image when we hid the controls. The regular build changes how the game responds to aiming input. We did not measure physical horizon drift or try the separate ARCore build on a phone. The preview APK built successfully. [Simulated tracking tests](../android/arcore/tests/) verified that a lost pose cancels queued movement even if tracking recovers before the next UI update. Repeated frame times stop the tracker after 15 seconds without fresh data when the frame loop is still running.
 
-For the alerts test we installed the optional script in each test profile and sent a synthetic signal over a securely paired connection. Both games displayed **Phone notification**. On the REDMAGIC we opened the permission explanation and cancelled. We did not grant access to personal notifications. The notification listener and sharing controls were checked separately on a disposable emulator. The personal phone was never used as a notification source.
+For the alerts test we installed the optional script in each test profile and sent a synthetic signal over a securely paired connection. Both games displayed **Phone notification**. On the REDMAGIC we opened the permission explanation and cancelled. We did not grant access to personal notifications. The later end-to-end runs below used disposable emulators as the Android notification sources.
 
 The packaged relay also passed the Chromium setup checks for map capture with a synthetic frame, capture-track shutdown, preview, discard, file selection, approval and removal. The actual game checks used the screenshot path. We inspected the signed APK and four distribution archives for accidental inclusion of the test map images.
 
 The signed APK also passed `android/tests/handset_emulator.py` on a disposable Android 36 emulator. Three locked-screen calls woke the display, updated and closed. Two messages from one sender stayed on the same private notification card, while a second sender had a separate card. The emulator's 8 Hz motion test measured 122.1 counts of total movement with stabilization and 611.3 without. This comparison used synthetic gyro input.
 
-The [sharing check](../android/tests/share_emulator.py) started two single-app shares of a synthetic grid on a separate Android 36 emulator. During the second share we tapped **iFruit privacy** in Quick Settings. The relay received the stop command, Android released the projection, and the notification disappeared. Tapping the idle tile did not restart the frame stream. A physical phone and an in-game viewer still need a combined stop check.
+The [sharing check](../android/tests/share_emulator.py) started two single-app shares of a synthetic grid on a separate Android 36 emulator. During the second share we tapped **iFruit privacy** in Quick Settings. The relay received the stop command, Android released the projection, and the notification disappeared. Tapping the idle tile did not restart the frame stream. The game tests below check when the picture disappears from the in-game screen.
 
 The [notification listener check](../android/tests/phone_alert_emulator.py) used two signed test senders on a fresh Android 36 emulator. Granting notification access alone stayed silent. The selected sender produced a single `{"t":"phone_alert"}` with no content. The wrong app, old, ongoing or grouped posts, a withdrawn offer and an immediate duplicate produced no signals. Revoking and granting access again or leaving and returning to Companion required a fresh choice. The test exercised Android's real listener with system commands for the permission changes.
+
+## Android privacy controls in both games
+
+On December 31 we paired the signed Android 1.1.0 APK (build 75) with the packaged plugins on PengVIn and stock Vodka under Proton. Each run used its own Android 36 emulator and a new copy of the test save. Both games were in free roam. No personal notification access or physical camera was used.
+
+| Action | PengVIn | Stock Vodka |
+| --- | --- | --- |
+| Stow the phone and select one Android sender | **Alerts** changed to **Stop** | Same |
+| Post from the other app | No tip | No tip |
+| Post from the selected app | **Phone notification** appeared | **Phone notification** appeared |
+| Post again immediately | One tip remained, then disappeared | Same |
+| Share the test grid with the Android tile open | Changing frame numbers and moving grid | Same |
+| Tap **iFruit privacy** in Quick Settings | Android stopped projection, the notification disappeared and the game showed **Ready to share** | Android stopped projection and cleared the notification. The game briefly retained the last frame, then showed **Ready to share** |
+
+The two [synthetic sender apps](../android/tests/phone-alert/AlertPost.java) posted through the Android notification manager. We opened Android Settings from Companion and used the emulator’s notification command to grant and revoke access. The selected app’s synthetic title and body did not appear in either game. Separate [listener tests](../android/tests/phone_alert_emulator.py) check the exact WebSocket message and suppression rules. Both test pairings were revoked after use.
+
+For screen sharing we selected only the [moving grid](../android/tests/share-grid/) in Android’s system prompt. We repeated the stop test on Vodka to time the last frame. Sixty samples of the in-game display covered the stop and the next 3.5 seconds. Measured from issuing the Android tap command, the projection and notification were gone by 208 ms. The last sample showing the grid finished at 219 ms and the first idle sample finished at 299 ms. All further samples stayed idle. This was one local emulator run. It does not establish a delay bound for physical phones, congested Wi-Fi or a disconnected PC.
 
 ## Additional compatibility checks
 
