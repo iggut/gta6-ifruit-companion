@@ -2,6 +2,40 @@
 mod tests {
     use super::*;
     #[test]
+    fn connected_requires_a_fresh_incoming_call() {
+        for end in [None, Some(5), Some(-1), Some(0)] {
+            let h = Handset::default();
+            let now = Instant::now();
+            let observe = |t, state, call| {
+                h.sample(t, call, state, vec![], None);
+                let mut v = json!({});
+                h.write(&mut v);
+                v
+            };
+            let ring = Call {
+                object: 37,
+                tone: 2,
+                name: "Contact".into(),
+                icon: 0,
+            };
+            assert!(observe(now, Some(4), None)["story_call"].is_null());
+            let id = observe(now, Some(15), Some(ring.clone()))["game_call"]["id"].clone();
+            assert!(id.is_number());
+            for _ in 0..2 {
+                let v = observe(now, Some(4), None);
+                assert!(v["game_call"].is_null());
+                assert_eq!(v["story_call"]["id"], id);
+                assert!(!h.permits("ring2", now));
+            }
+            let epoch = h.epoch();
+            assert!(observe(now, end, None)["story_call"].is_null());
+            assert!(h.epoch() > epoch);
+            assert!(observe(now, Some(4), None)["story_call"].is_null());
+            observe(now, Some(15), Some(ring));
+            assert!(observe(now + TTL, Some(4), None)["story_call"].is_null());
+        }
+    }
+    #[test]
     fn whatup_emoji_matches_the_game_in_latest_and_batched_texts() {
         let h = Handset::default();
         let text = "Café ~BLIP_EMOJI_SILLY~ ~BLIP_EMOJI_SILLY~ 🙂";
@@ -274,6 +308,7 @@ fn ground_speed(last: Drive, current: Drive, interval: Duration) -> Option<f32> 
 struct State {
     last: Option<Instant>,
     call: Option<Call>,
+    connected: Option<u32>,
     drive: Drive,
     speed: Option<f32>,
     id: u32,
@@ -301,6 +336,11 @@ impl Handset {
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450))
     }
     #[cfg(not(feature = "standalone"))]
+    pub fn tracking_call(&self) -> bool {
+        let s = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        s.call.is_some() || s.connected.is_some()
+    }
+    #[cfg(test)]
     pub fn update(
         &self,
         now: Instant,
@@ -308,12 +348,33 @@ impl Handset {
         messages: Vec<(String, String)>,
         drive: Drive,
     ) {
+        self.sample(now, call, None, messages, drive);
+    }
+    #[cfg(not(feature = "standalone"))]
+    pub fn sample(
+        &self,
+        now: Instant,
+        call: Option<Call>,
+        mobile: Option<i32>,
+        messages: Vec<(String, String)>,
+        drive: Drive,
+    ) {
         let mut s = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let active = s.call.is_some()
+        let active = s.connected.is_some()
+            || s.call.is_some()
             || s.drive.is_some()
             || call.is_some()
             || drive.is_some()
             || !messages.is_empty();
+        // State 4 alone can also be an outgoing call. Only follow a fresh ring.
+        s.connected = if mobile == Some(4)
+            && call.is_none()
+            && s.last.is_some_and(|t| now.duration_since(t) < TTL)
+        {
+            s.connected.or_else(|| s.call.as_ref().map(|_| s.id))
+        } else {
+            None
+        };
         if call.as_ref().map(|c| c.object) != s.call.as_ref().map(|c| c.object)
             || s.last.is_some_and(|t| now.duration_since(t) > TTL)
         {
@@ -353,6 +414,10 @@ impl Handset {
         };
         if let Some(c) = &s.call {
             v["game_call"] = json!({"id":s.id,"remaining_ms":left.as_millis() as u64,"name":c.name,"icon":format!("{:016x}",c.icon),"tone":c.tone});
+        }
+        if let Some(id) = s.connected {
+            v["story_call"] =
+                json!({"id":id,"phase":"connected","remaining_ms":left.as_millis() as u64});
         }
         // The watch channel can coalesce snapshots. Preserve recent messages
         // across updates and keep the newest one for single-message clients.

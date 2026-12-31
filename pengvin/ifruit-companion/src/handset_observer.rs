@@ -606,7 +606,7 @@ pub(crate) fn mobile_state(invoke: &Native<'_>) -> Option<i32> {
     Some(invoke(0xa0567ffc02a30d36, &ped)?[0] as i32)
 }
 
-fn call(invoke: &Native<'_>) -> Option<Call> {
+fn call(mobile: Option<i32>) -> Option<Call> {
     let handle = active_ring().handle;
     if !TRACE.load(Ordering::Relaxed) && handle.is_none() {
         return None;
@@ -633,7 +633,7 @@ fn call(invoke: &Native<'_>) -> Option<Call> {
     {
         return None;
     }
-    let state = mobile_state(invoke)? as u32;
+    let state = mobile? as u32;
     let registered = screen.map(|_| SCREEN_AT.load(Ordering::Acquire));
     let (object, tone) = active_ring().incoming(registered, now_us(), state)?;
     // Keep the notification, Silence action and audio intact when the
@@ -704,14 +704,20 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invo
         let delivery = bridge.trap_route.current(now);
         #[cfg(windows)]
         let delivery = None;
-        bridge.events.update(
+        let mobile = if active_ring().handle.is_some() || bridge.events.tracking_call() {
+            mobile_state(invoke)
+        } else {
+            None
+        };
+        bridge.events.sample(
             now,
-            call(invoke),
+            call(mobile),
+            mobile,
             messages(now).unwrap_or_default(),
             drive(invoke, delivery),
         );
     } else {
-        bridge.events.update(now, None, vec![], None);
+        bridge.events.sample(now, None, None, vec![], None);
     }
     bridge.notify_status();
 }

@@ -22,3 +22,11 @@ On 31 December 2026 the Fold7 and REDMAGIC 9 both passed earpiece â†’ speaker â†
 The existing ringtone and contact observer identifies an incoming call. It supplies no dialogue channel. In the local PengVIn host, the APU callback receives a decoder stream number, channel count, PCM and frame count. The SDK parameter names suggest rate and sample count, but the host forwards the stream ID and frames. Treating that first integer as a sample rate would be wrong. The callback supplies no call or actor identity. No equivalent isolated feed has been verified for stock Vodka.
 
 A game-side implementation must associate both voices with the current call before excluding those voices from the local mix. Never select all mono streams, forward desktop sound or mute the entire game. Require a confirmed incoming call, an active audio route and one paired receiver before offering Answer. Verify the two voices and the continuing ambient sound independently on each runner.
+
+## Incoming call continuity
+
+On PengVIn and stock Vodka, start from a disposable pre-call save, sleep until morning and wait for Lucia's incoming call. Observe the player ped's mobile state alongside Companion status. Answer in game and let the conversation finish. On both runners the observed sequence was idle (-1), ringing (15), connected (4), ending (5), idle (-1). Scripted conversation flags also appeared outside the call. They cannot identify the audio to divert.
+
+The shared observer now follows a verified incoming ring into state 4. Check that the ringing-only `game_call` disappears and `story_call` reports the same ID, phase `connected` and a freshness limit in `remaining_ms`. Discard expired status. A missing state, an intervening unrecognized sample or a gap of three seconds invalidates continuity. A call already in progress when monitoring starts has no verified ring. This status grants no input or audio permissions.
+
+The sequence above was measured in game before adding the connected field. The field itself has Rust test coverage. Confirm it against a live status stream on both runners before using it to control audio.
