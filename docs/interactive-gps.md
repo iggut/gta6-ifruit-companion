@@ -85,6 +85,19 @@ Look for `start` and `done` with `path=bundled` or `path=system`. The log includ
 
 The SDK build packages twelve checked-in Ogg Opus clips from `android/res/raw/gps_*.ogg`. The optional generator `python android/gps_sounds.py` uses local eSpeak NG and FFmpeg to synthesize the English phrases defined in `GpsPlan.Cue`.
 
+## What opening the pause map changes
+
+The installer runs before the game has a live map. The examples below separate opening that view, positioning a map and drawing a route.
+
+| Example | What it demonstrates | Limit for Companion |
+| --- | --- | --- |
+| [Phone Maps 0.3.2](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d#first-use) | Its author reports that opening the map loads land and water across the world. It [renders map tiles at several scales](https://github.com/mavis140/phone-maps/blob/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d/src/mosaic.rs). | [Building and road detail depends on where the player has been](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d#known-limits). Our [PengVIn touch adapter](phone-mods.md#phone-maps-on-pengvin) controls that app inside the game. It supplies no Android background. |
+| [HoldStartForMap](https://github.com/excinus/HoldStartForMap#how-it-works) | A menu action opens the map in the running game. | The action does not return map pixels, scale or bounds. Its [runner list](https://github.com/excinus/HoldStartForMap#runners) excludes native Linux VISE. |
+| [GPS HUD](https://github.com/garuspl/gta6-gps-hud) | The active route can drive independent guidance graphics. | A route describes the current trip, with no complete road network. |
+| [FiveM Map NUI](https://github.com/fivedock-dev/fivem-map-nui) | A fixed transformation places game coordinates on a known tile set and converts taps back to game positions. | The reference coordinates are for GTA V. Its scale and offsets cannot calibrate a VI map. |
+
+For a north-up map with known bounds, the horizontal fraction is `(x - west) / (east - west)` and the vertical fraction is `(north - y) / (north - south)`. That places the player independently of where the trip starts. Build 79 supplies X and Y. The screenshot workflow has no embedded bounds, and the installer does not generate a world background.
+
 ## References
 
 The waypoint interface and icon pool layout follow [mavis140's Phone Maps](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d), GPL-3.0-or-later. [GPS HUD by garuspl](https://github.com/garuspl/gta6-gps-hud) documents the matching road route layout. [Grand Theft Companion](https://github.com/BrianJr03/GrandTheftCompanion#blips-view) inspired the nearest-first list.
