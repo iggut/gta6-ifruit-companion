@@ -125,6 +125,12 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: len(f.polls) >= 3, timeout=18)
         assert not f.bad_auth and 'connectBtn' not in views(), 'stale pairing after upgrade'
         print('Secure connection resumed after upgrade')
+    # Put the real TileService at the front on this new AVD. Quick Settings is
+    # rendered by System UI, independently of the app and its notification.
+    require_avd()
+    component = APP + '/.StopShareTile'
+    shell('cmd statusbar add-tile', component)
+    wait_for(lambda: 'custom(' + component + ')' in shell('settings get secure sysui_qs_tiles'))
     for briefly_plugged in (True, False):
         power(False)
         report = capture(f, briefly_plugged)
@@ -193,6 +199,44 @@ def exercise(f, port, code, local, apk):
     print('Pasted link rejected malformed input, required review and resumed authenticated polling')
 
 
+def privacy_tile(f):
+    require_avd()
+    def notice():
+        return f'|{APP}|805|' in shell('cmd notification list')
+    def projecting():
+        return APP in shell('dumpsys media_projection')
+    def tile():
+        ui = [n for n in nodes() if n.get('package') == 'com.android.systemui']
+        matches = [n for n in ui if n.get('content-desc') == 'Stop iFruit screen sharing'
+                   and n.get('enabled') == 'true']
+        assert matches, [(n.get('text'), n.get('content-desc')) for n in ui if 'sharing' in str(n.attrib)
+                         or 'iFruit' in str(n.attrib)]
+        return matches[0]
+
+    assert projecting() and notice()
+    shell('cmd statusbar expand-settings')
+    time.sleep(1.1)
+    button = tile()
+    # Opening the shade must not count as the stop action.
+    stop = ('/internal/android/stop', 0)
+    assert stop not in f.events and projecting()
+    tap(button)
+    wait_for(lambda: stop in f.events)
+    wait_for(lambda: not projecting() and not notice())
+    stopped_at = f.events.index(stop)
+    # System UI can expose an unavailable tile as enabled for accessibility.
+    # Verify the idle label, then tap it and check the real projection and relay.
+    idle = [n for n in nodes() if n.get('package') == 'com.android.systemui'
+            and n.get('content-desc') == 'iFruit is not sharing']
+    assert len(idle) == 1, 'Privacy tile did not return to its idle state'
+    tap(idle[0])
+    time.sleep(1)
+    assert not projecting() and not notice()
+    assert not any(path == '/internal/android/frame' for path, _ in f.events[stopped_at + 1:])
+    shell('cmd statusbar collapse')
+    print('Quick Settings stopped capture, removed the sharing notification and ended frame delivery')
+
+
 def capture(f, briefly_plugged):
     f.events.clear()
     f.visible = False
@@ -209,6 +253,8 @@ def capture(f, briefly_plugged):
         time.sleep(2)
         power(False)
         time.sleep(1)
+    else:
+        privacy_tile(f)
     shell('am start -W -n ' + APP + '/.MainActivity')
     wait_for(lambda: ('/internal/android/stop', 0) in f.events)
     f.visible = False

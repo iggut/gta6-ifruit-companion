@@ -12,4 +12,6 @@ This control ends the current screen share. Your pairing stays saved. It cannot 
 
 Run `bash android/tests/privacy/run.sh` from the project root to verify the stop-only state transitions, listener replacement and [Android tile binding](https://developer.android.com/develop/ui/views/quicksettings-tiles). The tile accepts binds only from callers holding Android’s system tile permission.
 
+Run `python3 android/tests/share_emulator.py` on a machine with the Android 36 emulator image and a built relay. It creates a disposable emulator, pairs the signed APK and shares a synthetic moving grid. It taps the tile in Quick Settings, checks that the projection and notification disappear, then taps the idle tile and checks that the relay receives no more frames.
+
 To check on a phone, use a test screen with no private content. Verify that pressing the idle tile never opens consent. During a share, press the tile and confirm that the Android projection indicator and sharing notification disappear. Confirm that the game stops receiving pictures. Start a new session and repeat with the notification’s Stop button, the in-app control and screen lock. Each new share should ask for consent again.
