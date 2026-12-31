@@ -136,3 +136,11 @@ On 31 December 2026 we tested the packaged adapter from `3179ac3` on PengVIn and
 | <img src="images/110/pg-kit-labels.jpg" width="180" alt="PengVIn shows 25 and 75 with only Normal checked"> | <img src="images/110/vod-kit-labels.jpg" width="180" alt="Vodka shows 25 and 75 with only Normal checked"> |
 
 Both runners passed the sequence. The [browser suite](../phonekit/test_adapter.py) repeats it and separately checks a label reassigned between frame publication and touch delivery. That exact timing case was tested in Chromium only.
+
+### Physical Android message cards
+
+The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card check](../android/tests/message-cards/run.sh). The test posted synthetic, interleaved messages for two contacts. It checked line order, separate and stable notification tags, private visibility metadata and a positive expiry of at most two minutes. After cancelling one card, the next message from that sender started a new history while the other contact kept its messages. Adding more lines trimmed the oldest messages across both contacts and removed the empty card at the eight-message limit.
+
+On an Android 13 or newer test device, run `bash android/tests/message-cards/run.sh SERIAL` with its adb serial. The build uses the app's MessageHistory class, notification builder flags and HandsetService restore and publish loops. A temporary test package uses a low-importance channel, a system icon and no tap action. The script grants only notification posting to that package, reads its own cards and uninstalls it. It leaves an existing installation alone. REDMAGIC also reported an unrelated notification ID, so the check selects message ID 803 as the service does.
+
+This exercises the Android notification manager on real devices. It does not test live game delivery, manual swiping, lock-screen rendering, notification forwarding or the screen-sharing privacy tile.
