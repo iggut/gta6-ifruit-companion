@@ -5,6 +5,15 @@ public final class GpsMapProjectionTest {
         if (!value) throw new AssertionError();
     }
     public static void main(String[] args) {
+        GpsMapProjection.World world = GpsMapProjection.World.at(-345.25, 501.75);
+        check(world.gridX(100, .5f) == 90.5f && world.gridY(100, .5f) == 3.5f);
+        check(world.label().equals("X -345   Y 502 m"));
+        world = GpsMapProjection.World.at(345.25, -501.75);
+        check(world.gridX(100, 1) == -45.25f && world.gridY(100, 1) == -1.75f);
+        check(GpsMapProjection.World.at(-10500, 10500) != null);
+        check(GpsMapProjection.World.at(8001, 0) == null);
+        check(GpsMapProjection.World.at(0, -9001) == null);
+        check(GpsMapProjection.World.at(Double.NaN, 0) == null);
         GpsMapProjection.Fix capture = GpsMapProjection.fix("runner-1", 200, 350);
         check(GpsMapProjection.fix("", 0, 0) == null);
         check(GpsMapProjection.fix("runner-1", Double.NaN, 0) == null);

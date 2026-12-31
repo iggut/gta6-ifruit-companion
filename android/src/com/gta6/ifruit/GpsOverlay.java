@@ -87,7 +87,7 @@ final class GpsOverlay {
             WsClient owner = active;
             if (owner == null || !owner.isOpen()) return;
             sender.execute(() -> {
-                if (owner == active) owner.sendText("{\"t\":\"gps\",\"action\":\"map\"}");
+                if (owner == active) owner.sendText("{\"t\":\"gps\",\"action\":\"map\",\"world\":true}");
             });
             link.postDelayed(this, 500);
         }
@@ -100,7 +100,7 @@ final class GpsOverlay {
         panel = new Dialog(context, android.R.style.Theme_Material_NoActionBar);
         panel.setContentView(R.layout.gps);
         panel.setOnDismissListener(d -> { if (d == panel) close(); });
-        ((FrameLayout)panel.findViewById(R.id.gpsCanvas)).addView(map = new MapView(context));
+        ((FrameLayout)panel.findViewById(R.id.gpsCanvas)).addView(map = new MapView(context), 0);
         instruction = panel.findViewById(R.id.gpsInstruction);
         panel.findViewById(R.id.gpsMap).setOnClickListener(v -> background.show());
         panel.findViewById(R.id.gpsDone).setOnClickListener(v -> panel.dismiss());
@@ -162,6 +162,7 @@ final class GpsOverlay {
         panel.findViewById(R.id.gpsClear).setEnabled(false);
         panel.findViewById(R.id.gpsPlaces).setEnabled(false);
         map.plan = null;
+        map.position(null);
         map.invalidate();
         showDirections(reading);
     }
@@ -254,6 +255,7 @@ final class GpsOverlay {
         private final GpsPlan.Labels labels = new GpsPlan.Labels();
         private final float unit = getResources().getDisplayMetrics().density;
         private float widthMetres = background.fit(1200), heading;
+        private GpsMapProjection.World world;
         private int pinX, pinY;
         private boolean pin;
         private final ArrayList<Place> items = new ArrayList<>();
@@ -287,7 +289,19 @@ final class GpsOverlay {
         }
         boolean fresh() { return plan != null && plan.fresh(PhoneSound.nowMs()); }
 
+        void position(GpsMapProjection.World fix) {
+            world = fix;
+            TextView coordinates = panel.findViewById(R.id.gpsWorld);
+            coordinates.setVisibility(fix == null ? GONE : VISIBLE);
+            String label = fix == null ? "" : fix.label();
+            if (!label.contentEquals(coordinates.getText())) coordinates.setText(label);
+        }
+
         void update(JSONObject value, long started) {
+            JSONArray point = value.optJSONArray("world");
+            position(point != null && point.length() == 2 && point.opt(0) instanceof Number
+                    && point.opt(1) instanceof Number
+                    ? GpsMapProjection.World.at(point.optDouble(0), point.optDouble(1)) : null);
             plan = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0));
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");
@@ -355,13 +369,13 @@ final class GpsOverlay {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(unit);
             paint.setColor(0xff34384b);
-            float grid = widthMetres / (scale*4);
-            for (float i = 0; i < Math.max(w,h); i += grid) {
-                c.drawLine(-w,i,w,i,paint);
-                c.drawLine(-w,-i,w,-i,paint);
-                c.drawLine(i,-h,i,h,paint);
-                c.drawLine(-i,-h,-i,h,paint);
-            }
+            float step = widthMetres / 4, grid = step / scale;
+            float gx = world == null ? 0 : world.gridX(step, scale);
+            float gy = world == null ? 0 : world.gridY(step, scale);
+            for (float x = gx - grid * (1 + (float)Math.ceil(w/grid)); x <= w; x += grid)
+                c.drawLine(x, -h, x, h, paint);
+            for (float y = gy - grid * (1 + (float)Math.ceil(h/grid)); y <= h; y += grid)
+                c.drawLine(-w, y, w, y, paint);
             paint.setColor(0xffaca8cc);
             for (int i = 1; i <= 2; i++) c.drawCircle(0,0,grid*i,paint);
             labels.reset(w, h, unit);

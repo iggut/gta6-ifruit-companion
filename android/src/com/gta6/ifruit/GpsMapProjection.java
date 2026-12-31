@@ -1,8 +1,23 @@
 package com.gta6.ifruit;
 
-/** One approved, north-up square. All positions use the same temporary game origin. */
+/** Keep game-world positions separate from capture-relative offsets. */
 final class GpsMapProjection {
     static final int MIN = 150, MAX = 24000;
+    static final class World {
+        final double east, north;
+        private World(double east, double north) { this.east = east; this.north = north; }
+
+        static World at(double east, double north) {
+            if (!(east >= -10500 && east <= 8000 && north >= -9000 && north <= 10500)) return null;
+            return new World(east, north);
+        }
+
+        // Signed remainder gives a nearby grid line on either side of zero.
+        float gridX(float step, float scale) { return (float)(-(east % step) / scale); }
+        float gridY(float step, float scale) { return (float)((north % step) / scale); }
+        String label() { return "X " + Math.round(east) + "   Y " + Math.round(north) + " m"; }
+    }
+
     static final class Fix {
         final String origin;
         final double east, north;

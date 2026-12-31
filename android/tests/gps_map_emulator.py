@@ -79,14 +79,14 @@ def exercise(f, port, code, local, apk):
         while not end.wait(.02):
             for path, command in f.events[index:]:
                 index += 1
-                if (path, command) != ('/api/ws', {'t': 'gps', 'action': 'map'}):
+                if (path, command) != ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
                     continue
                 if paused.is_set():
                     continue
                 position = east
                 responses.append(position)
                 e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
-                                    origin='fixture-one', offset=[position, 0], heading=90,
+                                    world=[-345.25 + position, 501.75], origin='fixture-one', offset=[position, 0], heading=90,
                                     route=[[0, 0], [100 - position, 0], [100 - position, 70]],
                                     pin=[100 - position, 70], places=[]))
 
@@ -108,6 +108,7 @@ def exercise(f, port, code, local, apk):
     try:
         canvas = open_map()
         assert not marker(canvas)
+        assert views()['gpsWorld'].get('text') == 'X -345   Y 502 m'
         tap(views()['gpsMap'])
         dialog_item('Download')
         wait_for(lambda: 'gpsAlignUse' in views())
@@ -120,6 +121,7 @@ def exercise(f, port, code, local, apk):
         for east in (20, 40, 60, 80):
             wait_for(lambda: responses[-1] == east)
         time.sleep(.4)
+        assert views()['gpsWorld'].get('text') == 'X -265   Y 502 m'
         x2, y2 = locate(canvas)
         side = min(canvas[2] - canvas[0], canvas[3] - canvas[1])
         # A 680 m still opens at the next standard zoom level, 600 m.
@@ -128,6 +130,7 @@ def exercise(f, port, code, local, apk):
 
         paused.set()
         wait_for(lambda: not marker(canvas))
+        assert 'gpsWorld' not in views()
         paused.clear()
         wait_for(lambda: marker(canvas))
         print('Stale telemetry hid the map and a fresh fix restored it')

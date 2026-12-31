@@ -42,6 +42,8 @@ struct WsCommand {
     #[cfg(unix)]
     offer_id: Option<u32>,
     revision: Option<u32>,
+    #[cfg(not(feature = "standalone"))]
+    world: Option<bool>,
     btn: Option<String>,
     route_id: Option<u32>,
     keys: Option<Vec<String>>,
@@ -342,7 +344,12 @@ fn handle_command(
             let now = std::time::Instant::now();
             let position = match (cmd.action.as_deref(), cmd.x, cmd.y) {
                 (Some("map"), None, None) => {
-                    return Some(bridge.gps.snapshot(touch.id, now).to_string());
+                    return Some(
+                        bridge
+                            .gps
+                            .snapshot(touch.id, now, cmd.world == Some(true))
+                            .to_string(),
+                    );
                 }
                 (Some("set"), Some(x), Some(y)) => Some((x, y)),
                 (Some("clear"), None, None) => None,

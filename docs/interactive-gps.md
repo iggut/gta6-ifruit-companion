@@ -10,6 +10,12 @@ Use **GPS** on standby to put a waypoint on the game map, review the route or fi
 4. Choose **Set pin** to confirm. This replaces any player waypoint in the game. **Cancel** leaves the game alone. A successful change shows a new pin on a fresh reading from the game. If a selection expires or the game changes the waypoint, check the game map and choose the destination again.
 5. Use **Clear pin** and confirm to remove the player waypoint. **Done** closes the diagram and leaves the waypoint in place. The [standby driving panel](driving.md) continues to show directions while you drive.
 
+## Game coordinates on Android
+
+With build 79 and a matching desktop plugin, opening GPS shows your position in game metres. X increases east and Y increases north. The grid stays fixed to the game world as you move. The arrow and distance rings follow the player. Coordinates disappear when the map expires. Older hosts still support the player-centered diagram without the X/Y readout.
+
+These coordinates identify a point in the game. They do not tell Companion which part of the world an unmarked screenshot depicts or how far you zoomed out. The optional screenshot below still needs a scale. No image is needed for the world grid.
+
 ## Download the game map on Android
 
 The desktop can share **one still image** of your own pause map. The phone draws the roads locally while the game sends position, heading, route and marker updates. You can use the plain diagram without setting this up.
@@ -42,11 +48,15 @@ English cues are bundled with the app. No speech engine installation, network vo
 
 ## Freshness and scope
 
-The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Player handles and absolute coordinates stay on the desktop. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
+The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Only a GPS map request with `"world":true` receives the player’s absolute game position as `world: [x, y]`. Android asks while its GPS panel is open. Player handles stay on the desktop. The position comes from the same game sample as the map revision. Route points, places and waypoint commands still use relative offsets. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
 
 A tap refers to the position shown when you selected it. A separate confirmation requests one change over the same connection. The host checks the player, earlier waypoint, current controls and time again on the game tick. It drops stale actions on a disconnect, competing viewer, call or focus loss. The diagram expires after at most 1.6 seconds without an updated sample. Leave menus and return focus to the game if GPS keeps waiting.
 
 ## Verification
+
+For build 79 we launched the packaged PengVIn plugin and stock Vodka VISE plugin separately with independent copies of the same parked save. Over the paired Android relay we alternated six requests with `world` enabled and six without it on each runner. All twelve ordinary responses omitted the position. At rest the two runners agreed within 0.001 game metres, reported an 18° heading and returned identical lists of 80 places. This compares the two plugins at one location. It does not establish the bounds of a map image.
+
+The signed APK test used a synthetic fix to check the X/Y readout before and after an 80 m eastward move. Expiring the fix hid the readout. The separate voice test used responses without `world`.
 
 Run the following checks from the repository root.
 

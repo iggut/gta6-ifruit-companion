@@ -1,5 +1,5 @@
 //! A map is produced only while requested by an authenticated standby viewer.
-//! The network side never calls a native or receives absolute game coordinates.
+//! Absolute game coordinates require an explicit request for a fresh fix.
 //! The title thread validates the exact scene and player pin again before use.
 use super::{Bridge, Native, base_addr, copy, gps, host, ptr_ok, u64_at};
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ impl State {
 pub(crate) struct Map(Mutex<State>);
 
 impl Map {
-    pub(crate) fn snapshot(&self, id: u64, now: Instant) -> Value {
+    pub(crate) fn snapshot(&self, id: u64, now: Instant, world: bool) -> Value {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.interested = Some(now);
         let Some((at, fix, mut value)) = s
@@ -111,6 +111,11 @@ impl Map {
         }
         value["ttl_ms"] = json!((DISPLAY - now.saturating_duration_since(at)).as_millis());
         value["revision"] = json!(revision);
+        // Add this only to the requesting socket's copy. Do not change the
+        // common sample, relative waypoint protocol or standby dashboard.
+        if world {
+            value["world"] = json!(fix.position);
+        }
         value
     }
     pub(crate) fn queue(
@@ -449,7 +454,7 @@ mod tests {
                 _ => return None,
             })
         };
-        let poll = |socket, at| b.gps.snapshot(socket, at);
+        let poll = |socket, at| b.gps.snapshot(socket, at, false);
         let tick = |ms| {
             b.gps
                 .tick(&b, true, now + Duration::from_millis(ms), &native)
@@ -470,6 +475,14 @@ mod tests {
         assert_eq!(rev(0), 0);
         tick(1);
         let start = poll(1, now + Duration::from_millis(9));
+        assert!(start.get("world").is_none());
+        let exact = b.gps.snapshot(1, now + Duration::from_millis(9), true);
+        assert_eq!(exact["world"], json!([345.0, 500.0]));
+        assert!(
+            poll(1, now + Duration::from_millis(9))
+                .get("world")
+                .is_none()
+        );
         assert_eq!(start["offset"], json!([0, 0]));
         assert_eq!(start["origin"].as_str().unwrap().len(), 16);
         let r = rev(10);
@@ -502,6 +515,9 @@ mod tests {
         assert_eq!(map["origin"], start["origin"]);
         assert_eq!(map["offset"], json!([3, 0]));
         assert!(map.get("player").is_none());
+        let exact = b.gps.snapshot(1, now + Duration::from_millis(1100), true);
+        assert_eq!(exact["world"], json!([348.0, 500.0]));
+        assert_eq!(exact["pin"], map["pin"]);
         assert!(
             b.gps
                 .queue(1, current, None, now + Duration::from_millis(1105))

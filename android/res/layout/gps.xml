@@ -12,7 +12,13 @@
     <TextView android:id="@+id/gpsInstruction" style="@style/Label" android:gravity="center"
         android:layout_width="match_parent" android:paddingVertical="6dp" android:maxLines="2" />
     <FrameLayout android:id="@+id/gpsCanvas" android:layout_height="0dp"
-        android:layout_width="match_parent" android:layout_weight="1"/>
+        android:layout_width="match_parent" android:layout_weight="1">
+        <TextView android:id="@+id/gpsWorld" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_gravity="top|end"
+            android:layout_margin="6dp" android:paddingHorizontal="6dp" android:paddingVertical="2dp"
+            android:background="#DD191A31" android:textColor="#FFFFFF" android:textSize="12sp"
+            android:fontFamily="monospace" android:visibility="gone"/>
+    </FrameLayout>
     <LinearLayout style="@style/Row">
         <Button android:id="@+id/gpsOut" style="@style/CameraControl" android:text="−" android:layout_weight="0.6" android:contentDescription="Zoom out"/>
         <Button android:id="@+id/gpsIn" style="@style/CameraControl" android:text="+" android:layout_weight="0.6" android:contentDescription="Zoom in"/>

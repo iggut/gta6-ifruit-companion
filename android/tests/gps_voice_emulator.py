@@ -86,7 +86,7 @@ def exercise(f, port, code, local, apk):
             e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
             for path, command in f.events[index:]:
                 index += 1
-                if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map'}):
+                if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
                     revision += 1
                     e.push_json(f, dict(t='gps', ttl_ms=1500, revision=revision, heading=0,
                                         route=[[0, 0], [0, ahead], [40, ahead]], pin=[140, 140], places=[]))
