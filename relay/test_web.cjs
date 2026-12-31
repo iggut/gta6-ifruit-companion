@@ -1032,12 +1032,28 @@ test('only one unpair can run and late replies preserve another tab’s new cred
   assert.equal(p.streams.at(-1), null);
 });
 
+// All desktop setup fixtures use the same nodes for #id and getElementById.
+function desktopDOM(fields, dialogs = {}) {
+  function addEventListener(type, handler) { this['on' + type] = handler; }
+  const element = () => ({
+    addEventListener, children:[],
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children=items; },
+    setAttribute(name,value) { this[name]=value; }
+  });
+  const querySelector = key => fields[key] ??= element();
+  return {
+    document:{querySelector, getElementById:id=>querySelector('#'+id), createElement:element},
+    window:{addEventListener, ...dialogs}
+  };
+}
+
 test('install never requests access and switching QR types discards stale pairing state', async () => {
   const desktop = readFileSync(__dirname + '/../pengvin/ifruit-companion/native/assets/desktop.html','utf8');
   const fields = {}, calls = [];
   let tick, delayed, seconds = 59;
   vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0], {
-    document:{querySelector:key => fields[key] ??= {}},
+    ...desktopDOM(fields),
     URL:{revokeObjectURL(){},createObjectURL:blob => blob},
     setInterval(fn){ tick=fn; },
     fetch:async (url, opts) => {
@@ -1081,8 +1097,7 @@ test('desktop unpair confirms the action and ignores stale QR responses', async 
   const fields = {}, calls = [];
   let allow = false, finishQR, response;
   vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0], {
-    document:{querySelector:key => fields[key] ??= {}},
-    window:{confirm:() => allow},
+    ...desktopDOM(fields, {confirm:() => allow}),
     URL:{revokeObjectURL(){},createObjectURL:() => 'qr'},
     setInterval(){},
     fetch: async url => {
@@ -1140,8 +1155,7 @@ test('desktop port edit respects launcher settings and issues a fresh encrypted 
     let allow = false, busy = true;
     const state = port => ({address:'192.168.1.8:'+port,port,default:9768,locked});
     vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0], {
-      document:{querySelector:key => fields[key] ??= {}},
-      window:{confirm:() => allow},
+      ...desktopDOM(fields, {confirm:() => allow}),
       URL:{revokeObjectURL(){},createObjectURL:() => 'qr'},
       setInterval(){},
       fetch:async (url, options) => {
@@ -1195,11 +1209,11 @@ test('desktop port edit respects launcher settings and issues a fresh encrypted 
 
 test('desktop private links require explicit reveal and reject late responses and stale clipboard feedback', async () => {
   const html=readFileSync(__dirname+'/../pengvin/ifruit-companion/native/assets/desktop.html','utf8');
-  const fields={}, document={querySelector:key=>fields[key]??={}};
+  const fields={}, {document, window}=desktopDOM(fields);
   const link='ifruit://pair?fixture';
   let tick, finish, writes=0, pendingCopy, replaced=false;
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{
-    document,setInterval:fn=>{tick=fn;},
+    document,window,setInterval:fn=>{tick=fn;},
     navigator:{clipboard:{writeText:value=>{
       assert.equal(value,link);
       if(++writes===1)throw Error('denied');
@@ -1722,22 +1736,80 @@ test('a malformed Gallery response does not look like an empty collection', asyn
   assert.equal(p.ids['gallery-msg'].textContent, 'Could not load gallery');
 });
 
+test('desktop GPS drops a pending crop on close and keeps a rejected preview available for retry', async () => {
+  const desktop=readFileSync(__dirname+'/../pengvin/ifruit-companion/native/assets/desktop.html','utf8');
+  const fields={}, dom=desktopDOM(fields), sent=[], draws=[];
+  const ui=id=>dom.document.getElementById('gps-'+id);
+  const screenshot={type:'image/png'}, jpeg={type:'image/jpeg',size:1024};
+  let closed=0, encoded, status=413;
+  const bitmap={width:5120,height:3200,close(){closed++;}};
+  vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0],{
+    ...dom, setInterval(){}, URL:{revokeObjectURL(){},createObjectURL:()=> 'blob:test'},
+    createImageBitmap:async file=>{assert.equal(file,screenshot);return bitmap;},
+    fetch:async(url,options)=>{
+      if(url==='/interfaces'||url==='/network')return {ok:true,json:async()=>null};
+      if(url==='/install-qr')return {ok:true,blob:async()=>null};
+      sent.push({url,options});
+      return {status};
+    }
+  });
+  const preview=ui('preview'), panel=ui('map');
+  preview.getContext=()=>({drawImage(...args){draws.push(args);}});
+  preview.toBlob=done=>{encoded=done;};
+  async function select(){
+    panel.open=true;
+    ui('file').files=[screenshot];
+    ui('file').onchange();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ui('editor').hidden,false);
+    assert.deepEqual(draws.at(-1),[bitmap,1344,384,2432,2432,0,0,2048,2048]);
+  }
+  await select();
+  assert.equal(sent.length,0);
+  const pending=ui('approve').onclick();
+  panel.open=false;
+  panel.ontoggle();
+  encoded(jpeg);
+  await pending;
+  assert.equal(sent.length,0);
+  assert.equal(closed,1);
+  assert.equal(preview.width,0);
+  await select();
+  preview.toBlob=done=>done(jpeg);
+  await ui('approve').onclick();
+  assert.match(ui('result').textContent,/could not save/i);
+  assert.equal(ui('editor').hidden,false);
+  assert.equal(ui('controls').disabled,false);
+  status=204;
+  await ui('approve').onclick();
+  assert.equal(sent.length,2);
+  for(const {url,options} of sent){
+    assert.equal(url,'/gps-map');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['X-iFruit-Setup'],'1');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.body,jpeg);
+  }
+  assert.equal(ui('editor').hidden,true);
+  assert.equal(closed,2);
+  await select();
+  dom.window.onpagehide();
+  assert.equal(closed,3);
+  assert.equal(preview.width,0);
+  assert.equal(sent.length,2);
+});
+
 test('desktop device list renames and revokes exactly one pairing, with explicit acknowledgement', async () => {
   const desktop=readFileSync(__dirname+'/../pengvin/ifruit-companion/native/assets/desktop.html','utf8');
   const fields={}, calls=[];
-  const element=()=>({
-    children:[], append(...items){this.children.push(...items);},
-    replaceChildren(...items){this.children=items;},
-    setAttribute(name,value){this[name]=value;}
-  });
-  const document={querySelector:key=>fields[key]??=element(),createElement:element};
   const records=[
     {id:'abcd0123456789abcdef1234',name:'Same model',kind:'android',pairedAt:1700000000,active:true},
     {id:'dddd0123456789abcdef1234',name:'Same model',kind:'android',pairedAt:1700000000,active:false}
   ];
   let allow=false, confirmed=false;
   vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0],{
-    document,window:{confirm:()=>allow,prompt:()=>'<b>Tablet</b>'},URL:{revokeObjectURL(){},createObjectURL:()=> 'blob:test'},
+    ...desktopDOM(fields,{confirm:()=>allow,prompt:()=>'<b>Tablet</b>'}),
+    URL:{revokeObjectURL(){},createObjectURL:()=> 'blob:test'},
     fetch:async(url,opts)=>{
       if(url==='/interfaces'||url==='/network')return {ok:true,json:async()=>null};
       if(url==='/install-qr')return {ok:true,blob:async()=>null};
