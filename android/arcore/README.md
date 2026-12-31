@@ -37,4 +37,4 @@ javac --release 11 -d "$out" src/debug/java/com/gta6/ifruit/ArMotion.java tests/
 java -cp "$out" com.gta6.ifruit.ArMotionTest
 ```
 
-The tests cover displacement, deadband, sensor gaps, invalid input and tracking resets. The debug APK has been compiled and its manifest and signature checked. Physical AR tracking, required service installation, camera permission handling and gesture direction still need verification on supported hardware.
+The tests cover displacement, deadband, sensor gaps, invalid input and tracking resets. The debug APK has been compiled and its manifest and signature checked. See the [virtual camera results](../../docs/live-110.md#arcore-virtual-camera) for permission, movement and shutdown checks. The emulator continued to send pan input at rest. Physical drift, gesture direction and the service installation flow still need checks on a supported handset.

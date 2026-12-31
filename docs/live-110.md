@@ -93,6 +93,26 @@ We repeated the moving grid check in both games with the rebuilt relay and signe
 
 The Android status query and display sampling ran independently. Each time is an observation in a single emulator run. Only the transport test deliberately stalled the connection.
 
+## ARCore virtual camera
+
+On December 31 we ran the optional [AR preview](../android/arcore/) based on build 75 with ARCore 1.58.0, an Android 13 x86-64 AOSP image and Android Emulator 36.3.10. We used the emulator’s rear VirtualScene camera and disabled the front camera. A simulated game received aim commands through the native relay on camera route 49 with the regular gyro off. This check used no physical camera.
+
+Denying permission left the camera off. Granting it also left the camera off until a fresh opt-in. We opened three sessions. **Stop**, leaving the app and changing away from the game camera each closed the virtual camera. Returning to the app required another opt-in.
+
+In the first run the horizontal movements panned in the expected direction. Both vertical movements produced negative vertical input. We repeated the test with three seconds to settle, two seconds at rest and a pause between movements. Each movement requested 0.20 m/s for about one second. The [148 recorded commands](camera-ar-emulator.csv) use local receipt times relative to each movement. The table sums input during the movement and the next 0.8 seconds. The CSV also includes the next 1.2 seconds of rest.
+
+| Virtual movement | Horizon lock | Commands | Horizontal input | Vertical input |
+| --- | --- | ---: | ---: | ---: |
+| Right | Off | 11 | 112.13 | −15.58 |
+| Left | Off | 12 | −358.67 | −25.77 |
+| Up | Off | 12 | 138.86 | −165.77 |
+| Down | Off | 11 | 132.09 | 96.36 |
+| Depth | Off | 13 | 135.83 | −68.53 |
+| Right | On | 17 | 177.34 | 0 |
+| Up | On | 10 | 89.70 | 0 |
+
+The second run got all four directions right. Horizon lock held vertical input at zero across all 47 commands in the two locked movements and their pauses. **Drift remains unresolved.** Before the first movement, the two-second rest alone produced 15 commands totalling 84.16 horizontally and −34.18 vertically. Depth movement produced unwanted pan. Test a stationary physical handset and deliberate movements before relying on AR for a shot.
+
 ## Additional compatibility checks
 
 On this branch, `bash scripts/check.sh --mod-replays` passed all five optional VISE cases, including ViceGarage startup and the Grand Land Lord adapter. The local replay also exercised the VISE phone protocol, generic notification signal and ViceNet scripts for versions 2.2.3, 2.2.40 and 2.3.2. These checks used [local test inputs](development.md#replay-pengvin-phone-mods) without an active game or ViceNet service.
