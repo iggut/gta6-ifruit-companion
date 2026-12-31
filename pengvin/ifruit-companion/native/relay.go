@@ -347,7 +347,7 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 
 func companionRoute(method, path string) bool {
 	switch path {
-	case "/api/ws", "/api/status", "/api/handset", "/stream", "/api/gallery", "/api/gallery/photo":
+	case "/api/ws", "/api/status", "/api/handset", "/api/gps/tile", "/api/gps/icon", "/stream", "/api/gallery", "/api/gallery/photo":
 		return method == "GET"
 	case "/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config", "/api/unpair", "/api/quick/messages":
 		return method == "POST"

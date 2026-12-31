@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Rasterizes 256×256 PNG map tiles directly from the title's in-game vector
+//! geometry (`gps_shapes`) and road graph (`gps_world`).
+//!
+//! Adapted from mavis140/phone-maps `src/draw.rs` and `src/mosaic.rs`
+//! (7a4327e, GPL-3.0-or-later). Balanced for bright phone OLED screens.
+use super::{
+    shapes::{self, Area, Shapes, Square, UNIT},
+    world::{Road, World},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
+
+pub(super) const SIDE: usize = 256;
+const FINE: usize = 2;
+const WIDE: usize = SIDE * FINE;
+pub(super) const MIN_ZOOM: i32 = -2;
+pub(super) const MAX_ZOOM: i32 = 5;
+pub(super) const MAX_TILE_COORD: i32 = 256;
+pub(super) const MAX_PNG_BYTES: usize = 256 * 1024;
+const LRU_LIMIT: usize = 64;
+
+pub(super) type Rgb = [f32; 3];
+pub(super) type TileKey = (i32, i32, i32);
+
+/// Balanced OLED lift (phone-maps used 1.4x for the dim 3D in-game phone screen;
+/// 1.12x keeps the pause-map palette crisp and vibrant on Android without clipping).
+const fn oled_ch(v: f32) -> f32 {
+    let scaled = v * 1.12;
+    if scaled > 255. { 255. } else { scaled }
+}
+const fn oled(c: Rgb) -> Rgb {
+    [oled_ch(c[0]), oled_ch(c[1]), oled_ch(c[2])]
+}
+
+pub(super) const ROAD: Rgb = oled([165., 165., 173.]);
+pub(super) const PATH: Rgb = oled([155., 155., 164.]);
+const PARK: Rgb = oled([102., 146., 127.]);
+const DEEP: Rgb = oled([66., 146., 173.]);
+
+pub(super) fn colour(layer: u8, code: u16) -> Rgb {
+    match (layer, code) {
+        (shapes::WATER, 0x0a00) => oled([94., 158., 182.]),
+        (shapes::WATER, 0x1400) => oled([86., 157., 181.]),
+        (shapes::WATER, 0x1e00) => oled([64., 144., 171.]),
+        (shapes::WATER, _) => DEEP,
+        (shapes::LAND, 0x0005 | 0x0003) => PARK,
+        (shapes::LAND, 0x1e05) => oled([174., 163., 130.]),
+        (shapes::LAND, 0x0a05) => oled([116., 150., 130.]),
+        (shapes::LAND, 0x1405) => oled([118., 143., 122.]),
+        (shapes::LAND, 0x3205) => oled([158., 153., 138.]),
+        (shapes::LAND, _) => oled([146., 151., 158.]),
+        (shapes::ROADS, 0x1428) => PATH,
+        (shapes::ROADS, 0x2800) => oled([171., 162., 141.]),
+        (shapes::ROADS, 0x001e) => oled([169., 171., 169.]),
+        (shapes::ROADS, _) => ROAD,
+        (_, 0x1405) => oled([114., 133., 161.]),
+        (_, 0x3c05) => oled([155., 165., 180.]),
+        (_, 0x0a00) => oled([94., 158., 182.]),
+        (_, 0x2800) => oled([146., 151., 158.]),
+        _ => oled([133., 150., 172.]),
+    }
+}
+
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn line(pixels: &mut [Rgb], wide: usize, a: [f32; 2], b: [f32; 2], half: f32, colour: Rgb) {
+    if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
+        return;
+    }
+    let reach = half + 1.;
+    let span = |u: f32, v: f32, most: usize| {
+        (u.min(v) - reach).max(0.) as usize..((u.max(v) + reach).max(0.) as usize + 1).min(most)
+    };
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let long = (dx * dx + dy * dy).max(1e-6);
+    let height = pixels.len() / wide;
+    for y in span(a[1], b[1], height) {
+        for x in span(a[0], b[0], wide) {
+            let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
+            let t = ((px * dx + py * dy) / long).clamp(0., 1.);
+            let cover = (half - (px - t * dx).hypot(py - t * dy) + 0.5).clamp(0., 1.);
+            if cover > 0. {
+                let p = &mut pixels[y * wide + x];
+                *p = mix(*p, colour, cover);
+            }
+        }
+    }
+}
+
+fn pixel_size(z: i32) -> f32 {
+    2f32.powi(z)
+}
+
+pub(super) fn tile_area((z, x, y): TileKey) -> Area {
+    let span = SIDE as f32 * pixel_size(z);
+    [
+        x as f32 * span,
+        y as f32 * span,
+        (x + 1) as f32 * span,
+        (y + 1) as f32 * span,
+    ]
+}
+
+pub(super) fn valid_key(z: i32, x: i32, y: i32) -> bool {
+    (MIN_ZOOM..=MAX_ZOOM).contains(&z) && x.abs() <= MAX_TILE_COORD && y.abs() <= MAX_TILE_COORD
+}
+
+fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
+    let fine = pixel_size(id.0) / FINE as f32;
+    let a = tile_area(id);
+    let (left, top) = (a[0], a[3]);
+    let mut seen = vec![(0u16, f32::MIN); WIDE * WIDE];
+    let mut colours: Vec<(Rgb, bool)> = vec![(colour(shapes::WATER, 0x2800), false)];
+    let mut numbers = HashMap::new();
+    for s in squares {
+        let lift = if s.layer == shapes::ROADS { 0.6 } else { 0. };
+        for shape in &s.shapes {
+            let corners: Vec<[f32; 3]> = shape
+                .corners
+                .iter()
+                .map(|c| {
+                    [
+                        (s.middle[0] + f32::from(c.x) * UNIT - left) / fine,
+                        (top - s.middle[1] - f32::from(c.y) * UNIT) / fine,
+                        f32::from(c.z) * UNIT + lift,
+                    ]
+                })
+                .collect();
+            for (f, code) in &shape.faces {
+                let n = *numbers.entry((s.layer, *code)).or_insert_with(|| {
+                    colours.push((colour(s.layer, *code), s.layer >= shapes::BUILDINGS));
+                    colours.len() as u16 - 1
+                });
+                face(&mut seen, f.map(|c| corners[usize::from(c)]), n);
+            }
+        }
+    }
+    let mut lines: Vec<Rgb> = Vec::new();
+    if !roads.is_empty() {
+        lines = seen.iter().map(|s| colours[usize::from(s.0)].0).collect();
+        for (small, col) in [(true, PATH), (false, ROAD)] {
+            for r in roads.iter().filter(|r| r.small == small) {
+                let place = |p: [f32; 2]| [(p[0] - left) / fine, (top - p[1]) / fine];
+                line(&mut lines, WIDE, place(r.a), place(r.b), (r.half / fine).max(1.), col);
+            }
+        }
+    }
+    let fine_at = |i: usize| -> Rgb {
+        let (n, z) = seen[i];
+        let (mut c, building) = colours[usize::from(n)];
+        if !lines.is_empty() {
+            c = lines[i];
+        }
+        if building {
+            let edge = |j: usize| seen.get(j).is_some_and(|s| s.1 < z - 1.5);
+            if (i % WIDE + 1 < WIDE && edge(i + 1)) || edge(i + WIDE) {
+                c = c.map(|v| v * 0.86);
+            }
+        }
+        c
+    };
+    let mut rgba = Vec::with_capacity(SIDE * SIDE * 4);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let mut sum = [0f32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let c = fine_at((y * FINE + dy) * WIDE + x * FINE + dx);
+                sum = std::array::from_fn(|i| sum[i] + c[i]);
+            }
+            for ch in sum {
+                rgba.push((ch / 4. + 0.5).clamp(0., 255.) as u8);
+            }
+            rgba.push(255);
+        }
+    }
+    rgba
+}
+
+fn face(seen: &mut [(u16, f32)], c: [[f32; 3]; 3], n: u16) {
+    let most = |i: usize| c.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
+    let least = |i: usize| c.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+    let wide = WIDE as f32;
+    if most(0) < 0. || most(1) < 0. || least(0) >= wide || least(1) >= wide {
+        return;
+    }
+    let turn = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[2][0] - c[0][0]);
+    if turn.abs() < 1e-6 {
+        return;
+    }
+    let slope = |i: usize| {
+        ((c[1][2] - c[0][2]) * (c[2][i] - c[0][i]) - (c[2][2] - c[0][2]) * (c[1][i] - c[0][i]))
+            / turn
+    };
+    let (zx, zy) = (slope(1), -slope(0));
+    let y0 = (least(1) - 0.5).ceil().max(0.) as usize;
+    let y1 = ((most(1) - 0.5).floor() + 1.).clamp(0., wide) as usize;
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let (mut from, mut to) = (f32::MAX, f32::MIN);
+        for i in 0..3 {
+            let (a, b) = (c[i], c[(i + 1) % 3]);
+            if (a[1] <= py) != (b[1] <= py) {
+                let x = a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                from = from.min(x);
+                to = to.max(x);
+            }
+        }
+        let x0 = (from - 0.5).ceil().max(0.) as usize;
+        let x1 = (to - 0.5).ceil().clamp(0., wide) as usize;
+        for x in x0..x1.max(x0) {
+            let z = c[0][2] + (x as f32 + 0.5 - c[0][0]) * zx + (py - c[0][1]) * zy;
+            let s = &mut seen[y * WIDE + x];
+            if z >= s.1 - 0.02 {
+                *s = (n, z);
+            }
+        }
+    }
+}
+
+pub(super) fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    Some(out)
+}
+
+fn missing_road_areas(area: Area, shapes: &Shapes) -> Vec<Area> {
+    let mut missing = Vec::new();
+    for i in 0..shapes::SQUARES {
+        let sa = shapes::place(i);
+        if sa[0] < area[2]
+            && sa[2] > area[0]
+            && sa[1] < area[3]
+            && sa[3] > area[1]
+            && !shapes.has(shapes::ROADS, i)
+        {
+            missing.push(sa);
+        }
+    }
+    missing
+}
+
+#[derive(Default)]
+pub(super) struct TileCache {
+    entries: HashMap<(u64, TileKey), Vec<u8>>,
+    order: VecDeque<(u64, TileKey)>,
+}
+
+impl TileCache {
+    pub(super) fn render(
+        &mut self,
+        rev: u64,
+        key: TileKey,
+        shapes: &Shapes,
+        world: &World,
+    ) -> Option<Vec<u8>> {
+        if !valid_key(key.0, key.1, key.2) {
+            return None;
+        }
+        let cache_key = (rev, key);
+        if let Some(png) = self.entries.get(&cache_key) {
+            return Some(png.clone());
+        }
+        let area = tile_area(key);
+        let sq = shapes.within(area);
+        let mut fallback_roads = Vec::new();
+        let gaps = missing_road_areas(area, shapes);
+        if !gaps.is_empty() && !world.is_empty() {
+            for r in world.roads(area) {
+                let mid = [(r.a[0] + r.b[0]) * 0.5, (r.a[1] + r.b[1]) * 0.5];
+                if gaps
+                    .iter()
+                    .any(|g| mid[0] >= g[0] && mid[0] < g[2] && mid[1] >= g[1] && mid[1] < g[3])
+                {
+                    fallback_roads.push(r);
+                }
+            }
+        }
+        if sq.is_empty() && fallback_roads.is_empty() {
+            return None;
+        }
+        let rgba = paint_rgba(key, &sq, &fallback_roads);
+        let png = encode_png(SIDE as u32, SIDE as u32, &rgba)?;
+        if png.len() > MAX_PNG_BYTES {
+            return None;
+        }
+        if self.order.len() >= LRU_LIMIT
+            && let Some(old) = self.order.pop_front()
+        {
+            self.entries.remove(&old);
+        }
+        self.order.push_back(cache_key);
+        self.entries.insert(cache_key, png.clone());
+        Some(png)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn higher_layer_covers_lower_and_renders_valid_png() {
+        let mut shapes = Shapes::default();
+        assert!(shapes.take(
+            shapes::LAND,
+            267,
+            0x20000,
+            Some(vec![shapes::tests::flat([-500., -500., 500., 500.], 1., 0x2805)])
+        ));
+        assert!(shapes.take(
+            shapes::BUILDINGS,
+            267,
+            0x30000,
+            Some(vec![shapes::tests::flat([-100., -100., 100., 100.], 12., 5)])
+        ));
+        let world = World::default();
+        let sq = shapes.within(tile_area((0, 5, 0)));
+        assert!(!sq.is_empty());
+        let mut cache = TileCache::default();
+        // Square 267 middle is around (1536, 512) -> tile (z=0, x=6, y=2) spans [1536,1792]x[512,768]
+        let area = shapes::place(267);
+        let cx = ((area[0] + area[2]) / 2. / 256.).floor() as i32;
+        let cy = ((area[1] + area[3]) / 2. / 256.).floor() as i32;
+        let png = cache.render(1, (0, cx, cy), &shapes, &world).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.len() <= MAX_PNG_BYTES);
+        // Empty ocean square with no shapes or roads returns None.
+        assert!(cache.render(1, (0, -200, -200), &shapes, &world).is_none());
+        assert!(!valid_key(99, 0, 0));
+        assert!(!valid_key(0, 999, 0));
+    }
+}

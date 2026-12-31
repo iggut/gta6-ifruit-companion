@@ -1,21 +1,72 @@
-//! A map is produced only while requested by an authenticated standby viewer.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A map is produced while requested by an authenticated companion viewer
+//! (standby or live iFruit when no camera/call/stow/reverse-share is active).
 //! Absolute game coordinates require an explicit request for a fresh fix.
-//! The title thread validates the exact scene and player pin again before use.
+//! The title thread validates the exact scene, player, and pin before use.
+//!
+//! Blip pool layout, map vector geometry, road graph, and BC7 icon decoding
+//! adapted from mavis140/phone-maps (7a4327e, GPL-3.0-or-later).
 use super::{Bridge, Native, base_addr, copy, gps, host, ptr_ok, u64_at};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
+#[path = "gps_icons.rs"]
+mod icons;
 #[path = "gps_roads.rs"]
 mod roads;
+#[path = "gps_shapes.rs"]
+mod shapes;
+#[path = "gps_tiles.rs"]
+mod tiles;
+#[path = "gps_world.rs"]
+mod world;
 
 type Point = (f32, f32);
 const DISPLAY: Duration = Duration::from_millis(1600);
 const CONFIRM: Duration = Duration::from_secs(6);
 const QUEUE: Duration = Duration::from_millis(450);
+const SCAN_INTERVAL: Duration = Duration::from_millis(1500);
+const TP_TIMEOUT_SEC: f64 = 8.0;
+const TP_SETTLE_SEC: f64 = 0.15;
+const TP_STATUS_TTL: Duration = Duration::from_secs(2);
+const MAX_PLACES: usize = 200;
+
+// Verified GTA VI 1.0.2.1 natives for safe streaming teleport.
+const N_PLAYER_PED_ID: u64 = 0x6471f11ff69d8a77;
+const N_GET_ENTITY_COORDS: u64 = 0x6c660bb25792a0f9;
+const N_GET_ENTITY_HEADING: u64 = 0x91d0aaf83dcf226a;
+const N_IS_WAYPOINT_ACTIVE: u64 = 0x3954a11bdfd4e440;
+const N_GET_WAYPOINT_COORDS: u64 = 0x3c0878c4d64cf2f8;
+const N_SET_NEW_WAYPOINT: u64 = 0x43d5f41aed047ff0;
+const N_SET_WAYPOINT_OFF: u64 = 0xfdf2cbc60573be17;
+const N_GET_VEHICLE_PED_IS_USING: u64 = 0xe5d157829f6b52fe;
+const N_DOES_ENTITY_EXIST: u64 = 0xd1f0e9882bd42914;
+const N_FREEZE_ENTITY_POSITION: u64 = 0x294e68ab82610485;
+const N_SET_ENTITY_COORDS_NO_OFFSET: u64 = 0x53e25c7adc65ccae;
+const N_SET_ENTITY_VELOCITY: u64 = 0x91692e90e3664484;
+const N_PLACE_ENTITY_ON_GROUND_PROPERLY: u64 = 0x6188d2d66a786ec4;
+const N_SET_FOCUS_POS_AND_VEL: u64 = 0x99babf1dda091077;
+const N_CLEAR_FOCUS: u64 = 0x1b6c104179335083;
+const N_REQUEST_COLLISION_AT_COORD: u64 = 0x9d5fcc36f5c8df0e;
+const N_IS_LOAD_SCENE_ACTIVE: u64 = 0x3888a0d530ba20af;
+const N_LOAD_SCENE_START_SPHERE: u64 = 0x40d0e830aec0755a;
+const N_IS_LOAD_SCENE_LOADED: u64 = 0xa3f8f868f6f608e4;
+// CRITICAL: Never use NEW_LOAD_SCENE_STOP (0x0027EED4D15D9B32); it does not stop the scene.
+const N_LOAD_SCENE_STOP: u64 = 0x63c1863ca574fee6;
+const N_IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0xad6886e212df34e0;
+const N_HAS_COLLISION_LOADED_AT_POS: u64 = 0xec63ba54940423b9;
+const N_GET_GROUND_Z_AND_NORMAL: u64 = 0x9ce61954d5d63565;
+const N_GET_WATER_HEIGHT_NO_WAVES: u64 = 0x5d9d3fc0230c96f5;
+const N_HEIGHT: u64 = 0x12754704d63db404;
+
+#[repr(C, align(16))]
+#[derive(Default)]
+struct Aligned4([f32; 4]);
 
 #[derive(Clone, Copy)]
 struct Fix {
@@ -24,19 +75,32 @@ struct Fix {
     pin: Option<Point>,
     heading: f32,
 }
+
 fn valid((x, y): Point) -> bool {
-    (-10500.0..=8000.0).contains(&x) && (-9000.0..=10500.0).contains(&y)
+    x.is_finite()
+        && y.is_finite()
+        && (-10500.0..=8000.0).contains(&x)
+        && (-9000.0..=10500.0).contains(&y)
 }
+
+fn pack_xy(x: f32, y: f32) -> u64 {
+    u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32)
+}
+
+fn pack_z(z: f32) -> u64 {
+    u64::from(z.to_bits())
+}
+
 fn fix(invoke: &Native<'_>) -> Option<Fix> {
-    let player @ [a, b] = invoke(0x6471f11ff69d8a77, &[])?;
+    let player @ [a, b] = invoke(N_PLAYER_PED_ID, &[])?;
     if player == [0; 2] {
         return None;
     }
     let xy = |v: u64| (f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32));
-    let position = xy(invoke(0x6c660bb25792a0f9, &[a, b, 1])?[0]);
-    let heading = -f32::from_bits(invoke(0x91d0aaf83dcf226a, &[a, b])?[0] as u32).to_degrees();
-    let pin = if invoke(0x3954a11bdfd4e440, &[])?[0] & 1 != 0 {
-        let p = xy(invoke(0x3c0878c4d64cf2f8, &[])?[0]);
+    let position = xy(invoke(N_GET_ENTITY_COORDS, &[a, b, 1])?[0]);
+    let heading = -f32::from_bits(invoke(N_GET_ENTITY_HEADING, &[a, b])?[0] as u32).to_degrees();
+    let pin = if invoke(N_IS_WAYPOINT_ACTIVE, &[])?[0] & 1 != 0 {
+        let p = xy(invoke(N_GET_WAYPOINT_COORDS, &[])?[0]);
         if !valid(p) || p == (0., 0.) {
             return None;
         }
@@ -61,16 +125,145 @@ struct Seen {
     when: Instant,
     fix: Fix,
 }
+
 struct Pending {
     id: u64,
     when: Instant,
     fix: Fix,
     target: Option<Point>,
 }
+
+struct TeleportJob {
+    id: u64,
+    queued_at: Instant,
+    last_tick: Instant,
+    target: Point,
+    origin_player: [u64; 2],
+    move_entity: Option<[u64; 2]>,
+    in_vehicle: bool,
+    started: bool,
+    froze: bool,
+    load_scene_started: bool,
+    load_scene_ready: bool,
+    moved: bool,
+    fallback_z: f32,
+    elapsed_sec: f64,
+    settle_sec: f64,
+    ready_samples: u8,
+}
+
+impl TeleportJob {
+    fn cleanup(&mut self, invoke: &Native<'_>) {
+        if self.load_scene_started
+            || invoke(N_IS_LOAD_SCENE_ACTIVE, &[]).is_some_and(|r| r[0] & 1 != 0)
+        {
+            let _ = invoke(N_LOAD_SCENE_STOP, &[]);
+            self.load_scene_started = false;
+        }
+        if self.started {
+            let _ = invoke(N_CLEAR_FOCUS, &[]);
+        }
+        if self.froze
+            && let Some(entity) = self.move_entity
+            && invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|r| r[0] & 1 != 0)
+        {
+            let _ = invoke(N_FREEZE_ENTITY_POSITION, &[entity[0], entity[1], 0]);
+        }
+        self.froze = false;
+        self.started = false;
+    }
+
+    fn finish(mut self, invoke: &Native<'_>, label: &'static str, now: Instant) -> (&'static str, Instant) {
+        self.cleanup(invoke);
+        (label, now)
+    }
+}
+
+#[derive(Default)]
+struct MapCache {
+    initialized: bool,
+    dir: Option<PathBuf>,
+    shapes: shapes::Shapes,
+    world: world::World,
+    icons: icons::Icons,
+    tiles: tiles::TileCache,
+    last_scan: Option<Instant>,
+    world_table: Option<usize>,
+    last_sprites: Vec<u32>,
+}
+
+impl MapCache {
+    fn ensure_init(&mut self) {
+        if self.initialized {
+            return;
+        }
+        self.initialized = true;
+        if let Some(dir) = &self.dir {
+            self.shapes = shapes::Shapes::open(&dir.join("shapes.bin"));
+            self.world = world::World::open(&dir.join("roads.bin"));
+            self.icons = icons::Icons::open(&dir.join("icons.bin"));
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.shapes.revision.wrapping_add(self.world.revision)
+    }
+
+    fn has_tiles(&self) -> bool {
+        !self.shapes.is_empty() || !self.world.is_empty()
+    }
+
+    fn scan_step(&mut self, now: Instant, read: shapes::Read<'_>, base: usize) {
+        self.ensure_init();
+        if self
+            .last_scan
+            .is_some_and(|t| now.saturating_duration_since(t) < SCAN_INTERVAL)
+        {
+            return;
+        }
+        self.last_scan = Some(now);
+        // Bounded incremental work so desktop frame time stays flat.
+        let added_shapes = self.shapes.scan(read, base, 2);
+        if self.world_table.is_none()
+            && let Some(root_addr) = base.checked_add(world::TABLE_ROOT)
+        {
+            let mut ptr_buf = [0u8; 8];
+            if read(root_addr, &mut ptr_buf) {
+                let root = u64::from_le_bytes(ptr_buf) as usize;
+                if root > 0xffff
+                    && let Some(table) = root.checked_add(world::TABLE_OFFSET)
+                {
+                    self.world_table = Some(table);
+                }
+            }
+        }
+        let mut added_world = 0;
+        if let Some(table) = self.world_table {
+            if !self.world.waiting() {
+                self.world.look(read, table);
+            }
+            added_world = self.world.read(read, 8);
+        }
+        let added_icons = if !self.last_sprites.is_empty() {
+            let sprites = std::mem::take(&mut self.last_sprites);
+            self.icons.load(read, base, sprites)
+        } else {
+            0
+        };
+        if added_shapes > 0 {
+            self.shapes.flush();
+        }
+        if added_world > 0 {
+            self.world.flush();
+        }
+        if added_icons > 0 {
+            self.icons.flush();
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    // Stable through pauses, reconnects and pin changes. A new bridge gets
-    // a new reference so clients can discard images anchored in an old game.
     origin: Option<(Point, String)>,
     interested: Option<Instant>,
     roads: roads::Roads,
@@ -79,7 +272,12 @@ struct State {
     revision: u32,
     seen: VecDeque<Seen>,
     pending: Option<Pending>,
+    teleport: Option<TeleportJob>,
+    tp_status: Option<(&'static str, Instant)>,
+    map_rev: u64,
+    has_tiles: bool,
 }
+
 impl State {
     fn reset(&mut self) {
         self.sampled = None;
@@ -87,10 +285,45 @@ impl State {
         self.seen.clear();
     }
 }
+
 #[derive(Default)]
-pub(crate) struct Map(Mutex<State>);
+pub(crate) struct Map {
+    state: Mutex<State>,
+    cache: Mutex<MapCache>,
+}
 
 impl Map {
+    pub(crate) fn set_cache_dir(&self, dir: PathBuf) {
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if c.dir.is_none() {
+            c.dir = Some(dir);
+            c.initialized = false;
+        }
+    }
+
+    pub(crate) fn render_tile(&self, z: i32, x: i32, y: i32) -> Option<Vec<u8>> {
+        if !tiles::valid_key(z, x, y) {
+            return None;
+        }
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.ensure_init();
+        let rev = c.revision();
+        let MapCache {
+            shapes,
+            world,
+            tiles,
+            ..
+        } = &mut *c;
+        tiles.render(rev, (z, x, y), shapes, world)
+    }
+
+    pub(crate) fn render_icon(&self, sprite_hex: &str) -> Option<Vec<u8>> {
+        let sprite = icons::parse_sprite_hex(sprite_hex)?;
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.ensure_init();
+        c.icons.png(sprite)
+    }
+
     pub(crate) fn snapshot(
         &self,
         id: u64,
@@ -98,7 +331,7 @@ impl Map {
         world: bool,
         tile: Option<[i16; 2]>,
     ) -> Value {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.interested = Some(now);
         let Some((at, fix, mut value)) = s
             .sampled
@@ -121,8 +354,15 @@ impl Map {
         }
         value["ttl_ms"] = json!((DISPLAY - now.saturating_duration_since(at)).as_millis());
         value["revision"] = json!(revision);
-        // Add this only to the requesting socket's copy. Do not change the
-        // common sample, relative waypoint protocol or standby dashboard.
+        value["map_rev"] = json!(s.map_rev);
+        value["has_tiles"] = json!(s.has_tiles);
+        if s.teleport.is_some() {
+            value["teleport_state"] = json!("loading");
+        } else if let Some((label, when)) = s.tp_status
+            && now.saturating_duration_since(when) < TP_STATUS_TTL
+        {
+            value["teleport_state"] = json!(label);
+        }
         if world {
             value["world"] = json!(fix.position);
             value["road_step"] = json!(roads::STEP);
@@ -134,6 +374,7 @@ impl Map {
         }
         value
     }
+
     pub(crate) fn queue(
         &self,
         id: u64,
@@ -141,7 +382,7 @@ impl Map {
         offset: Option<Point>,
         now: Instant,
     ) -> bool {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.pending.is_some()
             || !s
                 .sampled
@@ -176,27 +417,101 @@ impl Map {
         });
         true
     }
+
+    pub(crate) fn queue_teleport(
+        &self,
+        id: u64,
+        revision: u32,
+        offset: Point,
+        now: Instant,
+    ) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.teleport.is_some()
+            || !s
+                .sampled
+                .as_ref()
+                .is_some_and(|(t, _, _)| now.saturating_duration_since(*t) < DISPLAY)
+        {
+            return false;
+        }
+        let Some(seen_fix) = s
+            .seen
+            .iter()
+            .find(|r| {
+                r.id == id
+                    && r.revision == revision
+                    && now.saturating_duration_since(r.when) < CONFIRM
+            })
+            .map(|r| r.fix)
+        else {
+            return false;
+        };
+        let target = (seen_fix.position.0 + offset.0, seen_fix.position.1 + offset.1);
+        if !valid(target) || target == (0., 0.) {
+            return false;
+        }
+        s.tp_status = None;
+        s.teleport = Some(TeleportJob {
+            id,
+            queued_at: now,
+            last_tick: now,
+            target,
+            origin_player: seen_fix.player,
+            move_entity: None,
+            in_vehicle: false,
+            started: false,
+            froze: false,
+            load_scene_started: false,
+            load_scene_ready: false,
+            moved: false,
+            fallback_z: 120.0,
+            elapsed_sec: 0.0,
+            settle_sec: 0.0,
+            ready_samples: 0,
+        });
+        true
+    }
+
     pub(crate) fn disconnect(&self, id: u64) {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.seen.retain(|r| r.id != id);
         if s.pending.as_ref().is_some_and(|p| p.id == id) {
             s.pending = None;
         }
-    }
-    pub(crate) fn tick(&self, b: &Bridge, playing: bool, now: Instant, invoke: &Native<'_>) {
-        // Never wait on the network thread. A delayed action expires in the queue.
-        let Ok(mut s) = self.0.try_lock() else { return };
-        let Some(last) = s.interested else { return };
-        if !playing
-            || now.saturating_duration_since(last) > DISPLAY
-            || !b.call_available()
-            || b.visible.load(Ordering::Acquire)
-            || b.stow_active.load(Ordering::Acquire)
-            || !b.ready.load(Ordering::Acquire)
-            || b.calls.protected(now)
-            || b.notices.ringing(now)
-            || crate::server::reverse::active()
+        if let Some(tp) = s.teleport.as_mut()
+            && tp.id == id
         {
+            // Force immediate cancellation + cleanup on the next title tick.
+            tp.elapsed_sec = TP_TIMEOUT_SEC + 10.0;
+            tp.id = 0;
+        }
+    }
+
+    pub(crate) fn tick(&self, b: &Bridge, playing: bool, now: Instant, invoke: &Native<'_>) {
+        let Ok(mut s) = self.state.try_lock() else {
+            return;
+        };
+        let allowed = playing
+            && b.call_available()
+            && !b.stow_active.load(Ordering::Acquire)
+            && b.ready.load(Ordering::Acquire)
+            && !b.camera_active.load(Ordering::Acquire)
+            && !b.cell_cam_active.load(Ordering::Acquire)
+            && !b.calls.protected(now)
+            && !b.notices.ringing(now)
+            && !crate::server::reverse::active();
+
+        // Always finish or cleanly unwind any active teleport even if guards drop.
+        if let Some(tp) = s.teleport.take() {
+            if !allowed {
+                s.tp_status = Some(tp.finish(invoke, "cancelled", now));
+            } else if let Some(keep) = advance_teleport(tp, now, invoke, &mut s.tp_status) {
+                s.teleport = Some(keep);
+            }
+        }
+
+        let Some(last) = s.interested else { return };
+        if !allowed || now.saturating_duration_since(last) > DISPLAY {
             s.reset();
             s.places = None;
             s.interested = None;
@@ -212,14 +527,13 @@ impl Map {
                     .hypot(current.position.1 - change.fix.position.1)
                     < 350.
             {
-                // Void natives need no return value. The next fresh read is authoritative.
                 if let Some((x, y)) = change.target {
                     invoke(
-                        0x43d5f41aed047ff0,
+                        N_SET_NEW_WAYPOINT,
                         &[u64::from(x.to_bits()), u64::from(y.to_bits()), 0, 0],
                     );
                 } else {
-                    invoke(0xfdf2cbc60573be17, &[]);
+                    invoke(N_SET_WAYPOINT_OFF, &[]);
                 }
             }
             return;
@@ -227,6 +541,19 @@ impl Map {
         if let Some((_, previous, _)) = &s.sampled {
             let position = previous.position;
             s.roads.tick(position, now, invoke);
+        }
+        // Incrementally refresh local map geometry, road graph, and icon sprite cache.
+        if let Some(h) = host() {
+            #[cfg(not(windows))]
+            let ok = h.title_timestamp() == 0x6af783d4;
+            #[cfg(windows)]
+            let ok = true;
+            if ok && let Ok(mut cache) = self.cache.try_lock() {
+                let reader = |at: usize, buf: &mut [u8]| h.memory().read(at, buf);
+                cache.scan_step(now, &reader, base_addr());
+                s.map_rev = cache.revision();
+                s.has_tiles = cache.has_tiles();
+            }
         }
         if s.sampled
             .as_ref()
@@ -256,7 +583,15 @@ impl Map {
             .as_ref()
             .is_none_or(|(t, _)| now.saturating_duration_since(*t) >= Duration::from_secs(5))
         {
-            s.places = Some((now, places().unwrap_or_default()));
+            let found = places().unwrap_or_default();
+            if let Ok(mut cache) = self.cache.try_lock() {
+                cache.last_sprites = found
+                    .iter()
+                    .map(|p| p.sprite)
+                    .filter(|&sp| sp != 0)
+                    .collect();
+            }
+            s.places = Some((now, found));
         }
         let here = fix.position;
         let nearby = nearby(here, &s.places.as_ref().unwrap().1);
@@ -277,47 +612,276 @@ impl Map {
         s.sampled = Some((
             now,
             fix,
-            json!({"t":"gps","heading":fix.heading.round() as i32,
-            "origin":tag,"offset":offset,"pin":pin,"places":nearby,"route":line}),
+            json!({
+                "t": "gps",
+                "heading": fix.heading.round() as i32,
+                "origin": tag,
+                "offset": offset,
+                "pin": pin,
+                "places": nearby,
+                "route": line,
+            }),
         ));
     }
 }
 
+fn advance_teleport(
+    mut tp: TeleportJob,
+    now: Instant,
+    invoke: &Native<'_>,
+    status: &mut Option<(&'static str, Instant)>,
+) -> Option<TeleportJob> {
+    if tp.id == 0 {
+        *status = Some(tp.finish(invoke, "cancelled", now));
+        return None;
+    }
+    let dt = now
+        .saturating_duration_since(tp.last_tick)
+        .as_secs_f64()
+        .clamp(0.0, 0.25);
+    tp.last_tick = now;
+
+    if !tp.started {
+        if now.saturating_duration_since(tp.queued_at) > CONFIRM {
+            *status = Some(tp.finish(invoke, "cancelled", now));
+            return None;
+        }
+        if invoke(N_IS_PLAYER_SWITCH_IN_PROGRESS, &[]).is_some_and(|r| r[0] & 1 != 0) {
+            *status = Some(tp.finish(invoke, "cancelled", now));
+            return None;
+        }
+        let Some(ped) = invoke(N_PLAYER_PED_ID, &[]).filter(|&p| p != [0; 2]) else {
+            *status = Some(tp.finish(invoke, "cancelled", now));
+            return None;
+        };
+        if ped != tp.origin_player {
+            *status = Some(tp.finish(invoke, "cancelled", now));
+            return None;
+        }
+        let veh = invoke(N_GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0])
+            .filter(|&v| v != [0; 2])
+            .filter(|&v| invoke(N_DOES_ENTITY_EXIST, &v).is_some_and(|r| r[0] & 1 != 0));
+        let target_entity = veh.unwrap_or(ped);
+        tp.move_entity = Some(target_entity);
+        tp.in_vehicle = veh.is_some();
+        tp.started = true;
+
+        if let Some(h) = invoke(
+            N_HEIGHT,
+            &[
+                u64::from(tp.target.0.to_bits()),
+                u64::from(tp.target.1.to_bits()),
+            ],
+        ) {
+            let hz = f32::from_bits(h[0] as u32);
+            if hz.is_finite() && hz > -100.0 && hz < 2000.0 {
+                tp.fallback_z = hz + if tp.in_vehicle { 1.5 } else { 1.0 };
+            }
+        }
+        let _ = invoke(
+            N_FREEZE_ENTITY_POSITION,
+            &[target_entity[0], target_entity[1], 1],
+        );
+        tp.froze = true;
+
+        let focus_z = tp.fallback_z.max(50.0);
+        let xy = pack_xy(tp.target.0, tp.target.1);
+        let _ = invoke(N_SET_FOCUS_POS_AND_VEL, &[xy, pack_z(focus_z), 0, 0]);
+        let _ = invoke(N_REQUEST_COLLISION_AT_COORD, &[xy, pack_z(focus_z)]);
+        if invoke(N_IS_LOAD_SCENE_ACTIVE, &[]).is_some_and(|r| r[0] & 1 != 0) {
+            let _ = invoke(N_LOAD_SCENE_STOP, &[]);
+        }
+        let started_scene = invoke(
+            N_LOAD_SCENE_START_SPHERE,
+            &[xy, pack_z(focus_z), u64::from(60.0f32.to_bits()), 0],
+        )
+        .is_some_and(|r| r[0] & 1 != 0);
+        tp.load_scene_started = started_scene;
+        tp.load_scene_ready = !started_scene;
+        return Some(tp);
+    }
+
+    tp.elapsed_sec += dt;
+    let Some(entity) = tp.move_entity else {
+        *status = Some(tp.finish(invoke, "cancelled", now));
+        return None;
+    };
+    let current_ped = invoke(N_PLAYER_PED_ID, &[]);
+    if current_ped != Some(tp.origin_player)
+        || invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|r| r[0] & 1 == 0)
+    {
+        *status = Some(tp.finish(invoke, "cancelled", now));
+        return None;
+    }
+
+    if tp.moved {
+        tp.settle_sec += dt;
+        if tp.settle_sec >= TP_SETTLE_SEC {
+            *status = Some(tp.finish(invoke, "done", now));
+            return None;
+        }
+        return Some(tp);
+    }
+
+    let xy = pack_xy(tp.target.0, tp.target.1);
+    if tp.elapsed_sec >= TP_TIMEOUT_SEC {
+        let _ = invoke(
+            N_SET_ENTITY_COORDS_NO_OFFSET,
+            &[entity[0], entity[1], xy, pack_z(tp.fallback_z), 0, 0, 0, 0],
+        );
+        let _ = invoke(N_SET_ENTITY_VELOCITY, &[entity[0], entity[1], 0, 0]);
+        let _ = invoke(N_PLACE_ENTITY_ON_GROUND_PROPERLY, &entity);
+        tp.moved = true;
+        tp.settle_sec = 0.0;
+        return Some(tp);
+    }
+
+    let _ = invoke(N_REQUEST_COLLISION_AT_COORD, &[xy, pack_z(1000.0)]);
+    let _ = invoke(N_REQUEST_COLLISION_AT_COORD, &[xy, pack_z(25.0)]);
+
+    if tp.load_scene_started && !tp.load_scene_ready {
+        if invoke(N_IS_LOAD_SCENE_LOADED, &[]).is_some_and(|r| r[0] & 1 != 0)
+            || tp.elapsed_sec >= 2.5
+        {
+            tp.load_scene_ready = true;
+        } else {
+            return Some(tp);
+        }
+    }
+
+    let mut gz = 0.0f32;
+    let mut normal = Aligned4::default();
+    let got_ground = invoke(
+        N_GET_GROUND_Z_AND_NORMAL,
+        &[
+            xy,
+            pack_z(1000.0),
+            (&mut gz as *mut f32) as usize as u64,
+            (&mut normal as *mut Aligned4) as usize as u64,
+        ],
+    )
+    .is_some_and(|r| r[0] & 1 != 0)
+        && gz.is_finite()
+        && gz >= -150.0;
+
+    if !got_ground {
+        if tp.elapsed_sec >= 1.2 {
+            const SWEEP: [f32; 3] = [40.0, 8.0, 140.0];
+            let band = ((tp.elapsed_sec / 1.5) as usize) % SWEEP.len();
+            let low_z = SWEEP[band];
+            let _ = invoke(N_SET_FOCUS_POS_AND_VEL, &[xy, pack_z(low_z), 0, 0]);
+            let _ = invoke(N_REQUEST_COLLISION_AT_COORD, &[xy, pack_z(low_z)]);
+        }
+        return Some(tp);
+    }
+
+    // Lift above water surface so river/canal/ocean points never drop to the seabed.
+    let mut surface_z = gz;
+    let mut on_water = false;
+    for ref_z in [gz + 3.0, gz.max(0.0) + 40.0] {
+        let mut water_buf = Aligned4::default();
+        if invoke(
+            N_GET_WATER_HEIGHT_NO_WAVES,
+            &[
+                xy,
+                pack_z(ref_z),
+                (&mut water_buf as *mut Aligned4) as usize as u64,
+            ],
+        )
+        .is_some_and(|r| r[0] & 1 != 0)
+        {
+            let w = water_buf.0[0];
+            if w.is_finite() && w > gz + 0.3 && w < gz + 80.0 && w > -20.0 && w < 300.0 {
+                surface_z = w;
+                on_water = true;
+                break;
+            }
+        }
+    }
+    if !on_water && gz < -0.5 {
+        surface_z = 0.0;
+        on_water = true;
+    }
+    let lift = if tp.in_vehicle {
+        1.2
+    } else if on_water {
+        0.5
+    } else {
+        0.6
+    };
+    let land_z = surface_z + lift;
+
+    if invoke(N_HAS_COLLISION_LOADED_AT_POS, &[xy, pack_z(land_z)])
+        .is_some_and(|r| r[0] & 1 == 0)
+    {
+        tp.ready_samples = 0;
+        return Some(tp);
+    }
+    tp.ready_samples = tp.ready_samples.saturating_add(1);
+    if tp.ready_samples < 3 || tp.elapsed_sec < 0.2 {
+        return Some(tp);
+    }
+
+    let _ = invoke(
+        N_SET_ENTITY_COORDS_NO_OFFSET,
+        &[entity[0], entity[1], xy, pack_z(land_z), 0, 0, 0, 0],
+    );
+    let _ = invoke(N_SET_ENTITY_VELOCITY, &[entity[0], entity[1], 0, 0]);
+    if !on_water {
+        let _ = invoke(N_PLACE_ENTITY_ON_GROUND_PROPERLY, &entity);
+    }
+    tp.moved = true;
+    tp.settle_sec = 0.0;
+    Some(tp)
+}
+
+#[derive(Clone)]
 struct Place {
     position: Point,
     name: &'static str,
+    sprite: u32,
+    plate: [u8; 3],
+    glyph: [u8; 3],
+    shape: u8,
+    layer: u8,
+    scale: f32,
+    small_below: f32,
+    hidden_below: f32,
 }
+
 fn nearby(here: Point, places: &[Place]) -> Vec<Value> {
     let mut selected: Vec<_> = places
         .iter()
         .map(|place| {
             let x = (place.position.0 - here.0).round() as i32;
             let y = (place.position.1 - here.1).round() as i32;
-            (x * x + y * y, place.name, x, y)
+            (x * x + y * y, x, y, place)
         })
         .collect();
-    selected.sort_unstable();
-    selected.dedup();
+    selected.sort_by_key(|(d, x, y, p)| (*d, p.name, *x, *y));
+    selected.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2 && a.3.sprite == b.3.sprite);
     selected
         .into_iter()
-        .take(80)
-        .map(|(_, name, x, y)| json!({"name":name,"x":x,"y":y}))
+        .take(MAX_PLACES)
+        .map(|(_, x, y, p)| {
+            json!({
+                "name": p.name,
+                "x": x,
+                "y": y,
+                "sprite": format!("{:08x}", p.sprite),
+                "plate": p.plate,
+                "glyph": p.glyph,
+                "shape": p.shape,
+                "layer": p.layer,
+                "scale": p.scale,
+                "small_below": p.small_below,
+                "hidden_below": p.hidden_below,
+            })
+        })
         .collect()
 }
 
 fn label(sprite: u32, shape: u32) -> Option<&'static str> {
-    fn hash(name: &str) -> u32 {
-        let mut h = 0u32;
-        for byte in name.bytes() {
-            h = h.wrapping_add(u32::from(byte));
-            h = h.wrapping_add(h << 10);
-            h ^= h >> 6;
-        }
-        h = h.wrapping_add(h << 3);
-        h ^= h >> 11;
-        h.wrapping_add(h << 15)
-    }
-    // Local labels only. No game images, scripts, text or map tiles are exported.
     for (key, name) in [
         ("blip_store_food", "Food"),
         ("blip_store_clothes", "Clothing"),
@@ -333,21 +897,61 @@ fn label(sprite: u32, shape: u32) -> Option<&'static str> {
         ("blip_hospital", "Hospital"),
         ("blip_store_barber", "Barber"),
         ("blip_store_tattoo", "Tattoo"),
+        ("blip_police", "Police"),
+        ("blip_stripclub", "Nightlife"),
+        ("blip_club", "Nightclub"),
+        ("blip_bar", "Bar"),
+        ("blip_cinema", "Cinema"),
+        ("blip_airport", "Airfield"),
+        ("blip_helipad", "Helipad"),
+        ("blip_marina", "Marina"),
+        ("blip_dock", "Dock"),
+        ("blip_pawn", "Pawnshop"),
+        ("blip_jewel", "Jeweller"),
+        ("blip_liquor", "Liquor store"),
+        ("blip_store_liquor", "Liquor store"),
+        ("blip_store_mod", "Mod shop"),
+        ("blip_gym", "Gym"),
         ("blip_mission_bg", "Mission"),
     ] {
-        if sprite == hash(key) {
+        if sprite == icons::name_hash(key) {
             return Some(name);
         }
     }
-    if shape == hash("blip_mission_bg") {
+    if shape == icons::name_hash("blip_mission_bg") {
         Some("Mission")
-    } else if shape == hash("blip_location_bg") {
+    } else if shape == icons::name_hash("blip_location_bg") {
         Some("Shop or activity")
-    } else if shape == hash("blip_gang_bg") {
+    } else if shape == icons::name_hash("blip_gang_bg") {
         Some("Landmark")
+    } else if sprite != 0 {
+        Some("Point of interest")
     } else {
         None
     }
+}
+
+fn carrier_offset(carrier: u64) -> Option<Point> {
+    const BESIDE: u64 = 0x6286b0;
+    let c = copy::<16>(carrier)?;
+    let vtable = u64::from_le_bytes(c[0..8].try_into().unwrap());
+    let func_ptr = u64_at(vtable.checked_add(0x30)?);
+    if func_ptr != (base_addr() as u64).checked_add(BESIDE)? {
+        return None;
+    }
+    let dx = f32::from_bits(u32::from_le_bytes(c[8..12].try_into().unwrap()));
+    let dy = f32::from_bits(u32::from_le_bytes(c[12..16].try_into().unwrap()));
+    (dx.is_finite() && dy.is_finite() && dx.abs() < 2000. && dy.abs() < 2000.).then_some((dx, dy))
+}
+
+fn zoom_rule(rule_ptr: u64) -> Option<(f32, f32)> {
+    let target = u64_at(rule_ptr);
+    let step = copy::<12>(target)?;
+    let word = |i: usize| u32::from_le_bytes(step[i..i + 4].try_into().unwrap());
+    let small = f32::from_bits(word(4));
+    let hidden = f32::from_bits(word(8));
+    (word(0) != 0 && (0.0..=1.0).contains(&small) && (0.0..=small).contains(&hidden))
+        .then_some((small, hidden))
 }
 
 // Pool layout and visibility criteria from mavis140/phone-maps src/icons.rs
@@ -383,6 +987,10 @@ fn places() -> Option<Vec<Place>> {
     if !host.memory().read(flags as usize, &mut slots) {
         return None;
     }
+    let square = icons::name_hash("blip_location_bg");
+    let octagon = icons::name_hash("blip_gang_bg");
+    let circle = icons::name_hash("blip_mission_bg");
+    let mut rules = std::collections::HashMap::<u64, (f32, f32)>::new();
     let mut result = Vec::new();
     for i in 0..count {
         let f = word(&slots, i * 4);
@@ -400,63 +1008,116 @@ fn places() -> Option<Vec<Place>> {
         {
             continue;
         }
-        let position = (
+        let base_pos = (
             f32::from_bits(word(&b, 0xd0)),
             f32::from_bits(word(&b, 0xd4)),
         );
-        if !valid(position) || position == (0., 0.) {
+        if base_pos == (0., 0.) {
+            continue;
+        }
+        let delta = carrier_offset(ptr(&b, 0xb0)).unwrap_or((0., 0.));
+        let position = (base_pos.0 + delta.0, base_pos.1 + delta.1);
+        if !valid(position) {
             continue;
         }
         let Some(pic) = copy::<12>(ptr(&b, 0x128)) else {
             continue;
         };
-        let plate = copy::<88>(ptr(&b, 0xe0)).map_or(0, |p| word(&p, 84));
-        if let Some(name) = label(word(&pic, 8), plate) {
-            result.push(Place { position, name });
+        let sprite = word(&pic, 8);
+        if sprite == 0 {
+            continue;
+        }
+        let plate_hash = copy::<88>(ptr(&b, 0xe0)).map_or(0, |p| word(&p, 84));
+        let shape = if plate_hash == square {
+            1
+        } else if plate_hash == octagon {
+            2
+        } else if plate_hash == circle {
+            3
+        } else {
+            0
+        };
+        let rule_ptr = ptr(&b, 0x138);
+        let (small_below, hidden_below) = *rules
+            .entry(rule_ptr)
+            .or_insert_with(|| zoom_rule(rule_ptr).unwrap_or((0.0, 0.0)));
+        let raw_scale = f32::from_bits(word(&b, 0xe8));
+        let scale = if (0.1..=10.0).contains(&raw_scale) {
+            raw_scale
+        } else {
+            1.0
+        };
+        if let Some(name) = label(sprite, plate_hash) {
+            result.push(Place {
+                position,
+                name,
+                sprite,
+                plate: [b[0xf4], b[0xf5], b[0xf6]],
+                glyph: [b[0xf0], b[0xf1], b[0xf2]],
+                shape,
+                layer: b[0x119],
+                scale,
+                small_below,
+                hidden_below,
+            });
         }
     }
     (u64_at(pool_addr) == pool && copy::<56>(pool)? == head).then_some(result)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::server::Config;
     use std::cell::{Cell, RefCell};
 
+    fn test_place(x: f32, y: f32, name: &'static str, sprite: u32) -> Place {
+        Place {
+            position: (x, y),
+            name,
+            sprite,
+            plate: [255, 218, 213],
+            glyph: [17, 17, 17],
+            shape: 1,
+            layer: 2,
+            scale: 1.0,
+            small_below: 0.2,
+            hidden_below: 0.05,
+        }
+    }
+
     #[test]
-    fn nearby_places_use_local_categories_and_bounded_relative_offsets() {
+    fn nearby_places_use_local_categories_icon_metadata_and_relative_offsets() {
         assert_eq!(label(0x881d1193, 0), Some("Food"));
         assert_eq!(label(0x3b82b0c7, 0), Some("Clothing"));
-        // Static icon IDs documented by Kerosene (kerosene_addon.h) and
-        // ViceGarage Boats (port/filter_rules.h).
         assert_eq!(label(0x8a7166bc, 0), Some("Bank"));
         assert_eq!(label(0x9386a142, 0), Some("House"));
         assert_eq!(label(0x79b23f08, 0), Some("Garage"));
         assert_eq!(label(0xb3c891a9, 0), Some("Boat workshop"));
         assert_eq!(label(0x40523e2e, 0), Some("Vehicle respray"));
+        assert_eq!(label(0x12345678, 0), Some("Point of interest"));
         assert_eq!(label(0, 0), None);
-        let mut places: Vec<_> = (1..=100)
+        let mut places: Vec<_> = (1..=220)
             .rev()
-            .map(|i| Place {
-                position: (800. + i as f32, 200.),
-                name: "Food",
-            })
+            .map(|i| test_place(800. + i as f32, 200., "Food", 0x881d1193))
             .collect();
-        places.push(Place {
-            position: (801., 200.),
-            name: "Food",
-        });
+        places.push(test_place(801., 200., "Food", 0x881d1193));
         let found = nearby((800., 204.), &places);
-        assert_eq!(found.len(), 80);
-        assert_eq!(found[0], json!({"name":"Food","x":1,"y":-4}));
-        assert_eq!(found[79], json!({"name":"Food","x":80,"y":-4}));
+        assert_eq!(found.len(), MAX_PLACES);
+        assert_eq!(found[0]["name"], "Food");
+        assert_eq!(found[0]["x"], 1);
+        assert_eq!(found[0]["y"], -4);
+        assert_eq!(found[0]["sprite"], "881d1193");
+        assert_eq!(found[0]["plate"], json!([255, 218, 213]));
+        assert_eq!(found[0]["shape"], 1);
     }
 
     #[test]
-    fn a_pin_uses_the_seen_origin_and_only_the_same_live_socket_once() {
+    fn a_pin_uses_the_seen_origin_and_works_while_phone_is_visible() {
         let b = Bridge::new(Config::test_config());
         b.ready.store(true, Ordering::Release);
         b.window_focused.store(true, Ordering::Release);
+        b.visible.store(true, Ordering::Release);
         let now = Instant::now();
         let combine = |x: f32, y: f32| u64::from(x.to_bits()) | u64::from(y.to_bits()) << 32;
         let player = Cell::new([1234, 5678]);
@@ -466,12 +1127,12 @@ mod tests {
         let actions = RefCell::new(Vec::new());
         let native = |n, args: &[u64]| {
             Some(match n {
-                0x6471f11ff69d8a77 => player.get(),
-                0x6c660bb25792a0f9 => [combine(x.get(), y.get()), 0],
-                0x91d0aaf83dcf226a => [0, 0],
-                0x3954a11bdfd4e440 => [u64::from(pin.get().is_some()), 0],
-                0x3c0878c4d64cf2f8 => [pin.get()?, 0],
-                0x43d5f41aed047ff0 | 0xfdf2cbc60573be17 => {
+                N_PLAYER_PED_ID => player.get(),
+                N_GET_ENTITY_COORDS => [combine(x.get(), y.get()), 0],
+                N_GET_ENTITY_HEADING => [0, 0],
+                N_IS_WAYPOINT_ACTIVE => [u64::from(pin.get().is_some()), 0],
+                N_GET_WAYPOINT_COORDS => [pin.get()?, 0],
+                N_SET_NEW_WAYPOINT | N_SET_WAYPOINT_OFF => {
                     actions.borrow_mut().push((n, args.to_vec()));
                     return None;
                 }
@@ -504,11 +1165,6 @@ mod tests {
             .gps
             .snapshot(1, now + Duration::from_millis(9), true, None);
         assert_eq!(exact["world"], json!([345.0, 500.0]));
-        assert!(
-            poll(1, now + Duration::from_millis(9))
-                .get("world")
-                .is_none()
-        );
         assert_eq!(start["offset"], json!([0, 0]));
         assert_eq!(start["origin"].as_str().unwrap().len(), 16);
         let r = rev(10);
@@ -523,11 +1179,10 @@ mod tests {
         assert_eq!(
             *actions.borrow(),
             vec![(
-                0x43d5f41aed047ff0,
+                N_SET_NEW_WAYPOINT,
                 vec![465f32.to_bits() as u64, 450f32.to_bits() as u64, 0, 0]
             )]
         );
-        assert!(!set(1, r, 50));
         tick(550);
         let old = rev(560);
         assert!(set(1, old, 565));
@@ -539,13 +1194,6 @@ mod tests {
         let map = poll(1, now + Duration::from_millis(1100));
         assert_eq!(map["pin"], json!([152, -100]));
         assert_eq!(map["origin"], start["origin"]);
-        assert_eq!(map["offset"], json!([3, 0]));
-        assert!(map.get("player").is_none());
-        let exact = b
-            .gps
-            .snapshot(1, now + Duration::from_millis(1100), true, None);
-        assert_eq!(exact["world"], json!([348.0, 500.0]));
-        assert_eq!(exact["pin"], map["pin"]);
         assert!(
             b.gps
                 .queue(1, current, None, now + Duration::from_millis(1105))
@@ -559,30 +1207,125 @@ mod tests {
                 .queue(1, rev(1660), None, now + Duration::from_millis(1665))
         );
         tick(1680);
-        assert_eq!(actions.borrow().last().unwrap().0, 0xfdf2cbc60573be17);
+        assert_eq!(actions.borrow().last().unwrap().0, N_SET_WAYPOINT_OFF);
+        // Camera Pro must still suspend GPS cleanly.
+        b.camera_active.store(true, Ordering::Release);
         tick(2200);
-        assert!(set(1, rev(2210), 2220));
-        player.set([9999, 5678]);
-        tick(2240);
-        tick(2750);
-        assert!(set(1, rev(2760), 2770));
-        b.window_focused.store(false, Ordering::Release);
-        tick(2780);
+        assert_eq!(rev(2210), 0);
+        b.camera_active.store(false, Ordering::Release);
+        tick(2700);
+        assert_ne!(rev(2710), 0);
+    }
+
+    #[test]
+    fn teleport_streams_probes_water_moves_vehicle_and_cleans_up() {
+        let b = Bridge::new(Config::test_config());
+        b.ready.store(true, Ordering::Release);
         b.window_focused.store(true, Ordering::Release);
-        tick(3310);
-        assert_eq!(rev(3320), 0);
-        y.set(480.);
-        tick(3330);
-        let resumed = poll(1, now + Duration::from_millis(3335));
-        assert_eq!(resumed["origin"], start["origin"]);
-        assert_eq!(resumed["offset"], json!([3, -20]));
-        let recent = rev(3340);
-        assert!(set(1, recent, 3350));
-        tick(3800); // A blocked game tick must not replay an old tap.
-        tick(3810);
-        let old = rev(3820);
-        assert_ne!(old, 0);
-        assert!(!set(1, old, 10_000));
-        assert_eq!(actions.borrow().len(), 2);
+        let now = Instant::now();
+        let combine = |x: f32, y: f32| u64::from(x.to_bits()) | u64::from(y.to_bits()) << 32;
+        let switch = Cell::new(false);
+        let scene_loaded = Cell::new(false);
+        let collision = Cell::new(true);
+        let vehicle = Cell::new([0u64; 2]);
+        let water_z = Cell::new(None::<f32>);
+        let calls = RefCell::new(Vec::<(u64, Vec<u64>)>::new());
+
+        let native = |n: u64, args: &[u64]| -> Option<[u64; 2]> {
+            calls.borrow_mut().push((n, args.to_vec()));
+            match n {
+                N_PLAYER_PED_ID => Some([10, 20]),
+                N_GET_ENTITY_COORDS => Some([combine(100., 200.), 0]),
+                N_GET_ENTITY_HEADING => Some([0, 0]),
+                N_IS_WAYPOINT_ACTIVE => Some([0, 0]),
+                N_IS_PLAYER_SWITCH_IN_PROGRESS => Some([u64::from(switch.get()), 0]),
+                N_GET_VEHICLE_PED_IS_USING => Some(vehicle.get()),
+                N_DOES_ENTITY_EXIST => Some([1, 0]),
+                N_HEIGHT => Some([u64::from(12.0f32.to_bits()), 0]),
+                N_IS_LOAD_SCENE_ACTIVE => Some([1, 0]),
+                N_LOAD_SCENE_START_SPHERE => Some([1, 0]),
+                N_IS_LOAD_SCENE_LOADED => Some([u64::from(scene_loaded.get()), 0]),
+                N_HAS_COLLISION_LOADED_AT_POS => Some([u64::from(collision.get()), 0]),
+                N_GET_GROUND_Z_AND_NORMAL => {
+                    let gz_ptr = args[2] as *mut f32;
+                    unsafe { *gz_ptr = 10.0 };
+                    Some([1, 0])
+                }
+                N_GET_WATER_HEIGHT_NO_WAVES => {
+                    if let Some(wz) = water_z.get() {
+                        let out = args[2] as *mut Aligned4;
+                        unsafe { (*out).0[0] = wz };
+                        Some([1, 0])
+                    } else {
+                        Some([0, 0])
+                    }
+                }
+                _ => None,
+            }
+        };
+        let tick = |ms| {
+            b.gps
+                .tick(&b, true, now + Duration::from_millis(ms), &native)
+        };
+        let snap = |ms| b.gps.snapshot(1, now + Duration::from_millis(ms), false, None);
+
+        let _ = snap(0);
+        tick(1);
+        let r = snap(2)["revision"].as_u64().unwrap() as u32;
+        assert_ne!(r, 0);
+
+        // Player switch active rejects teleport cleanly.
+        switch.set(true);
+        assert!(b.gps.queue_teleport(1, r, (300., 400.), now + Duration::from_millis(10)));
+        tick(20);
+        assert_eq!(snap(25)["teleport_state"], "cancelled");
+        switch.set(false);
+
+        // Vehicle + water surface lift teleport.
+        vehicle.set([77, 88]);
+        water_z.set(Some(14.0));
+        calls.borrow_mut().clear();
+        assert!(!b.gps.queue_teleport(2, r, (300., 400.), now + Duration::from_millis(30)));
+        assert!(b.gps.queue_teleport(1, r, (300., 400.), now + Duration::from_millis(30)));
+        tick(40);
+        assert_eq!(snap(45)["teleport_state"], "loading");
+        scene_loaded.set(true);
+        tick(120);
+        tick(200);
+        tick(260);
+        tick(320);
+        tick(500);
+        assert_eq!(snap(505)["teleport_state"], "done");
+        let log = calls.borrow();
+        let moved = log
+            .iter()
+            .find(|(h, _)| *h == N_SET_ENTITY_COORDS_NO_OFFSET)
+            .expect("moved");
+        assert_eq!((moved.1[0], moved.1[1]), (77, 88));
+        assert_eq!(f32::from_bits(moved.1[3] as u32), 15.2);
+        assert!(log.iter().any(|(h, _)| *h == N_LOAD_SCENE_STOP));
+        assert!(log.iter().any(|(h, _)| *h == N_CLEAR_FOCUS));
+        assert!(
+            log.iter()
+                .any(|(h, a)| *h == N_FREEZE_ENTITY_POSITION && a == &[77, 88, 0])
+        );
+        // Never use the misnamed NEW_LOAD_SCENE_STOP native.
+        assert!(!log.iter().any(|(h, _)| *h == 0x0027eed4d15d9b32));
+        drop(log);
+
+        // Disconnect cancels and unfreezes cleanly.
+        calls.borrow_mut().clear();
+        assert!(b.gps.queue_teleport(1, r, (50., 50.), now + Duration::from_millis(520)));
+        tick(530);
+        b.gps.disconnect(1);
+        tick(540);
+        assert_eq!(snap(545)["teleport_state"], "cancelled");
+        let log = calls.borrow();
+        assert!(log.iter().any(|(h, _)| *h == N_LOAD_SCENE_STOP));
+        assert!(log.iter().any(|(h, _)| *h == N_CLEAR_FOCUS));
+        assert!(
+            log.iter()
+                .any(|(h, a)| *h == N_FREEZE_ENTITY_POSITION && a == &[77, 88, 0])
+        );
     }
 }

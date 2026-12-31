@@ -139,6 +139,12 @@ func TestPWARoutesGalleryAndUnpair(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/handset":
 			io.WriteString(w, r.URL.Query().Get("key"))
+		case "/api/gps/tile":
+			w.Header().Set("Content-Type", "image/png")
+			io.WriteString(w, "tile:"+r.URL.Query().Get("z")+","+r.URL.Query().Get("x")+","+r.URL.Query().Get("y"))
+		case "/api/gps/icon":
+			w.Header().Set("Content-Type", "image/png")
+			io.WriteString(w, "icon:"+r.URL.Query().Get("sprite"))
 		case "/api/gallery":
 			io.WriteString(w, `{"photos":[]}`)
 		case "/api/gallery/photo":
@@ -175,6 +181,8 @@ func TestPWARoutesGalleryAndUnpair(t *testing.T) {
 		{"GET", "/sw.js", 200, "skipWaiting"},
 		{"GET", "/icon.svg", 200, "<svg"},
 		{"GET", "/api/handset?key=ring1", 200, "ring1"},
+		{"GET", "/api/gps/tile?z=0&x=1&y=-2", 200, "tile:0,1,-2"},
+		{"GET", "/api/gps/icon?sprite=3b82b0c7", 200, "icon:3b82b0c7"},
 		{"GET", "/api/gallery", 200, `"photos"`},
 		{"GET", "/api/gallery/photo?name=GA8_1", 200, "jpg"},
 		{"POST", "/api/quick/messages", 200, ""},

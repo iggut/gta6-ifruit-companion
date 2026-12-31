@@ -234,7 +234,7 @@ func browserDeviceAuth(r *http.Request) string {
 	if token := r.Header.Get("X-iFruit-Token"); strings.HasPrefix(token, devicePrefix) {
 		return "Bearer " + token + ":" + r.Header.Get("X-iFruit-Pin")
 	}
-	if r.URL.RawQuery == "" || r.URL.Path == "/api/handset" {
+	if r.URL.RawQuery == "" || r.URL.Path == "/api/handset" || r.URL.Path == "/api/gps/tile" || r.URL.Path == "/api/gps/icon" {
 		return ""
 	}
 	q := r.URL.Query()

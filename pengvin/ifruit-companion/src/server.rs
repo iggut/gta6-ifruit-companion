@@ -160,6 +160,7 @@ impl Config {
 }
 
 #[derive(Deserialize)]
+#[derive(Default)]
 struct Request {
     key: Option<String>,
     t: Option<String>,
@@ -734,7 +735,13 @@ impl Bridge {
         Self {
             events: Default::default(),
             #[cfg(not(feature = "standalone"))]
-            gps: Default::default(),
+            gps: {
+                let map = crate::phone_touch::observer::gps_map::Map::default();
+                if let Some(dir) = config_path.as_ref().and_then(|p| p.parent()) {
+                    map.set_cache_dir(dir.join("gps-cache"));
+                }
+                map
+            },
             #[cfg(not(feature = "standalone"))]
             alerts: Default::default(),
             config: RwLock::new(config),
@@ -2002,6 +2009,88 @@ fn rejected() -> Response {
         Json(json!({"ok": false, "error": "unauthorized"})),
     )
         .into_response()
+}
+
+#[cfg(not(feature = "standalone"))]
+#[derive(Deserialize)]
+struct GpsTileQuery {
+    z: i32,
+    x: i32,
+    y: i32,
+}
+
+#[cfg(not(feature = "standalone"))]
+#[derive(Deserialize)]
+struct GpsIconQuery {
+    sprite: String,
+}
+
+#[cfg(not(feature = "standalone"))]
+async fn gps_tile_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(q): Query<GpsTileQuery>,
+) -> Response {
+    if header_credentials(&headers).is_none()
+        || !bridge.authorized(&headers, &Request::default())
+    {
+        return rejected();
+    }
+    if !(-2..=5).contains(&q.z) || q.x.abs() > 256 || q.y.abs() > 256 {
+        return CommandError(StatusCode::BAD_REQUEST, "invalid_tile").into_response();
+    }
+    let bridge_ref = bridge.clone();
+    if let Ok(Some(bytes)) =
+        tokio::task::spawn_blocking(move || bridge_ref.gps.render_tile(q.z, q.x, q.y)).await
+        && bytes.len() <= 256 * 1024
+    {
+        return (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=60"),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    CommandError(StatusCode::NOT_FOUND, "tile_unavailable").into_response()
+}
+
+#[cfg(not(feature = "standalone"))]
+async fn gps_icon_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(q): Query<GpsIconQuery>,
+) -> Response {
+    if header_credentials(&headers).is_none()
+        || !bridge.authorized(&headers, &Request::default())
+    {
+        return rejected();
+    }
+    if q.sprite.len() != 8
+        || !q
+            .sprite
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return CommandError(StatusCode::BAD_REQUEST, "invalid_sprite").into_response();
+    }
+    let sprite = q.sprite;
+    let bridge_ref = bridge.clone();
+    if let Ok(Some(bytes)) =
+        tokio::task::spawn_blocking(move || bridge_ref.gps.render_icon(&sprite)).await
+        && bytes.len() <= 32 * 1024
+    {
+        return (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=600"),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    CommandError(StatusCode::NOT_FOUND, "icon_unavailable").into_response()
 }
 
 async fn handset_route(
@@ -3305,6 +3394,10 @@ impl RunningServer {
             .route("/api/unpair", post(unpair_route))
             .route("/api/ws", get(crate::ws::upgrade))
             .route("/stream", get(stream));
+        #[cfg(not(feature = "standalone"))]
+        let app = app
+            .route("/api/gps/tile", get(gps_tile_route))
+            .route("/api/gps/icon", get(gps_icon_route));
         #[cfg(any(unix, feature = "gallery"))]
         let app = app
             .route("/api/gallery", get(gallery_list_route))
