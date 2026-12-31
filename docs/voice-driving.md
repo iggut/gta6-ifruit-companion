@@ -135,3 +135,23 @@ We drove the same 662 m Food route on PengVIn and stock Vodka with VISE. Each se
 Each Android log had seven system speech starts, one stale cancellation and six completions, including one arrival. The right previews covered distinct junctions with about 199 m and 39 m of road beyond them. Both routes lost the last turn before the immediate instruction, leaving direct distance for arrival. Neither drive crossed back above 35 m after arrival began. The emulator check above covers that reversal.
 
 The PC observer and Android speech callbacks used separate clocks. The times show event order within each log and do not measure network latency. One PengVIn observation gap at 109.2 s exceeded the map lifetime, so continuous delivery is unverified. We did not measure acoustic output.
+
+## Final turn at a snapped road endpoint
+
+On the Food drives above, the last road point was about 12 m from the selected pin. The plugin accepted an endpoint within 15% of direct distance, bounded to 8–75 m. The tolerance shrank below the observed gap at about 80 m. That explains the switch to direct distance on both runners.
+
+With [the plugin change](https://github.com/iggut/gta6-ifruit-companion/commit/cb93d39), a previously accepted endpoint can stay matched within 15 m of the pin. The exact endpoint, player and pin must match a successful sample less than 1.5 seconds old. Each observation still reads the current route and instructions. A fresh pin gets the original tolerance. A failed route read drops the match.
+
+We repeated the 662 m Food drive with the same Fold7 preview APK (build 84), separate save copies and game AI. Distances below come from Android speech start callbacks, rounded to metres. Times are relative to the PC observer's first pinned sample.
+
+| Observation | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| First right instruction | 32 m | 31 m |
+| Final right preview | 147 m | 150 m |
+| Final right instruction | 34 m | 33 m |
+| Final right start / completion | 132.0 / 133.3 s | 133.1 / 134.4 s |
+| Arrival start / completion | 136.2 / 137.4 s | 137.0 / 138.3 s |
+| Peak speed | 47.2 km/h | 46.2 km/h |
+| Largest gap between pinned PC samples | 1.691 s | 0.735 s |
+
+On both runs, the Fold7 completed one immediate instruction for each of the two distinct right turns and one arrival. Each run cancelled the outdated two-left preview once. PengVIn completed eight system phrases and Vodka seven. PengVIn had time for an extra U-turn preview. The PC sample gap on PengVIn prevents a claim of continuous coverage. Android callbacks do not establish speaker audibility.
