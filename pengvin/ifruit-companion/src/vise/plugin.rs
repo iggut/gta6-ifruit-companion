@@ -135,6 +135,10 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == "ifruit:kit_host_v1" {
+                crate::phone_kit::send(body.as_bytes());
+                return;
+            }
             if topic == super::trap_route::TOPIC {
                 bridge.trap_route.report(body, std::time::Instant::now());
                 return;
@@ -215,6 +219,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
             listen(standby::OFFER, phone_event);
             listen(notice::PREVIEW, phone_event);
             listen(super::trap_route::TOPIC, phone_event);
+            listen("ifruit:kit_host_v1", phone_event);
         }
         READY.store(status == 0, Ordering::Release);
         status

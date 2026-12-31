@@ -32,7 +32,7 @@ func TestSingleUseExpiryAndReplacement(t *testing.T) {
 	}
 	old := issue()
 	current := issue()
-	if ticket.consume(old, now) || ticket.consume("Pair garbage", now) || ticket.consume(current, now.Add(lifetime)) {
+	if ticket.consume(old, now) != "" || ticket.consume("Pair garbage", now) != "" || ticket.consume(current, now.Add(lifetime)) != "" {
 		t.Fatal("stale or invalid ticket accepted")
 	}
 	valid := issue()
@@ -42,7 +42,7 @@ func TestSingleUseExpiryAndReplacement(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if ticket.consume(valid, now) {
+			if ticket.consume(valid, now) != "" {
 				wins.Add(1)
 			}
 		}()
@@ -142,7 +142,7 @@ func TestSetupBoundaries(t *testing.T) {
 		credentials
 		Port int
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &pair) != nil || pair.credentials != s.creds || pair.Port != s.port {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &pair) != nil || pair.credentials == s.creds || len(pair.Token) < 16 || pair.PIN == "" || pair.Port != s.port {
 		t.Fatal("bad redemption")
 	}
 	if request(false, "POST", s.public, "/pair", "", code).Code != 403 {
@@ -441,9 +441,10 @@ func TestDesktopTicketOwnership(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), "ifruit://pair?") || !strings.Contains(w.Body.String(), "code="+a.ticket.code) {
 		t.Fatal("link does not match active Android ticket")
 	}
-	if !a.ticket.consume("Pair "+a.ticket.code, time.Now()) || request("POST", "/android-link", id).Code != 409 {
+	if a.ticket.consume("Pair "+a.ticket.code, time.Now()) != id || request("POST", "/android-link", id).Code != 409 {
 		t.Fatal("redeemed link was available")
 	}
+	a.ticket.finish(id, true)
 	status(state, id, false, true)
 	status(state, old, true, false)
 	id = issue("/secure-qr")

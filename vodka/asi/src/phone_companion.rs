@@ -175,6 +175,7 @@ pub(super) fn canvas_page(
     }
     let owner = match channel {
         Channel::Palmshift => Some(Signal::Palmshift),
+        Channel::PhoneKit => Some(Signal::PhoneKit),
         Channel::Folder => Some(Signal::Folder),
         _ => None,
     };
@@ -201,10 +202,9 @@ pub(super) fn canvas_event(event: Signal) {
         Signal::Wallpaper => INPUT.lock().unwrap().start(Channel::Wallpaper),
         Signal::Folder => INPUT.lock().unwrap().start(Channel::Folder),
         Signal::Palmshift => INPUT.lock().unwrap().start(Channel::Palmshift),
+        Signal::PhoneKit => INPUT.lock().unwrap().start(Channel::PhoneKit),
         Signal::Trap => INPUT.lock().unwrap().start(Channel::Trap),
-        Signal::TrapClosed
-            if canvas.requires_adapter(route, mono_ms()) && canvas.interactive(route) =>
-        {
+        Signal::TrapClosed if canvas.trap_active(route) => {
             INPUT.lock().unwrap().start(Channel::Trap);
         }
         Signal::Handoff => INPUT.lock().unwrap().handoff(route),

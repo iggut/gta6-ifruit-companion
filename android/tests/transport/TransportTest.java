@@ -60,6 +60,37 @@ public final class TransportTest {
         assert "Bearer token:".equals(headers.get("authorization"));
     }
 
+    private static void pairingCheck(boolean denied) throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(2200);
+            CompanionClient client = new CompanionClient("http://127.0.0.1:" + server.getLocalPort(),
+                    "token", "pin", false);
+            FutureTask<Void> peer = new FutureTask<>(() -> {
+                for (int i = 0; i < (denied ? 1 : 2); i++) {
+                    try (Socket socket = server.accept()) {
+                        Map<String, String> headers = new HashMap<>();
+                        assert "GET /api/status HTTP/1.1".equals(readRequest(socket, headers));
+                        assert "Bearer token:pin".equals(headers.get("authorization"));
+                        if (denied || i == 1) {
+                            String code = denied ? "403 Forbidden" : "200 OK";
+                            socket.getOutputStream().write(("HTTP/1.1 " + code +
+                                    "\r\nContent-Length: 2\r\n\r\n{}").getBytes(US_ASCII));
+                        } // First successful authentication can lose the status response.
+                    }
+                }
+                return null;
+            });
+            new Thread(peer).start();
+            try {
+                assert "{}".equals(client.pairingStatusBody()) && !denied;
+            } catch (CompanionClient.HttpException e) {
+                assert denied && e.code == 403;
+            } finally {
+                peer.get(4, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     private static void fruitBowlCamera() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
             String url = "http://127.0.0.1:" + server.getLocalPort();
@@ -1812,6 +1843,8 @@ public final class TransportTest {
         cancelBlockedInput();
         tlsHostname();
         pinnedTls();
+        pairingCheck(false);
+        pairingCheck(true);
         fruitBowlCamera();
         scopedCamera();
         managedRoute();

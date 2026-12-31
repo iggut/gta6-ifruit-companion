@@ -1,5 +1,6 @@
 """Exercise the Linux helper's first-run and ownership contract without opening a browser."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -14,9 +15,11 @@ import urllib.error
 import urllib.request
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection, HTTPSConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from check_devices import check_devices, revoke, verify_status
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'pengvin/ifruit-companion/native'
@@ -24,6 +27,20 @@ NATIVE = ROOT / 'pengvin/ifruit-companion/native'
 
 class Game(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == '/api/ws' and self.headers.get('Authorization') == 'Bearer fixture-0123456789:0123':
+            # The fixture only supports a single short masked WebSocket ping.
+            key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+            self.end_headers()
+            self.wfile.write(b'\x81\x0e{"t":"status"}')
+            if self.rfile.read(2) == b'\x89\x88':
+                mask = self.rfile.read(4)
+                data = self.rfile.read(8)
+                self.wfile.write(b'\x8a\x08' + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+            return
         if self.path == '/stream' and self.headers.get('Authorization') == 'Bearer fixture-0123456789:0123':
             self.send_response(200)
             self.send_header('X-iFruit-Framing', 'jpeg-v1')
@@ -287,7 +304,7 @@ def set_android_port(http, url, value, expected=200):
 
 
 def run(packaged, slow_reader=False):
-    with tempfile.TemporaryDirectory() as tmp, HTTPServer(('127.0.0.1', 0), Game) as game, ExitStack() as stack:
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Game) as game, ExitStack() as stack:
         # Android can poll the game while the browser fixture requests status.
         worker = threading.Thread(target=game.serve_forever, args=(.05,), daemon=True)
         worker.start()
@@ -363,6 +380,12 @@ def run(packaged, slow_reader=False):
                     assert (output.read_text() if output.exists() else None) == (url if expected else None)
                     if endpoint == 'custom':
                         set_android_port(http, url, 'default', 409)
+                        if pair:
+                            peer_id, devices = check_devices(int(desktop), keep_peer=True, sockets=True)
+                        else:
+                            verify_status(devices)
+                            revoke(int(desktop), peer_id)
+                            print('Per-device decisions survived the managed relay restart')
                     if endpoint == 'switch':
                         for bad in ('', '0', '1023', '65536', port, '8.2', '+8000', '9012&port=9013'):
                             set_android_port(http, url, bad, 400)

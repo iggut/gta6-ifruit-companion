@@ -19,7 +19,7 @@ details{padding:12px 0;font-size:14px}summary{cursor:pointer;color:#85e6db}
 </details>
 </div>
 <p>Install the signed Android app from your PC. If you already have it, skip the download.</p>
-<a download="iFruitCompanion.apk" href="/iFruitCompanion.apk">Download Android APK · 1.0.0</a>
+<a download="iFruitCompanion.apk" href="/iFruitCompanion.apk">Download Android APK · 1.1.0</a>
 <p>On your PC choose <b>Pair Android securely</b>. Scan that code or paste its link into iFruit. Check the PC address and tap <b>Pair this phone</b>.</p>
 <p id="browser">Prefer a browser? Choose <b>Pair a browser</b> on your PC and scan the new code.</p>
 </main>
@@ -49,6 +49,7 @@ function showSetup(){
  const pair=await res.json();
  if(request!==generation)return;
  localStorage.setItem('ifruit_t',pair.token);localStorage.setItem('ifruit_pin',pair.pin);
+ localStorage.setItem('ifruit_device_ref',/^[a-f0-9]{24}$/.test(pair.deviceID)?pair.deviceID.slice(0,6):'');
  location.replace('/');
  }catch{
  if(request!==generation)return;

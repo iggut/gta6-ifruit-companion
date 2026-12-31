@@ -7,6 +7,7 @@ pub(crate) enum Signal {
     Wallpaper,
     Folder,
     Palmshift,
+    PhoneKit,
     Trap,
     TrapActive,
     TrapClosed,
@@ -15,6 +16,7 @@ pub(crate) enum Signal {
 
 pub(crate) fn signal(topic: &[u8], payload: &[u8]) -> Option<Signal> {
     match (topic, payload) {
+        (b"ifruit:kit_open_v1", br#""open""#) => Some(Signal::PhoneKit),
         (b"phone_background", br#"{"kind":"press"}"#) => Some(Signal::Wallpaper),
         // Luau can serialize an empty table as an object or an array.
         (b"vise-phone-folder:ask", b"{}" | b"[]") => Some(Signal::Folder),
@@ -96,22 +98,27 @@ impl Canvas {
             .filter(|_| route != 0 && self.route == route)
     }
 
-    // TRAP reads desktop keys and physical controllers. A virtual pad
+    // TRAP and phone-kit read physical controllers. A virtual pad
     // press can reach the phone underneath, even during folder handoff.
     pub(crate) fn requires_adapter(&self, route: u32, now: u64) -> bool {
         route != 0
-            && ((self.route == route && self.owner == Some(Signal::Trap))
-                || (self.opening(route, now) && matches!(self.request, Some((Signal::Trap, _, _)))))
+            && ((self.route == route
+                && matches!(self.owner, Some(Signal::Trap | Signal::PhoneKit)))
+                || (self.opening(route, now)
+                    && matches!(self.request, Some((Signal::Trap | Signal::PhoneKit, _, _)))))
+    }
+
+    pub(crate) fn trap_active(&self, route: u32) -> bool {
+        route != 0 && self.route == route && self.owner == Some(Signal::Trap) && !self.trap_closed
     }
 
     pub(crate) fn interactive(&self, route: u32) -> bool {
         self.folder(route)
             || self.wallpaper(route)
-            || (route != 0 && self.route == route && self.owner == Some(Signal::Palmshift))
             || (route != 0
                 && self.route == route
-                && self.owner == Some(Signal::Trap)
-                && !self.trap_closed)
+                && matches!(self.owner, Some(Signal::Palmshift | Signal::PhoneKit)))
+            || self.trap_active(route)
     }
 
     pub(crate) fn wallpaper(&self, route: u32) -> bool {
@@ -133,7 +140,7 @@ impl Canvas {
     // event won't repeat. Only a new page report on an unclaimed app surface
     // can request a rebind. enter() still waits for a fresh canvas readback.
     pub(crate) fn resume_menu(&mut self, owner: Signal, route: u32, now: u64) -> bool {
-        if !matches!(owner, Signal::Palmshift | Signal::Folder)
+        if !matches!(owner, Signal::Palmshift | Signal::Folder | Signal::PhoneKit)
             || route == 0
             || self.route != route
             || self.owner.is_some()
@@ -185,8 +192,10 @@ impl Canvas {
         }
         frames.last = now;
         frames.draws = draws;
-        let slow_return = matches!(self.owner, Some(Signal::Folder | Signal::Palmshift))
-            && now.saturating_sub(frames.since) >= 900;
+        let slow_return = matches!(
+            self.owner,
+            Some(Signal::Folder | Signal::Palmshift | Signal::PhoneKit)
+        ) && now.saturating_sub(frames.since) >= 900;
         if !slow_return && now.saturating_sub(frames.fast_since) < 450 {
             return false;
         }
@@ -287,6 +296,7 @@ mod tests {
         watch.enter(3, 4, 30);
         assert!(!watch.requires_adapter(3, 30));
         assert!(watch.requires_adapter(4, 30));
+        assert!(watch.trap_active(4));
         assert!(watch.interactive(4));
         watch.signal(active, 4, 40);
         watch.signal(closed, 3, 50);
@@ -511,5 +521,25 @@ mod tests {
             signal(b"vise-phone-folder:open", b"{}"),
             Some(Signal::Handoff)
         );
+    }
+
+    #[test]
+    fn phone_kit_needs_a_new_picture_on_open_and_reconnect() {
+        let kit = signal(b"ifruit:kit_open_v1", br#""open""#).expect("kit open");
+        let mut canvas = Canvas::default();
+        canvas.signal(kit, 2, 9);
+        assert!(canvas.requires_adapter(2, 10));
+        assert!(!canvas.interactive(2));
+        canvas.enter(2, 3, 20);
+        assert!(canvas.requires_adapter(3, 21));
+        assert!(!canvas.trap_active(3));
+        canvas.signal(Signal::TrapClosed, 3, 22);
+        assert!(canvas.interactive(3));
+        assert!(!canvas.resume_menu(Signal::Folder, 3, 22));
+        canvas.enter(8, 9, 520);
+        assert!(!canvas.interactive(9));
+        assert!(canvas.resume_menu(kit, 9, 530));
+        canvas.enter(9, 10, 540);
+        assert!(canvas.interactive(10));
     }
 }

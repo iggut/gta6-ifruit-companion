@@ -113,13 +113,13 @@ func TestAndroidPairAndRoute(t *testing.T) {
 	if _, _, err = a.issue("41"); err != nil {
 		t.Fatal(err)
 	}
-	if a.redeem(context.Background(), "Pair "+a.ticket.code) {
+	if a.redeem(context.Background(), "Pair "+a.ticket.code) != "" {
 		t.Fatal("expired QR accepted")
 	}
 	if _, _, err = a.issue("42"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.redeem(context.Background(), "Pair "+a.ticket.code) {
+	if a.redeem(context.Background(), "Pair "+a.ticket.code) == "" {
 		t.Fatal("live tile QR refused")
 	}
 	if request("/api/share/frame", a.bearer(), false) != 403 {

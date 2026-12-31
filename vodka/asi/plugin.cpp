@@ -26,6 +26,7 @@ extern "C" bool companion_start(uintptr_t, size_t);
 extern "C" void companion_stop();
 extern "C" void companion_phone_events(bool);
 extern "C" size_t companion_take_call(char *, size_t);
+extern "C" size_t companion_kit_message(char *, size_t);
 extern "C" size_t companion_take_canvas(char *, size_t, uint8_t *);
 extern "C" void RelayOpenSetup();
 bool graphics();
@@ -425,6 +426,11 @@ void tick(void *, double) {
     // Deliver on the game thread after polling focus. Never synthesize a key
     // or retry a press if the owning script has gone away.
     char payload[2048];
+    for (int i = 0; i < 8; ++i) {
+        auto len = companion_kit_message(payload, sizeof payload);
+        if (!len) break;
+        phoneEvents.sendKit(h, payload, len, true);
+    }
     if (auto len = companion_take_call(payload, sizeof payload))
         phoneEvents.sendCall(h, payload, len);
     uint8_t channel{};
@@ -435,6 +441,7 @@ void tick(void *, double) {
         case 1: phoneEvents.sendTrap(h, payload, len); break;
         case 2: phoneEvents.sendFolder(h, payload, len); break;
         case 3: phoneEvents.sendPalmshift(h, payload, len); break;
+        case 4: phoneEvents.sendKit(h, payload, len, false); break;
         }
     }
     int16_t rx = static_cast<int16_t>(std::clamp(input.x, -1.0f, 1.0f) * 32767.0f);

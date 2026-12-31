@@ -9,6 +9,7 @@ mod mirror;
 mod navigation;
 mod phone_audio;
 mod phone_display;
+mod phone_kit;
 mod phone_state;
 mod phone_touch;
 mod phone_view;
@@ -1220,6 +1221,7 @@ impl NativeMod for Companion {
     }
 
     fn tick(&self, _: u32, _: f64, player_ready: bool) {
+        vise::phone_kit_tick(self.host);
         if self.bridge.has_viewer() {
             self.bridge
                 .viewer_last_ms
@@ -1281,7 +1283,7 @@ impl NativeMod for Companion {
             sample.is_some(),
             ring_transition,
             &|hash, args| {
-                // SAFETY: script tick, read-only native calls with at most two result cells.
+                // SAFETY: script tick, guarded handset reads and confirmed map-pin commands. At most two result cells.
                 unsafe { self.host.natives().call::<2>(hash, args) }
             },
         );

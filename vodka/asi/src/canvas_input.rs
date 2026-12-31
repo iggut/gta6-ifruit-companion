@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional touch for VISE Apps, Palmshift, Phone Wallpaper and TRAP. A script revision is usable only after
+//! Optional touch for VISE Apps, Palmshift, Phone Wallpaper, TRAP and
+//! phone-kit. A script revision is usable only after
 //! its own canvas has been captured. Never replay input across pages.
 
 #[cfg(windows)]
@@ -27,11 +28,13 @@ pub(crate) enum Channel {
     Trap = 1,
     Folder = 2,
     Palmshift = 3,
+    PhoneKit = 4,
 }
 
 impl Channel {
     pub(crate) fn from_topic(topic: &[u8]) -> Option<Self> {
         match topic {
+            b"ifruit:kit_v1" => Some(Self::PhoneKit),
             b"ifruit:wallpaper_v1" => Some(Self::Wallpaper),
             b"ifruit:trap_v1" => Some(Self::Trap),
             b"ifruit:folder_v1" => Some(Self::Folder),
@@ -214,8 +217,11 @@ impl Input {
             ));
         } else if !down && now.saturating_sub(start) < 1200 {
             if let Some(key) = dir {
-                // TRAP swipes move the list or tabs with the finger.
-                let action = match (self.channel == Channel::Trap, key) {
+                // TRAP and phone-kit lists follow the finger.
+                let action = match (
+                    matches!(self.channel, Channel::Trap | Channel::PhoneKit),
+                    key,
+                ) {
                     (true, "up") => "down",
                     (true, "down") => "up",
                     (true, "left") => "right",
@@ -540,5 +546,27 @@ mod tests {
         i.queue(5, "A", 1460);
         i.cancel();
         assert!(i.take(5, 1470).is_none());
+    }
+
+    #[test]
+    fn phone_kit_taps_stay_on_the_rendered_web_page() {
+        let kit = Channel::from_topic(b"ifruit:kit_v1").expect("phone-kit adapter");
+        let mut input = Input::default();
+        input.start(kit);
+        input.page(kit, menu(1), 11);
+        input.bind(7, 12);
+        input.contact(7, (0.7, 0.5, true), 14);
+        input.page(kit, menu(2), 15);
+        input.contact(7, (0.7, 0.5, false), 16);
+        assert!(input.take(7, 17).is_none());
+        input.bind(8, 18);
+        input.contact(8, (0.25, 0.5, true), 19);
+        input.contact(8, (0.25, 0.5, false), 20);
+        let a = input.take(8, 21).unwrap();
+        assert_eq!((a.key, a.x, a.y, a.revision), ("tap", 172, 603, 2));
+        assert!(input.take(8, 22).is_none());
+        input.contact(8, (0.25, 0.75, true), 25);
+        input.contact(8, (0.25, 0.45, false), 26);
+        assert_eq!(input.take(8, 27).unwrap().key, "down");
     }
 }

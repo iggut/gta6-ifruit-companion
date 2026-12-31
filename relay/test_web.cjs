@@ -14,6 +14,7 @@ function page(onRequest, browser = {}) {
   function element() {
     const classes = new Set();
     return {
+      click() { this.onclick?.(); },
       classList: {
         add: name => classes.add(name), remove: name => classes.delete(name),
         contains: name => classes.has(name),
@@ -23,6 +24,7 @@ function page(onRequest, browser = {}) {
       set src(value) { streams.push(value); },
       addEventListener(type, fn) { this[type] = fn; },
       setPointerCapture() {},
+      replaceChildren(...nodes) { this.children = nodes; },
       setAttribute(name,value) { this[name] = value; },
       removeAttribute(name) { if (name === "src") streams.push(null); else delete this[name]; },
       getBoundingClientRect() { return {left:0, top:0, width:360, height:720}; }
@@ -51,7 +53,7 @@ function page(onRequest, browser = {}) {
   for (const [, cam] of html.matchAll(/data-cam="([a-z_]+)"/g)) {
     cameras[cam] = {...element(), dataset:{cam}};
   }
-  const document = {...element(), hidden:false, getElementById:id => ids[id] ??= element(),
+  const document = {...element(), createElement:browser.gpsDom ? element : undefined, hidden:false, getElementById:id => ids[id] ??= element(),
       querySelectorAll:selector => selector === '[data-btn]' ? Object.values(buttons)
         : selector === '[data-cam]' ? Object.values(cameras) : []};
   vm.runInNewContext(source, {
@@ -216,7 +218,7 @@ function mobileSetup(hash, ok) {
     localStorage: {setItem: (key, value) => storage.set(key, value)},
     fetch: async (url, options) => {
       requests.push([url, options.method, options.headers.Authorization]);
-      return {ok, json: async () => ({token: 'test-token', pin: '0123'})};
+      return {ok, json: async () => ({token: 'test-token', pin: '0123',deviceID:'ab1234'+'cd'.repeat(9)})};
     }
   });
   return {fields, requests, storage, location, window};
@@ -1285,8 +1287,8 @@ test('desktop private links require explicit reveal and reject late responses an
 
 const trip = {vehicle:true,remaining_ms:2800,vehicle_mps:20,ground_mps:4,distance:1200,bearing:-75,
   road_m:1720,turn:'right',turn_m:500};
-function drivePage() {
-  const p = page();
+function drivePage(gpsDom = false) {
+  const p = page(null,{gpsDom});
   p.open();
   p.drive = (values={}, status={}) => p.message({t:'status',phone_visible:false,drive:{...trip,...values},...status});
   p.labels = () => ['speed','units','heading','range','detail'].map(k=>p.ids['drive-'+k].textContent);
@@ -1718,4 +1720,137 @@ test('a malformed Gallery response does not look like an empty collection', asyn
   const p = page(url => url === '/api/gallery' && {ok:true, json:async () => []});
   await p.ids['btn-gallery'].click();
   assert.equal(p.ids['gallery-msg'].textContent, 'Could not load gallery');
+});
+
+test('desktop device list renames and revokes exactly one pairing, with explicit acknowledgement', async () => {
+  const desktop=readFileSync(__dirname+'/../pengvin/ifruit-companion/native/assets/desktop.html','utf8');
+  const fields={}, calls=[];
+  const element=()=>({
+    children:[], append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;},
+    setAttribute(name,value){this[name]=value;}
+  });
+  const document={querySelector:key=>fields[key]??=element(),createElement:element};
+  const records=[
+    {id:'abcd0123456789abcdef1234',name:'Same model',kind:'android',pairedAt:1700000000,active:true},
+    {id:'dddd0123456789abcdef1234',name:'Same model',kind:'android',pairedAt:1700000000,active:false}
+  ];
+  let allow=false, confirmed=false;
+  vm.runInNewContext(desktop.split('<script>')[1].split('</script>')[0],{
+    document,window:{confirm:()=>allow,prompt:()=>'<b>Tablet</b>'},URL:{revokeObjectURL(){},createObjectURL:()=> 'blob:test'},
+    fetch:async(url,opts)=>{
+      if(url==='/interfaces'||url==='/network')return {ok:true,json:async()=>null};
+      if(url==='/install-qr')return {ok:true,blob:async()=>null};
+      assert.equal(opts.method,'POST');
+      assert.equal(opts.headers['X-iFruit-Setup'],'1');
+      calls.push(url);
+      let reply;
+      if(url==='/devices')reply={devices:records.map(d=>({...d}))};
+      else if(url==='/devices/rename?id='+records[1].id){
+        records[1].name=opts.body;
+        reply={ok:true,renamed:true};
+      }else if(url==='/devices/revoke?id='+records[1].id){
+        if(confirmed)records.pop();
+        reply=confirmed?{ok:true,revoked:true}:{ok:true};
+      }else throw Error('unexpected device action');
+      return {ok:true,status:200,json:async()=>reply};
+    },setInterval(){}
+  });
+  assert.equal(typeof fields['#devices-panel']?.ontoggle,'function');
+  fields['#devices-panel'].open=true;
+  await fields['#devices-panel'].ontoggle();
+  const rows=()=>fields['#device-list'].children;
+  const nodes=e=>[e,...e.children.flatMap(nodes)];
+  const label=n=>nodes(rows()[n]).map(el=>el.textContent).join(' ');
+  const click=text=>nodes(rows()[1]).find(el=>el.textContent===text).onclick();
+  assert.equal(rows().length,2);
+  assert.match(label(0),/ABCD01/i);
+  assert.match(label(1),/DDDD01/i);
+  await click('Rename');
+  assert.match(label(1),/<b>Tablet<\/b>/);
+  await click('Revoke');
+  assert.ok(!calls.some(url=>url.startsWith('/devices/revoke')));
+  allow=true;
+  await click('Revoke');
+  assert.match(fields['#device-result'].textContent,/could not confirm/i);
+  assert.equal(rows().length,2);
+  confirmed=true;
+  await click('Revoke');
+  assert.equal(rows().length,1);
+  assert.match(label(0),/ABCD01/i);
+  assert.match(fields['#device-result'].textContent,/revoked/i);
+});
+
+const gpsFrame = {t:'gps',revision:15,ttl_ms:1300,heading:270,pin:null,
+  route:[[0,0],[80,80]],places:[{name:'Garage',x:125,y:32},{name:'Shop',x:-200,y:140}]};
+function openGPS() {
+  const p=drivePage(true);
+  p.drive();
+  assert.ok(p.ids['gps-open'].hidden);
+  p.drive({}, {interactive_gps:true});
+  p.ids['gps-open'].click();
+  assert.deepEqual(p.sent,[{t:'gps',action:'map'}]);
+  p.message(gpsFrame);
+  return p;
+}
+test('GPS sends only a confirmed selection with the revision the player chose', async () => {
+  const p=openGPS(), ui=p.ids;
+  ui['gps-map'].click({clientX:270,clientY:180});
+  assert.equal(p.sent.length,1);
+  await p.advance(520);
+  p.message({...gpsFrame,revision:17});
+  ui['gps-set'].click();
+  assert.deepEqual(p.sent.at(-1),{t:'gps',action:'set',x:250,y:250,revision:15});
+  const count=p.sent.length;
+  ui['gps-set'].click();
+  assert.equal(p.sent.length,count);
+  p.message({...gpsFrame,revision:22,pin:[245,249]});
+  ui['gps-clear'].click();
+  assert.equal(p.sent.length,count);
+  ui['gps-set'].click();
+  assert.deepEqual(p.sent.at(-1),{t:'gps',action:'clear',revision:22});
+  p.hide(true);
+  assert.ok(ui.gps.hidden);
+});
+test('GPS search narrows the list and expired or superseded selections cannot change a waypoint', async () => {
+  const p=openGPS(), ui=p.ids;
+  ui['gps-find'].value='gar';
+  ui['gps-find'].input();
+  const results=ui['gps-results'].children;
+  assert.equal(results.length,1);
+  assert.match(results[0].textContent,/Garage/);
+  results[0].click();
+  p.stall(1500);
+  ui['gps-set'].click();
+  assert.equal(p.sent.length,1);
+  p.message(gpsFrame);
+  ui['gps-map'].click({clientX:240,clientY:95});
+  p.drive({}, {interactive_gps:true,phone_visible:true});
+  assert.ok(ui.gps.hidden);
+  ui['gps-set'].click();
+  assert.equal(p.sent.length,1);
+});
+test('GPS shows a valid second maneuver and clears it after a route change', () => {
+  const p=drivePage();
+  p.drive({then:'left',then_m:60});
+  assert.match(p.labels()[4],/Then turn left in 60 m/);
+  p.drive({then:'unknown',then_m:40});
+  assert.equal(p.labels()[4],'1.7 km remaining');
+});
+
+test('a paired browser shows its reference and forgets it on local removal or manual replacement',async()=>{
+  for(const clear of ['manual','forget']) {
+    const {fields,storage}=mobileSetup('#'+'a'.repeat(32),true);
+    await fields['#web'].onclick();
+    const p=page(null,{localStorage:{getItem:key=>storage.get(key),setItem:(k,v)=>storage.set(k,v)}});
+    p.open();
+    p.ids['btn-setup'].click();
+    assert.match(p.ids['device-reference']?.textContent||'',/Device reference · ab1234/);
+    if(clear==='manual') {
+      p.ids['in-token'].value='another pairing';
+      await p.ids['setup-form'].submit({preventDefault(){}});
+    } else p.ids['btn-forget'].click();
+    assert.equal(p.ids['device-reference'].textContent,'');
+    assert.equal(storage.get('ifruit_device_ref'),'');
+  }
 });

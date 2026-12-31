@@ -14,7 +14,7 @@ class PhoneEvents {
         "vise.phone.notify", "ifruit:notice_v1", "vise.phone.call_ended", "vise.phone.call_started"
     };
     std::array<vise_handle_t, topics.size()> handles{};
-    vise_handle_t calls{}, wallpaper{}, page{};
+    vise_handle_t calls{}, wallpaper{}, page{}, kit{}, kitControls{}, kitHost{};
     vise_handle_t handoff{}, folder{}, folder_controls{}, palmshift{}, palm_controls{}, trap_page{}, trap_open{}, trap_controls{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
@@ -71,6 +71,11 @@ public:
         if (vise_handle_valid(trap_page)) observe("drug_menu_open", trap_open);
         if (vise_handle_valid(trap_open) && h->emit_event)
             observe("ifruit:trap_v1", trap_controls);
+        if (h->emit_event) {
+            observe("ifruit:kit_open_v1", kit);
+            if (vise_handle_valid(kit)) observe("ifruit:kit_v1", kitControls);
+            if (vise_handle_valid(kitControls)) observe("ifruit:kit_host_v1", kitHost);
+        }
         // Older hosts can still provide all four passive notices.
         constexpr std::string_view topic = "ifruit:call_v1";
         vise_handle_t handle{};
@@ -113,9 +118,17 @@ public:
                h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
     }
 
+    bool sendKit(const vise_host_api_v1 *h, const char *json, size_t len, bool pageMessage) const {
+        constexpr std::string_view pageTopic = "ifruit:kit_page_v1";
+        constexpr std::string_view inputTopic = "ifruit:kit_input_v1";
+        const auto topic = pageMessage ? pageTopic : inputTopic;
+        return active.load() && vise_handle_valid(kitHost) && json && len && len <= 2048 &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {json, len}, 0) == VISE_OK;
+    }
+
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
-        for (auto *entry : {&folder_controls, &folder, &handoff, &palm_controls, &palmshift, &trap_controls, &trap_open, &trap_page}) {
+        for (auto *entry : {&kitHost, &kitControls, &kit, &folder_controls, &folder, &handoff, &palm_controls, &palmshift, &trap_controls, &trap_open, &trap_page}) {
             if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
             *entry = {};
         }

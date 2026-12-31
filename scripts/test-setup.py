@@ -192,18 +192,22 @@ def check(request, local, public, android, blocked, expiry):
         assert response.read() == (RELEASE / 'iFruitCompanion.apk').read_bytes()
     assert not state()['paired']
     request(element('web') + '/click', {})
-    wait_for(lambda: state()['paired'] and evaluate("location.pathname === '/' && "
-                                                   "localStorage.getItem('ifruit_t') === 'fixture-0123456789'"))
+    wait_for(lambda: state()['paired'] and evaluate("""(
+        location.pathname === '/' && localStorage.getItem('ifruit_t') &&
+        localStorage.getItem('ifruit_t') !== 'fixture-0123456789' &&
+        /^[a-f0-9]{6}$/.test(localStorage.getItem('ifruit_device_ref')) &&
+        document.getElementById('device-reference')?.textContent.endsWith(localStorage.getItem('ifruit_device_ref'))
+    )"""))
 
 
 class DrivingGame(BaseHTTPRequestHandler):
     def do_GET(self):
-        # Browser WebSockets use the query on upgrade. HTTP polling uses
-        # the Authorization header. Decline upgrades until polling is tested.
+        # The relay translates the browser's WebSocket query to game headers.
+        # Decline upgrades until polling is tested.
         url = urlsplit(self.path)
         if (self.server.allow_ws and url.path == '/api/ws'
                 and self.headers.get('Upgrade', '').lower() == 'websocket'
-                and parse_qs(url.query) == {'t': ['fixture-0123456789'], 'pin': ['0123']}):
+                and not url.query and self.headers.get('Authorization') == 'Bearer fixture-0123456789:0123'):
             self.dashboard_socket()
             return
         if self.path != '/api/status' or self.headers.get('Authorization') != 'Bearer fixture-0123456789:0123':
@@ -366,6 +370,34 @@ def check_dashboard_gap(request, game):
     print('Packaged browser rejected queued turns, recovered on a new socket and reached the waypoint')
 
 
+def check_device_removal(request, local, public):
+    def js(expr):
+        return request('/execute/sync', {'script': 'return ' + expr, 'args': []})
+
+    def click(selector):
+        obj = request('/element', {'using': 'css selector', 'value': selector})
+        request('/element/' + next(iter(obj.values())) + '/click', {})
+
+    ref = js("localStorage.getItem('ifruit_device_ref')")
+    request('/url', {'url': local + '/'})
+    click('#devices-panel summary')
+    wait_for(lambda: js('document.querySelectorAll("#device-list li").length === 1'))
+    assert ref in js('document.querySelector("#device-list").textContent')
+    click('#device-list .rename')
+    request('/alert/text', {'text': 'Desk browser'})
+    request('/alert/accept', {})
+    wait_for(lambda: js('document.getElementById("device-result").textContent') == 'Device renamed.')
+    for action in ('dismiss', 'accept'):
+        click('#device-list .revoke')
+        assert 'Desk browser · ' + ref in request('/alert/text')
+        request('/alert/' + action, {})
+    wait_for(lambda: js('document.getElementById("device-result").textContent') == 'Pairing revoked.')
+    assert js('document.querySelectorAll("#device-list li").length === 0')
+    request('/url', {'url': public + '/'})
+    wait_for(lambda: js('document.getElementById("setup-msg").textContent.includes("rejected")'))
+    print('Device reference, rename, canceled revoke, confirmed revoke and denied reconnect passed')
+
+
 def run(blocked, expiry):
     with tempfile.TemporaryDirectory() as temporary, driving_game() as game:
         folder = Path(temporary)
@@ -385,6 +417,7 @@ def run(blocked, expiry):
                     if not blocked:
                         check_dashboard(request, game)
                         check_dashboard_gap(request, game)
+                    check_device_removal(request, 'http://' + local, 'http://' + public)
             finally:
                 relay.terminate()
     print('Chromium setup passed with Android', 'unavailable' if blocked else 'available')

@@ -47,6 +47,9 @@ files = {
     "wallpaper_controls.txt": (here / "wallpaper_controls.luau").read_bytes(),
     "phone_controls.txt": (root / "pengvin/ifruit-companion/src/vise/phone_controls.luau").read_bytes(),
     "INSTALL.md": (here / "INSTALL.md").read_bytes(),
+    **{f"phonekit/{name}": (root / "phonekit" / name).read_bytes()
+       for name in ("adapter.py", "controls.luau", "touch.js")},
+    "phonekit/README.md": (root / "docs/phone-kit.md").read_bytes(),
     "gallery_exporter.py": (here / "gallery_exporter.py").read_bytes(),
     "LICENSE": (root / "LICENSE").read_bytes(),
 }

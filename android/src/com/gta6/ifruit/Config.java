@@ -42,10 +42,99 @@ public final class Config {
         prefs(c).edit().putString("wallpaper_photo", name == null ? "" : name).apply();
     }
 
+    // Keep the original keys for the active PC so upgrades and background
+    // services see the same account. Only a verified connection swaps slots.
+    static final class Pc {
+        private final String prefix;
+        final String host, token, pin, cert, name, reference;
+        final boolean legacy;
+
+        private Pc(SharedPreferences p, String prefix) {
+            this.prefix = prefix;
+            host = p.getString(prefix + "host", "");
+            token = p.getString(prefix + "token", "");
+            pin = p.getString(prefix + "pin", "");
+            cert = p.getString(prefix + "cert", "");
+            name = p.getString(prefix + "pc_name", "");
+            reference = p.getString(prefix + "pc_ref", "");
+            legacy = p.getBoolean(prefix + "legacy_query", false);
+        }
+
+        static java.util.List<Pc> list(SharedPreferences p) {
+            java.util.ArrayList<Pc> pcs = new java.util.ArrayList<>();
+            Pc active = new Pc(p, "");
+            if (!active.token.isEmpty()) pcs.add(active);
+            for (String key : new java.util.TreeSet<>(p.getAll().keySet())) {
+                if (key.startsWith("pc.") && key.endsWith(".token"))
+                    pcs.add(new Pc(p, key.substring(0, key.length() - "token".length())));
+            }
+            return pcs;
+        }
+
+        boolean active() { return prefix.isEmpty(); }
+
+        String title() {
+            return (name.isEmpty() ? host : name) + (reference.isEmpty() ? "" : " · " + reference);
+        }
+
+        private boolean same(String origin, String bearer, String code, String certificate) {
+            return host.equals(origin) && token.equals(bearer) && pin.equals(code) && cert.equals(certificate);
+        }
+
+        boolean current(SharedPreferences p) {
+            Pc stored = new Pc(p, prefix);
+            return same(stored.host, stored.token, stored.pin, stored.cert);
+        }
+
+        void rename(SharedPreferences p, String label) {
+            if (current(p)) p.edit().putString(prefix + "pc_name", label.trim()).apply();
+        }
+
+        private void remove(SharedPreferences.Editor e) {
+            for (String key : new String[]{"host", "token", "pin", "cert", "legacy_query", "pc_name", "pc_ref"})
+                e.remove(prefix + key);
+        }
+
+        boolean removeIfInactive(SharedPreferences p) {
+            if (active() || !current(p)) return false;
+            SharedPreferences.Editor e = p.edit();
+            remove(e);
+            e.apply();
+            return true;
+        }
+
+        private static void put(SharedPreferences.Editor e, String prefix, String host, String token,
+                                String pin, boolean legacy, String cert, String name, String reference) {
+            e.putString(prefix + "host", host).putString(prefix + "token", token)
+                    .putString(prefix + "pin", pin).putBoolean(prefix + "legacy_query", legacy)
+                    .putString(prefix + "cert", cert).putString(prefix + "pc_name", name)
+                    .putString(prefix + "pc_ref", reference);
+        }
+
+        static void activate(SharedPreferences p, String host, String token, String pin,
+                             boolean legacy, String cert, String reference) {
+            SharedPreferences.Editor e = p.edit();
+            String name = "";
+            for (Pc pc : list(p)) {
+                // Two runners can share the exact same host and port.
+                if (pc.same(host, token, pin, cert)) {
+                    name = pc.name;
+                    if (reference.isEmpty()) reference = pc.reference;
+                    if (!pc.active()) pc.remove(e);
+                } else if (pc.active()) {
+                    put(e, "pc." + java.util.UUID.randomUUID() + ".", pc.host, pc.token,
+                            pc.pin, pc.legacy, pc.cert, pc.name, pc.reference);
+                }
+            }
+            put(e, "", host, token, pin, legacy, cert, name, reference);
+            e.apply();
+        }
+    }
+
     public static void clearCredentials(Context c) {
         HttpWire.paired("", "");
         prefs(c).edit().remove("token").remove("pin").remove("cert").remove("host")
-                .remove("legacy_query").putBoolean("handset", false).apply();
+                .remove("pc_name").remove("pc_ref").remove("legacy_query").putBoolean("handset", false).apply();
     }
 
     public static boolean configured(Context c) {
@@ -57,14 +146,13 @@ public final class Config {
     }
 
     static void save(Context c, String host, String token, String pin, boolean legacyQuery, String cert) {
+        save(c, host, token, pin, legacyQuery, cert, "");
+    }
+
+    static void save(Context c, String host, String token, String pin, boolean legacyQuery,
+                     String cert, String reference) {
+        Pc.activate(prefs(c), host, token, pin, legacyQuery, cert, reference);
         HttpWire.paired(host, cert);
-        prefs(c).edit()
-                .putString("cert", cert)
-                .putBoolean("legacy_query", legacyQuery)
-                .putString("host", host)
-                .putString("token", token)
-                .putString("pin", pin)
-                .apply();
     }
 
     public static void savePrefs(Context c, boolean naturalScroll, boolean haptics, boolean sounds,
@@ -85,6 +173,7 @@ public final class Config {
     }
 
     public static final class Parsed {
+        String reference = "";
         public String host = "";
         public String code = "";
         public String cert = "";

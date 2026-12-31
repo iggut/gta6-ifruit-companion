@@ -129,7 +129,7 @@ func TestWebReplacementAndRollback(t *testing.T) {
 			t.Fatal("old client survived")
 		}
 	}
-	if active, now := s.mobileSnapshot(); active != a || info != now || !active.redeem(context.Background(), "Pair "+androidCode) {
+	if active, now := s.mobileSnapshot(); active != a || info != now || active.redeem(context.Background(), "Pair "+androidCode) == "" {
 		t.Fatal("Android listener or code changed")
 	}
 	if s.mobile.port != port(mobile) {

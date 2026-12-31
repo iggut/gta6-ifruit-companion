@@ -27,6 +27,9 @@
 
 | Feature | What you get |
 | --- | --- |
+| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. Android also offers spoken directions. |
+| **[Saved PCs and paired devices](docs/device-management.md)** | Name separate games on Android and switch between them without scanning again. In desktop setup, identify and remove individual phones or browsers paired with a new code. |
+| **[Phone-kit apps](docs/phone-kit.md)** | Use standard phone-kit buttons, tabs, toggles and sliders with an optional local Chromium renderer on Linux. Supports PengVIn and Vodka through Proton with VISE. |
 | **Live iFruit display** | Native 512×1024 screen streamed up to 60 FPS over LAN or Tailscale with direct positional touch, low-latency WebSocket input, dynamic edge-colour fill on tall displays, and automatic landscape rotation for sideways apps. |
 | **Phone calls** | On Vodka, read the incoming PhoneComms banner and answer in game. On PengVIn, answer or decline incoming VISE PhoneComms calls. Cancel outgoing calls while dialing, follow the call timer and hang up connected calls in either direction on Android. Calls interrupting an open native iFruit pause video for call controls and automatically resume your open screen when the call ends. Native game ringtones also alert on standby. |
 | **Live notifications** | Read incoming mod messages on standby (even while the game loads) and in the margin above or beside the live iFruit display — or expanded from the controls handle — without moving touch targets. Texts still arrive and chime during calls. |
@@ -48,7 +51,7 @@ See [encrypted pairing and sharing](android/README.md#share-android-with-the-in-
 
 Read the [Android stream report](android/README.md#measure-a-sharing-session) and its [physical device checks](docs/stream-report.md).
 
-See the [release goals and acceptance criteria](docs/roadmap.md) through v1.0.0.
+See the [1.1.0 in-game checks](docs/live-110.md) and the [release goals through 1.0.0](docs/roadmap.md).
 
 ## Android handset mode
 

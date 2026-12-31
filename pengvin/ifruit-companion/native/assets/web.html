@@ -90,6 +90,21 @@ button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px
 input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--border);background:var(--card);color:var(--fg);padding:0 14px;font-size:15px}
 #setup input{user-select:text;font-size:16px}
 .msg{color:var(--fg);font-size:14px;min-height:18px;scroll-margin-block:12px}
+#gps{position:fixed;inset:0;z-index:25;overflow:auto;touch-action:pan-y;background:var(--bg);
+ padding:max(14px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+#gps-panel{max-width:520px;margin:auto}
+#gps .row{align-items:center;gap:8px;margin-bottom:10px}
+#gps strong{font-size:24px}
+#gps-scale{color:var(--muted);flex:1}
+#gps-close{max-width:84px}
+#gps-map{display:block;width:100%;aspect-ratio:1;background:#192138;border-radius:20px;margin-bottom:10px;cursor:crosshair;touch-action:manipulation}
+#gps-hint{min-height:46px;display:flex;align-items:center;line-height:1.35;padding:5px 0}
+#gps-find{width:100%;font-size:16px;margin:4px 0}
+#gps-results button{display:block;text-align:left;width:100%;margin-top:6px;padding:10px 14px}
+@media(min-width:650px){
+ #gps-panel{max-width:910px}
+ #gps-layout{display:grid;grid-template-columns:1.15fr 1fr;gap:22px}
+}
 </style>
 </head>
 <body>
@@ -114,10 +129,41 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
   </button>
   <button id="status-text" type="button">Tap to wake</button>
   <div id="standby-actions">
+    <button id="gps-open" class="hidden">GPS</button>
     <button id="standby-messages">Messages</button>
     <button id="standby-gallery">Gallery</button>
     <button id="standby-setup">Setup</button>
   </div>
+</div>
+<div id="gps" class="hidden" role="dialog" aria-label="Game GPS">
+ <div id="gps-panel">
+  <div class="row"><strong>GPS</strong><span id="gps-scale"></span><button id="gps-close">Done</button></div>
+  <div id="gps-layout">
+   <div>
+    <svg id="gps-map" viewBox="0 0 400 400" aria-label="Route and nearby locations, north up">
+     <defs><pattern id="gps-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#344159" stroke-width="1.5"/>
+     </pattern></defs>
+     <rect width="400" height="400" fill="url(#gps-grid)"/>
+     <path id="gps-route" fill="none" stroke="#b296ff" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+     <path id="gps-pois" stroke="#8bedd7" stroke-linecap="round" stroke-width="9"/>
+     <path id="gps-player" fill="#fff" stroke="#243048" stroke-width="2" d="M200 183L211 212L200 207L189 212Z"/>
+     <circle id="gps-pin" r="9" fill="#ff9ca4" stroke="white" stroke-width="2" cx="-50"/>
+     <circle id="gps-target" r="13" fill="none" stroke="#ffdb84" stroke-width="4" cx="-50"/>
+     <text x="13" y="25" fill="#becbe2" font-size="15">↑ N</text>
+    </svg>
+    <div class="row"><button id="gps-minus" aria-label="Zoom out">−</button>
+      <button id="gps-plus" aria-label="Zoom in">+</button><button id="gps-clear">Clear pin</button></div>
+   </div>
+   <div>
+    <div id="gps-hint" role="status"></div>
+    <div class="row"><button id="gps-set" class="primary" disabled>Set pin</button>
+      <button id="gps-cancel" disabled>Cancel</button></div>
+    <input type="search" id="gps-find" placeholder="Search nearby" aria-label="Search nearby" autocomplete="off"/>
+    <div id="gps-results"></div>
+   </div>
+  </div>
+ </div>
 </div>
 <div id="view-only" role="status" class="hidden">View only · Use in-game controls</div>
 <div id="handle" class="hidden" aria-label="Controls"></div>
@@ -187,6 +233,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
 <div id="setup" class="hidden">
   <form id="setup-form">
     <h2>iFruit Companion</h2>
+    <div id="device-reference" class="stats" hidden></div>
     <p class="stats" style="margin:0 0 8px">Enter your pairing token and PIN (or scan the relay QR code).</p>
     <input id="in-token" placeholder="Token" autocomplete="off" required>
     <input id="in-pin" placeholder="PIN" inputmode="numeric" autocomplete="off">
@@ -247,7 +294,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     const icon = d.turn === 'u_turn' ? 'M37 42V19a13 13 0 0 0-26 0v16M3 27l8 8 8-8' :
       d.turn.startsWith('keep_') ? 'M11 42V31Q11 26 15 22L32 6M16 6H32V22' :
       'M10 42V25Q10 16 19 16H40M29 5l11 11-11 11';
-    return [turns.get(d.turn), distanceLabel(d.turn_m), distanceLabel(road) + ' remaining', icon,
+    const next = turns.has(d.then) && Number.isFinite(d.then_m) && d.then_m>0 && d.then_m+d.turn_m<=road
+      ? 'Then ' + turns.get(d.then).toLowerCase() + ' in ' + distanceLabel(d.then_m) + ' · ' : '';
+    return [turns.get(d.turn), distanceLabel(d.turn_m), next + distanceLabel(road) + ' remaining', icon,
       d.turn.endsWith('left') ? 'translate(48 0) scale(-1 1)' : ''];
   }
   function driveLabel(key, value) {
@@ -347,9 +396,16 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
       creds = {t: p.get('t'), pin: p.get('pin') || ''};
       localStorage.setItem('ifruit_t', creds.t);
       localStorage.setItem('ifruit_pin', creds.pin);
+      localStorage.setItem('ifruit_device_ref', '');
     }
     history.replaceState(null, '', '/');
   }
+  function showDeviceReference(ref) {
+    const label = $('device-reference');
+    label.textContent = /^[a-f0-9]{6}$/.test(ref) ? 'Device reference · ' + ref : '';
+    label.hidden = !label.textContent;
+  }
+  showDeviceReference(creds.t && localStorage.getItem('ifruit_device_ref'));
   let suspended = !!document.hidden, awaitingStatus = suspended, rejected = false;
   let ws = null, wsTimer = null, heartbeat = null, pollTimer = null, pollGeneration = 0;
   let streamLive = false, video = null, retryTimer = null, retryDelay = 350;
@@ -384,6 +440,154 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
     return false;
   };
+  // Only the standby GPS screen subscribes. Offsets are metres east/north
+  // from the player at the selected revision, never a device location.
+  const gps = $('gps'), gpsOpen = $('gps-open'), gpsMap = $('gps-map');
+  let gpsLive=false, gpsReading=null, gpsPoll, gpsExpiry, gpsDeadline=0, span=1000;
+  let chosen=null, gpsPending=null, resultKey='', gpsCapable=false;
+  function gpsReady() {
+    return gpsLive && gpsReading && performance.now() < gpsDeadline && !document.hidden;
+  }
+  function gpsChoice(target, hint) {
+    chosen=target;
+    $('gps-hint').textContent=hint;
+    $('gps-set').textContent=target?.action === 'clear' ? 'Confirm clear' : 'Set pin';
+    $('gps-set').disabled=$('gps-cancel').disabled=!target;
+    const mark=$('gps-target');
+    mark.setAttribute('cx',target?.action==='set' ? 200+target.x*400/span : -50);
+    mark.setAttribute('cy',target?.action==='set' ? 200-target.y*400/span : -50);
+  }
+  function gpsReset(message) {
+    clearTimeout(gpsExpiry);
+    gpsReading=gpsPending=null;
+    gpsChoice(null,message);
+    $('gps-clear').disabled=true;
+    $('gps-route').removeAttribute('d');
+    $('gps-pois').removeAttribute('d');
+    $('gps-pin').setAttribute('cx',-50);
+    $('gps-player').setAttribute('visibility','hidden');
+    $('gps-results').replaceChildren();
+    resultKey='';
+  }
+  function closeGps() {
+    gpsLive=false;
+    clearTimeout(gpsPoll);
+    gps.classList.add('hidden');
+    $('gps-find').value='';
+    gpsReset('');
+  }
+  function gpsStatus(available) {
+    gpsCapable=available && ws?.readyState===1;
+    gpsOpen.classList.toggle('hidden',!gpsCapable);
+    if (!gpsCapable && gpsLive) { closeGps(); if (ws?.readyState===1) ensureStream(); }
+  }
+  function requestMap() {
+    if (!gpsLive || !gpsCapable || document.hidden || !send({t:'gps',action:'map'})) { closeGps(); return; }
+    gpsPoll=setTimeout(requestMap,500);
+  }
+  function pickPoint(x,y,label) {
+    if (!gpsReady() || gpsPending || Math.max(Math.abs(x),Math.abs(y))>20000) return;
+    const revision=gpsReading.revision;
+    gpsChoice({action:'set',revision,x:Math.round(x),y:Math.round(y),until:performance.now()+4500},
+      (gpsReading.pin ? 'Replace pin' : 'Set pin') + ' · ' + label);
+  }
+  function displayPlaces() {
+    if (!gpsReady()) return;
+    const search=$('gps-find').value.trim().toLowerCase();
+    const places=gpsReading.places.filter(p=>p.name.toLowerCase().includes(search))
+        .sort((a,b)=>Math.hypot(a.x,a.y)-Math.hypot(b.x,b.y)).slice(0,24);
+    const labels=places.map(p=>p.name+' · '+distanceLabel(Math.hypot(p.x,p.y)));
+    // Preserve keyboard focus across map refreshes, but resolve the target
+    // against its displayed row and revision on every click.
+    const list=$('gps-results'), key=JSON.stringify(labels);
+    if (key!==resultKey) {
+      list.replaceChildren(...labels.map(label=>{
+        const btn=document.createElement('button');
+        btn.textContent=label;
+        return btn;
+      }));
+      resultKey=key;
+      if (!labels.length) list.textContent=search ? 'No matching locations' : 'No nearby locations';
+    }
+    places.forEach((place,i)=>{
+      list.children[i].onclick=()=>pickPoint(place.x,place.y,labels[i]);
+    });
+  }
+  function drawMap() {
+    if (!gpsReady()) return;
+    const m=gpsReading, px=x=>200+x*400/span, py=y=>200-y*400/span;
+    $('gps-scale').textContent=distanceLabel(span)+' across';
+    $('gps-route').setAttribute('d',m.route.map(([x,y],i)=>(i?'L':'M')+px(x)+' '+py(y)).join(''));
+    $('gps-pois').setAttribute('d',m.places.map(p=>'M'+px(p.x)+' '+py(p.y)+'h.01').join(''));
+    $('gps-player').setAttribute('visibility','visible');
+    $('gps-player').setAttribute('transform','rotate('+m.heading+' 200 200)');
+    $('gps-pin').setAttribute('cx',m.pin ? px(m.pin[0]) : -50);
+    $('gps-pin').setAttribute('cy',m.pin ? py(m.pin[1]) : -50);
+    $('gps-clear').disabled=!m.pin || !!gpsPending;
+    displayPlaces();
+  }
+  function receiveMap(m,delay) {
+    if (!gpsLive) return;
+    const ttl=Math.min(m.ttl_ms,1500)-delay;
+    const coord=v=>Number.isFinite(v) && Math.abs(v)<=100000;
+    const point=p=>Array.isArray(p) && p.length===2 && p.every(coord);
+    if (!Number.isSafeInteger(m.revision) || m.revision<=0 || !(ttl>0) || !Number.isFinite(m.heading)
+        || !(m.pin===null || point(m.pin)) || !Array.isArray(m.route) || !m.route.every(point)
+        || !Array.isArray(m.places) || !m.places.every(p=>p && typeof p.name==='string' && coord(p.x) && coord(p.y))) {
+      gpsReset('Waiting for live GPS…'); return;
+    }
+    const now=performance.now();
+    if (!gpsReading) gpsChoice(null,'Tap the map or choose a location.');
+    if (chosen && (now>=chosen.until || !!gpsReading.pin!==!!m.pin)) gpsChoice(null,'Select a location again.');
+    if (gpsPending) {
+      const done=gpsPending.action==='clear' ? !m.pin : m.pin && Math.hypot(m.pin[0]-gpsPending.x,m.pin[1]-gpsPending.y)<50;
+      if (done || now>=gpsPending.until) {
+        gpsChoice(null,done ? (m.pin ? 'Waypoint visible in game.' : 'Pin cleared.') : 'Check the game map before retrying.');
+        gpsPending=null;
+      }
+    }
+    gpsReading=m;
+    gpsDeadline=now+ttl;
+    clearTimeout(gpsExpiry);
+    gpsExpiry=setTimeout(()=>gpsReset('Waiting for live GPS…'),ttl);
+    drawMap();
+  }
+  closeGps();
+  gpsOpen.classList.add('hidden');
+  gpsOpen.addEventListener('click',ev=>{
+    ev?.stopPropagation();
+    if (!gpsCapable || gpsLive) return;
+    gpsLive=true;
+    stopVideo();
+    gps.classList.remove('hidden');
+    gpsReset('Waiting for live GPS…');
+    requestMap();
+  });
+  $('gps-close').addEventListener('click',()=>{ closeGps(); ensureStream(); });
+  $('gps-find').addEventListener('input',displayPlaces);
+  gpsMap.addEventListener('click',ev=>{
+    const box=gpsMap.getBoundingClientRect();
+    const x=(ev.clientX-box.left)/box.width-.5, y=.5-(ev.clientY-box.top)/box.height;
+    pickPoint(x*span,y*span,distanceLabel(Math.hypot(x,y)*span)+' from you');
+  });
+  for (const [id,factor] of [['gps-minus',2],['gps-plus',.5]]) $(id).addEventListener('click',()=>{
+    span=Math.min(32000,Math.max(250,span*factor));
+    if (chosen) gpsChoice(chosen,$('gps-hint').textContent);
+    drawMap();
+  });
+  $('gps-clear').addEventListener('click',()=>{
+    if (gpsReady() && gpsReading.pin && !gpsPending)
+      gpsChoice({action:'clear',revision:gpsReading.revision,until:performance.now()+4500},'Clear the current game waypoint?');
+  });
+  $('gps-cancel').addEventListener('click',()=>gpsChoice(null,'Tap the map or choose a location.'));
+  $('gps-set').addEventListener('click',()=>{
+    if (!chosen || !gpsReady() || performance.now()>=chosen.until) { gpsChoice(null,'Select a location again.'); return; }
+    const {action,revision,x,y}=chosen;
+    gpsPending={...chosen,until:performance.now()+3500};
+    gpsChoice(null,'Checking the game waypoint…');
+    $('gps-clear').disabled=true;
+    if (!send({t:'gps',action,revision,x,y})) closeGps();
+  });
   const api = (path, extra='', headers=authHeaders()) => fetch(extra ? `${path}?${extra}` : path,
     {method:'POST', headers, signal:AbortSignal.timeout?.(3000)}).catch(()=>{});
   let httpContact = false, sendingTouch = false, httpPress = null;
@@ -515,7 +719,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     }
   }
   function ensureStream() {
-    if (suspended || rejected || !creds.t || video || retryTimer !== null) return;
+    if (gpsLive || suspended || rejected || !creds.t || video || retryTimer !== null) return;
     const owner = creds, session = video = {last:performance.now()};
     function lost() {
       if (session !== video) return;
@@ -579,6 +783,8 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     session.timer = setTimeout(checkVideo, 3500);
   }
   function disconnect() {
+    closeGps();
+    gpsStatus(false);
     // Finish a held contact on its original route before retiring the socket.
     cancelTouches();
     clearPillTimer();
@@ -613,6 +819,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     disconnect();
     rejected = false;
     renderStatus();
+    if (localStorage.getItem('ifruit_t') !== t || localStorage.getItem('ifruit_pin') !== pin)
+      localStorage.setItem('ifruit_device_ref', '');
+    showDeviceReference(localStorage.getItem('ifruit_device_ref'));
     creds = {t, pin};
     localStorage.setItem('ifruit_t', t);
     localStorage.setItem('ifruit_pin', pin);
@@ -648,6 +857,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
   function applyStatus(s, deliveryDelay = 0) {
     if (suspended) return;
     awaitingStatus = false;
+    gpsStatus(s.interactive_gps===true && !s.phone_visible && !s.stowing && !s.android_tile && !document.hidden);
     updateDrive(s, deliveryDelay);
     // During a handover a camera flag from the outgoing app can linger.
     const route = inputRoute(s);
@@ -802,6 +1012,10 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
           if (drainingUntil) delete msg.drive;
           applyStatus(msg, ev.timeStamp > 0 ? Math.max(0, performance.now() - ev.timeStamp) : 0);
           driveDue = reading ? driveDeadline : 0;
+        } else if (msg.t === 'gps' && !drainingUntil) {
+          receiveMap(msg, ev.timeStamp>0 ? Math.max(0,now-ev.timeStamp) : 0);
+        } else if (msg.t === 'error' && msg.command==='gps') {
+          if (gpsLive) gpsReset('Waypoint changed. Select again.');
         } else if (msg.t === 'error') declined(msg.error);
       } catch {}
       armHeartbeat();
@@ -810,6 +1024,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     function disconnected() {
       clearTimeout(heartbeat);
       // A failed upgrade must not discard a fresh HTTP fallback reading.
+      gpsStatus(false);
       if (opened) clearDrive();
       if (!httpContact) {
         // The server cancels this socket's contact on disconnect.
@@ -1274,7 +1489,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
     if (localStorage.getItem('ifruit_t') === creds.t && (localStorage.getItem('ifruit_pin') || '') === creds.pin) {
       localStorage.setItem('ifruit_t', '');
       localStorage.setItem('ifruit_pin', '');
+      localStorage.setItem('ifruit_device_ref', '');
     }
+    showDeviceReference('');
     disconnect();
     awaitingStatus = rejected = false;
     creds = {t:'', pin:''};

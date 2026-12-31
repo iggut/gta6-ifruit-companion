@@ -128,6 +128,8 @@
                         android:layout_height="1dp" android:layout_weight="6" android:visibility="gone"/>
                     <Button android:id="@+id/standbyGallery" style="@style/StandbyLink"
                         android:layout_weight="32" android:text="Gallery"/>
+                    <Button android:id="@+id/standbyGps" style="@style/StandbyLink"
+                        android:layout_weight="20" android:text="GPS" android:visibility="gone"/>
                     <Button android:id="@+id/standbySetup" style="@style/StandbyLink"
                         android:layout_weight="26" android:text="Setup"/>
                 </LinearLayout>
@@ -355,6 +357,9 @@
                     android:layout_width="match_parent" android:layout_weight="0" android:layout_marginTop="12dp"/>
                 <TextView style="@style/Label" android:text="Connect your phone" android:textSize="22sp"
                     android:layout_marginTop="38dp" android:fontFamily="sans-serif-medium"/>
+                <Button android:id="@+id/savedPcs" style="@style/Action"
+                    android:layout_width="match_parent" android:layout_weight="0"
+                    android:visibility="gone" android:saveEnabled="false" android:text="Saved PCs"/>
                 <TextView android:id="@+id/manualHint" style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
                     android:text="On your PC choose Pair Android securely. Scan the code or paste its link below. Check the PC address before pairing."/>
                 <EditText android:id="@+id/hostInput" style="@style/Field" android:saveEnabled="false" android:hint="PC address or pairing link"

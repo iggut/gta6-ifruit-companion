@@ -17,7 +17,9 @@ final class Handset {
         private static final String[] COMPASS = {"Ahead", "Ahead right", "Right", "Behind right",
                 "Behind", "Behind left", "Left", "Ahead left"};
         final int lifetime;
-        private final double direct, angle, speed, road, ahead;
+        private final double direct, angle, speed, road, gap;
+        final double ahead;
+        private final String following;
         private final String action;
         private final boolean measured;
 
@@ -27,6 +29,11 @@ final class Handset {
 
         Drive(double metres, double angle, double estimate, int remaining, double vehicle,
               double road, String turn, double ahead) {
+            this(metres, angle, estimate, remaining, vehicle, road, turn, ahead, "", -1);
+        }
+
+        Drive(double metres, double angle, double estimate, int remaining, double vehicle,
+              double road, String turn, double ahead, String next, double gap) {
             lifetime = Math.min(3500, Math.max(0, remaining));
             direct = metres >= 0 && metres < 100000 && Double.isFinite(angle) ? metres : -1;
             this.angle = angle % 360;
@@ -35,9 +42,11 @@ final class Handset {
             this.road = direct >= 0 && road >= 5 && road < 100000 ? road : -1;
             this.ahead = ahead;
             action = ahead >= 0 && ahead <= this.road ? turn : "";
+            this.gap = gap;
+            following = gap > 0 && ahead + gap <= this.road ? next : "";
         }
 
-        private static String range(double metres, boolean miles) {
+        static String range(double metres, boolean miles) {
             if (miles) return metres < 160.9344 ? Math.round(metres / .3048) + " ft"
                     : String.format(java.util.Locale.US, "%.2f mi", metres / 1609.344);
             return metres < 1000 ? Math.round(metres) + " m"
@@ -91,10 +100,20 @@ final class Handset {
                     } else {
                         distance = range(d.ahead, miles);
                         heading = instruction;
-                        detail = total + " remaining";
+                        String then = "";
+                        switch (d.following) {
+                            case "left": then = "left"; break;
+                            case "right": then = "right"; break;
+                            case "keep_left": then = "keep left"; break;
+                            case "keep_right": then = "keep right"; break;
+                            case "u_turn": then = "U-turn"; break;
+                        }
+                        detail = then.isEmpty() ? total + " remaining"
+                                : "Then " + then + " in " + range(d.gap, miles);
                         symbol = d.action.equals("u_turn") ? Symbol.U_TURN
                                 : d.action.startsWith("keep_") ? Symbol.KEEP : Symbol.TURN;
-                        notice = instruction + " in " + distance + " · " + total + " remaining";
+                        notice = instruction + " in " + distance
+                                + (then.isEmpty() ? "" : " · " + detail) + " · " + total + " remaining";
                     }
                     description = spoken + ". " + notice;
                 } else {

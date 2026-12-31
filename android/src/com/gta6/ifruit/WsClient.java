@@ -27,6 +27,7 @@ final class WsClient implements Runnable {
     interface Listener {
         default boolean wantsPreview() { return true; }
         default void onError(WsClient owner, String reason) {}
+        default void onGps(WsClient owner, JSONObject map, long startedMs) {}
         default void onStaleTouch(WsClient owner) {}
         default void onSound(WsClient owner, PhoneSound sound) {}
         default void onPreview(WsClient owner, byte[] packet) {}
@@ -472,6 +473,8 @@ final class WsClient implements Runnable {
                 CompanionClient.Status status = CompanionClient.parseStatus(obj);
                 drive.status(status, startedMs);
                 receiveStatus(status, PhoneSound.nowMs() - startedMs);
+            } else if ("gps".equals(obj.opt("t"))) {
+                listener.onGps(this, obj, startedMs);
             } else if ("phone_sound".equals(obj.opt("t"))) {
                 PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs,
                         obj.opt("confirmed_touch"));

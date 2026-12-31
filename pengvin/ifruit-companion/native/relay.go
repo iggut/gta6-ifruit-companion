@@ -85,14 +85,27 @@ func (t *ticket) issue(now time.Time, ttl time.Duration) (code, id string, err e
 	return t.code, t.id, nil
 }
 
-func (t *ticket) consume(header string, now time.Time) bool {
+// Claim a code once. Do not report success to setup until its new device
+// has been persisted. A replacement code owns a different ticket ID.
+func (t *ticket) consume(header string, now time.Time) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.code == "" || !now.Before(t.expires) || subtle.ConstantTimeCompare([]byte(header), []byte("Pair "+t.code)) != 1 {
-		return false
+		return ""
 	}
-	t.code, t.used = "", true
-	return true
+	t.code = ""
+	return t.id
+}
+
+func (t *ticket) finish(id string, paired bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if id != "" && t.id == id {
+		t.used = paired
+		if !paired {
+			t.expires = time.Time{}
+		}
+	}
 }
 
 func (t *ticket) invalidate() {
@@ -102,6 +115,7 @@ func (t *ticket) invalidate() {
 }
 
 type relay struct {
+	devices       deviceStore
 	browser       webPorts
 	cameraPool    viewerPool
 	cameraReports cameraReports
@@ -183,6 +197,10 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && (r.Header.Get("Origin") != "http://"+s.local || r.Header.Get("X-iFruit-Setup") != "1") {
 		http.Error(w, "invalid origin", 403)
+		return
+	}
+	if r.Method == "POST" && (r.URL.Path == "/devices" || r.URL.Path == "/devices/revoke" || r.URL.Path == "/devices/rename") {
+		s.deviceAdmin(w, r)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/camera-trace" {
@@ -372,20 +390,29 @@ func (s *relay) serveAt(b *webBinding, w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk":
 		serveAPK(w, r)
 	case r.Method == "POST" && r.URL.Path == "/pair":
-		if !b.qr.consume(r.Header.Get("Authorization"), time.Now()) || !s.pairingCurrent() {
+		id := b.qr.consume(r.Header.Get("Authorization"), time.Now())
+		if id == "" || !s.pairingCurrent() {
+			b.qr.finish(id, false)
 			http.Error(w, "invalid or expired pairing", 403)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		s.paired()
-		json.NewEncoder(w).Encode(struct {
-			credentials
-			Port int `json:"port"`
-		}{s.creds, b.port})
+		s.pairDevice(w, r, "browser", pairingPort(b), b.qr, id)
 	case companionRoute(r.Method, r.URL.Path):
 		if r.Header.Get("Upgrade") != "" && (r.URL.Path != "/api/ws" || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket")) {
 			http.Error(w, "invalid upgrade", 400)
 			return
+		}
+		if auth := browserDeviceAuth(r); auth != "" {
+			var detach func()
+			r, _, detach = s.useDevice(r, "browser", auth)
+			if detach == nil {
+				http.Error(w, "invalid pairing", 403)
+				return
+			}
+			defer detach()
+			r.Header.Set("Authorization", "Bearer "+s.creds.Token+":"+s.creds.PIN)
+			r.Header.Del("X-iFruit-Token")
+			r.Header.Del("X-iFruit-Pin")
 		}
 		// Never let caller-supplied idempotency keys make a POST replayable.
 		r.Header.Del("Idempotency-Key")

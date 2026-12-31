@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 /** Foreground-only alerts and scoped prompts. No video session or gameplay keys. */
 final class StandbyNotices implements WsClient.Listener {
     private final DriveDashboard dashboard;
+    private final GpsOverlay gps;
     private final View card, date, brand, spacer, column;
     private final TextView name, body, clock;
     private final LinearLayout actions, links;
@@ -42,6 +43,7 @@ final class StandbyNotices implements WsClient.Listener {
             showPreview();
         });
         dashboard = standby.findViewById(R.id.driveInfo);
+        gps = new GpsOverlay(standby.findViewById(R.id.standbyGps), sender);
         column = standby.findViewById(R.id.standbyColumn);
         actions = standby.findViewById(R.id.standbyActions);
         links = standby.findViewById(R.id.standbyLinks);
@@ -173,6 +175,7 @@ final class StandbyNotices implements WsClient.Listener {
         links.findViewById(R.id.standbyGutter).setVisibility(split ? View.INVISIBLE : View.GONE);
         weight(R.id.standbyMessages, split ? 20 : 42);
         weight(R.id.standbyGallery, split ? 25 : 32);
+        weight(R.id.standbyGps, split ? 15 : 22);
         weight(R.id.standbySetup, split ? 22 : 26);
     }
 
@@ -205,6 +208,7 @@ final class StandbyNotices implements WsClient.Listener {
         this.dashboardEnabled = dashboardEnabled;
         returnToVideo.clear();
         waking = true;
+        gps.stop();
         clearDrive();
         // Unlike tapping the wallpaper, an automatic video return shouldn't
         // dismiss a text that arrived while the call was connected.
@@ -242,6 +246,7 @@ final class StandbyNotices implements WsClient.Listener {
     void stop() { stop(false); }
 
     void stop(boolean toStandby) {
+        gps.stop();
         waking = false;
         clearDrive();
         returnToVideo.clear();
@@ -282,6 +287,7 @@ final class StandbyNotices implements WsClient.Listener {
     @Override public void onState(WsClient owner, boolean open) {
         if (!open) card.post(() -> {
             if (owner != socket) return;
+            gps.stop();
             clearDrive();
             returnToVideo.clear();
             audio.silence();
@@ -290,6 +296,14 @@ final class StandbyNotices implements WsClient.Listener {
             clear();
             prompts.clear();
         });
+    }
+
+    @Override public void onGps(WsClient owner, org.json.JSONObject map, long startedMs) {
+        card.post(() -> gps.receive(owner, map, startedMs));
+    }
+
+    @Override public void onError(WsClient owner, String reason) {
+        if ("stale_map".equals(reason)) card.post(() -> gps.stale(owner));
     }
 
     @Override public void onStatus(WsClient owner, CompanionClient.Status status) {
@@ -302,6 +316,7 @@ final class StandbyNotices implements WsClient.Listener {
         long now = SystemClock.elapsedRealtime();
         NoticeState.Change change = state.update(status, now);
         if (change == NoticeState.Change.IGNORE) return;
+        gps.status(owner, status);
         refreshDrive(status, now);
         prompts.update(owner, status.phonePrompt, now);
         render(status, now, change, haptics);

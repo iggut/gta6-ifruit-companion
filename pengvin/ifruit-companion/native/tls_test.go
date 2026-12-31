@@ -286,7 +286,7 @@ func TestOutstandingCodesCannotReturnRetiredCredentials(t *testing.T) {
 		if (w.Code == 200) != want || (!want && w.Code != 403) {
 			t.Fatalf("web status %d, valid=%t", w.Code, want)
 		}
-		if a.redeem(r.Context(), "Pair "+a.ticket.code) != want {
+		if (a.redeem(r.Context(), "Pair "+a.ticket.code) != "") != want {
 			t.Fatalf("unexpected Android redemption, valid=%t", want)
 		}
 	}

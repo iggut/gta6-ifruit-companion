@@ -649,6 +649,8 @@ fn call(invoke: &Native<'_>) -> Option<Call> {
 }
 #[path = "gps.rs"]
 mod gps;
+#[path = "gps_map.rs"]
+pub(crate) mod gps_map;
 
 type Native<'a> = dyn Fn(u64, &[u64]) -> Option<[u64; 2]> + 'a;
 fn drive(invoke: &Native<'_>, delivery: Option<(f32, f32)>) -> Drive {
@@ -693,6 +695,7 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invo
     if !playing {
         bridge.trap_route.clear();
     }
+    bridge.gps.tick(bridge, playing, now, invoke);
     if bridge.status_tx.receiver_count() == 0 || !bridge.events.due(now, ring_transition) {
         return;
     }

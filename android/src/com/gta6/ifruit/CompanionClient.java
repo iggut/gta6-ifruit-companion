@@ -153,7 +153,7 @@ public final class CompanionClient {
         public boolean viewer = true; // Older servers omit the subscription flag.
         public boolean batchInput;
         public boolean ws;
-        boolean standbyNotices, promptPresent, callHandoff, followCapable, driveCapable;
+        boolean standbyNotices, promptPresent, callHandoff, followCapable, driveCapable, interactiveGps;
         int endedCallId;
         long deliveryDelay;
         Notice notice, gameCall;
@@ -390,7 +390,8 @@ public final class CompanionClient {
                 s.drive = new Handset.Drive(nav.optDouble("distance", -1),
                         nav.optDouble("bearing", Double.NaN), nav.optDouble("ground_mps", -1), remaining,
                         nav.optDouble("vehicle_mps", -1), nav.optDouble("road_m", -1),
-                        nav.optString("turn", ""), nav.optDouble("turn_m", -1));
+                        nav.optString("turn", ""), nav.optDouble("turn_m", -1),
+                        nav.optString("then", ""), nav.optDouble("then_m", -1));
         }
         s.callHandoff = Boolean.TRUE.equals(o.opt("call_handoff"));
         if (s.standbyNotices) {
@@ -418,6 +419,7 @@ public final class CompanionClient {
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
         // Older hosts can supply a reading without advertising future vehicle changes.
+        s.interactiveGps = s.ws && s.headerAuth && Boolean.TRUE.equals(o.opt("interactive_gps"));
         s.driveCapable = s.ws && s.headerAuth
                 && (Boolean.TRUE.equals(o.opt("drive_dashboard")) || s.drive != null);
         // Vodka supports authenticated status pushes without the PengVIn notice extension.
@@ -471,6 +473,11 @@ public final class CompanionClient {
         return s;
     }
 
+    static String modelHeader(String model) {
+        return model != null && model.matches("[ -~]{1,64}") && !model.trim().isEmpty()
+                ? "X-iFruit-Device: " + model.trim() + "\r\n" : "";
+    }
+
     static JSONObject redeem(String base, String code) throws Exception {
         if (!code.matches("[0-9a-f]{32}")) throw new IOException("Invalid pairing code");
         KeepAliveConn exchange = new KeepAliveConn();
@@ -482,8 +489,31 @@ public final class CompanionClient {
         }
     }
 
+    // A code can be consumed even when the following status read is interrupted.
+    // Never replay the code. Keep this check independent of the old PC's polling socket.
+    String pairingStatusBody() throws IOException {
+        KeepAliveConn check = new KeepAliveConn();
+        String target = url("/api/status", null);
+        try {
+            try {
+                return check.request(target, "GET", authHeader);
+            } catch (java.io.EOFException | java.net.SocketTimeoutException | java.net.SocketException lost) {
+                return check.request(target, "GET", authHeader);
+            }
+        } finally {
+            check.close();
+        }
+    }
+
+    void confirmPairing() throws Exception {
+        decodeStatus(pairingStatusBody());
+    }
+
     Status status() throws Exception {
-        String body = execute(STATUS_CONN, url("/api/status", null), "GET", true);
+        return decodeStatus(execute(STATUS_CONN, url("/api/status", null), "GET", true));
+    }
+
+    private static Status decodeStatus(String body) throws Exception {
         JSONObject o;
         try {
             o = new JSONObject(body);
@@ -705,6 +735,8 @@ public final class CompanionClient {
             String request = method + " " + endpoint.path + " HTTP/1.1\r\n"
                     + "Host: " + endpoint.authority + "\r\n"
                     + (authHeader != null ? "Authorization: " + authHeader + "\r\n" : "")
+                    + ("/pair".equals(endpoint.path) && urlStr.startsWith("https://")
+                            ? modelHeader(android.os.Build.MODEL) : "")
                     + "Connection: keep-alive\r\nContent-Length: 0\r\n\r\n";
             while (true) {
                 Socket raw = socket.get();

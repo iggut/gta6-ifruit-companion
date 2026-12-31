@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise phone-kit in an actual sandboxed Chromium using upstream Wallet."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from adapter import Renderer
+
+
+@unittest.skipUnless(
+    os.getenv("IFRUIT_KIT_SOURCE"), "requires local phone-kit checkout"
+)
+class Adapter(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(os.environ["IFRUIT_KIT_SOURCE"])
+        cls.w = (
+            cls.root / "examples/dazacode.phone-wallet/scripts/phone_kit/apps/wallet"
+        )
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.testapp = Path(cls.temp.name) / "catalog"
+        cls.testapp.mkdir()
+        (cls.testapp / "app.json").write_text('{"label":"Catalog"}')
+        (cls.testapp / "index.html").write_text("""
+        <button id=hit data-sku="15" onclick="this.textContent='Clicked'">Buy</button>
+        <button disabled onclick="throw Error('disabled')" id=disabled>Locked</button>
+        <button id=modal onclick="document.querySelector('dialog').showModal()">Open</button>
+        <dialog><button id=done onclick="this.closest('dialog').close()">Done</button></dialog>
+        <input type=range id=slider min=0 max=10 value=2>
+        <a href="https://example.com">Outside</a>
+        <button id=price data-sku="1" onfocus="this.dataset.sku=2" onclick="this.textContent='Clicked'">Buy</button>
+        <label><input type=checkbox id=check><span id=caption>Enable</span></label>""")
+        cls.out = []
+        cls.render = Renderer(
+            cls.root,
+            [cls.w, cls.testapp, cls.root / "docs/gallery"],
+            Path(cls.temp.name),
+            cls.out.append,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.render.shutdown()
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.out.clear()
+        self.render.command({"t": "hello"})
+        self.assertEqual(
+            [v["id"] for v in self.out[-1]["list"]], ["wallet", "catalog", "gallery"]
+        )
+
+    def tearDown(self):
+        self.render.command({"t": "close"})
+
+    def open(self, app):
+        self.render.command({"t": "open", "app": app, "session": 1})
+        # Initialization can change layout during the first screenshot.
+        for _ in range(5):
+            self.render.paint()
+            if self.render.layout:
+                break
+        self.assertIsNotNone(self.render.layout)
+        return self.render.page
+
+    def tap(self, css, revision=None):
+        box = self.render.page.locator(css).bounding_box()
+        self.render.command(
+            {
+                "t": "touch",
+                "session": 1,
+                "revision": revision or self.render.revision,
+                "key": "tap",
+                "x": round(2 * box["x"] + box["width"]),
+                "y": round(2 * box["y"] + box["height"]),
+            }
+        )
+
+    def test_gallery_has_a_tile_and_uses_real_sdk_controls(self):
+        for tile in self.out[-1]["list"]:
+            path = Path(self.temp.name) / tile["icon"]
+            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
+        p = self.open("gallery")
+        self.tap(".sv-switch")
+        self.assertFalse(p.locator(".sv-switch").is_checked())
+        self.render.paint()
+        self.tap(".sv-slider")
+        self.assertEqual(p.locator(".sv-slider").input_value(), "50")
+        self.render.paint()
+        self.tap(".sv-tab:last-child")
+        self.assertEqual(
+            p.locator(".sv-tab:last-child").get_attribute("aria-selected"), "true"
+        )
+
+    def test_released_texture_slot_does_not_reuse_wallet_frame_one(self):
+        from PIL import Image
+
+        p = self.open("wallet")
+        for i in range(8):
+            self.tap('[data-dir="-1"]' if i % 2 else '[data-dir="1"]')
+            self.render.paint()
+            seq = self.render.seq % 8192
+            with Image.open(self.render.paths[-1]) as picture:
+                self.assertEqual(picture.size, (690 + seq // 128, 1206 + seq % 128))
+        self.assertEqual(p.locator("#go-label").inner_text(), "Withdraw $100")
+        self.assertFalse(any(e.get("fn") == "money.move" for e in self.out))
+
+    def test_wallet_select_without_charging(self):
+        page = self.open("wallet")
+        self.assertTrue(any(e.get("fn") == "money.get" for e in self.out))
+        self.assertTrue(any(e["t"] == "frame" for e in self.out))
+        self.tap('[data-dir="-1"]')
+        self.render.paint()
+        self.tap('[data-amount="1000"]')
+        self.assertEqual(page.locator("#go-label").inner_text(), "Withdraw $1,000")
+        self.assertFalse(any(e.get("fn") == "money.move" for e in self.out))
+
+    def test_focus_changing_action_is_not_a_press(self):
+        p = self.open("catalog")
+        self.tap("#price")
+        self.assertEqual(p.locator("#price").get_attribute("data-sku"), "2")
+        self.assertEqual(p.locator("#price").inner_text(), "Buy")
+
+    def test_native_label_targets_checkbox(self):
+        p = self.open("catalog")
+        self.tap("#caption")
+        self.assertTrue(p.locator("#check").is_checked())
+
+    def test_replaced_button_modal_disabled_and_slider(self):
+        p = self.open("catalog")
+        rev = self.render.revision
+        p.locator("#hit").evaluate("b => b.replaceWith(b.cloneNode(true))")
+        self.tap("#hit", rev)
+        self.assertEqual(p.locator("#hit").inner_text(), "Buy")
+        self.render.paint()
+        self.assertNotEqual(self.render.revision, rev)
+        self.tap("#disabled")
+        self.tap("#modal")
+        self.render.paint()
+        self.assertTrue(p.locator("dialog").is_visible())
+        self.tap("#hit")
+        self.assertEqual(p.locator("#hit").inner_text(), "Buy")
+        self.tap("#done")
+        self.render.paint()
+        self.tap("#slider")
+        self.assertEqual(p.locator("#slider").input_value(), "5")
+        self.render.paint()
+        self.tap("#hit")
+        self.assertEqual(p.locator("#hit").inner_text(), "Clicked")
+
+    def test_scope_does_not_cross_app_or_document(self):
+        p = self.open("catalog")
+        self.assertFalse(
+            p.evaluate(
+                'async () => {try {await fetch("/apps/wallet/index.html");return true} catch {return false}}'
+            )
+        )
+        self.assertFalse(
+            p.evaluate(
+                'async () => {try {await fetch("https://example.com");return true} catch {return false}}'
+            )
+        )
+        rev = self.render.revision
+        self.render.command({"t": "open", "app": "wallet", "session": 2})
+        self.render.paint()
+        self.tap('[data-dir="-1"]', rev)
+        self.assertEqual(
+            self.render.page.locator("#go-label").inner_text(), "Deposit $100"
+        )
+        self.render.command({"t": "touch", "session": 2, "revision": rev, "key": "a"})
+        self.assertFalse(any(e.get("fn") == "money.move" for e in self.out))
+
+
+if __name__ == "__main__":
+    unittest.main()

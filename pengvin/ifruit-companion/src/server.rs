@@ -61,7 +61,7 @@ use crate::{HEIGHT, WIDTH};
 #[cfg(windows)]
 pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "1.0.0",
+    None => "1.1.0",
 };
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -593,6 +593,8 @@ impl Pointer {
 
 pub struct Bridge {
     pub(crate) events: handset::Handset,
+    #[cfg(not(feature = "standalone"))]
+    pub(crate) gps: crate::phone_touch::observer::gps_map::Map,
     pub(crate) sounds: cues::Sounds,
     pub(crate) config: RwLock<Config>,
     config_path: Option<PathBuf>,
@@ -722,6 +724,8 @@ impl Bridge {
         let (status_tx, _) = watch::channel(initial_status);
         Self {
             events: Default::default(),
+            #[cfg(not(feature = "standalone"))]
+            gps: Default::default(),
             config: RwLock::new(config),
             config_path,
             auth_epoch: AtomicU64::new(0),
@@ -1285,6 +1289,10 @@ impl Bridge {
         // the notice read. Never send the new caller with stale readiness.
         status["game_hooked"] = Value::Bool(snap.ready && self.ready.load(Ordering::Acquire));
         status["drive_dashboard"] = Value::Bool(true);
+        #[cfg(not(feature = "standalone"))]
+        {
+            status["interactive_gps"] = Value::Bool(true);
+        }
         self.events.write(&mut status);
         status["android_tile"] = json!(reverse::active());
         if reverse::active() {
@@ -2689,7 +2697,7 @@ impl Bridge {
 /// Session guard also runs when the server cancels an upgraded connection.
 pub(crate) struct TouchSession<'a> {
     bridge: &'a Bridge,
-    id: u64,
+    pub(crate) id: u64,
     // The socket reader processes one frame at a time. A rejected contact
     // belongs to this connection, even when another client owns the pointer.
     rejected_route: std::cell::Cell<Option<u32>>,
@@ -2860,6 +2868,8 @@ impl<'a> TouchSession<'a> {
 impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
         self.bridge.calls.disconnect(self.id);
+        #[cfg(not(feature = "standalone"))]
+        self.bridge.gps.disconnect(self.id);
         #[cfg(unix)]
         self.bridge.offers.disconnect(self.id);
         #[cfg(unix)]

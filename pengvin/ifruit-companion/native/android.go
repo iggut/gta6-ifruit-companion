@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"image"
 	"image/draw"
@@ -28,18 +27,19 @@ import (
 // The Android listener is pinned and has its own credentials. A previously
 // paired HTTP browser can neither redeem a tile QR nor upload a screen.
 type androidRelay struct {
-	copies       cameraCopies
-	videoContext context.Context
-	videoMu      sync.Mutex
-	udp          *packetVideo
-	parent       *relay
-	public, cert string
-	creds        credentials
-	ticket       ticket
-	mu           sync.Mutex
-	generation   string
-	decoder      chan struct{}
-	videoClock   freshness
+	copies              cameraCopies
+	videoContext        context.Context
+	videoMu             sync.Mutex
+	shareOwner, shareID string
+	udp                 *packetVideo
+	parent              *relay
+	public, cert        string
+	creds               credentials
+	ticket              ticket
+	mu                  sync.Mutex
+	generation          string
+	decoder             chan struct{}
+	videoClock          freshness
 }
 
 func newAndroid(s *relay, addr string, cfg *tls.Config) (*androidRelay, error) {
@@ -91,22 +91,26 @@ func (a *androidRelay) pairLink(code string) string {
 	return "ifruit://pair?" + q.Encode()
 }
 
-func (a *androidRelay) redeem(ctx context.Context, auth string) bool {
+func (a *androidRelay) redeem(ctx context.Context, auth string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.ticket.consume(auth, time.Now()) || !a.parent.pairingCurrent() {
-		return false
+	id := a.ticket.consume(auth, time.Now())
+	if id == "" || !a.parent.pairingCurrent() {
+		a.ticket.finish(id, false)
+		return ""
 	}
 	// Closing the tile, starting a share or rotating the QR revokes the offer.
-	if a.generation == "0" {
-		return true
+	if a.generation != "0" {
+		resp, err := a.game(ctx, "POST", "/paired", a.generation, nil)
+		if err == nil {
+			defer resp.Body.Close()
+		}
+		if err != nil || resp.StatusCode != http.StatusNoContent {
+			a.ticket.finish(id, false)
+			return ""
+		}
 	}
-	resp, err := a.game(ctx, "POST", "/paired", a.generation, nil)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusNoContent
+	return id
 }
 
 func (a *androidRelay) game(ctx context.Context, method, path, id string, pixels []byte) (*http.Response, error) {
@@ -194,23 +198,26 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/pair" {
-		if !a.redeem(r.Context(), r.Header.Get("Authorization")) {
+		id := a.redeem(r.Context(), r.Header.Get("Authorization"))
+		if id == "" {
 			http.Error(w, "invalid pairing", 403)
 			return
 		}
-		a.parent.paired()
 		_, p, _ := net.SplitHostPort(a.public)
 		port, _ := strconv.Atoi(p)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			credentials
-			Port int `json:"port"`
-		}{a.creds, port})
+		a.parent.pairDevice(w, r, "android", port, &a.ticket, id)
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(a.bearer())) != 1 {
-		http.Error(w, "invalid pairing", 403)
-		return
+	owner := ""
+	auth := r.Header.Get("Authorization")
+	if subtle.ConstantTimeCompare([]byte(auth), []byte(a.bearer())) != 1 {
+		var detach func()
+		r, owner, detach = a.parent.useDevice(r, "android", auth)
+		if detach == nil {
+			http.Error(w, "invalid pairing", 403)
+			return
+		}
+		defer detach()
 	}
 	if r.Method == "POST" && (r.URL.Path == "/api/clip/start" || r.URL.Path == "/api/clip/finish" || r.URL.Path == "/api/clip/cancel") {
 		if !a.parent.pairingCurrent() {
@@ -286,6 +293,10 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.videoMu.Lock()
 	defer a.videoMu.Unlock()
+	if r.Context().Err() != nil || (a.shareID == id && owner != a.shareOwner) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	if a.udp != nil && a.udp.id == id && (offer || len(pixels) != 0 || r.URL.Path == "/api/share/stop") {
 		a.closeVideo()
 	}
@@ -308,6 +319,13 @@ func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		if r.URL.Path == "/api/share/stop" {
+			a.shareOwner, a.shareID = "", ""
+		} else {
+			a.shareOwner, a.shareID = owner, id
+		}
+	}
 	if r.URL.Path == "/api/share/start" && resp.Header.Get("X-iFruit-AVC") == "1" {
 		if resp.StatusCode == http.StatusNoContent {
 			a.closeVideo()

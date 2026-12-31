@@ -114,6 +114,19 @@ pub(crate) fn native_back(host: Host) {
     }
 }
 
+pub(crate) fn phone_kit_tick(host: Host) {
+    if plugin::READY.load(Ordering::Acquire) {
+        for _ in 0..8 {
+            let Some(body) = crate::phone_kit::receive() else {
+                break;
+            };
+            let event = format!(r#"{{"name":"ifruit:kit_page_v1","payload":{body}}}"#);
+            host.events()
+                .emit("vise:emit_event", &event, EVENT_EXCLUDE_SELF);
+        }
+    }
+}
+
 type Adapter = fn(&str, &str) -> Option<String>;
 
 // Each independent provider checks the exact upstream script in adapt().

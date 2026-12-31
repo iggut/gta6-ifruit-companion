@@ -171,6 +171,14 @@ def verify_build_paths(payload, name):
     require(not any(path in payload for path in prefixes), f"Local build paths in {name}")
 
 
+def verify_phonekit(names, read):
+    for entry in ("adapter.py", "controls.luau", "touch.js", "README.md"):
+        name = "phonekit/" + entry
+        path = ROOT / ("docs/phone-kit.md" if entry == "README.md" else name)
+        require(names.count(name) == 1 and read(name) == path.read_bytes(),
+                f"Missing, duplicate or stale {name}")
+
+
 def verify_pengvin():
     with tarfile.open(OUT / LINUX) as tar:
         payload = {}
@@ -183,6 +191,7 @@ def verify_pengvin():
             name = relative.relative_to(MOD.name).as_posix()
             require(member.isfile() and name not in payload, f"Unexpected archive member {name}")
             payload[name] = hashlib.sha256(tar.extractfile(member).read()).hexdigest()
+        verify_phonekit(list(payload), lambda name: tar.extractfile("ifruit-companion/" + name).read())
         payload.pop("files.sha256", None)
         inventory = "".join(f"{payload[n]}  {n}\n" for n in sorted(payload))
         require(tar.extractfile("ifruit-companion/files.sha256").read() == inventory.encode(),
@@ -346,6 +355,7 @@ def verify():
         verify_relay_preemption(payload, name, embedded=False)
     verify_pengvin()
     with zipfile.ZipFile(OUT / VISE) as z:
+        verify_phonekit(z.namelist(), z.read)
         plugin = z.read("plugins/ifruit-companion.asi")
         verify_build_paths(plugin, "VISE plugin")
         verify_embedded_assets(plugin, "VISE plugin")

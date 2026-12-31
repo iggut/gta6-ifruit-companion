@@ -85,6 +85,7 @@ fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Opt
         return None;
     }
     let mut turn = None;
+    let mut next = None;
     for record in instructions.as_chunks::<16>().0 {
         if word(record, 4) != 2 {
             continue;
@@ -98,12 +99,23 @@ fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Opt
         let action = maneuver(code, word(record, 12));
         let pos = *along.get(word(record, 0) as usize)?;
         let ahead = pos - progress;
-        if ahead >= 0.0 && turn.is_none_or(|(_, d)| ahead < d) {
+        if ahead < 0.0 {
+            continue;
+        }
+        if turn.is_none_or(|(_, d)| ahead < d) {
+            next = turn;
             turn = Some((action, ahead));
+        } else if turn.is_some_and(|(_, d)| ahead > d) && next.is_none_or(|(_, d)| ahead < d) {
+            next = Some((action, ahead));
         }
     }
     let turn = turn.and_then(|(action, d)| Some((action?, d)));
-    Some(Road { remaining, turn })
+    let then = next.and_then(|(action, d)| Some((action?, d - turn?.1)));
+    Some(Road {
+        remaining,
+        turn,
+        then,
+    })
 }
 
 fn pin_radius(direct: f32) -> f32 {
@@ -136,6 +148,14 @@ fn instruction_table(slot: u64) -> Option<Vec<u8>> {
 }
 
 pub(super) fn route(here: Point, goal: Point) -> Option<Road> {
+    read_route(here, goal, None)
+}
+
+pub(super) fn read_route(
+    here: Point,
+    goal: Point,
+    line: Option<&mut Vec<[i32; 2]>>,
+) -> Option<Road> {
     // The Windows plugin validates the title image before installing the host.
     #[cfg(not(windows))]
     if host()?.title_timestamp() != 0x6af783d4 {
@@ -184,7 +204,34 @@ pub(super) fn route(here: Point, goal: Point) -> Option<Road> {
     {
         return None;
     }
-    guidance(&points, &instructions, here, goal)
+    let road = guidance(&points, &instructions, here, goal)?;
+    if let Some(path) = line {
+        let mut ordered: Vec<_> = points
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|p| point(p))
+            .collect();
+        if distance(ordered[0], goal) < distance(ordered[n - 1], goal) {
+            ordered.reverse();
+        }
+        let start = ordered
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(**a, here).total_cmp(&distance(**b, here)))?
+            .0;
+        let remaining = &ordered[start..];
+        let step = remaining.len().div_ceil(120);
+        path.extend(
+            remaining
+                .iter()
+                .step_by(step)
+                .chain(remaining.last())
+                .map(|p| [(p.0 - here.0).round() as i32, (p.1 - here.1).round() as i32]),
+        );
+        path.dedup();
+    }
+    Some(road)
 }
 
 #[cfg(test)]
@@ -216,6 +263,15 @@ mod tests {
         .unwrap();
         assert_eq!(a.remaining, 280.);
         assert_eq!(a.turn, Some(("left", 80.)));
+        assert_eq!(a.then, Some(("keep_right", 100.)));
+        let unclear_second = guidance(
+            &path(&p),
+            &[step(3, 3, 1), step(1, 2, 2), step(2, 99, 1)].concat(),
+            (20., 4.),
+            end,
+        )
+        .unwrap();
+        assert!(unclear_second.then.is_none());
         let uncertain = guidance(
             &path(&p),
             &[step(2, 3, 1), step(1, 99, 1)].concat(),
@@ -223,7 +279,7 @@ mod tests {
             end,
         )
         .unwrap();
-        assert!(uncertain.turn.is_none());
+        assert!(uncertain.turn.is_none() && uncertain.then.is_none());
         p.reverse();
         let b = guidance(
             &path(&p),
@@ -233,6 +289,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b.remaining, 180.);
+        assert!(b.then.is_none());
         assert_eq!(b.turn, Some(("keep_right", 80.)));
         assert_eq!(
             guidance(&path(&p), &step(1, 6, 1), (100., 20.), end)

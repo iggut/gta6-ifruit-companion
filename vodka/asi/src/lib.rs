@@ -30,6 +30,8 @@ mod display;
 mod exit;
 mod pacing;
 mod phone_companion;
+#[path = "../../../pengvin/ifruit-companion/src/phone_kit.rs"]
+mod phone_kit;
 mod stream_jpeg;
 mod title;
 const WIDTH: u32 = 512;
@@ -299,6 +301,10 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
+        if topic == b"ifruit:kit_host_v1" {
+            phone_kit::send(payload);
+            return;
+        }
         if let Some(channel) = canvas_input::Channel::from_topic(topic) {
             if let Ok(page) = serde_json::from_slice::<canvas_input::Page>(payload) {
                 phone_companion::canvas_page(bridge, channel, page);
@@ -331,6 +337,19 @@ unsafe extern "C" fn companion_phone_event(
             ifruit::WAKE.awaiting_first_open(),
         );
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn companion_kit_message(out: *mut u8, cap: usize) -> usize {
+    let Some(body) = phone_kit::receive() else {
+        return 0;
+    };
+    if out.is_null() || body.len() > cap {
+        return 0;
+    }
+    // SAFETY: plugin.cpp lends the output buffer for this call only.
+    unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len()) };
+    body.len()
 }
 
 #[unsafe(no_mangle)]

@@ -1,6 +1,8 @@
-# Driving dashboard preview
+# Driving dashboard
 
 **Leave iFruit open on the Tap to wake screen to see your speed and directions.** The dashboard uses the position of your player in the game. It works without Android notification or location access on current PengVIn and Vodka VISE builds.
+
+To choose a destination from the handset, see [Interactive game GPS](interactive-gps.md).
 
 1. Pair the Android app or [use a browser](#browser-standby). **Driving dashboard on standby** is on by default. To hide it, clear that option in **Setup** and save.
 2. Enter a vehicle in the game. Close the in-game phone and leave the companion on its **Tap to wake** screen. The driving panel appears above the standby buttons. On Android a call prompt takes priority over driving.
@@ -54,7 +56,7 @@ The call or message takes the place of the driving panel. In a small window the 
 
 ## What travels to the phone
 
-The host keeps player and vehicle handles, world coordinates and route points local. It sends distances in metres, speeds in metres per second, heading-relative bearing and an optional maneuver from a fixed set of left, right, keep left, keep right or U-turn. Road distance follows the path from the closest point to its road endpoint. A final off-road stretch to a pin may be absent. Straight-line distance and heading remain available to earlier apps. The current host sends the remaining lifetime of each reading, capped at three seconds. If the game temporarily disables the in-game phone, fresh timed readings can still update the dashboard. Older readings without a lifetime require the phone to be available and expire after 3.5 seconds. The foreground dashboard updates on status changes and schedules a timeout for each reading. When using the older notification service path, it checks twice a second.
+The standby dashboard keeps player and vehicle handles, world coordinates and route points local. Opening [GPS](interactive-gps.md) separately requests a simplified line and nearby places relative to the player. It sends distances in metres, speeds in metres per second, heading-relative bearing and an optional maneuver from a fixed set of left, right, keep left, keep right or U-turn. When a second maneuver is available, **Then** shows the distance between the turns. Road distance follows the path from the closest point to its road endpoint. A final off-road stretch to a pin may be absent. Straight-line distance and heading remain available to earlier apps. The current host sends the remaining lifetime of each reading, capped at three seconds. If the game temporarily disables the in-game phone, fresh timed readings can still update the dashboard. Older readings without a lifetime require the phone to be available and expire after 3.5 seconds. The foreground dashboard updates on status changes and schedules a timeout for each reading. When using the older notification service path, it checks twice a second.
 
 The [road observer](../pengvin/ifruit-companion/src/gps.rs) uses the GPS layout described by [garuspl's GPS HUD](https://github.com/garuspl/gta6-gps-hud) for retail 1.0.2.1. It checks both ends of each candidate path against the pin. It accepts a snap distance up to 15% of direct distance, bounded between 8 and 75 m. It requires the player within 32 m of the path and checks for changes while reading. A visible line on the map can still fail these checks. Unknown junctions suppress the next action. There is no independent route planner, street naming or ETA.
 

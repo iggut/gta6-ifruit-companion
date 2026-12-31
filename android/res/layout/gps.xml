@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical" android:background="#100E1F"
+    android:padding="10dp" style="@style/Full">
+    <LinearLayout style="@style/Row">
+        <Button android:id="@+id/gpsDone" style="@style/CameraControl" android:text="Done"/>
+        <TextView style="@style/Label" android:textColor="#7BF4CF" android:textStyle="bold"
+            android:text="GPS" android:gravity="center" android:layout_weight="1"
+            android:layout_width="0dp" android:layout_height="match_parent"/>
+        <CheckBox android:id="@+id/gpsVoice" style="@style/Preference" android:layout_width="wrap_content"
+            android:minWidth="78dp" android:text="Voice"/>
+    </LinearLayout>
+    <TextView android:id="@+id/gpsInstruction" style="@style/Label" android:gravity="center"
+        android:layout_width="match_parent" android:paddingVertical="6dp" android:maxLines="2" />
+    <FrameLayout android:id="@+id/gpsCanvas" android:layout_height="0dp"
+        android:layout_width="match_parent" android:layout_weight="1"/>
+    <LinearLayout style="@style/Row">
+        <Button android:id="@+id/gpsOut" style="@style/CameraControl" android:text="−" android:layout_weight="0.6" android:contentDescription="Zoom out"/>
+        <Button android:id="@+id/gpsIn" style="@style/CameraControl" android:text="+" android:layout_weight="0.6" android:contentDescription="Zoom in"/>
+        <Button android:id="@+id/gpsPlaces" style="@style/CameraControl" android:text="Nearby"/>
+        <Button android:id="@+id/gpsClear" style="@style/CameraControl" android:text="Clear pin"/>
+    </LinearLayout>
+</LinearLayout>

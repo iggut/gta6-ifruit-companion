@@ -157,6 +157,7 @@ mod tests {
             road: Some(Road {
                 remaining: 1718.,
                 turn: Some(("right", 494.)),
+                then: Some(("left", 70.)),
             }),
             speed: Some(20.),
         };
@@ -168,7 +169,9 @@ mod tests {
         assert_eq!(d["turn_m"], 494.);
         assert_eq!(d["road_m"], 1718.);
         assert_eq!(d["vehicle_mps"], 20.);
-        assert_eq!(d.as_object().unwrap().len(), 8);
+        assert_eq!(d["then"], "left");
+        assert_eq!(d["then_m"], 70.);
+        assert_eq!(d.as_object().unwrap().len(), 10);
         car.waypoint = None;
         h.update(now, None, vec![], Some(car));
         h.write(&mut v);
@@ -238,6 +241,7 @@ pub(crate) struct Call {
 pub(crate) struct Road {
     pub remaining: f32,
     pub turn: Option<(&'static str, f32)>,
+    pub then: Option<(&'static str, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -376,6 +380,10 @@ impl Handset {
                     if let Some((turn, ahead)) = road.turn {
                         vehicle["turn"] = json!(turn);
                         vehicle["turn_m"] = json!(ahead);
+                        if let Some((then, gap)) = road.then {
+                            vehicle["then"] = json!(then);
+                            vehicle["then_m"] = json!(gap);
+                        }
                     }
                 }
             }

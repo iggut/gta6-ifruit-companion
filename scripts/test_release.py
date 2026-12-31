@@ -42,6 +42,20 @@ class ReleaseTests(unittest.TestCase):
         self.enterContext(contextlib.chdir(self.root))
         self.enterContext(patch.object(release, "OUT", self.root))
 
+    def test_adapter_installs_as_a_complete_optional_tool_in_both_archives(self):
+        files = {f"phonekit/{name}": (release.ROOT / "phonekit" / name).read_bytes()
+                 for name in ("adapter.py", "controls.luau", "touch.js")}
+        files["phonekit/README.md"] = (release.ROOT / "docs/phone-kit.md").read_bytes()
+        release.verify_phonekit(list(files), files.__getitem__)
+        with self.assertRaisesRegex(SystemExit, "phonekit/controls.luau"):
+            release.verify_phonekit([*files,"phonekit/controls.luau"], files.__getitem__)
+        files["phonekit/touch.js"] = b"outdated"
+        with self.assertRaisesRegex(SystemExit, "phonekit/touch.js"):
+            release.verify_phonekit(list(files), files.__getitem__)
+        del files["phonekit/adapter.py"]
+        with self.assertRaisesRegex(SystemExit, "phonekit/adapter.py"):
+            release.verify_phonekit(list(files), files.__getitem__)
+
     def test_version_bump_is_idempotent(self):
         code = release.versions()
         with patch.object(release, "VERSION", "1000.20.30"):

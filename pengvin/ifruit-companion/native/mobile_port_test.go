@@ -88,7 +88,7 @@ func TestPortEditRollbackAndVideoRetirement(t *testing.T) {
 	}
 	change(nextPort, origin, 500)
 	active, _ := s.mobileSnapshot()
-	if active != old || old.videoContext.Err() != nil || !old.redeem(r.Context(), "Pair "+old.ticket.code) {
+	if active != old || old.videoContext.Err() != nil || old.redeem(r.Context(), "Pair "+old.ticket.code) == "" {
 		t.Fatal("failed edit interrupted the original connection or invalidated its QR")
 	}
 	if err = os.Remove(setting); err != nil {

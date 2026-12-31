@@ -327,6 +327,25 @@ fn handle_command(
     );
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
+        #[cfg(not(feature = "standalone"))]
+        "gps" => {
+            let now = std::time::Instant::now();
+            let position = match (cmd.action.as_deref(), cmd.x, cmd.y) {
+                (Some("map"), None, None) => {
+                    return Some(bridge.gps.snapshot(touch.id, now).to_string());
+                }
+                (Some("set"), Some(x), Some(y)) => Some((x, y)),
+                (Some("clear"), None, None) => None,
+                _ => return rejection("gps", "stale_map"),
+            };
+            if bridge
+                .gps
+                .queue(touch.id, cmd.revision.unwrap_or_default(), position, now)
+            {
+                return None;
+            }
+            return rejection("gps", "stale_map");
+        }
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
         #[cfg(unix)]
         "preview_step" => {
@@ -1118,6 +1137,27 @@ mod tests {
         );
         assert!(take().is_none());
         assert_eq!(original, bridge.status_snapshot().route_id);
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
+    fn map_request_is_read_only_until_the_game_supplies_a_fix() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let client = server::TouchSession::new(&bridge);
+        let poll = handle_command(&bridge, &client, r#"{"t":"gps","action":"map"}"#);
+        let message: Value = serde_json::from_str(&poll.unwrap()).unwrap();
+        assert_eq!(message, json!({"t":"gps","revision":0}));
+        assert!(bridge.status_json()["interactive_gps"].as_bool().unwrap());
+        for action in ["set", "clear", "other"] {
+            let command = json!({"t":"gps","action":action,"revision":0,"x":80,"y":100});
+            let reply = handle_command(&bridge, &client, &command.to_string()).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap()["error"],
+                "stale_map"
+            );
+        }
         assert_eq!(bridge.pop_command(), None);
     }
 

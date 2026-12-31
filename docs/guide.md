@@ -6,6 +6,8 @@ Use a trusted private network or Tailscale. Android secure pairing uses encrypte
 
 [Controls](#controls) · [Wake during cutscenes](#wake-during-cutscenes) · [Troubleshooting](#troubleshooting) · [Screenshots](#screenshots)
 
+See [interactive GPS](interactive-gps.md), [phone-kit setup](phone-kit.md) and the [in-game checks](live-110.md) for version 1.1.0.
+
 ## PengVIn
 
 1. In the Linux launcher, open **Mods → Browse**, search for **iFruit Companion** and check the version. Install and enable the mod. A version listed in the community catalog needs no custom source URL.
@@ -57,7 +59,7 @@ Enable the mod and start the game once to create its pairing file.
 
 ## Vodka
 
-For the 1.0.0 preview, see the [runner matrix](compatibility.md) and [checked installer](../vodka/asi/INSTALL.md#checked-install-upgrade-and-removal).
+See the [runner matrix](compatibility.md) and [checked installer](../vodka/asi/INSTALL.md#checked-install-upgrade-and-removal).
 
 Use stock Windows x64 `vodka.exe` on Windows or Proton. The tested runner is **Vodka v0.9.0-rc.2** with **retail Series X 1.0.2.1**, VISE 0.9.8 or 1.2.1, the matching native map and SDL3 gamepad support. [VISE 1.2.1 support](phone-mods.md#phone-wallpaper-on-stock-vodka) requires the local preview package. Check its included installer guide before upgrading.
 
@@ -101,7 +103,7 @@ If you cannot scan a QR code, [use a private link](#pair-android-without-a-camer
 | Install Android app | While the relay is available at this address | Opens the APK download page without issuing a pairing code. |
 | Pair a browser | 5 minutes | Pairs a browser. Under **Android compatibility mode**, **Open in Android via web** uses the web connection and cannot start screen sharing. |
 
-Each pairing code pairs one client. Scanning and downloading the APK leave the code unused. Issuing a new code of the same type replaces the previous one. Android keeps its last working pairing until a new connection succeeds.
+Each pairing code pairs one client. Scanning and downloading the APK leave the code unused. Issuing a new code of the same type replaces the previous one. Android keeps its last working pairing until a new connection succeeds. To keep separate PengVIn and Vodka connections, use [Setup → Saved PCs](device-management.md). On the PC, **Paired devices** lets you rename or revoke one pairing at a time.
 
 ### Pair Android without a camera
 
@@ -120,7 +122,7 @@ Build 44 shows the port when Android cannot open a TCP connection in time during
 2. Open **Android connection help**. Choose a free TCP port your firewall already allows from your phone, between 1024 and 65535 and different from the web port. UDP on that port is optional for video. Keep access limited to trusted devices.
 3. Click **Apply** and confirm. This disconnects Android clients. Scan the new secure QR and tap **Pair this phone**. Click **Pair Android securely** for a fresh code for each additional phone.
 
-The game remembers the port. **Use default** restores 9768 for a game-managed relay, even after you change the browser port. Changing ports leaves firewall rules, web setup and credentials alone. Use **Unpair all devices** to revoke access. If the launcher sets `IFRUIT_ANDROID_PORT`, remove or change that override and restart the game to change the port.
+The game remembers the port. **Use default** restores 9768 for a game-managed relay, even after you change the browser port. Changing ports leaves firewall rules, web setup and credentials alone. Use [Paired devices](device-management.md#remove-one-phone-or-browser-from-the-pc) to revoke individual pairings or **Unpair all devices** for shared credentials. If the launcher sets `IFRUIT_ANDROID_PORT`, remove or change that override and restart the game to change the port.
 
 ### If the browser or APK download page will not open
 
@@ -129,7 +131,7 @@ The game remembers the port. **Use default** restores 9768 for a game-managed re
 3. Under **Browser and download connection help**, enter a free TCP port from 1024 to 65535 that your firewall already allows from the phone. Choose a port different from **Android app**. Click **Apply web port** and confirm.
 4. Choose **Install Android app** or **Pair a browser** and scan the new QR on the phone. Success on the PC means the relay can listen. Opening the page from the phone checks that the network lets it through.
 
-This disconnects web clients, including Android in web compatibility mode. Encrypted Android keeps its own address. Changing ports leaves firewall rules and credentials unchanged. Use **Unpair all devices** to revoke access.
+This disconnects web clients, including Android in web compatibility mode. Encrypted Android keeps its own address. Changing ports leaves firewall rules and credentials unchanged. Use [Paired devices](device-management.md#remove-one-phone-or-browser-from-the-pc) to revoke individual pairings or **Unpair all devices** for shared credentials.
 
 The game remembers the setting. **Use default 8768** restores the original port. If a port is busy, choose another or free it and retry. If the controls are disabled, check the standalone relay or launcher's `--port` setting and restart that relay after changing it.
 
@@ -145,7 +147,7 @@ Open **Setup** in Android and enter the PC relay URL, for example `http://192.16
 | Vodka on Windows | `%LOCALAPPDATA%\larp\ifruit_companion.json` |
 | Vodka on Proton | `drive_c/users/steamuser/AppData/Local/larp/ifruit_companion.json` inside the active prefix |
 
-To share one pairing between games, close both games, back up both files and copy just the `token` and `pin` values from one file to the other. Use the same PC address and relay port for both.
+Manual sign-ins with these credentials share access and cannot be revoked individually. To switch games on Android, pair each one separately using [Saved PCs](device-management.md).
 
 The browser stores credentials locally and may include them in image and WebSocket URLs. Android normally sends credentials in headers. **Legacy FruitBowl only** puts them in URLs and disables WebSocket. Use it only with an older server that requires query authentication.
 
@@ -214,10 +216,11 @@ Pairing links and [ADB extras](../android/README.md#install-and-prefill-via-adb)
 
 Open **Setup** from standby or the bottom controls. On Android, check the PC address in the confirmation dialog. It shows the saved PC even if you just opened a different QR link.
 
+- **Paired devices → Revoke** in desktop setup disconnects one pairing made through the 1.1 native relay. [Check the device reference](device-management.md#remove-one-phone-or-browser-from-the-pc) before confirming. Revoke each entry the lost device used.
 - **Forget this PC** on Android or **Forget this browser** on the web removes the local pairing. You can do this offline. Other devices keep their access. Close any other open companion tabs.
-- **Unpair all devices** changes the credentials on the PC and disconnects everyone. Keep the game running. If a phone is lost, use this option on the desktop setup page. Confirm the action, then reopen setup after the relay restarts. Generate and redeem one new code at a time for each device you still trust.
+- **Unpair all devices** changes the credentials on the PC and disconnects everyone. Keep the game running. Use this option if you lose a phone that had a shared pairing from an older release or signed in manually. Confirm the action, then reopen setup after the relay restarts. Generate and redeem one new code at a time for each device you still trust.
 
-If another device or the PC removes your access during viewing, build 33 shows **Pairing rejected** and stops the video. Open **Setup** to check the saved PC. Scan a fresh code from the PC you trust. If setup is restarting, wait a few seconds and reopen it. A rejected sign-in alone does not tell you who changed access.
+If another device or the PC removes your access during viewing, Android shows **Pairing rejected** and stops the video. Open **Setup** to check the saved PC. Scan a fresh code from the PC you trust. If setup is restarting, wait a few seconds and reopen it. A rejected sign-in alone does not tell you who changed access.
 
 On the web, **The PC rejected this pairing** opens Setup and stops automatic retries. Check the PC address, then scan a new **Pair a browser** code or enter the current token and PIN. The saved pairing stays in this browser until you replace it or choose **Forget this browser**.
 

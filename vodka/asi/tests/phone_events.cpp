@@ -16,9 +16,10 @@ std::vector<Entry> entries;
 std::string fail;
 unsigned received;
 unsigned sent;
-bool expectCall, expectTrap, expectFolder, expectPalm;
+bool expectKit, expectPage, expectCall, expectTrap, expectFolder, expectPalm;
 vise_status_t VISE_CALL emit(void *, vise_str_view_t topic, vise_str_view_t payload, uint32_t flags) {
-    assert(std::string_view(topic.data, topic.len) == (expectCall ? "ifruit:call_input_v1" :
+    assert(std::string_view(topic.data, topic.len) == (expectPage ? "ifruit:kit_page_v1" :
+            expectKit ? "ifruit:kit_input_v1" : expectCall ? "ifruit:call_input_v1" :
             expectPalm ? "ifruit:palmshift_input_v1" :
             expectFolder ? "ifruit:folder_input_v1" : expectTrap ? "ifruit:trap_input_v1" : "ifruit:wallpaper_input_v1"));
     assert(std::string_view(payload.data, payload.len) == "{}");
@@ -127,20 +128,26 @@ int main() {
     entries.clear();
     fail = "phone_background";
     assert(events.start(&api));
-    assert(entries.size() == 13 && entries.back().name == "ifruit:call_v1");
+    assert(entries.size() == 16 && entries.back().name == "ifruit:call_v1");
     events.stop(&api);
     for (const auto &entry : entries) assert(entry.removed);
     entries.clear();
     fail = "ifruit:call_v1";
     assert(events.start(&api)); // Banners survive an unavailable optional channel.
-    assert(entries.size() == 14);
+    assert(entries.size() == 17);
     assert(!events.sendCall(&api, "{}", 2));
     events.stop(&api);
     entries.clear();
     fail.clear();
     assert(events.start(&api));
-    assert(entries.size() == 15);
+    assert(entries.size() == 18);
     const auto &call = entries.back();
+    expectKit = true;
+    assert(events.sendKit(&api, "{}", 2, false));
+    expectKit = false;
+    expectPage = true;
+    assert(events.sendKit(&api, "{}", 2, true));
+    expectPage = false;
     assert(events.sendWallpaper(&api, "{}", 2));
     expectPalm = true;
     assert(events.sendPalmshift(&api, "{}", 2));
@@ -167,6 +174,6 @@ int main() {
     assert(!events.sendTrap(&api, "{}", 2));
     assert(!events.sendFolder(&api, "{}", 2));
     assert(!events.sendPalmshift(&api, "{}", 2));
-    assert(received == 2 && sent == 6);
+    assert(received == 2 && sent == 8);
     for (const auto &entry : entries) assert(entry.removed);
 }

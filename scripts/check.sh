@@ -105,6 +105,11 @@ if [[ "$mod_replays" == true ]]; then
         vise:: -- --ignored --nocapture
 fi
 
+if [[ -n "${IFRUIT_KIT_SOURCE:-}" ]]; then
+    echo "==> Checking the optional phone-kit runtime, browser and local transports"
+    "${IFRUIT_KIT_PYTHON:-$python}" -m unittest discover -s phonekit -p 'test_*.py'
+fi
+
 echo "==> Checking direct taps in registered PengVIn apps"
 targets=pengvin/ifruit-companion/tests/phone-targets/Cargo.toml
 cargo fmt --manifest-path "$targets" --check

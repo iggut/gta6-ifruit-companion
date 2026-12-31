@@ -17,7 +17,7 @@ A manual relay defaults to its launch port plus 1000 for Android. Set `IFRUIT_AN
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). Direct attachments use the shared detour API in ABI 1.6 and title 1.0.2.1. Composed phone apps require the phone API (ABI 1.7+) and a compatible post-paint renderer. Without these observers, the native phone still works.
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
-- The Android companion APK (`iFruitCompanion.apk` v1.0.0).
+- The Android companion APK (`iFruitCompanion.apk` v1.1.0).
 - Camera motion uses the game’s own look controls. Shutter and zoom use PengVIn’s title input queue. No virtual mouse or Linux input-device permissions are needed for the camera.
 
 ## Guided installation from a Linux archive
@@ -189,7 +189,7 @@ While the title loads, the bundled relay sends a keepalive every second until th
 
 Keep pairing credentials private. A paired device can operate the viewfinder while the game has focus and its phone camera is open.
 
-## Pair with Android v1.0.0
+## Pair with Android v1.1.0
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Open [desktop setup](http://127.0.0.1:18767/) while playing. Verify the displayed network.

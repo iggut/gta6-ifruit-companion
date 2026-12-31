@@ -19,7 +19,17 @@ a{color:#85e8de;text-underline-offset:.2em}
 #private-link{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 #private-link[hidden]{display:none}
 #pair-url{flex:1 1 180px;min-width:0;border-radius:8px;background:#090d17;color:inherit;border:1px solid #697d94;padding:8px;font:inherit}
-#unpair{font-size:14px;padding:8px 14px}
+#unpair,#devices-panel button{font-size:14px;padding:10px 14px;min-height:42px}
+#devices-panel button{background:#23354a;color:#85e8de}
+#devices-panel .revoke{background:#3d1d24;color:#ffb4a8}
+#device-list{list-style:none;padding:0;margin:0;max-height:320px;overflow:auto}
+#device-list li{padding:12px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-bottom:1px solid #314154}
+#device-list div{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+#device-list span{display:block;font-size:13px;color:#b6c4d6;font-variant-numeric:tabular-nums}
+#device-refresh{margin-top:8px}
+#device-result{color:#ffcaab}
+#device-result.success{color:#8ef0ca}
+#device-result:empty{display:none}
 #actions{display:flex;gap:6px;flex-wrap:wrap;margin:22px 0 16px}
 select{background:#182638;color:inherit;border:1px solid #61758e;max-width:100%}
 details{border-top:1px solid #314154;padding:12px 0}
@@ -59,6 +69,14 @@ details p{font-size:14px;line-height:1.45;margin:10px 0}
 <p>Web and installation · <code id="web-address">PUBLIC_ADDRESS</code><br>
 Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 <p id="download">Can’t open the install page? <a href="/iFruitCompanion.apk" download>Save the APK on this PC</a> and transfer it to your phone.</p>
+<details id="devices-panel">
+<summary>Paired devices</summary>
+<p>Each code adds a separate pairing. Revoke a pairing to disconnect that phone or browser. Other pairings stay active.</p>
+<ul id="device-list"></ul>
+<button id="device-refresh" type="button">Refresh list</button>
+<p id="device-result" role="status"></p>
+<p>Pairings from before 1.1 share access and aren’t listed. If you lose a device with an older pairing, use <b>Unpair all devices</b> below.</p>
+</details>
 <details id="android-options" hidden>
 <summary>Android connection help</summary>
 <p id="port-help">If pairing times out, check that your phone and PC are on the same trusted network. Choose a free TCP port your firewall allows. UDP on the same port is optional for video.</p>
@@ -258,8 +276,66 @@ tlsSel.onchange=async()=>{
  }catch{/* Helper restarts on TLS change. */}
 };
 const unpair=document.querySelector('#unpair');
+const devicesPanel=document.querySelector('#devices-panel'),deviceList=document.querySelector('#device-list');
+const deviceResult=document.querySelector('#device-result'),refreshDevices=document.querySelector('#device-refresh');
+async function deviceRequest(path,body){
+ const r=await fetch('/devices'+path,{method:'POST',body,headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+ if(r.status!==200)throw Error();
+ return r.json();
+}
+function deviceRow(d){
+ const row=document.createElement('li'),label=document.createElement('div'),details=document.createElement('span');
+ const ref=d.id.slice(0,6),name=d.name+' · '+ref;
+ label.textContent=name;
+ details.textContent=(d.kind==='android'?'Android':'Web')+(d.active?' · In use':'')+' · '+new Date(d.pairedAt*1000).toLocaleString();
+ label.append(details);row.append(label);
+ for(const action of ['Rename','Revoke']){
+  const button=document.createElement('button');
+  button.type='button';button.textContent=action;button.className=action.toLowerCase();
+  button.setAttribute('aria-label',action+' '+name);
+  button.onclick=()=>manageDevices(d,action);
+  row.append(button);
+ }
+ return row;
+}
+async function manageDevices(d,action){
+ if(unpair.disabled||refreshDevices.disabled)return;
+ let path,body;
+ if(action==='Revoke'){
+  if(!window.confirm('Revoke '+d.name+' · '+d.id.slice(0,6)+'? It will need a new pairing code.'))return;
+  path='/revoke?id='+encodeURIComponent(d.id);
+ }else if(action==='Rename'){
+  const next=window.prompt('Device name (up to 40 characters)',d.name);
+  if(next===null||next.trim()===d.name)return;
+  body=next.trim();
+  if(!body||[...body].length>40){
+   deviceResult.className='';deviceResult.textContent='Enter a name of 1 to 40 characters.';return;
+  }
+  path='/rename?id='+encodeURIComponent(d.id);
+ }
+ refreshDevices.disabled=true;deviceResult.className='';
+ deviceResult.textContent=action?'Saving…':'Refreshing…';
+ let saved='';
+ try{
+  if(path){
+   const answer=await deviceRequest(path,body);
+   if(answer.ok!==true||answer[action==='Revoke'?'revoked':'renamed']!==true)throw Error();
+   saved=action==='Revoke'?'Pairing revoked.':'Device renamed.';
+  }
+  const {devices}=await deviceRequest('');
+  deviceList.replaceChildren(...devices.map(deviceRow));
+  deviceResult.className='success';
+  deviceResult.textContent=saved||(devices.length?'':'No individual pairings yet.');
+ }catch{
+  deviceResult.textContent=saved?saved+' Refresh to check the list.':action?'Could not confirm the change. Refresh the list before trying again.':'Could not load pairings. Reopen setup and try again.';
+ }finally{
+  refreshDevices.disabled=false;
+ }
+}
+devicesPanel.ontoggle=()=>devicesPanel.open&&manageDevices();
+refreshDevices.onclick=()=>manageDevices();
 unpair.onclick=async()=>{
- if(unpair.disabled||!window.confirm('Unpair all devices from this PC? Every device will need to pair again.'))return;
+ if(unpair.disabled||refreshDevices.disabled||!window.confirm('Unpair all devices from this PC? Every device will need to pair again.'))return;
  invalidate();
  const buttons=[unpair,...choices].filter(button=>!button.disabled);
  for(const button of buttons)button.disabled=true;
@@ -267,6 +343,7 @@ unpair.onclick=async()=>{
  try{
  const r=await fetch('/unpair',{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
  if(r.status!==200||(await r.json()).ok!==true)throw Error();
+ devicesPanel.hidden=true;
  info.textContent='All devices unpaired. Reopen setup after restart for a new code.';
  }catch{
  info.textContent='Could not confirm unpairing. Other devices may still have access. Check the game and reopen setup before trying again.';
@@ -363,6 +440,7 @@ async function check(){
  info.textContent='Code replaced. Use the newest code or choose the same option again.';
  }else if(!state.seconds||state.paired){
  invalidate();
+ if(state.paired&&devicesPanel.open)manageDevices();
  info.textContent=state.paired?'Code accepted. Finish connecting on your phone.':'Code expired. Choose the same option again for a new code.';
  }else{
  qr.hidden=false;linkBox.hidden=!secure;

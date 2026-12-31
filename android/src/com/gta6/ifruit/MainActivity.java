@@ -373,6 +373,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (standbyWallpaper != null) standbyWallpaper.setPhoto(null);
             Toast.makeText(this, "Standby wallpaper reset", Toast.LENGTH_SHORT).show();
         });
+        findViewById(R.id.savedPcs).setOnClickListener(v -> showPcs());
         findViewById(R.id.btnUnpair).setOnClickListener(v -> confirmRemoval(true));
         findViewById(R.id.btnForget).setOnClickListener(v -> confirmRemoval(false));
         handle.setOnClickListener(v -> openControls());
@@ -825,6 +826,73 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 : pastedLink() ? "Review pairing link" : "Save and connect");
     }
 
+    private void showPcs() {
+        List<Config.Pc> pcs = Config.Pc.list(prefs);
+        String[] rows = new String[pcs.size()];
+        for (int i = 0; i < rows.length; i++) {
+            Config.Pc pc = pcs.get(i);
+            rows[i] = (pc.active() ? "Current · " : "") + pc.title()
+                    + (pc.name.isEmpty() ? "" : "\n" + pc.host);
+        }
+        new AlertDialog.Builder(this).setTitle("Saved PCs")
+                .setItems(rows, (d, which) -> editPc(pcs.get(which)))
+                .setPositiveButton("Add PC", (d, which) -> {
+                    showSetup();
+                    host.setText("");
+                    token.setText("");
+                    pin.setText("");
+                    legacy.setChecked(false);
+                    host.requestFocus();
+                    setupMessage("Scan a new QR or paste a pairing link. Your current PC stays saved.");
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void editPc(Config.Pc pc) {
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setHint("Name this PC or game");
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        name.setText(pc.name);
+        name.setSaveEnabled(false);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(pc.active() ? "Current PC" : "Switch PC")
+                .setMessage(pc.host + (pc.reference.isEmpty() ? "" : "\nDevice reference · " + pc.reference))
+                .setView(name)
+                .setNeutralButton("Rename", (d, w) -> {
+                    pc.rename(prefs, name.getText().toString());
+                    refreshPcs();
+                    showPcs();
+                })
+                .setNegativeButton("Forget", (d, w) -> {
+                    if (pc.active()) {
+                        if (pc.current(prefs)) confirmRemoval(false);
+                    } else {
+                        new AlertDialog.Builder(this).setTitle("Forget " + pc.title() + "?")
+                                .setMessage("Remove this pairing from this phone only.")
+                                .setPositiveButton("Forget", (dialog, which) -> {
+                                    pc.removeIfInactive(prefs);
+                                    refreshPcs();
+                                }).setNegativeButton("Cancel", null).show();
+                    }
+                });
+        if (!pc.active()) builder.setPositiveButton("Connect", (d, w) -> {
+            if (!pc.current(prefs) || !editing || unpairing) return;
+            // Validate with this profile's certificate before changing anything.
+            showSetup();
+            connectPc(pc);
+        });
+        builder.show();
+    }
+
+    private void refreshPcs() {
+        List<Config.Pc> pcs = Config.Pc.list(prefs);
+        Button button = findViewById(R.id.savedPcs);
+        button.setVisibility(pcs.isEmpty() ? View.GONE : View.VISIBLE);
+        String suffix = !pcs.isEmpty() && pcs.get(0).active() ? " · " + pcs.get(0).title() : "";
+        button.setText("Saved PCs (" + pcs.size() + ")" + suffix);
+    }
+
     private void showSetup() {
         restoredTicket = false;
         setTicket("");
@@ -855,6 +923,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
         stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
+        refreshPcs();
         int saved = Config.configured(this) ? View.VISIBLE : View.GONE;
         findViewById(R.id.btnUnpair).setVisibility(saved);
         findViewById(R.id.btnForget).setVisibility(saved);
@@ -865,6 +934,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void setupBusy(boolean busy) {
         connect.setEnabled(!busy);
+        findViewById(R.id.savedPcs).setEnabled(!busy);
         cameraPacing.setEnabled(!busy);
         findViewById(R.id.btnUnpair).setEnabled(!busy);
         findViewById(R.id.btnForget).setEnabled(!busy);
@@ -886,11 +956,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             setup.scrollTo(0, 0);
             return;
         }
-        Config.Parsed p = Config.parseInput(host.getText().toString(), token.getText().toString(),
-                pin.getText().toString());
+        connectPc(null);
+    }
+
+    private void connectPc(Config.Pc pc) {
+        Config.Parsed p = pc == null ? Config.parseInput(host.getText().toString(),
+                token.getText().toString(), pin.getText().toString()) : new Config.Parsed();
+        if (pc != null) {
+            p.host = pc.host;
+            p.token = pc.token;
+            p.pin = pc.pin;
+        }
         setupMsg.setVisibility(View.VISIBLE);
-        String code = pairingCode;
-        String cert = code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        String code = pc == null ? pairingCode : "";
+        String cert = pc != null ? pc.cert : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
         if (p.host.isEmpty() || (code.isEmpty() && (p.token.isEmpty() || p.pin.isEmpty()))) {
             setupMsg.setText("Enter a valid address, token and PIN.");
             return;
@@ -899,7 +978,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             setupMsg.setText("Check the characters in your token and PIN.");
             return;
         }
-        boolean legacyQuery = cert.isEmpty() && legacy.isChecked();
+        boolean legacyQuery = cert.isEmpty() && (pc != null ? pc.legacy : legacy.isChecked());
         setupMsg.setText("Connecting…");
         setupBusy(true);
         int attempt = ++pairingAttempt;
@@ -910,6 +989,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             try {
                 if (!code.isEmpty()) {
                     org.json.JSONObject reply = CompanionClient.redeem(p.host, code);
+                    String id = reply.optString("deviceID", "");
+                    if (id.matches("[0-9a-f]{24}")) p.reference = id.substring(0, 6);
                     p.token = reply.getString("token");
                     p.pin = reply.getString("pin");
                     int port = reply.getInt("port");
@@ -919,11 +1000,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     // Only the port may differ when an existing relay serves the game.
                     p.host = p.host.substring(0, p.host.lastIndexOf(':') + 1) + port;
                 }
-                new CompanionClient(p.host, p.token, p.pin, legacyQuery).status();
+                new CompanionClient(p.host, p.token, p.pin, legacyQuery).confirmPairing();
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
                     ShareService.clearReport();
-                    Config.save(this, p.host, p.token, p.pin, legacyQuery, cert);
+                    Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
