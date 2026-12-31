@@ -29,6 +29,19 @@ public class ViewportTest {
         fit.measure(2480, 1116, 512, 1024, false);
         if (fit.turned || fit.contains(680, 837)) throw new AssertionError("native portrait page");
         point(fit, 1240, 558, 256, 512);
+        fit.measure(1116, 2480, 512, 1024, false, true);
+        if (!fit.cameraCrop || fit.top() != 682 || fit.contains(200, 681) || fit.contains(200, 1798))
+            throw new AssertionError("clean portrait fits only the square camera");
+        point(fit, 558, 1240, 256, 256);
+        fit.measure(2480, 1116, 512, 1024, true, true);
+        if (!fit.cameraCrop || fit.turned || fit.left() != 682)
+            throw new AssertionError("clean wide camera fills the short edge without rotating the picture");
+        point(fit, 1240, 558, 256, 256);
+        fit.measure(1116, 2480, 512, 1024, false);
+        if (fit.cameraCrop || fit.top() != 124)
+            throw new AssertionError("restore packed controls");
+        fit.measure(1116, 2480, 640, 480, false, true);
+        if (fit.cameraCrop) throw new AssertionError("unknown layout must stay intact");
         fit.measure(0, 0, 512, 1024, true);
         if (fit.contains(0, 0)) throw new AssertionError("empty viewport");
         System.out.println("Viewport tests passed");

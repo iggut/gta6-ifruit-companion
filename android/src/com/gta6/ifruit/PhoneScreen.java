@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.util.AttributeSet;
@@ -34,7 +35,10 @@ public final class PhoneScreen extends View {
             canvas.drawBitmap(image, null, margin, paint);
         }
     }
-    private final RectF bounds = new RectF();
+    private final CameraGuides guides = new CameraGuides(getResources().getDisplayMetrics().density);
+    private final Rect square = new Rect(0, 0, 512, 512);
+    private final RectF bounds = new RectF(), finder = new RectF();
+    private boolean cleanCamera;
     private final PhoneViewport viewport = new PhoneViewport();
     private boolean landscape;
     private long fittedAt = Long.MAX_VALUE;
@@ -49,6 +53,14 @@ public final class PhoneScreen extends View {
         frame = bitmap;
         if (bitmap == null) landscape = false;
         afterDraw = onDrawn;
+        measureFrame();
+        invalidate();
+    }
+
+    void cameraView(int grid, boolean clean) {
+        boolean update = guides.change(grid);
+        if (cleanCamera == clean && !update) return;
+        cleanCamera = clean;
         measureFrame();
         invalidate();
     }
@@ -71,7 +83,7 @@ public final class PhoneScreen extends View {
             return;
         }
         boolean wasTurned = viewport.turned;
-        viewport.measure(getWidth(), getHeight(), frame.getWidth(), frame.getHeight(), landscape);
+        viewport.measure(getWidth(), getHeight(), frame.getWidth(), frame.getHeight(), landscape, cleanCamera);
         int x = viewport.insetX, y = viewport.insetY;
         if (wasTurned != viewport.turned || bounds.left != x || bounds.top != y
                 || bounds.right != viewport.width - x || bounds.bottom != viewport.height - y) {
@@ -98,7 +110,7 @@ public final class PhoneScreen extends View {
             canvas.translate(0, getHeight());
             canvas.rotate(-90);
         }
-        if (bounds.top > 0 && frame.getWidth() == row.length && frame.getHeight() == 1024) {
+        if (!viewport.cameraCrop && bounds.top > 0 && frame.getWidth() == row.length && frame.getHeight() == 1024) {
             margin.set(0, 0, viewport.width, bounds.top);
             canvas.save();
             canvas.translate(0, bounds.top);
@@ -110,7 +122,11 @@ public final class PhoneScreen extends View {
             bottom.draw(canvas, frame.getHeight() - 1 - EDGE_INSET);
             canvas.restore();
         }
-        canvas.drawBitmap(frame, null, bounds, paint);
+        canvas.drawBitmap(frame, viewport.cameraCrop ? square : null, bounds, paint);
+        finder.set(bounds);
+        if (!viewport.cameraCrop && frame.getWidth() == 512 && frame.getHeight() == 1024)
+            finder.bottom = bounds.centerY();
+        guides.draw(canvas, finder);
         if (viewport.turned) canvas.restore();
         if (fittedAt == Long.MAX_VALUE) fittedAt = SystemClock.uptimeMillis();
         if (afterDraw != null) {

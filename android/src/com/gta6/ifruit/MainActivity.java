@@ -174,9 +174,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
-    private final Handset.Gyro yawFilter = new Handset.Gyro(), pitchFilter = new Handset.Gyro();
+    private CameraTools cameraTools;
     private long lastSensor;
-    private boolean stabilize;
     private CheckBox handset, dashboard, smooth;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
@@ -207,7 +206,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (!haveOrientation) {
                 lastYaw = yaw; lastPitch = pitch; haveOrientation = true;
                 lastSensor = ev.timestamp;
-                yawFilter.reset(); pitchFilter.reset();
+                cameraTools.motion.reset();
                 return;
             }
             float dyaw = yaw - lastYaw;
@@ -218,15 +217,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             float dt = (ev.timestamp - lastSensor) * 1e-9f;
             lastSensor = ev.timestamp;
             if (Math.abs(dyaw) > 0.7f || Math.abs(dpitch) > 0.7f || dt > .2f) {
-                yawFilter.reset(); pitchFilter.reset();
+                cameraTools.motion.reset();
                 return;
             }
-            if (stabilize) {
-                dyaw = yawFilter.step(dyaw * Handset.yawWeight(fz), dt);
-                dpitch = pitchFilter.step(dpitch, dt);
-            }
-            gyroDx += -dyaw * GYRO_PX_PER_RAD * gyroGain;
-            gyroDy += -dpitch * GYRO_PX_PER_RAD * gyroGain;
+            cameraTools.motion.step(dyaw, dpitch, fz, dt);
+            gyroDx -= cameraTools.motion.yaw * GYRO_PX_PER_RAD * gyroGain;
+            gyroDy -= cameraTools.motion.pitch * GYRO_PX_PER_RAD * gyroGain;
             long t = now();
             if (t - lastGyroSend >= 16) flushGyro(t);
         }
@@ -458,6 +454,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         });
         cameraBar = findViewById(R.id.cameraBar);
+        cameraTools = new CameraTools(prefs, screen, cameraBar);
         record = findViewById(R.id.camRecord);
         copyStatus = findViewById(R.id.camCopyStatus);
         review = findViewById(R.id.camReview);
@@ -732,6 +729,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
+        if (cameraMode && cameraTools.restore()) return;
         if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.close();
         else if (controls.getVisibility() == View.VISIBLE) closeControls();
         else if (editing && Config.configured(this)) {
@@ -790,7 +788,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyPreferences() {
-        stabilize = prefs.getBoolean("smooth_camera", true);
         volumeShutterEnabled = prefs.getBoolean("volume_shutter", false);
         volumeRecordEnabled = prefs.getBoolean("volume_record", false);
         touch.setNaturalScroll(Config.naturalScroll(this));
@@ -1288,6 +1285,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cancelGesture();
         finishClip();
         cameraMode = false;
+        if (cameraTools != null) cameraTools.route(false);
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
         stopGyro();
         stopWeaponSensors();
@@ -2135,10 +2133,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void updateGyroGear() {
         if (camGyroGear == null) return;
         camGyroGear.setText(String.format(Locale.US, "\u2699 %.1f\u00d7", gyroGain));
-        camGyroGear.setContentDescription(String.format(Locale.US, "Gyro sensitivity %.2f times", gyroGain));
+        camGyroGear.setContentDescription(String.format(Locale.US,
+                "Camera Pro settings, gyro sensitivity %.2f times", gyroGain));
+        camGyroGear.setTooltipText("Camera Pro settings");
     }
 
-    /** The gear on the Gyro button: a slider for how fast gyro motion turns the camera. */
+    private boolean allowCleanView() {
+        return cameraMode && clip == null && !preparing && !saving && !captureToast.isShown();
+    }
+
     private void showGyroGainDialog() {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         LinearLayout box = new LinearLayout(this);
@@ -2166,10 +2169,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pacing.setPadding(0, pad / 2, 0, 0);
         pacing.setText(reader == null ? "Waiting for camera pacing" : reader.pacingLabel);
         box.addView(pacing);
+        CameraTools.Options options = cameraTools.new Options(box, allowCleanView());
         new AlertDialog.Builder(this)
-                .setTitle("Gyro aiming")
-                .setView(box)
+                .setTitle("Camera Pro")
+                .setView(options.scroll)
                 .setPositiveButton("OK", (d, w) -> {
+                    options.save(allowCleanView());
                     gyroGain = gyroGainFor(slider.getProgress());
                     prefs.edit().putFloat(PREF_GYRO_GAIN, gyroGain).apply();
                     updateGyroGear();
@@ -2415,6 +2420,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void updateRecorder() {
+        if (clip != null || preparing || saving) cameraTools.restore();
         updateCopyStatus();
         boolean active = clip != null && !preparing && !saving;
         long seconds = (now() - recordingAt) / 1000;
@@ -2487,6 +2493,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cameraMode = on;
         camTouching = camPinching = false;
         if (cameraBar == null) return;
+        cameraTools.route(on);
         cameraBar.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) {
             handle.setVisibility(View.GONE);
@@ -2502,6 +2509,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void showCaptureToast() {
         if (captureToast == null) return;
+        cameraTools.restore();
         main.removeCallbacks(hideCaptureToast);
         captureToast.setVisibility(View.VISIBLE);
         main.postDelayed(hideCaptureToast, 5000);
@@ -2904,6 +2912,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void onCameraTouch(MotionEvent event) {
         int action = event.getActionMasked();
+        if (cameraTools.restoreTap(event)) {
+            if (action == MotionEvent.ACTION_UP) camTouching = camPinching = false;
+            return;
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 camTouching = true;

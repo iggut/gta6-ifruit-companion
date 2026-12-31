@@ -2,11 +2,18 @@ package com.gta6.ifruit;
 
 /** Geometry shared by drawing and hit testing. PengVIn packs wide pages clockwise. */
 final class PhoneViewport {
-    boolean turned;
+    boolean turned, cameraCrop;
     int insetX, insetY, width, height;
     private int frameWidth, frameHeight;
 
     void measure(int w, int h, int fw, int fh, boolean landscape) {
+        measure(w, h, fw, fh, landscape, false);
+    }
+
+    void measure(int w, int h, int fw, int fh, boolean landscape, boolean cleanCamera) {
+        // Both runners pack the square picture above a blank controls panel.
+        cameraCrop = cleanCamera && fw == 512 && fh == 1024;
+        if (cameraCrop) fh = fw;
         turned = landscape && w > h && fw == 512 && fh == 1024;
         // Work in the canvas coordinate system before its quarter turn.
         width = turned ? h : w;
