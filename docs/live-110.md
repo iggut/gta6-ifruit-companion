@@ -39,3 +39,21 @@ The last change in the parked test affected pairing only. The live tests used th
 ## Coverage limits
 
 The test covered two upstream phone-kit 0.3.0 examples with the optional Linux renderer. Custom canvases, unrelated mod combinations and native Windows were outside this run. The vehicle was stationary in these checks. [Later driving tests](voice-driving.md) cover movement, rerouting, offline voice playback and the downloaded game map on both hosts. The tests used private pairing links. They did not exercise the handset camera scanner.
+
+## Build 75 follow-up
+
+After the [navigation drives](voice-driving.md) we launched both rebuilt plugin packages with the Android preview matching build 75. We used temporary game profiles and an isolated Android app ID.
+
+| Check | PengVIn | Vodka under Proton |
+| --- | --- | --- |
+| [Camera Pro](camera-framing.md) on foot | Cinema, horizon lock and rule of thirds | Glide, horizon lock and golden ratio |
+| Clean viewfinder | Hid controls, panned by touch and restored the controls by tapping | Same result |
+| [Optional phone alerts](phone-alerts.md) | Generic on-screen tip appeared and a second immediate signal was rejected | Same result |
+
+The camera guide followed the square game image when we hid the controls. The regular build changes how the game responds to aiming input. We did not measure physical horizon drift or try the separate ARCore build on a phone.
+
+For the alerts test we installed the optional script in each test profile and sent a synthetic signal over a securely paired connection. Both games displayed **Phone notification**. On the REDMAGIC we opened the permission explanation and cancelled. We did not grant access to personal notifications. Listener delivery from a real app and a physical Quick Settings stop during a share still need verification.
+
+The packaged relay also passed the Chromium setup checks for map capture with a synthetic frame, capture-track shutdown, preview, discard, file selection, approval and removal. The actual game checks used the screenshot path. We inspected the signed APK and four distribution archives for accidental inclusion of the test map images.
+
+The signed APK also passed `android/tests/handset_emulator.py` on a disposable Android 36 emulator. Three locked-screen calls woke the display, updated and closed. Two messages from one sender stayed on the same private notification card, while a second sender had a separate card. The emulator's 8 Hz motion test measured 122.1 counts of total movement with stabilization and 611.3 without. This comparison used synthetic gyro input.
