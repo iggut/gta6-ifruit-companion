@@ -218,6 +218,7 @@ public final class ArTrackingTest {
         try {
             check(app);
             checkHold(app);
+            checkDiscontinuities(app);
         } finally {
             java.lang.reflect.Field field = ArApplication.class.getDeclaredField("sessions");
             field.setAccessible(true);
@@ -330,6 +331,41 @@ public final class ArTrackingTest {
         host.drain();
         if (!failures.isEmpty()) throw new AssertionError(failures);
         System.out.println("AR loss, reacquisition, invalid timestamp and frozen-frame teardown passed");
+    }
+
+    static void checkDiscontinuities(ArApplication app) throws Exception {
+        for (boolean hold : new boolean[]{true, false}) {
+            SystemClock.time = 10000;
+            CameraBridge host = new CameraBridge();
+            host.granted = true;
+            LinearLayout bar = new LinearLayout();
+            CameraTracking tracker = app.create(host,bar,host.callback());
+            tracker.addOption(bar);
+            bar.option.setChecked(hold);
+            tracker.request();
+            assert event().equals("waiting");
+            if (hold) bar.hold.send(MotionEvent.ACTION_DOWN);
+            pose(1,0,0,0);
+            pose(2,.04f,0,0); // Leave a valid pan waiting on the UI queue.
+            pose(3,.04f,0,.90f); // Depth-only correction, still marked TRACKING.
+            host.drain();
+            assert host.looks.isEmpty() : "pan escaped across a pose correction";
+            pose(4,.08f,0,.90f);
+            host.drain();
+            assert host.looks.size() == 1 : "physical pan failed to resume";
+            host.looks.clear();
+            pose(5,.12f,0,.90f);
+            pose(12,.12f,0,.90f); // 231 ms sensor gap with no wall-clock stall.
+            host.drain();
+            assert host.looks.isEmpty() : "pan escaped across a sensor gap";
+            assert bar.stop.text.startsWith("AR physical pan");
+            pose(13,.16f,0,.90f);
+            host.drain();
+            assert host.looks.size() == 1 : "pan failed after sensor gap";
+            close();
+            host.drain();
+        }
+        System.out.println("AR queued motion dropped across pose corrections and sensor gaps");
     }
 
     static void checkHold(ArApplication app) throws Exception {

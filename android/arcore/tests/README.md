@@ -9,6 +9,20 @@ The test substitutes a scripted camera and a manually drained UI queue for Andro
 - Pausing and reacquiring before UI delivery, stopping, losing focus, resizing, stowing or replacing the route must suppress stale motion. Reopening while the old camera update is blocked must wait for teardown.
 - After a 350 ms delivery stall with adjacent sensor timestamps, discard the old position and smoothing remainder. The first fresh pose must be silent and the next deliberate move must pan. Duplicate timestamps at 199 ms and 200 ms check the transition to **AR paused**.
 - Duplicate or backward frame times cannot provide new motion. Fifteen seconds without a fresh pose must end tracking when the frame pump next returns.
+- If tracking stays active through a sudden 90 cm depth correction or a 231 ms camera timestamp gap, discard queued pans and accept the next deliberate move. Run both cases in hands-free and hold mode.
+
+## Check handset support without opening the camera
+
+On a test phone without the preview installed, run these commands from the repository root. Replace `SERIAL` with the device serial from `adb devices`.
+
+```sh
+gradle --no-daemon -p android/arcore assembleDebug assembleDebugAndroidTest
+bash android/arcore/tests/support.sh SERIAL
+```
+
+The script installs the debug preview and its test package temporarily. It checks that the AR application loaded, queries ARCore availability and verifies camera permission is denied before and after the query. It never requests camera permission, starts tracking or changes the AR service installation. It refuses to replace an existing preview and removes its test packages on exit.
+
+With preview build 84 and Google Play Services for AR 1.58.263130293, both the Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) reported `SUPPORTED_INSTALLED`. The movement checks below remain open.
 
 ## Repeat on each runner
 

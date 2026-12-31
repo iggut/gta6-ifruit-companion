@@ -167,6 +167,10 @@ public final class ArApplication extends Application implements CameraTracking.F
 
             private void setTracking(boolean active) {
                 if ((tracking != null) == active) return;
+                beginPeriod(active);
+            }
+
+            private void beginPeriod(boolean active) {
                 Object period = active ? new Object() : null;
                 tracking = period;
                 host.runOnUiThread(() -> {
@@ -280,8 +284,13 @@ public final class ArApplication extends Application implements CameraTracking.F
                         Pose local = origin.getPose().inverse().compose(pose);
                         if (previous != null) {
                             Pose delta = previous.inverse().compose(local);
-                            motion.sample(delta.tx(), delta.ty(), delta.tz(), (now - stamp) * 1e-9f);
-                            if (motion.right != 0 || motion.up != 0) push(gesture, motion.right, motion.up);
+                            if (!motion.sample(delta.tx(), delta.ty(), delta.tz(), (now - stamp) * 1e-9f)) {
+                                // ARCore can correct a pose without reporting PAUSED.
+                                // Retire queued pans before using this pose as the new baseline.
+                                beginPeriod(true);
+                            } else if (motion.right != 0 || motion.up != 0) {
+                                push(gesture, motion.right, motion.up);
+                            }
                         }
                         previous = local;
                         stamp = now;

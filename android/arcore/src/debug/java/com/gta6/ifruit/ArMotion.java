@@ -9,13 +9,15 @@ final class ArMotion {
         right = up = pendingX = pendingY = 0;
     }
 
-    void sample(float x, float y, float z, float seconds) {
+    // False starts a new reference and invalidates outstanding UI movement.
+    // A valid stationary sample is distinct from a tracking discontinuity.
+    boolean sample(float x, float y, float z, float seconds) {
         // Treat a large correction as relocalization, never a pan. Check depth
         // too, even though the game's Camera has no continuous dolly input.
         float limit = .02f + seconds * 1.8f;
         if (!(seconds > 0 && seconds < .2f) || !(x*x + y*y + z*z <= limit*limit)) {
             reset();
-            return;
+            return false;
         }
         pendingX += x;
         pendingY += y;
@@ -27,5 +29,6 @@ final class ArMotion {
         up = pendingY * gain;
         pendingX -= right;
         pendingY -= up;
+        return true;
     }
 }

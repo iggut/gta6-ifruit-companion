@@ -7,6 +7,7 @@ android {
     compileSdk 35
     defaultConfig {
         applicationId 'com.gta6.ifruit.arpreview'
+        testInstrumentationRunner 'com.gta6.ifruit.ArSupportCheck'
         minSdk 29
         targetSdk 34
     }
