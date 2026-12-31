@@ -167,6 +167,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 stopSelf();
                 return START_NOT_STICKY;
             }
+            // A killed service can leave private notifications from the previous PC.
+            clearMessages();
             client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
             socket = new WsClient(client.base, client.token, client.pin, this);
             new Thread(socket, "ifruit-events").start();
@@ -303,44 +305,47 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 manager.getNotificationChannel(MESSAGES).getImportance() == NotificationManager.IMPORTANCE_NONE)
             return;
 
-        // Read back only this service's still-visible card. A dismissal or a
-        // timeout must also clear the conversation on the next delivery.
-        List<Notification.MessagingStyle.Message> history = new ArrayList<>();
+        // Restore only cards Android still displays. Swiping one away
+        // removes its history independently of every other sender.
+        MessageHistory history = new MessageHistory(System.currentTimeMillis());
         for (android.service.notification.StatusBarNotification posted : manager.getActiveNotifications()) {
-            if (posted.getId() != MESSAGE)
+            if (posted.getId() != MESSAGE || posted.getTag() == null)
                 continue;
             Notification.Style style = Notification.Builder.recoverBuilder(this, posted.getNotification()).getStyle();
-            if (style instanceof Notification.MessagingStyle)
-                history.addAll(((Notification.MessagingStyle) style).getMessages());
+            if (!(style instanceof Notification.MessagingStyle))
+                continue;
+            for (Notification.MessagingStyle.Message m : ((Notification.MessagingStyle) style).getMessages()) {
+                Person person = m.getSenderPerson();
+                if (person != null && person.getName() != null && m.getText() != null)
+                    history.restore(posted.getTag(), person.getName().toString(), m.getText().toString(), m.getTimestamp());
+            }
         }
-        long timestamp = System.currentTimeMillis();
         boolean vibrate = false;
         for (CompanionClient.Notice n : fresh) {
-            Person sender = new Person.Builder().setName(n.name).build();
-            history.add(new Notification.MessagingStyle.Message(n.body, timestamp, sender));
+            history.add(n.name, n.body);
             vibrate |= n.vibrate;
         }
-        Notification.MessagingStyle conversation =
-                new Notification.MessagingStyle(new Person.Builder().setName("You").build());
-        int start = Math.max(0, history.size() - 8);
-        CompanionClient.Notice last = fresh.get(fresh.size() - 1);
-        boolean multiple = false;
-        for (int i = start; i < history.size(); i++) {
-            Notification.MessagingStyle.Message m = history.get(i);
-            if (m.getTimestamp() < timestamp - 120000)
+        for (MessageHistory.Conversation c : history.cards()) {
+            if (!c.changed)
                 continue;
-            conversation.addMessage(m);
-            multiple |= m.getSenderPerson() != null && !last.name.contentEquals(m.getSenderPerson().getName());
+            if (c.lines.isEmpty()) {
+                manager.cancel(c.tag, MESSAGE);
+                continue;
+            }
+            Person sender = new Person.Builder().setName(c.name).build();
+            Notification.MessagingStyle conversation =
+                    new Notification.MessagingStyle(new Person.Builder().setName("You").build());
+            for (MessageHistory.Line line : c.lines)
+                conversation.addMessage(line.text, line.time, sender);
+            manager.notify(c.tag, MESSAGE,
+                    card(MESSAGES, c.name, c.last().text)
+                            .setStyle(conversation)
+                            .setCategory(Notification.CATEGORY_MESSAGE)
+                            .setAutoCancel(true)
+                            .setWhen(c.last().time)
+                            .setTimeoutAfter(history.timeout(c))
+                            .build());
         }
-        if (multiple)
-            conversation.setGroupConversation(true).setConversationTitle("iFruit messages");
-        manager.notify(MESSAGE,
-                card(MESSAGES, last.name, last.body)
-                        .setStyle(conversation)
-                        .setCategory(Notification.CATEGORY_MESSAGE)
-                        .setAutoCancel(true)
-                        .setTimeoutAfter(120000)
-                        .build());
         if (vibrate && Config.hapticsEnabled(this) && audibleOrVibrate())
             getSystemService(Vibrator.class)
                     .vibrate(VibrationEffect.createOneShot(75, VibrationEffect.DEFAULT_AMPLITUDE));
@@ -583,6 +588,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
         }
         manager.cancel(CALL);
     }
+    private void clearMessages() {
+        for (android.service.notification.StatusBarNotification posted : manager.getActiveNotifications())
+            if (posted.getId() == MESSAGE)
+                manager.cancel(posted.getTag(), MESSAGE);
+    }
+
     @Override
     public void onDestroy() {
         getSharedPreferences("ifruit", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(unitsChanged);
@@ -592,7 +603,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
         endCall();
         driveUntil = 0;
         clearDrive.run();
-        manager.cancel(MESSAGE);
+        clearMessages();
         ui.removeCallbacksAndMessages(null);
         writer.shutdownNow();
         media.shutdownNow();

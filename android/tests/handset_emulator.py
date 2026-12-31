@@ -15,6 +15,10 @@ def ids():
             if line.startswith(f'0|{APP}|')}
 
 
+def message_count():
+    return sum(line.startswith(f'0|{APP}|803|') for line in shell('cmd notification list').splitlines())
+
+
 def locked():
     return re.search(r'(?m)^\s*showing=true$', shell('dumpsys window policy')) is not None
 
@@ -44,8 +48,12 @@ def background(f):
         if number == 2:
             push(game_message=dict(id=10, name='Sender', kind='sms', body='Still here',
                                    remaining_ms=6000))
-            wait_for(lambda: '803' in ids())
+            wait_for(lambda: message_count() == 1)
+            push(game_messages=[dict(id=11, name='Sender', kind='sms', body='Another reply', remaining_ms=6000),
+                                dict(id=12, name='Other', kind='sms', body='Hello', remaining_ms=6000)])
+            wait_for(lambda: message_count() == 2)
             time.sleep(1.5)
+            assert message_count() == 2, 'Expected one private card per sender'
         assert power() == 'Asleep' and locked()
         assert ('803' in ids()) == (number >= 2)
         call(number, 'iFruit')
