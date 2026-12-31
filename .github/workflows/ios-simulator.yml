@@ -19,12 +19,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Prepare XcodeGen
+      - name: Prepare XcodeGen and Go for the simulator fixture
         run: |
           xcodebuild -version
           if ! command -v xcodegen >/dev/null; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
+          if ! command -v go >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install go
+          fi
+          go version
       - name: Test the portable Swift package
         run: swift test --package-path ios
       - name: Run the app-hosted tests against the native relay
