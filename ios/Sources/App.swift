@@ -73,7 +73,7 @@ struct RootView: View {
                             .accessibilityAction(named: Text("Back")) { performBack() }
                         if !model.ready { VStack { HStack{Spacer();Text(model.status?.view_only==true ? "View only" : "Synchronizing").font(.caption.bold()).padding(8).background(.ultraThinMaterial,in:Capsule())};Spacer() }.padding(12).allowsHitTesting(false) }
                     } else {
-                        VStack(spacing:18){Image(systemName:"iphone").font(.system(size:56,weight:.thin)).foregroundStyle(.cyan); Text(model.connected ? "Phone stowed" : "Connect your iPhone").font(.headline);Text(model.connected ? "You can also open iFruit in the game." : "Start PengVIn or Vodka on the same network.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center);Button(model.connected ? "Open iFruit" : "Pair with PC"){ if model.connected {model.wake()} else {setup=true} }.buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)}.padding(25)
+                        standbyView
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }.padding(.horizontal,immersiveActive ? 0 : 12)
@@ -115,15 +115,42 @@ struct RootView: View {
         }
         .statusBarHidden(immersiveActive)
         .onChange(of:immersiveActive) { _,_ in controlsExpanded=false }
-        .sheet(isPresented: $setup, onDismiss: clearDraft) { setupView }
-        .task { if model.pairing != nil && !model.connected {model.connect()} }
-        .onChange(of:phase){_,new in if new != .active { edgeSwipe=nil }; model.setForeground(new == .active); if new == .background {model.disconnect()} else if new == .active && model.pairing != nil && !setup && !model.connected {model.connect()} }
+        .sheet(isPresented: $setup, onDismiss: {
+            clearDraft()
+            model.setForeground(phase == .active, settingsOpen: false)
+        }) { setupView }
+        .onChange(of: phase, initial: true) { _, new in
+            if new != .active { edgeSwipe = nil }
+            model.setForeground(new == .active, settingsOpen: setup)
+            // An iOS local network permission prompt can briefly make the scene
+            // inactive. Only invalidate a pairing attempt on a real background.
+            if new == .background && model.busy { model.disconnect() }
+        }
         .onOpenURL { url in
             guard !model.busy else { return }
             clearDraft()
             link = url.absoluteString
             setup = true
         }
+    }
+    private var standbyView: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "iphone").font(.system(size: 56, weight: .thin)).foregroundStyle(.cyan)
+            if model.awaitingResume {
+                Text("Display paused").font(.headline)
+                Text(model.canWake ? "Resume when you’re ready." : "Waiting for the game to release the call.")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else {
+                Text(model.connected ? "Phone stowed" : "Connect your iPhone").font(.headline)
+                Text(model.connected ? "You can also open iFruit in the game." : "Start PengVIn or Vodka on the same network.")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Button(model.awaitingResume ? "Resume iFruit" : (model.connected ? "Open iFruit" : "Pair with PC")) {
+                if model.connected { model.wake() } else { setup = true }
+            }
+            .disabled(model.connected && !model.canWake)
+            .buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)
+        }.padding(25)
     }
     @ViewBuilder private var controlPanel: some View {
             if model.phoneCall==nil && model.status?.camera==true {

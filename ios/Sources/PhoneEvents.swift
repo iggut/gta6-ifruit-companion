@@ -81,3 +81,60 @@ struct SoundGate {
     }
     mutating func resetPlayback() { ringing = nil }
 }
+
+// A scene interruption closes the transport, but must not undo an explicit
+// disconnect or silently retry a rejected pairing.
+struct CompanionLifecycle {
+    enum Action { case none, suspend, connect }
+    private(set) var foreground = false
+    private var reconnect = true
+    var handoff = CallHandoff()
+
+    mutating func update(active: Bool, paired: Bool, connected: Bool,
+                         settingsOpen: Bool = false, busy: Bool = false) -> Action {
+        foreground = active
+        guard active else { return connected ? .suspend : .none }
+        return reconnect && paired && !connected && !settingsOpen && !busy ? .connect : .none
+    }
+
+    mutating func requestConnection() { reconnect = true }
+    mutating func disconnect() {
+        reconnect = false
+        handoff = CallHandoff()
+    }
+}
+
+// Keep only the short-lived return marker across transport interruptions.
+// A new socket must supply its own prompt before any call action is possible.
+struct CallHandoff {
+    private(set) var waiting = false
+    private var target: (id: Int, route: UInt32, expires: TimeInterval)?
+
+    func canResume(_ s: Status) -> Bool {
+        waiting && s.ws == true && s.game_hooked == true && s.viewer == false && s.phone_visible != nil &&
+        s.view_only == false && s.stowing == false && s.call_handoff != true &&
+        s.scoped_input == true && s.frame_routes == true && s.route > 0
+    }
+
+    mutating func update(_ s: Status, prompt: PhoneCall?, now: TimeInterval) {
+        if s.call_handoff == true {
+            waiting = true
+            target = nil
+            return
+        }
+        guard waiting else { return }
+        if let prompt, prompt.valid, s.view_only == true, s.phone_visible == true, s.route > 0 {
+            target = (prompt.id, s.route, now + Double(prompt.remaining_ms) / 1000)
+            return
+        }
+        // The prompt can disappear one tick before the protected route closes.
+        if s.view_only == true, s.route == target?.route { return }
+        if let expected = target, now < expected.expires, prompt == nil,
+           canResume(s), s.phone_visible == true, s.standby_notices == true,
+           s.camera != true, s.menu_touch != true, s.managed_app != true, s.ended_call_id == expected.id,
+           s.route == (expected.route == UInt32.max ? 1 : expected.route + 1) {
+            waiting = false
+        }
+        target = nil
+    }
+}

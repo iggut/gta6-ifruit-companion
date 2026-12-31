@@ -18,12 +18,10 @@ import UIKit
     @Published var vibrationEnabled = UserDefaults.standard.object(forKey:"phoneVibration") as? Bool ?? true {
         didSet { UserDefaults.standard.set(vibrationEnabled,forKey:"phoneVibration") }
     }
-    private var foreground = true
+    private var lifecycle = CompanionLifecycle()
+    private var foreground: Bool { lifecycle.foreground }
     private var tracker = CallTracker()
     private var pendingCallID: Int?
-    private var yieldedForCall = false
-    private var returnCallID: Int?
-    private var returnRoute: UInt32?
     private var videoID = UUID()
     private let phoneAudio = PhoneAudio()
     private var api: API?
@@ -76,7 +74,9 @@ import UIKit
         }
     }
     func connect() {
-        disconnect();guard let p=pairing else{return}
+        guard foreground, let p = pairing else { return }
+        lifecycle.requestConnection()
+        suspendTransport()
         let a=API(p);api=a;connected=true;message="Connecting…"
         let id=connectionID
         poll=Task { [weak self] in
@@ -118,18 +118,11 @@ import UIKit
                 pendingCallID=nil;callPending=false
             }
             if phoneCall == nil { callPending=false;pendingCallID=nil }
-            if s.call_handoff==true {
-                yieldedForCall=true;returnRoute=s.route;stopVideo()
-            }
-            if yieldedForCall, let phoneCall { returnCallID=phoneCall.id;returnRoute=s.route }
-            if yieldedForCall, phoneCall==nil, let ended=returnCallID, s.ended_call_id==ended,
-               let route=returnRoute, s.route==(route == UInt32.max ? 1 : route+1), s.phone_visible==true, s.view_only != true {
-                yieldedForCall=false;returnCallID=nil;returnRoute=nil
-            }
+            lifecycle.handoff.update(s, prompt: phoneCall, now: lastStatus)
         }
         // A standby WebSocket must not create an MJPEG viewer: the host only
         // exposes call prompts when nobody owns the live stream.
-        if s.phone_visible != true || s.stowing==true || s.call_handoff==true || phoneCall != nil || yieldedForCall {
+        if s.phone_visible != true || s.stowing==true || s.call_handoff==true || phoneCall != nil || lifecycle.handoff.waiting {
             stopVideo()
         } else if socketReady, foreground, video==nil, let p=pairing {
             openVideo(p,id:connectionID)
@@ -143,9 +136,13 @@ import UIKit
         let v=VideoStream(pairing:p, onFrame:{[weak self] f in Task{@MainActor in guard let self,self.connectionID==id,self.videoID==vID else{return};self.frame=f}}, onEnd:{[weak self] in Task{@MainActor in guard let self,self.connectionID==id,self.videoID==vID else{return};self.video=nil;self.frame=nil;self.cancelContact()}})
         video=v;do{try v.start(p)}catch{video=nil}
     }
-    func setForeground(_ active:Bool) {
-        foreground=active
-        if !active { phoneAudio.stop(); stopVideo(); tracker.clear(); phoneCall=nil; callPending=false }
+    func setForeground(_ active: Bool, settingsOpen: Bool) {
+        switch lifecycle.update(active: active, paired: pairing != nil, connected: connected,
+                                settingsOpen: settingsOpen, busy: busy) {
+        case .suspend: suspendTransport()
+        case .connect: connect()
+        case .none: break
+        }
     }
     func callAction(_ action:PhoneCall.Action) {
         let now=ProcessInfo.processInfo.systemUptime
@@ -190,7 +187,7 @@ import UIKit
                             self.applyStatus(s,call:prompt,fromSocket:true)
                         } else if json["t"] as? String == "phone_sound" {
                             if let sound=try? JSONDecoder().decode(PhoneSound.self,from:data) {
-                                self.phoneAudio.play(sound,active:self.foreground,standby:self.video==nil && self.phoneCall==nil && !self.yieldedForCall,audio:self.soundEnabled,haptics:self.vibrationEnabled)
+                                self.phoneAudio.play(sound,active:self.foreground,standby:self.video==nil && self.phoneCall==nil && !self.lifecycle.handoff.waiting,audio:self.soundEnabled,haptics:self.vibrationEnabled)
                             }
                         } else if json["t"] as? String == "phone_ring_stop" {
                             if let ringID=json["id"] as? Int { self.phoneAudio.stopRing(ringID) }
@@ -209,7 +206,6 @@ import UIKit
     private func closeSocket(){
         if gestureRoute != nil {gestureBlocked=true}; contact=nil;socketReady=false
         tracker=CallTracker();phoneCall=nil;callPending=false;pendingCallID=nil;phoneAudio.stop();stopVideo()
-        returnCallID=nil;returnRoute=nil
         socketReader?.cancel();socketReader=nil
         inputTask?.cancel();inputTask=nil
         socket?.cancel(with:.goingAway,reason:nil);socket=nil
@@ -233,7 +229,7 @@ import UIKit
         guard let data=try? JSONSerialization.data(withJSONObject:command),let json=String(data:data,encoding:.utf8) else{return}
         inputTask=Task { [weak self] in
             await previous?.value
-            guard !Task.isCancelled,let self,self.connectionID==id,self.socket===task,self.socketReady else{return}
+            guard !Task.isCancelled,let self,self.foreground,self.connectionID==id,self.socket===task,self.socketReady else{return}
             if values["cancel"] != "1" {
                 guard ProcessInfo.processInfo.systemUptime-sentAt<0.7 else{self.closeSocket();return}
                 if let route, !self.ready || self.status?.route != route { self.closeSocket();return }
@@ -241,14 +237,38 @@ import UIKit
             do { try await task.send(.string(json)) } catch {if self.socket===task {self.closeSocket();self.message="Controls disconnected."}}
         }
     }
-    func wake(){ guard foreground,connected,socketReady,status?.game_hooked==true,phoneCall==nil else{return}
-        yieldedForCall=false;returnCallID=nil;returnRoute=nil
-        if status?.phone_visible==true,let s=status { applyStatus(s,call:nil,fromSocket:false) } else { call("/api/unlock",[:]) }
+    var awaitingResume: Bool { lifecycle.handoff.waiting && status?.phone_visible == true }
+    var canWake: Bool {
+        guard foreground, connected, socketReady, let s = status, s.game_hooked == true, phoneCall == nil,
+              ProcessInfo.processInfo.systemUptime - lastStatus < 2 else { return false }
+        return !lifecycle.handoff.waiting || lifecycle.handoff.canResume(s)
+    }
+    func wake(){
+        guard canWake, let s = status else { return }
+        lifecycle.handoff = CallHandoff()
+        if s.phone_visible == true { applyStatus(s,call:nil,fromSocket:false) } else { call("/api/unlock",[:]) }
     }
     func stow(){ guard phoneCall==nil else{return};cancelContact();call("/api/lock",[:]);stopVideo() }
     func disconnect(){
+        lifecycle.disconnect()
+        suspendTransport()
+    }
+    private func suspendTransport() {
+        // Closing the socket retires its host-side touch even when iOS cancelled
+        // the gesture without an onEnded callback. Never replay queued commands.
+        connectionID = UUID()
+        poll?.cancel()
+        poll = nil
+        closeSocket()
+        gestureRoute = nil
+        gestureBlocked = false
+        waitingInput = false
+        api = nil
+        connected = false
+        status = nil
+        message = "Disconnected"
+        notice = nil
         lastNotice = 0
-        poll?.cancel();poll=nil;closeSocket();gestureRoute=nil;gestureBlocked=false;connectionID=UUID();stopVideo();yieldedForCall=false;api=nil;connected=false;status=nil;frame=nil;message="Disconnected";notice=nil
     }
     func forget(){disconnect();Vault.clear();pairing=nil}
     func button(_ btn:String){
