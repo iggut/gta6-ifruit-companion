@@ -169,6 +169,17 @@ The temporary test clip created during the PengVIn check was pulled for frame in
 
 For the optional [ARCore preview](../android/arcore/), build 85 passed all simulated tracking and hold-to-pan checks (`python3 android/arcore/tests/run.py`), compiled both debug APKs cleanly with Gradle 8.10.2, and passed `bash android/arcore/tests/support.sh` on both **REDMAGIC 9** and **Fold7** (`availability=SUPPORTED_INSTALLED`, `INSTRUMENTATION_CODE: -1`, camera permission denied before and after, test packages removed on exit). Physical rear-camera tracking was not opened on user handsets.
 
+## Build 85 everyday controls, privacy and alerts
+
+On 31 December 2026 we re-ran the everyday controls, privacy, sharing and notification checks on build 85 without enabling personal notification access on either physical handset:
+
+* **Native relay and setup**: `python3 scripts/test-native.py --packaged` (including two pairings, rename, selective revocation, persistent decisions, port change/recovery and camera/transfer checks) and `python3 scripts/test-setup.py` (Chromium setup, dashboard, QR reveal/copy, device management and GPS map controls) both passed.
+* **Stop, privacy and Vodka presentation**: `go test -race -run '^TestAndroidStopDuringUpload$' .` (`ok 1.140s`), `bash android/tests/privacy/run.sh`, `bash android/tests/phone-alert/run.sh`, `bash android/tests/transport/run.sh` and `bash vodka/asi/tests/run.sh` (3 + 3 + 15 tests) all passed.
+* **Android 36 emulators**: `share_emulator.py` (Quick Settings Stop, power-report exclusion, pairing confirmation), `phone_alert_emulator.py` (explicit grant/select, fixed content-free signal, revocation/leave/duplicate suppression, GPS position stability) and `handset_emulator.py` (8 Hz stabilization `135.0` vs `617.7` unstabilized, 3 locked calls, private message ordering/dismissal/restoration) all passed.
+* **Physical message cards**: `bash android/tests/message-cards/run.sh` passed on both **Fold7** (`SM_F966W`) and **REDMAGIC 9** (`NX769J`) with `INSTRUMENTATION_CODE: -1` (grouping, dismissal, restoration and eight-message limit).
+
+Personal notification forwarding access and live physical Quick Settings sharing stops remain unverified on user handsets to avoid granting broad notification access or capturing personal screens without an explicit user session.
+
 ### Physical Android message cards
 
 The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card check](../android/tests/message-cards/run.sh). The test posted synthetic, interleaved messages for two contacts. It checked line order, separate and stable notification tags, private visibility metadata and a positive expiry of at most two minutes. After cancelling one card, the next message from that sender started a new history while the other contact kept its messages. Adding more lines trimmed the oldest messages across both contacts and removed the empty card at the eight-message limit.
