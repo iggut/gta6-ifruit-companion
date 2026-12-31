@@ -7,6 +7,8 @@
 3. To switch back, select the saved entry and tap **Connect**. Android checks the connection before making it current. A failed switch leaves your previous pairing saved.
 4. **Forget** removes just the selected entry from Android. Use the PC to withdraw access to that game.
 
+**Switch on iPhone.** In [Settings → Saved PCs](ios.md#switch-between-games), rename each pairing and connect to the game you started. Selecting a different profile closes the current stream. A failed check leaves the previous profile selected for reconnection.
+
 ## Remove one phone or browser from the PC
 
 With the game running, open [desktop setup](http://127.0.0.1:18767/) and expand **Paired devices**. Select **Refresh list** for a new snapshot. **In use** means a request or connection was open when you refreshed. Idle clients can reconnect until you revoke access.

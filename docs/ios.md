@@ -21,10 +21,18 @@ Select the **iFruitCompanion** scheme and an installed iPhone simulator. Run **P
 1. Launch the game and open [desktop setup](http://127.0.0.1:18767/) on the PC. Put the iPhone on the same private network and grant local network access when asked.
 2. Choose **Pair Android securely**. Despite the name, this is the native encrypted endpoint for both clients. Use the iPhone Camera app to open the QR code or transfer its private link directly to the phone and paste it into **Settings → Pairing link**. Do not share the code, private link or screenshots of either.
 3. Check the PC address and the **Encrypted connection** label. Tap **Review and pair**, confirm the address and tap **Pair**. A link alone cannot replace an existing pairing. The app checks authenticated status before saving the new credentials to this iPhone’s Keychain.
-4. On the PC, expand **Paired devices**. Match the six-character reference to **Settings → Saved PC**. The new entry uses the name **iPhone** and the relay’s Android transport category. **Forget this PC** only clears local storage. Use **Revoke** on the PC to cut off the specific connection.
+4. On the PC, expand **Paired devices**. Match the six-character reference to **Settings → Saved PCs**. The new entry uses the name **iPhone** and the relay’s Android transport category. **Forget** removes just that profile from the iPhone. Use **Revoke** on the PC to cut off the specific connection.
 5. Tap **Open iFruit** or open the game phone using the controller. Swipe from the left edge for Back. Tap **•••** to show controls, stow the phone or return to settings.
 
-The app keeps one saved pairing. After a certificate change, generate a fresh native code and review the new address. The client checks the advertised certificate for pairing, status, live pictures and controls. It does not follow redirects. A dropped confirmation read may retry once. It never resubmits the one-time code.
+### Switch between games
+
+Pair each game once. Under **Settings → Saved PCs**, choose **Rename** and give the entries distinct names such as PengVIn and Vodka. The profiles can share an address and port. Check the six-character reference against the active game’s desktop if the addresses match.
+
+Start the game you want, then tap **Connect** beside its profile. Connecting closes the previous stream and checks the new PC before saving the selection. If that check fails, the previous profile stays selected. Use **Reconnect** to reopen it. Forgetting the selected profile disconnects and leaves the others available without connecting automatically.
+
+An existing single pairing appears in the list after an update. The next successful save migrates it to the new Keychain format. A fresh code creates a separate entry when the credentials change. Forget obsolete profiles and revoke their old device references on the PC.
+
+After a certificate change, generate a fresh native code and review the new address. The client checks the advertised certificate for pairing, status, live pictures and controls. It does not follow redirects. A dropped confirmation read may retry once. It never resubmits the one-time code.
 
 ### Compatibility
 
@@ -47,18 +55,18 @@ The Swift tests cover native and legacy pairing, invalid input, device reference
 
 On macOS with XcodeGen and an installed iPhone simulator, run `bash ios/Checks/simulator.sh` from the repository root. This builds the app and runs XCTest without a signing team.
 
-The [Xcode 26.6 run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52919493331) passed 24 portable Swift tests and all 28 app-hosted tests on the simulator. The simulator suite includes the same 24 tests, covering interruptions, reconnects and call handoff among other cases. Camera drag tests at 30, 60 and 120 updates per second check that combining movements and lifting the finger preserve the full distance. The remaining four cover platform features and the real relay.
+The [saved PC simulator run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52942022174) passed 26 portable Swift tests and all 30 app-hosted tests on the simulator. The simulator suite includes the same 26 tests, covering interruptions, reconnects and call handoff among other cases. Camera drag tests at 30, 60 and 120 updates per second check that combining movements and lifting the finger preserve the full distance. The remaining four cover platform features and the real relay.
 
 * A native relay certificate matches its advertised fingerprint and host. Another certificate for the same host requires a new pairing. The fixtures contain only public certificates from temporary relays.
-* An isolated Keychain entry survives a new reader, accepts a replacement, rejects malformed updates and can be removed independently of another entry.
+* An isolated Keychain entry migrates from the single-pairing format, preserves names across a fresh read and rejects malformed updates. Forgetting one profile leaves the other intact.
 * Every phone cue resolves to a bundled audio file that AVAudioPlayer can decode.
 
-The fourth check runs only in the [hosted workflow](../.github/workflows/ios-simulator.yml). The Swift client pairs with a temporary native Go relay backed by a simulated game. It receives status over HTTPS and WebSocket and decodes an MJPEG frame with the expected input route. Revoking the device closes both live channels and rejects the next status request. The test replaces the relay at the same address, verifies rejection of the old certificate pin and pairs using the new one. Running the simulator script locally skips this check.
+The fourth check runs only in the [hosted workflow](../.github/workflows/ios-simulator.yml). The Swift client pairs with a temporary native Go relay backed by a simulated game. It receives status over HTTPS and WebSocket and decodes an MJPEG frame with the expected input route. Revoking the device closes both live channels and rejects the next status request. The test replaces the relay at the same address, verifies rejection of the old certificate pin and pairs using the new one. It also switches saved profiles, rejects a revoked profile and checks that the previous selection survives a fresh Keychain read. Running the simulator script locally skips this check.
+
+The [two-client simulator run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52934185430) also verified that revoking one client clears its frame while the other receives a newer frame and can still request status. This used a simulated game and the native relay.
 
 ### Physical device checks
 
-On a physical iPhone, check local network permission, the actual QR link, persistence after restarting the app, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, audible output and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected. These live-device checks remain open.
+On a physical iPhone, check local network permission, the actual QR link, profile names and selection after restarting the app, switching between runners on the same address, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, audible output and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected. The simulator tests exercise the connection model and storage directly. They do not tap through the Settings form. These live-device checks remain open.
 
 [Source and attribution](../ios/NOTICE.md) · [Desktop setup](guide.md) · [Device management](device-management.md)
-
-The [two-client simulator run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52934185430) also verified that revoking one client clears its frame while the other receives a newer frame and can still request status. This used a simulated game and the native relay.
