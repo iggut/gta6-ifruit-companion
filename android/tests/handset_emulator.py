@@ -1,5 +1,8 @@
 """Exercise the signed handset app through the native relay in a fresh Android 36 AVD."""
 import cmath
+from pathlib import Path
+import tempfile
+from phone_alert_emulator import SOURCE, install_senders, verify_avd
 import math
 import re
 import time
@@ -32,6 +35,10 @@ def ringing():
         'dumpsys activity activities | grep topResumedActivity || true')
 
 
+def probe(event):
+    return event in shell('logcat -d -v brief -s HistoryProbe:I')
+
+
 def background(f):
     def push(**kwargs):
         push_json(f, dict(t='status', ok=True, game_hooked=True, phone_visible=False,
@@ -52,6 +59,7 @@ def background(f):
             push(game_messages=[dict(id=11, name='Sender', kind='sms', body='Another reply', remaining_ms=6000),
                                 dict(id=12, name='Other', kind='sms', body='Hello', remaining_ms=6000)])
             wait_for(lambda: message_count() == 2)
+            wait_for(lambda: probe('ordered pair') and probe('separate contact'))
             time.sleep(1.5)
             assert message_count() == 2, 'Expected one private card per sender'
         assert power() == 'Asleep' and locked()
@@ -75,6 +83,13 @@ def background(f):
         assert locked() and ('803' in ids()) == (number >= 2)
         print(f'Locked call {number} woke, updated and closed with notifications {sorted(ids())}', flush=True)
         time.sleep(1)
+
+    push(game_message=dict(id=13, name='Sender', kind='sms', body='Dismiss fixture', remaining_ms=6000))
+    wait_for(lambda: probe('dismissed') and message_count() == 1)
+    push(game_messages=[dict(id=14, name='Sender', kind='sms', body='Fresh start', remaining_ms=6000),
+                        dict(id=15, name='Other', kind='sms', body='Uninterrupted', remaining_ms=6000)])
+    wait_for(lambda: probe('clean restart') and probe('other preserved') and message_count() == 2)
+    print('Private message ordering, independent dismissal and fresh sender history passed')
 
 
 def setup_control(name, *, up=False):
@@ -217,7 +232,16 @@ def exercise(f, port, code, local, apk):
     tap(setup_control('connectBtn', up=True))
     wait_for(lambda: '801' in ids() and f.upgrades > 0)
     shell('locksettings set-disabled false')
-    background(f)
+    verify_avd()
+    with tempfile.TemporaryDirectory() as tmp:
+        install_senders(Path(tmp) / 'probe', history=True)
+    listener = SOURCE + '/.HistoryProbe'
+    shell('cmd notification allow_listener', listener)
+    try:
+        wait_for(lambda: probe('ready'))
+        background(f)
+    finally:
+        shell('cmd notification disallow_listener', listener)
 
 
 if __name__ == '__main__':

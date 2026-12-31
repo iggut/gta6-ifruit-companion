@@ -25,8 +25,9 @@ def verify_avd():
         raise RuntimeError('A private disposable AVD is required')
 
 
-def install_senders(out):
-    # Build two small test-only apps with distinct package IDs and a throwaway key.
+def install_senders(out, *, history=False):
+    # Build the two senders or a single history probe with a throwaway key.
+    verify_avd()
     out.mkdir()
     platform = e.SDK / 'platforms' / ('android-' + os.getenv('ANDROID_PLATFORM', '35')) / 'android.jar'
     java = Path(__file__).resolve().parent / 'phone-alert/AlertPost.java'
@@ -34,12 +35,18 @@ def install_senders(out):
     def run(*args):
         subprocess.run(args, cwd=out, check=True, stdin=subprocess.DEVNULL)
 
-    run('javac', '--release', '11', '-cp', platform, '-d', '.', java)
+    sources = [java.with_name('HistoryProbe.java')] if history else [java]
+    run('javac', '--release', '11', '-cp', platform, '-d', '.', *sources)
     run(BT / 'd8', '--lib', platform, '--min-api', '29', '--output', '.',
-        'com/gta6/ifruit/testalerts/AlertPost.class')
+        *out.glob('com/gta6/ifruit/testalerts/*.class'))
     run('keytool', '-genkeypair', '-alias', 'fixture', '-keystore', 'test.p12', '-storepass',
         'android', '-keyalg', 'EC', '-validity', '1', '-dname', 'CN=Disposable Fixture')
-    for index, package in enumerate((SOURCE, OTHER)):
+    component = ('<service android:name=".HistoryProbe" android:exported="true" '
+                 'android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">'
+                 '<intent-filter><action android:name="android.service.notification.NotificationListenerService"/>'
+                 '</intent-filter></service>' if history else
+                 f'<receiver android:name="{SOURCE}.AlertPost" android:exported="true" android:permission="android.permission.DUMP"/>')
+    for index, package in enumerate((SOURCE,) if history else (SOURCE, OTHER)):
         (out / 'AndroidManifest.xml').write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <application android:testOnly="true" android:label="A{index} Alert fixture">
@@ -49,7 +56,7 @@ def install_senders(out):
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
-    <receiver android:name="{SOURCE}.AlertPost" android:exported="true" android:permission="android.permission.DUMP"/>
+    {component}
   </application>
 </manifest>''')
         run(BT / 'aapt2', 'link', '-o', 'raw.zip', '-I', platform, '--manifest', 'AndroidManifest.xml',
