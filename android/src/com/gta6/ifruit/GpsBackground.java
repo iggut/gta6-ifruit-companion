@@ -29,6 +29,7 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
     private final Runnable redraw;
     private final Markers markers;
     private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint capturePoint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
     private CompanionClient connection;
     private Bitmap saved;
@@ -104,6 +105,8 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         return current != null && sample != null && sample.fresh(PhoneSound.nowMs());
     }
 
+    float fit(float width) { return projection == null ? width : projection.fit(width); }
+
     /** Draw in the same north-up player-centred space as the route and place markers. */
     void draw(Canvas canvas, float scale) {
         if (projection == null || !projection.compatible(current)) return;
@@ -112,6 +115,13 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         bounds.set(x - half, y - half, x + half, y + half);
         image.setAlpha(195);
         canvas.drawBitmap(saved, null, bounds, image);
+        // Cover the baked-in arrow at the original capture point. Only the
+        // live cyan arrow should indicate the current heading when driving.
+        float radius = half * .036f;
+        capturePoint.setColor(0xff191a31);
+        canvas.drawCircle(x, y, radius, capturePoint);
+        capturePoint.setColor(0xffa5a8b2);
+        canvas.drawCircle(x, y, radius * .42f, capturePoint);
     }
 
     private void message(String text) {
@@ -194,7 +204,7 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
                     message("Check the pairing with the PC.");
                 } else if (!available() || !center.stationary(current)) message("Position expired. Try again while stopped.");
                 else if (map == null) message(problem);
-                else align(map, new GpsMapProjection(center, projection == null ? 1200 : projection.metres));
+                else align(map, new GpsMapProjection(center, projection == null ? 680 : projection.metres));
             });
         }, "ifruit-gps-map").start();
     }

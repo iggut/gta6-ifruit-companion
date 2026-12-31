@@ -44,6 +44,12 @@ final class GpsMapProjection {
     boolean compatible(Fix current) {
         return current != null && current.origin.equals(center.origin);
     }
+    // Keep the standard zoom steps, without shrinking a closer view.
+    float fit(float viewWidth) {
+        while (viewWidth > metres && viewWidth > 150) viewWidth *= .5f;
+        return viewWidth;
+    }
+
     float x(Fix current, float scale) { return (float)((center.east - current.east) / scale); }
     float y(Fix current, float scale) { return (float)((current.north - center.north) / scale); }
     float size(float scale) { return metres / scale; }

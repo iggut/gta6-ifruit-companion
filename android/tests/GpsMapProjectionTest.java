@@ -15,6 +15,11 @@ public final class GpsMapProjectionTest {
         check(!capture.stationary(GpsMapProjection.fix("runner-2", 200, 350)));
         GpsMapProjection frame = new GpsMapProjection(capture, 1200);
         check(frame.x(capture, 3) == 0 && frame.y(capture, 3) == 0 && frame.size(3) == 400);
+        // Start close enough to see the road, respecting a closer manual zoom.
+        check(frame.fit(1200) == 1200);
+        GpsMapProjection local = new GpsMapProjection(capture, 680);
+        check(local.fit(1200) == 600 && local.fit(300) == 300);
+        check(new GpsMapProjection(capture, 235).fit(1200) == 150);
         // The player moves east and north. The saved picture moves west and down.
         GpsMapProjection.Fix current = GpsMapProjection.fix("runner-1", 320, 410);
         check(frame.compatible(current));

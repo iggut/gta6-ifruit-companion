@@ -39,7 +39,7 @@ final class GpsOverlay {
         this.link = link;
         context = link.getContext();
         this.sender = sender;
-        background = new GpsBackground(link, () -> { if (map != null) map.invalidate(); },
+        background = new GpsBackground(link, () -> { if (map != null) map.fitMap(); },
                 (c, scale) -> { if (map != null) map.drawAlignment(c, scale); });
         link.setOnClickListener(v -> open());
     }
@@ -253,7 +253,7 @@ final class GpsOverlay {
         private final Path path = new Path();
         private final GpsPlan.Labels labels = new GpsPlan.Labels();
         private final float unit = getResources().getDisplayMetrics().density;
-        private float widthMetres = 1200, heading;
+        private float widthMetres = background.fit(1200), heading;
         private int pinX, pinY;
         private boolean pin;
         private final ArrayList<Place> items = new ArrayList<>();
@@ -273,6 +273,10 @@ final class GpsOverlay {
                 }
                 return false;
             });
+        }
+        void fitMap() {
+            widthMetres = background.fit(widthMetres);
+            invalidate();
         }
         void zoom(float by) {
             widthMetres = Math.max(150, Math.min(19200, widthMetres * by));
