@@ -1,0 +1,9 @@
+/iFruitCompanion.xcodeproj/
+/Generated-Info.plist
+/build/
+/Payload/
+/*.ipa
+
+/.build/
+/.swiftpm/
+/DerivedData/

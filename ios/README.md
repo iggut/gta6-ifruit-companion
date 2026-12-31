@@ -1,0 +1,9 @@
+# iFruit for iPhone
+
+This is an experimental SwiftUI client for iOS 17 and newer. Use [the setup guide](../docs/ios.md) to build, pair and test it. The simulator and a physical iPhone still need verification before distributing a build.
+
+- **Build the app on macOS** with XcodeGen using `project.yml`. Open the generated `iFruitCompanion.xcodeproj` in Xcode.
+- **Test the wire format on macOS or Linux** with `swift test` here. `Package.swift` only builds portable code.
+- **Test a packaged Linux relay** with `python3 Checks/test_relay.py`. The check starts its own relay and game fixture. It does not interact with your game or saved pairings.
+
+Based on [NukaFR’s SwiftUI client](https://github.com/NukaFR/gta6-ifruit-companion/tree/5c42c104481d66604ffbafa90dbca10634d66264/ios). See [source credits and license](NOTICE.md).

@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import SwiftUI
+
+@main struct iFruitApp: App {
+    @StateObject private var companion = Companion()
+    var body: some Scene { WindowGroup { RootView().environmentObject(companion).preferredColorScheme(.dark) } }
+}
+
+struct RootView: View {
+    @EnvironmentObject var model: Companion
+    @Environment(\.scenePhase) var phase
+    @State private var setup=false
+    @State private var address=""
+    @State private var token=""
+    @State private var pin=""
+    @State private var link=""
+    @State private var manual = false
+    @State private var showConfirmation = false
+    private var proposal: PairLink? { try? PairLink.parse(link) }
+    private var proposedBase: URL? {
+        manual ? (try? Pairing.endpoint(address)) : proposal?.base
+    }
+    private var canPair: Bool {
+        guard proposedBase != nil else { return false }
+        return !manual || (!token.isEmpty && !pin.isEmpty)
+    }
+    @AppStorage("immersivePhone") private var immersivePhone = true
+    @State private var controlsExpanded = false
+    @State private var edgeSwipe: PhoneEdgeSwipe?
+    private var immersiveActive: Bool {
+        immersivePhone && model.phoneCall == nil && model.frame != nil && model.status?.phone_visible == true
+    }
+    var body: some View {
+        VStack(spacing:immersiveActive ? 0 : 12){
+            if !immersiveActive { HStack {
+                VStack(alignment:.leading,spacing:4){Text("iFruit").font(.title2.bold());Text(model.message).font(.caption).foregroundStyle(.secondary)}
+                Spacer();Circle().fill(model.ready ? .green : .orange).frame(width:8,height:8)
+                Button { setup=true } label:{Image(systemName:"gearshape").font(.title2).padding(10)}.accessibilityLabel("Settings")
+            }.padding(.horizontal,18) }
+            if let notice=model.notice, model.phoneCall==nil { HStack{Image(systemName:notice.kind=="call" || notice.kind=="ring" ? "phone.fill":"message.fill");VStack(alignment:.leading){Text(notice.name).font(.headline);Text(notice.body ?? "Incoming call").font(.caption).lineLimit(2)};Spacer();Button {model.notice=nil} label:{Image(systemName:"xmark.circle.fill")}}.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal) }
+            GeometryReader { geo in
+                ZStack {
+                    RoundedRectangle(cornerRadius:immersiveActive ? 0 : 25).fill(Color(white:0.065))
+                    if let call=model.phoneCall {
+                        VStack(spacing:24) {
+                            Image(systemName:call.phase == .ringing ? "phone.waveform.fill" : "phone.fill").font(.system(size:52)).foregroundStyle(.cyan)
+                            Text(call.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
+                            Text(call.label).foregroundStyle(.secondary)
+                            HStack(spacing:24) {
+                                ForEach(call.actions,id:\.self) { action in
+                                    Button { model.callAction(action) } label: {
+                                        VStack(spacing:8) {
+                                            Image(systemName:action == .answer ? "phone.fill" : "phone.down.fill").font(.title2).frame(width:64,height:64).background(action == .answer ? Color.green : Color.red,in:Circle())
+                                            Text(action == .answer ? "Answer" : action == .decline ? "Decline" : action == .cancel ? "Cancel" : "Hang up").font(.caption)
+                                        }.foregroundStyle(.white)
+                                    }.disabled(model.callPending)
+                                }
+                            }.buttonStyle(.plain)
+                            if model.callPending { ProgressView("Waiting for game…") }
+                        }.padding(24)
+                    } else if let frame=model.frame,model.status?.phone_visible==true {
+                        let ratio=frame.image.size.width/frame.image.size.height
+                        let width=min(geo.size.width,geo.size.height*ratio),height=width/ratio
+                        Image(uiImage:frame.image).resizable().frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:immersiveActive ? 0 : 16))
+                            .overlay {
+                                Rectangle().fill(.clear).contentShape(Rectangle())
+                                    .gesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
+                                        .onChanged { v in handlePhoneDrag(v,width:width,height:height,end:false) }
+                                        .onEnded { v in handlePhoneDrag(v,width:width,height:height,end:true) })
+                            }
+                            .onDisappear { edgeSwipe=nil }
+                            .accessibilityLabel("In-game phone display")
+                            .accessibilityAction(named: Text("Back")) { performBack() }
+                        if !model.ready { VStack { HStack{Spacer();Text(model.status?.view_only==true ? "View only" : "Synchronizing").font(.caption.bold()).padding(8).background(.ultraThinMaterial,in:Capsule())};Spacer() }.padding(12).allowsHitTesting(false) }
+                    } else {
+                        VStack(spacing:18){Image(systemName:"iphone").font(.system(size:56,weight:.thin)).foregroundStyle(.cyan); Text(model.connected ? "Phone stowed" : "Connect your iPhone").font(.headline);Text(model.connected ? "You can also open iFruit in the game." : "Start PengVIn or Vodka on the same network.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center);Button(model.connected ? "Open iFruit" : "Pair with PC"){ if model.connected {model.wake()} else {setup=true} }.buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)}.padding(25)
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }.padding(.horizontal,immersiveActive ? 0 : 12)
+            if !immersiveActive { controlPanel }
+        }
+        .padding(.vertical,immersiveActive ? 0 : 8)
+        .background(Color.black.ignoresSafeArea())
+        .overlay(alignment:.bottom) {
+            if immersiveActive {
+                VStack(spacing:8) {
+                    if controlsExpanded {
+                        HStack {
+                            Text(model.message).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { controlsExpanded=false; setup=true } label: { Label("Settings",systemImage:"gearshape") }
+                            Button { controlsExpanded=false } label: { Image(systemName:"xmark.circle.fill") }.accessibilityLabel("Hide controls")
+                        }.font(.subheadline)
+                        controlPanel
+                    }
+                    Button {
+                        controlsExpanded.toggle()
+                    } label: {
+                        Image(systemName:controlsExpanded ? "chevron.down" : "ellipsis")
+                            .font(.system(size:16,weight:.semibold))
+                            .frame(width:56,height:30)
+                            .background(.ultraThinMaterial,in:Capsule())
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                     .accessibilityLabel(controlsExpanded ? "Hide controls" : "Show controls")
+                     .accessibilityHint("Access Settings, Back and game controls.")
+                }
+                .padding(controlsExpanded ? 12 : 4)
+                .background {
+                    if controlsExpanded { RoundedRectangle(cornerRadius:22).fill(.regularMaterial) }
+                }
+                .padding(.horizontal,12)
+                .padding(.bottom,4)
+            }
+        }
+        .statusBarHidden(immersiveActive)
+        .onChange(of:immersiveActive) { _,_ in controlsExpanded=false }
+        .sheet(isPresented: $setup, onDismiss: clearDraft) { setupView }
+        .task { if model.pairing != nil && !model.connected {model.connect()} }
+        .onChange(of:phase){_,new in if new != .active { edgeSwipe=nil }; model.setForeground(new == .active); if new == .background {model.disconnect()} else if new == .active && model.pairing != nil && !setup && !model.connected {model.connect()} }
+        .onOpenURL { url in
+            guard !model.busy else { return }
+            clearDraft()
+            link = url.absoluteString
+            setup = true
+        }
+    }
+    @ViewBuilder private var controlPanel: some View {
+            if model.phoneCall==nil && model.status?.camera==true {
+                HStack { control("minus.magnifyingglass","Zoom −"){model.camera("zoom_out")};control("camera.shutter.button","Photo"){model.camera("take")};control("plus.magnifyingglass","Zoom +"){model.camera("zoom_in")};control("arrow.triangle.2.circlepath.camera","Selfie"){model.camera("selfie")} }.disabled(!model.ready)
+            } else if model.phoneCall==nil && model.status?.phone_visible==true {
+                HStack(spacing:8){control("chevron.left","Left"){model.button("LEFT")};control("chevron.up","Up"){model.button("UP")};control("checkmark.circle","Select"){model.button("A")};control("chevron.down","Down"){model.button("DOWN")};control("chevron.right","Right"){model.button("RIGHT")}}.disabled(!model.ready)
+            }
+            if model.connected && model.phoneCall==nil { HStack{Button {model.button("B")}label:{Label("Back",systemImage:"arrow.uturn.backward")}.disabled(!model.ready);Spacer();Button {model.stow()}label:{Label("Stow",systemImage:"lock.fill")}}.buttonStyle(.bordered).padding(.horizontal,18) }
+    }
+
+    private func performBack() {
+        guard model.ready else { return }
+        if model.status?.camera == true { model.camera("exit") }
+        else { model.button("B") }
+    }
+
+    private func handlePhoneDrag(_ v:DragGesture.Value,width:CGFloat,height:CGFloat,end:Bool) {
+        guard width > 0, height > 0 else { return }
+        let start = CGPoint(x:v.startLocation.x/width,y:v.startLocation.y/height)
+        let point = CGPoint(x:v.location.x/width,y:v.location.y/height)
+        // The edge is reserved before sending any touch-down to the game.
+        if PhoneEdgeSwipe.reserves(startX:v.startLocation.x) {
+            if !end {
+                if edgeSwipe == nil {
+                    edgeSwipe = PhoneEdgeSwipe(route:model.ready ? (model.status?.route ?? 0) : 0,
+                                               camera:model.status?.camera == true)
+                }
+                return
+            }
+            defer { edgeSwipe=nil }
+            guard let edge=edgeSwipe, model.ready, let status=model.status,
+                  edge.matches(route:status.route,camera:status.camera == true) else { return }
+            switch PhoneEdgeSwipe.outcome(dx:v.translation.width,dy:v.translation.height) {
+            case .back: performBack()
+            case .tap:
+                // Preserve taps near the edge; never turn a failed swipe into a tap.
+                if !edge.camera {
+                    model.tap(start,start:start,end:false)
+                    model.tap(point,start:start,end:true)
+                }
+            case .ignore: break
+            }
+            return
+        }
+        edgeSwipe=nil
+        model.tap(point,start:start,end:end)
+    }
+
+    func control(_ icon:String,_ title:String,action:@escaping()->Void)->some View { Button(action:action){Image(systemName:icon).font(.title3).frame(width:43,height:38)}.buttonStyle(.bordered).accessibilityLabel(title) }
+    private func clearDraft() {
+        link = ""
+        address = ""
+        token = ""
+        pin = ""
+        manual = false
+        showConfirmation = false
+    }
+
+    private func submitPairing() {
+        let enteredLink = manual ? "" : link
+        let target = address
+        let enteredToken = token
+        let enteredPin = pin
+        Task {
+            let success = await model.pair(base: target, token: enteredToken, pin: enteredPin, link: enteredLink)
+            if success { setup = false }
+        }
+    }
+
+    var setupView: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Mode", selection: $manual) {
+                        Text("Pairing link").tag(false)
+                        Text("Manual").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    if manual {
+                        TextField("PC address with port", text: $address)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Token", text: $token)
+                        SecureField("PIN", text: $pin)
+                    } else {
+                        Text("On the PC, choose Pair Android securely. Open the QR with Camera or paste the private link below.")
+                        SecureField("Private pairing link", text: $link)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !link.isEmpty && proposal == nil {
+                            Text("Use a complete, fresh link from your PC.").foregroundStyle(.orange)
+                        }
+                    }
+
+                    if let base = proposedBase {
+                        Text(base.absoluteString).font(.system(.callout, design: .monospaced))
+                        if base.scheme == "http" {
+                            Label("Unencrypted. Use only on a trusted private network.", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        } else if !manual, let cert = proposal?.certificate {
+                            Label("Encrypted connection", systemImage: "lock.fill")
+                            Text("Certificate · " + String(cert.prefix(12))).font(.caption.monospaced())
+                        }
+                    }
+                    if model.busy {
+                        ProgressView("Checking PC…")
+                    } else {
+                        Button("Review and pair") { showConfirmation = true }.disabled(!canPair)
+                    }
+                    Text(model.message).font(.caption).foregroundStyle(.secondary)
+                } header: {
+                    Text("Pair a PC")
+                } footer: {
+                    Text("Pair only with your own PC. Confirm the address before continuing. The saved pairing is replaced only after a successful check.")
+                }
+                if let p = model.pairing {
+                    Section("Saved PC") {
+                        Text(p.base.absoluteString)
+                        if let reference = p.reference {
+                            LabeledContent("Device reference", value: reference)
+                        }
+                        Button("Reconnect") { model.connect(); setup = false }
+                        Button("Forget this PC", role: .destructive) { model.forget() }
+                        Text("Forget removes the saved pairing from this iPhone. Revoke its access from Paired devices on the PC.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Phone") {
+                    Toggle("Immersive display", isOn: $immersivePhone)
+                    Text("Swipe right from the left edge for Back. Tap ••• for controls and settings.").font(.caption)
+                    Toggle("Sounds and ringtones", isOn: $model.soundEnabled)
+                    Toggle("Vibration", isOn: $model.vibrationEnabled)
+                    Text("Calls and notifications are active while iFruit is open. Pairing credentials stay in this iPhone’s Keychain.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(model.busy)
+            .navigationTitle("Settings")
+            .confirmationDialog("Pair with " + (proposedBase?.absoluteString ?? "this PC") + "?",
+                                isPresented: $showConfirmation, titleVisibility: .visible) {
+                Button("Pair") { submitPairing() }.disabled(!canPair || model.busy)
+                Button("Cancel", role: .cancel) {}
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { setup = false }.disabled(model.busy)
+                }
+            }
+            .interactiveDismissDisabled(model.busy)
+        }
+    }
+}

@@ -1,0 +1,48 @@
+# iFruit Companion on iPhone
+
+The [native iPhone client](../ios/) targets iOS 17 and newer. It connects to the same desktop relay as Android on PengVIn and stock Vodka. It is experimental. This repository contains source and tests. There is no signed iPhone download for this version.
+
+The client supports a live view of iFruit, portrait touch, camera controls, a left-edge Back gesture and foreground call controls, sounds and alerts when the game provides them. Only a picture matching the current input route can receive taps. If a page shows **View only**, use the game controls.
+
+## Build on macOS
+
+Use a Mac with Xcode, an installed iOS simulator and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Keep the repository intact. The app uses the existing `phone_*.wav` files in [Android resources](../android/res/raw/).
+
+```sh
+cd ios
+xcodegen generate
+open iFruitCompanion.xcodeproj
+```
+
+Select the **iFruitCompanion** scheme and an installed iPhone simulator. Run **Product → Test**, then **Product → Run**. For a real device, select your signing team under **Signing & Capabilities** and choose a unique bundle identifier if required. Let Xcode manage signing. Keep private signing files out of the repository. The development target uses the default app icon.
+
+## Pair with the PC
+
+1. Launch the game and open [desktop setup](http://127.0.0.1:18767/) on the PC. Put the iPhone on the same private network and grant local network access when asked.
+2. Choose **Pair Android securely**. Despite the name, this is the native encrypted endpoint for both clients. Use the iPhone Camera app to open the QR code or transfer its private link directly to the phone and paste it into **Settings → Pairing link**. Do not share the code, private link or screenshots of either.
+3. Check the PC address and the **Encrypted connection** label. Tap **Review and pair**, confirm the address and tap **Pair**. A link alone cannot replace an existing pairing. The app checks authenticated status before saving the new credentials to this iPhone’s Keychain.
+4. On the PC, expand **Paired devices**. Match the six-character reference to **Settings → Saved PC**. The new entry uses the name **iPhone** and the relay’s Android transport category. **Forget this PC** only clears local storage. Use **Revoke** on the PC to cut off the specific connection.
+5. Tap **Open iFruit** or open the game phone using the controller. Swipe from the left edge for Back. Tap **•••** to show controls, stow the phone or return to settings.
+
+The app keeps one saved pairing. After a certificate change, generate a fresh native code and review the new address. The client checks the advertised certificate for pairing, status, live pictures and controls. It does not follow redirects. A dropped confirmation read may retry once. It never resubmits the one-time code.
+
+### Compatibility
+
+The older browser link ending in `/setup#…` and manual token/PIN entry are available for compatible relays. HTTP mode sends data unencrypted. Use it only on a trusted network. HTTPS browser links require a certificate the system trusts. For a PC using the built-in self-signed certificate, use **Pair Android securely**. Current native pairings are private to each device. Manual credentials are shared and cannot be revoked individually.
+
+Supported addresses include private IPv4, Tailscale IPv4 and HTTPS tailnet names under `.ts.net`. The relay must support authenticated WebSockets and route-stamped frames for interactive control. Available calls depend on the game and installed mods. Background call notifications, landscape gestures, Android screen sharing, interactive GPS and Camera Pro motion controls are outside this initial iPhone port.
+
+## Verification
+
+Run the following from the repository root on Linux with Swift 6 and Python 3. The relay test expects the Linux relay in the matching `dist/v<VERSION>/` directory.
+
+```sh
+swift test --package-path ios
+python3 ios/Checks/test_relay.py
+```
+
+The Swift tests cover native and legacy pairing, invalid input, device references, route markers, multipart video parsing, calls, sound routing and the Back gesture. The Linux relay check uses a disposable configuration and a simulated game. Swift builds the requests and parses the responses. Python sends them to the packaged relay over loopback using the relay certificate. Only the PC address in the Swift parser’s sample is substituted to represent a phone on the LAN. The check verifies the device label and reference, authenticated status and HTTP 403 after revocation.
+
+Apple-specific checks still require Xcode and an iPhone. Verify certificate matching and rejection after certificate replacement, Keychain persistence after restart, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, sound and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected.
+
+[Source and attribution](../ios/NOTICE.md) · [Desktop setup](guide.md) · [Device management](device-management.md)

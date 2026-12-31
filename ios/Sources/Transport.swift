@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on NukaFR's iOS client. See ../NOTICE.md for changes.
+import Foundation
+import CryptoKit
+import Security
+import UIKit
+import ImageIO
+
+// Each channel gets a fresh session with the exact same origin and pin.
+// Neither a redirection nor an HTTP authentication challenge may select a PC.
+class RelayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let base: URL
+    private let certificate: String?
+
+    init(base: URL, certificate: String?) {
+        self.base = base
+        self.certificate = certificate
+    }
+
+    static func configuration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return config
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host == base.host, space.port == base.port, base.scheme == "https" else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        guard let certificate else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let trust = space.serverTrust,
+              Self.verify(trust: trust, host: space.host, fingerprint: certificate) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    static func verify(trust: SecTrust, host: String, fingerprint: String) -> Bool {
+        // The native relay advertises the SHA-256 of its leaf certificate, not a CA.
+        guard SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
+              let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = certificates.first else { return false }
+        let digest = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+            .map { String(format: "%02x", $0) }.joined()
+        guard digest == fingerprint,
+              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess,
+              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { return false }
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+}
+
+struct PairingRejected: Error {}
+
+final class API {
+    private let pairing: Pairing
+    private let session: URLSession
+
+    init(_ pairing: Pairing) {
+        self.pairing = pairing
+        let delegate = RelayDelegate(base: pairing.base, certificate: pairing.certificate)
+        session = URLSession(configuration: RelayDelegate.configuration(), delegate: delegate, delegateQueue: nil)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    func status() async throws -> Status {
+        let (data, response) = try await session.data(for: pairing.request("/api/status"))
+        let code = (response as? HTTPURLResponse)?.statusCode
+        if code == 401 || code == 403 { throw PairingRejected() }
+        guard code == 200, data.count <= 256 * 1024 else {
+            throw ProtocolError(message: "The PC is not ready. Check that the game is running.")
+        }
+        return try JSONDecoder().decode(Status.self, from: data)
+    }
+
+    static func redeem(_ link: PairLink) async throws -> Pairing {
+        let delegate = RelayDelegate(base: link.base, certificate: link.certificate)
+        let session = URLSession(configuration: RelayDelegate.configuration(), delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: link.request())
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw ProtocolError(message: "Pairing refused. Request a new code on your PC.")
+        }
+        return try link.pairing(from: data)
+    }
+}
+
+// Credentials never leave the device except in headers to the explicitly selected host.
+enum Vault {
+    static let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"com.gta6.ifruit.ios",kSecAttrAccount as String:"pairing"]
+    static func save(_ p: Pairing) throws {
+        let data = try JSONEncoder().encode(p)
+        let updated = SecItemUpdate(query as CFDictionary,[kSecValueData as String:data] as CFDictionary)
+        if updated == errSecItemNotFound {
+            var q = query; q[kSecValueData as String] = data; q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            guard SecItemAdd(q as CFDictionary,nil) == errSecSuccess else { throw ProtocolError(message:"Could not save this pairing to Keychain.") }
+        } else if updated != errSecSuccess { throw ProtocolError(message:"Could not update the saved pairing.") }
+    }
+    static func load() -> Pairing? {
+        var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?; guard SecItemCopyMatching(q as CFDictionary,&result) == errSecSuccess, let d = result as? Data, let p = try? JSONDecoder().decode(Pairing.self,from:d), (try? p.validate()) != nil else { return nil }; return p
+    }
+    static func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+struct VideoFrame {
+    let image: UIImage
+    let route: UInt32
+    let stamp: TimeInterval
+}
+
+// URLSession handles TLS, HTTP chunking and cancellation. Some URLSession
+// versions deliver each MIME part as a response; support both representations.
+final class VideoStream: RelayDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    let onFrame: (VideoFrame)->Void
+    let onEnd: ()->Void
+    private var parser = MultipartParser()
+    private var part: Data? = nil
+    private var partLength: Int? = nil
+    private var session: URLSession?
+    private let queue = OperationQueue()
+    init(pairing: Pairing, onFrame: @escaping(VideoFrame)->Void,onEnd:@escaping()->Void) { self.onFrame=onFrame;self.onEnd=onEnd;queue.maxConcurrentOperationCount=1;super.init(base: pairing.base, certificate: pairing.certificate) }
+    func start(_ p: Pairing) throws {
+        var r = try p.request("/stream"); r.timeoutInterval=6
+        r.setValue("multipart/x-mixed-replace",forHTTPHeaderField:"Accept")
+        let config = RelayDelegate.configuration(); config.timeoutIntervalForResource=86400
+        let s=URLSession(configuration:config,delegate:self,delegateQueue:queue);session=s;s.dataTask(with:r).resume()
+    }
+    func stop() { session?.invalidateAndCancel();session=nil }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping(URLSession.ResponseDisposition)->Void) {
+        guard let http=response as? HTTPURLResponse, http.statusCode == 200 else { completionHandler(.cancel);return }
+        let mime = response.mimeType?.lowercased() ?? ""
+        if mime == "image/jpeg" {
+            if let old=part, !old.isEmpty { emit(old) }
+            part=Data(); let n=response.expectedContentLength
+            guard n <= Int64(MultipartParser.maxFrame) else { completionHandler(.cancel); return }
+            partLength = n>0 ? Int(n) : nil
+        } else if mime == "multipart/x-mixed-replace" { part=nil;partLength=nil }
+        else { completionHandler(.cancel);return }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if part != nil {
+            part?.append(data)
+            guard let p=part, p.count<=MultipartParser.maxFrame else { dataTask.cancel();return }
+            if let n=partLength, p.count>=n { guard p.count==n else { dataTask.cancel();return }; emit(p);part=Data() }
+        } else { do { if let last=try parser.append(data).last { emit(last) } } catch { dataTask.cancel() } }
+    }
+    private func emit(_ data:Data) {
+        guard data.count>=4, data.starts(with:[255,216]), data.suffix(2)==Data([255,217]), let source=CGImageSourceCreateWithData(data as CFData,nil), let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any], let w=props[kCGImagePropertyPixelWidth] as? Int, let h=props[kCGImagePropertyPixelHeight] as? Int, w>0,h>0,w<=4096,h<=4096,w*h<=4*1024*1024, let cg=CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { return }
+        onFrame(VideoFrame(image:UIImage(cgImage:cg),route:JPEG.route(data),stamp:ProcessInfo.processInfo.systemUptime))
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) { onEnd();session.finishTasksAndInvalidate() }
+}
