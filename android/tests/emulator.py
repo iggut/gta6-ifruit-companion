@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -2019,6 +2020,37 @@ def test_relay(f, scratch, exercise, check_log=None):
             assert helper.returncode == 0, helper.stderr.read()[-500:]
         if check_log:
             check_log(helper.stderr.read())
+
+
+def dialog_item(label):
+    def find():
+        dump = shell('uiautomator dump /data/local/tmp/dialog.xml >/dev/null 2>&1 && cat /data/local/tmp/dialog.xml || true')
+        if not dump:
+            return False
+        for node in ET.fromstring(dump).iter('node'):
+            if node.get('package') == APP and node.get('text', '').lower() == label.lower():
+                tap(node)
+                return True
+        return False
+    wait_for(find, timeout=10)
+
+
+def pair_standby(f, local, apk):
+    """Install the signed test APK and pair it through the loopback TLS relay."""
+    adb('install', '--no-incremental', apk)
+    f.ws = f.drive_dashboard = f.viewer = True
+    request = urllib.request.Request(local + '/secure-qr', method='POST',
+                                     headers={'Origin': local, 'X-iFruit-Setup': '1'})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        link = subprocess.check_output(['zbarimg', '-q', '--raw', '-'], input=response.read()).decode().strip()
+    host = urllib.parse.urlsplit(urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)['host'][0])
+    assert host.scheme == 'https' and host.hostname == '127.0.0.1'
+    endpoint = f'tcp:{host.port}'
+    adb('reverse', endpoint, endpoint)
+    shell('am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d', shlex.quote(link))
+    tap(views()['connectBtn'])
+    wait_for(lambda: f.upgrades and 'handle' in views(), timeout=20)
+    f.visible = f.viewer = False
 
 
 def test_app(f, port, code, local, apk):
