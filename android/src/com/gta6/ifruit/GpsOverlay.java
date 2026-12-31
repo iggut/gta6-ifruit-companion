@@ -86,8 +86,9 @@ final class GpsOverlay {
         public void run() {
             WsClient owner = active;
             if (owner == null || !owner.isOpen()) return;
+            String request = map.roads.request(map.world, map.fresh() && !background.hasImage());
             sender.execute(() -> {
-                if (owner == active) owner.sendText("{\"t\":\"gps\",\"action\":\"map\",\"world\":true}");
+                if (owner == active) owner.sendText(request);
             });
             link.postDelayed(this, 500);
         }
@@ -256,6 +257,7 @@ final class GpsOverlay {
         private final float unit = getResources().getDisplayMetrics().density;
         private float widthMetres = background.fit(1200), heading;
         private GpsMapProjection.World world;
+        private final GpsRoads roads = new GpsRoads();
         private int pinX, pinY;
         private boolean pin;
         private final ArrayList<Place> items = new ArrayList<>();
@@ -303,6 +305,7 @@ final class GpsOverlay {
                     && point.opt(1) instanceof Number
                     ? GpsMapProjection.World.at(point.optDouble(0), point.optDouble(1)) : null);
             plan = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0));
+            roads.update(value, world);
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");
             pin = target != null && target.length() == 2;
@@ -365,7 +368,8 @@ final class GpsOverlay {
             if (!fresh()) return;
             float w = getWidth()/2f, h = getHeight()/2f, scale = scale();
             c.translate(w,h);
-            background.draw(c, scale);
+            if (background.hasImage()) background.draw(c, scale);
+            else roads.draw(c, world, scale);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(unit);
             paint.setColor(0xff34384b);

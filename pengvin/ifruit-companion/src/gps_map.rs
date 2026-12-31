@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "gps_roads.rs"]
+mod roads;
+
 type Point = (f32, f32);
 const DISPLAY: Duration = Duration::from_millis(1600);
 const CONFIRM: Duration = Duration::from_secs(6);
@@ -70,6 +73,7 @@ struct State {
     // a new reference so clients can discard images anchored in an old game.
     origin: Option<(Point, String)>,
     interested: Option<Instant>,
+    roads: roads::Roads,
     sampled: Option<(Instant, Fix, Value)>,
     places: Option<(Instant, Vec<Place>)>,
     revision: u32,
@@ -87,7 +91,13 @@ impl State {
 pub(crate) struct Map(Mutex<State>);
 
 impl Map {
-    pub(crate) fn snapshot(&self, id: u64, now: Instant, world: bool) -> Value {
+    pub(crate) fn snapshot(
+        &self,
+        id: u64,
+        now: Instant,
+        world: bool,
+        tile: Option<[i16; 2]>,
+    ) -> Value {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.interested = Some(now);
         let Some((at, fix, mut value)) = s
@@ -115,6 +125,12 @@ impl Map {
         // common sample, relative waypoint protocol or standby dashboard.
         if world {
             value["world"] = json!(fix.position);
+            value["road_step"] = json!(roads::STEP);
+            if let Some(key) = tile
+                && let Some(bits) = s.roads.request(key, fix.position, now)
+            {
+                value["roads"] = json!([key[0], key[1], bits]);
+            }
         }
         value
     }
@@ -184,6 +200,7 @@ impl Map {
             s.reset();
             s.places = None;
             s.interested = None;
+            s.roads = roads::Roads::default();
             return;
         }
         if let Some(change) = s.pending.take() {
@@ -206,6 +223,10 @@ impl Map {
                 }
             }
             return;
+        }
+        if let Some((_, previous, _)) = &s.sampled {
+            let position = previous.position;
+            s.roads.tick(position, now, invoke);
         }
         if s.sampled
             .as_ref()
@@ -454,7 +475,7 @@ mod tests {
                 _ => return None,
             })
         };
-        let poll = |socket, at| b.gps.snapshot(socket, at, false);
+        let poll = |socket, at| b.gps.snapshot(socket, at, false, None);
         let tick = |ms| {
             b.gps
                 .tick(&b, true, now + Duration::from_millis(ms), &native)
@@ -476,7 +497,9 @@ mod tests {
         tick(1);
         let start = poll(1, now + Duration::from_millis(9));
         assert!(start.get("world").is_none());
-        let exact = b.gps.snapshot(1, now + Duration::from_millis(9), true);
+        let exact = b
+            .gps
+            .snapshot(1, now + Duration::from_millis(9), true, None);
         assert_eq!(exact["world"], json!([345.0, 500.0]));
         assert!(
             poll(1, now + Duration::from_millis(9))
@@ -515,7 +538,9 @@ mod tests {
         assert_eq!(map["origin"], start["origin"]);
         assert_eq!(map["offset"], json!([3, 0]));
         assert!(map.get("player").is_none());
-        let exact = b.gps.snapshot(1, now + Duration::from_millis(1100), true);
+        let exact = b
+            .gps
+            .snapshot(1, now + Duration::from_millis(1100), true, None);
         assert_eq!(exact["world"], json!([348.0, 500.0]));
         assert_eq!(exact["pin"], map["pin"]);
         assert!(

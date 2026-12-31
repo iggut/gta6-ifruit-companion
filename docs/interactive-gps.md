@@ -16,6 +16,16 @@ With build 79 and a matching desktop plugin, opening GPS shows your position in 
 
 These coordinates identify a point in the game. They do not tell Companion which part of the world an unmarked screenshot depicts or how far you zoomed out. The optional screenshot below still needs a scale. No image is needed for the world grid.
 
+## Automatic nearby roads on Android
+
+With build 80 and the matching PengVIn or Vodka VISE plugin, open **GPS** while playing. Nearby roads appear as blue-grey bands around the cyan arrow. No pause menu, image download or alignment is needed for this layer. The bright route and dotted direct line still show the trip to the pin.
+
+Companion checks the estimated ground height and whether a point lies on a road at 4 m intervals. Android requests 128 m squares in order of distance from your position, up to five squares across and five high. The host processes one square at a time. Each game tick checks at most 64 points and stops starting new checks after 200 microseconds. A single call can run past that budget. Road checks run only when requested, and the game never receives a file path or a custom sampling distance from the phone.
+
+A finished square contains 1,024 yes/no values. Android draws it at the game's world coordinates and retains up to 96 squares in memory while GPS is open. No road images or game files are transferred. The first squares take time to fill in. Blank space can mean an area has not been checked yet. Narrow lanes, bridges, tunnels and roads outside the loaded area can have gaps. This sketch does not show buildings, water or terrain.
+
+An aligned screenshot takes priority over this layer. Choose **Map → Forget map** to return to the automatic sketch.
+
 ## Download the game map on Android
 
 The desktop can share **one still image** of your own pause map. The phone draws the roads locally while the game sends position, heading, route and marker updates. You can use the plain diagram without setting this up.
@@ -30,7 +40,7 @@ The desktop keeps one square JPEG in relay memory, at most 2048 pixels per side 
 
 ## Read the route
 
-The default view is a simplified route diagram. On Android the pink dot marks the player waypoint, the continuous mint line shows a confirmed road path and a dashed line points to the pin across any remaining gap. A dashed line alone means the road path is unavailable. Check the in-game map for roads, buildings, water and precise junctions. Zoom out if the waypoint is beyond the visible edge.
+Older plugins show a simplified route diagram. On Android the pink dot marks the player waypoint, the continuous mint line shows a confirmed road path and a dashed line points to the pin across any remaining gap. A dashed line alone means the road path is unavailable. Check the in-game map for roads, buildings, water and precise junctions. Zoom out if the waypoint is beyond the visible edge.
 
 Pale dots represent nearby places. Android labels up to four at a time, hiding labels that would cover a route, marker or other label. Zoom in or open **Nearby** to choose from a crowded group.
 
@@ -48,11 +58,33 @@ English cues are bundled with the app. No speech engine installation, network vo
 
 ## Freshness and scope
 
-The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Only a GPS map request with `"world":true` receives the player’s absolute game position as `world: [x, y]`. Android asks while its GPS panel is open. Player handles stay on the desktop. The position comes from the same game sample as the map revision. Route points, places and waypoint commands still use relative offsets. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
+The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Only a GPS map request with `"world":true` receives the player’s absolute game position as `world: [x, y]`. Android asks while its GPS panel is open. Player handles stay on the desktop. The position comes from the same game sample as the map revision. Route points, places and waypoint commands still use relative offsets. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. When the plugin advertises `road_step` of 4, Android can add `roads: [column, row]` to a world fix request. Integer indices run east and north from zero, using floor division for negative positions. A completed response adds a third item containing 256 hexadecimal digits. Each digit encodes four consecutive road answers, low bit first. Each 32-point row runs west to east, starting at the southwest corner. Samples are centered in their 4 m cells. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
 
 A tap refers to the position shown when you selected it. A separate confirmation requests one change over the same connection. The host checks the player, earlier waypoint, current controls and time again on the game tick. It drops stale actions on a disconnect, competing viewer, call or focus loss. The diagram expires after at most 1.6 seconds without an updated sample. Leave menus and return focus to the game if GPS keeps waiting.
 
 ## Verification
+
+### Automatic roads in build 80
+
+In isolated copies of the same parked save we used the title's road and height queries to check a 512 m square through VISE on both runners. All 16,384 answers matched, including 1,297 points classified as road. The packaged plugins then sampled the 25 world-aligned squares around the truck. Each runner returned the same 1,543 road points out of 25,600. The sample grids differ in size and starting point. Agreement between runners does not measure how closely a road matches the in-game artwork.
+
+A separate test client polled every 240 ms while waiting for a square. It received all 25 in 12.1 seconds on PengVIn and 13.6 seconds on stock Vodka. The Fold7 preview polls at 500 ms intervals. On Vodka the phone showed nearby roads about three seconds after opening GPS, with most of the starting area visible about 22 seconds after opening. These timings depend on frame rate and connection quality.
+
+We then drove the [Food route](voice-driving.md) on both runners using game AI, independent save copies and the Fold7 preview on Wi-Fi. We zoomed in once to a 600 m view. Neither run used a screenshot, a pause map or manual alignment. Road blocks filled in while moving. The Fold7 showed the reroute and arrival in both runs. The sketch had gaps near the starting driveway. Voice was off for these road checks.
+
+| Build 80 drive | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Initial road distance | 662 m | 662 m |
+| Peak sampled speed | 45.1 km/h | 44.3 km/h |
+| Stopped distance from waypoint | 13 m | 13 m |
+| Median interval between PC observations | 0.463 s | 0.465 s |
+| Longest interval | 1.613 s | 0.590 s |
+
+The separate recorder had one gap longer than the 1.6 s map lifetime on PengVIn. It restarted on Vodka with 0.348 s between the two sets of observations. These intervals measure the PC observer. They do not measure handset latency or the effect on game frame rate.
+
+The [Android 36 test](../android/tests/gps_map_emulator.py) placed a synthetic road southwest of a negative-X fix. It checked the pixels on screen, confirmed the completed block was requested once, then exercised the optional image download.
+
+### Coordinates in build 79
 
 For build 79 we launched the packaged PengVIn plugin and stock Vodka VISE plugin separately with independent copies of the same parked save. Over the paired Android relay we alternated six requests with `world` enabled and six without it on each runner. All twelve ordinary responses omitted the position. At rest the two runners agreed within 0.001 game metres, reported an 18° heading and returned identical lists of 80 places. This compares the two plugins at one location. It does not establish the bounds of a map image.
 

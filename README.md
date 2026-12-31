@@ -29,7 +29,7 @@ Follow the [five development goals](docs/companion-goals.md) and [in-game checks
 
 | Feature | What you get |
 | --- | --- |
-| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. On Android, enable offline spoken directions and [download a still of your own game map](docs/interactive-gps.md#download-the-game-map-on-android) for local display. |
+| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. Android [sketches nearby roads automatically](docs/interactive-gps.md#automatic-nearby-roads-on-android) and offers offline spoken directions. You can also [download a map screenshot](docs/interactive-gps.md#download-the-game-map-on-android). |
 | **[Saved PCs and paired devices](docs/device-management.md)** | Name separate games on Android and switch between them without scanning again. In desktop setup, identify and remove individual phones or browsers paired with a new code. |
 | **[Phone-kit apps](docs/phone-kit.md)** | Use standard phone-kit buttons, tabs, toggles and sliders with an optional local Chromium renderer on Linux. Supports PengVIn and Vodka through Proton with VISE. |
 | **Live iFruit display** | Native 512×1024 screen streamed up to 60 FPS over LAN or Tailscale with direct positional touch, low-latency WebSocket input, dynamic edge-colour fill on tall displays, and automatic landscape rotation for sideways apps. |

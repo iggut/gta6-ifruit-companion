@@ -105,6 +105,8 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         return current != null && sample != null && sample.fresh(PhoneSound.nowMs());
     }
 
+    boolean hasImage() { return projection != null; }
+
     float fit(float width) { return projection == null ? width : projection.fit(width); }
 
     /** Draw in the same north-up player-centred space as the route and place markers. */

@@ -44,6 +44,8 @@ struct WsCommand {
     revision: Option<u32>,
     #[cfg(not(feature = "standalone"))]
     world: Option<bool>,
+    #[cfg(not(feature = "standalone"))]
+    roads: Option<[i16; 2]>,
     btn: Option<String>,
     route_id: Option<u32>,
     keys: Option<Vec<String>>,
@@ -347,7 +349,7 @@ fn handle_command(
                     return Some(
                         bridge
                             .gps
-                            .snapshot(touch.id, now, cmd.world == Some(true))
+                            .snapshot(touch.id, now, cmd.world == Some(true), cmd.roads)
                             .to_string(),
                     );
                 }

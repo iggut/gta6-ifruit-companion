@@ -73,22 +73,42 @@ def exercise(f, port, code, local, apk):
     paused = threading.Event()
     east = 0
     responses = []
+    requests = []
+    # One 16 by 32 m road at the southwest corner of the current 128 m tile.
+    road = ('f' + '0' * 7) * 8 + '0' * 192
+
+    def has_road(canvas):
+        image = Image.open(io.BytesIO(e.screen_png())).crop(canvas).convert('RGB')
+        scale = min(image.size) / 1200
+        # At (-345.25, 501.75), the centre of this patch is 30.75 m west, 101.75 m south.
+        x = round(image.width / 2 - 30.75 * scale)
+        y = round(image.height / 2 + 101.75 * scale)
+        return image.getpixel((x, y)) == (105, 122, 153)
+
 
     def drive():
         index = len(f.events)
         while not end.wait(.02):
             for path, command in f.events[index:]:
                 index += 1
-                if (path, command) != ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
+                if path != '/api/ws' or not isinstance(command, dict):
+                    continue
+                request = command.copy()
+                tile = request.pop('roads', None)
+                if request != {'t': 'gps', 'action': 'map', 'world': True}:
                     continue
                 if paused.is_set():
                     continue
+                reply = {}
+                if tile is not None:
+                    requests.append(tile)
+                    reply['roads'] = [*tile, road if tile == [-3, 3] else '0' * 256]
                 position = east
                 responses.append(position)
                 e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
                                     world=[-345.25 + position, 501.75], origin='fixture-one', offset=[position, 0], heading=90,
                                     route=[[0, 0], [100 - position, 0], [100 - position, 70]],
-                                    pin=[100 - position, 70], places=[]))
+                                    pin=[100 - position, 70], places=[], road_step=4, **reply))
 
     def open_map():
         start = len(responses)
@@ -109,6 +129,10 @@ def exercise(f, port, code, local, apk):
         canvas = open_map()
         assert not marker(canvas)
         assert views()['gpsWorld'].get('text') == 'X -345   Y 502 m'
+        wait_for(lambda: has_road(canvas))
+        wait_for(lambda: len(requests) >= 3)
+        assert requests[0] == [-3, 3] and requests.count([-3, 3]) == 1, requests
+        print('Road appeared southwest without a screenshot or alignment and was requested once')
         tap(views()['gpsMap'])
         dialog_item('Download')
         wait_for(lambda: 'gpsAlignUse' in views())
