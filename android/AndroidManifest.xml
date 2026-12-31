@@ -34,6 +34,13 @@
             android:theme="@android:style/Theme.Material.NoActionBar"/>
         <service android:name=".HandsetService" android:exported="false"
             android:foregroundServiceType="connectedDevice" android:stopWithTask="true"/>
+        <service android:name=".StopShareTile" android:exported="true"
+            android:label="iFruit privacy" android:icon="@drawable/ic_stop_share"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+        </service>
         <service android:name=".ShareService" android:exported="false"
             android:foregroundServiceType="mediaProjection" android:stopWithTask="true"/>
         <activity

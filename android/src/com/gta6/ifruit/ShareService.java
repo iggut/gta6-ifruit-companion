@@ -25,13 +25,13 @@ public final class ShareService extends Service {
     private static final String CHANNEL = "android.display";
     private static final int NOTIFICATION = 805;
     private static final long MAX_DURATION = 30 * 60_000L;
-    private static boolean requested; // Set and read only on the application main thread.
+    static final SharePrivacy privacy = new SharePrivacy();
 
     private static ShareStats report;
     private ShareStats measurements;
     private final SharePowerMonitor battery = new SharePowerMonitor();
 
-    static boolean sharing() { return requested; }
+    static boolean sharing() { return privacy.busy(); }
 
     static ShareStats.Snapshot snapshot() {
         return report == null ? null : report.snapshot(System.nanoTime());
@@ -39,13 +39,13 @@ public final class ShareService extends Service {
 
     static boolean hasReport() { return report != null; }
 
-    static void clearReport() { if (!requested) report = null; }
+    static void clearReport() { if (!sharing()) report = null; }
 
     static void start(Activity activity, Intent grant) {
-        if (requested) return;
+        if (sharing() || grant == null) return;
         activity.startForegroundService(new Intent(activity, ShareService.class).putExtra("grant", grant));
         report = new ShareStats();
-        requested = true;
+        privacy.requested();
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -82,7 +82,8 @@ public final class ShareService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, NOTIFICATION,
                 new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, NOTIFICATION,
-                new Intent(this, ShareService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+                new Intent(this, ShareService.class).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
         Notification.Builder card = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("iFruit is sharing your screen")
@@ -95,11 +96,15 @@ public final class ShareService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!requested || intent == null || "stop".equals(intent.getAction())) {
+        if (!sharing() || intent == null || "stop".equals(intent.getAction())) {
             finishShare(null);
             return START_NOT_STICKY;
         }
         if (projection != null || stopping) return START_NOT_STICKY;
+        if (!privacy.attach(() -> finishShare(null))) {
+            finishShare(null);
+            return START_NOT_STICKY;
+        }
         try {
             startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             if (!ShareLink.ready(this) || !unlocked() || !notificationVisible()) {
@@ -176,24 +181,31 @@ public final class ShareService extends Service {
 
     private void finishShare(String reason) {
         if (stopping) return;
-        stopping = true;
-        if (reason != null) Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
+        cutOff();
+        privacy.stopping();
         stopSelf();
+        if (reason != null) Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
     }
 
-    @Override public void onDestroy() {
+    // Stop producing pictures and cancel a blocked upload immediately. Service destruction
+    // and the worker's encoder cleanup can follow later, including on a direct stopService.
+    private void cutOff() {
+        if (stopping) return;
         stopping = true;
-        if (measurements != null) measurements.stop(System.nanoTime(), battery.finish(this));
-        requested = false;
         main.removeCallbacks(check);
-        if (registered) unregisterReceiver(lock);
+        ShareLink active = link.getAndSet(null);
+        if (active != null) new Thread(active::close, "ifruit-share-stop").start();
         if (projection != null) {
             projection.unregisterCallback(callback);
             projection.stop();
         }
-        // Close the socket separately from the encoder so a blocked send cannot delay Stop.
-        ShareLink active = link.getAndSet(null);
-        if (active != null) new Thread(active::close, "ifruit-share-stop").start();
+    }
+
+    @Override public void onDestroy() {
+        cutOff();
+        if (measurements != null) measurements.stop(System.nanoTime(), battery.finish(this));
+        privacy.released();
+        if (registered) unregisterReceiver(lock);
         if (worker != null) {
             worker.post(() -> {
                 releaseVideo();
@@ -376,7 +388,7 @@ public final class ShareService extends Service {
                     }
                     restartOnTcp = false;
                     long sending = SystemClock.elapsedRealtime();
-                    if (transport.sendAvc(encoded, now)) {
+                    if (!stopping && transport.sendAvc(encoded, now)) {
                         video.noteWrite(SystemClock.elapsedRealtime() - sending);
                         return true;
                     }
@@ -416,6 +428,7 @@ public final class ShareService extends Service {
         jpeg.reset();
         if (!output.compress(Bitmap.CompressFormat.JPEG, 75, jpeg) || jpeg.size() > 512 * 1024)
             throw new IOException("Image encoding failed");
+        if (stopping) return false;
         transport.send(jpeg.toByteArray());
         return true;
     }
