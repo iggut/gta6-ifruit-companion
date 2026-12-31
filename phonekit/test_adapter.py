@@ -166,6 +166,98 @@ class Adapter(unittest.TestCase):
         self.tap("#menu")
         self.assertEqual(page.evaluate("changes"), [])
 
+    def test_select_multiple_toggles_and_rejects_disabled(self):
+        page = self.select_page("""
+            <select id=list multiple size=4><option>First</option><option disabled>Locked</option>
+            <option>Third</option><option>Last</option></select>""")
+        self.tap("#list", fraction_y=0.125)
+        self.assertEqual(
+            page.locator("#list").evaluate("s => Array.from(s.selectedOptions, o => o.index)"),
+            [0],
+        )
+        self.render.paint()
+        self.tap("#list", fraction_y=0.375)
+        self.assertEqual(
+            page.locator("#list").evaluate("s => Array.from(s.selectedOptions, o => o.index)"),
+            [0],
+        )
+        self.render.paint()
+        self.tap("#list", fraction_y=0.625)
+        self.assertEqual(
+            page.locator("#list").evaluate("s => Array.from(s.selectedOptions, o => o.index)"),
+            [0, 2],
+        )
+        self.render.paint()
+        self.tap("#list", fraction_y=0.125)
+        self.assertEqual(
+            page.locator("#list").evaluate("s => Array.from(s.selectedOptions, o => o.index)"),
+            [2],
+        )
+
+    def test_scrolled_listbox_invalidates_and_taps_scrolled_option(self):
+        page = self.select_page("""
+            <select id=list size=3 style="height:90px"><option>One</option><option>Two</option>
+            <option>Three</option><option>Four</option><option>Five</option></select>""")
+        for _ in range(5):
+            self.render.paint()
+            if page.evaluate("() => __ifruit.controls()") == self.render.layout:
+                break
+        else:
+            self.fail("Scrolled listbox layout never published")
+        rev = self.render.revision
+        page.locator("#list").evaluate("s => { s.scrollTop = s.scrollHeight; }")
+        self.tap("#list", rev, fraction_y=0.83)
+        self.assertEqual(page.evaluate("changes"), [])
+        self.render.paint()
+        self.assertNotEqual(self.render.revision, rev)
+        self.tap("#list", fraction_y=0.83)
+        self.assertEqual(page.locator("#list").evaluate("s => s.selectedIndex"), 4)
+
+    def test_details_summary_updates_revision_and_blocks_stale_tap(self):
+        page = self.open("catalog")
+        page.evaluate("""() => {
+            document.body.innerHTML = '<details id=panel><summary id=toggle>More</summary><p>Secret</p></details>';
+        }""")
+        for _ in range(5):
+            self.render.paint()
+            if page.evaluate("() => __ifruit.controls()") == self.render.layout:
+                break
+        else:
+            self.fail("Details layout never published")
+        rev = self.render.revision
+        page.locator("#panel").evaluate("d => { d.open = true; }")
+        self.tap("#toggle", rev)
+        self.assertTrue(page.locator("#panel").evaluate("d => d.open"))
+        self.render.paint()
+        self.assertNotEqual(self.render.revision, rev)
+        self.tap("#toggle")
+        self.assertFalse(page.locator("#panel").evaluate("d => d.open"))
+
+    def test_radio_group_tap_and_label_switch(self):
+        page = self.open("catalog")
+        page.evaluate("""() => {
+            document.body.innerHTML = `
+              <label id=l1><input type=radio name=mode id=r1 value=a checked><span id=s1>Alpha</span></label>
+              <label id=l2><input type=radio name=mode id=r2 value=b><span id=s2>Beta</span></label>
+              <label id=l3><input type=radio name=mode id=r3 value=c disabled><span id=s3>Gamma</span></label>`;
+        }""")
+        for _ in range(5):
+            self.render.paint()
+            if page.evaluate("() => __ifruit.controls()") == self.render.layout:
+                break
+        else:
+            self.fail("Radio layout never published")
+        self.tap("#s3")
+        self.assertTrue(page.locator("#r1").is_checked())
+        self.assertFalse(page.locator("#r3").is_checked())
+        self.tap("#s2")
+        self.assertFalse(page.locator("#r1").is_checked())
+        self.assertTrue(page.locator("#r2").is_checked())
+        self.render.paint()
+        self.tap("#r1")
+        self.assertTrue(page.locator("#r1").is_checked())
+        self.assertFalse(page.locator("#r2").is_checked())
+
     def test_focus_changing_action_is_not_a_press(self):
         p = self.open("catalog")
         self.tap("#price")

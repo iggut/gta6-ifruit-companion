@@ -34,6 +34,10 @@ function selectState(el) {
     Array.from(el.options, opt => [opt.text, optionEnabled(opt), opt.selected])];
 }
 
+function detailsState(el) {
+  return el && el.tagName === 'SUMMARY' ? Boolean(el.closest('details')?.open) : null;
+}
+
 function stepSelect(el, dir, wrap) {
   const opts = [];
   for (let i = 0; i < el.options.length; i++) {
@@ -100,7 +104,7 @@ function tapListbox(el, x, y) {
 function controls() {
   const rows = all().map(el => {
     const {left,top,width,height} = el.getBoundingClientRect();
-    return [identity(el), left, top, width, height, el.outerHTML, el.value, el.checked, labels(el), rangeAxis(el), selectState(el)];
+    return [identity(el), left, top, width, height, el.outerHTML, el.value, el.checked, labels(el), rangeAxis(el), selectState(el), detailsState(el)];
   });
   return JSON.stringify([location.href, rows, ids.get(current)]);
 }
@@ -120,7 +124,7 @@ function action(el) {
   const clone = el.cloneNode(true);
   clone.classList.remove('pk-focus');
   if (!clone.className) clone.removeAttribute('class');
-  return JSON.stringify([clone.outerHTML, el.value, el.checked, labels(el), rangeAxis(el), selectState(el)]);
+  return JSON.stringify([clone.outerHTML, el.value, el.checked, labels(el), rangeAxis(el), selectState(el), detailsState(el)]);
 }
 
 function touch(msg) {
