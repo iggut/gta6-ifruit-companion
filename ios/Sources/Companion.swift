@@ -39,7 +39,7 @@ import UIKit
     private var contact: (route:UInt32,x:Double,y:Double)?
     private var inputTask: Task<Void,Never>?
     private var waitingInput = false
-    private var lastLook = CGPoint.zero
+    private var cameraDrag: CameraDrag?
 
     func pair(base: String, token: String, pin: String, link: String) async -> Bool {
         guard !busy && foreground else { return false }
@@ -103,7 +103,9 @@ import UIKit
         }
     }
     private func applyStatus(_ s:Status, call prompt:PhoneCall?, fromSocket:Bool) {
-        if let contact, contact.route != s.route || !s.ready { cancelContact() }
+        if let gestureRoute, gestureRoute != s.route || !s.ready || (status?.camera == true) != (s.camera == true) {
+            cancelContact()
+        }
         status=s; lastStatus=ProcessInfo.processInfo.systemUptime
         message=s.game_hooked==true ? "Connected" : "Waiting for game"
         if let n=s.notice,n.id>0,n.id != lastNotice {
@@ -204,7 +206,7 @@ import UIKit
         } catch { message="Controls unavailable." }
     }
     private func closeSocket(){
-        if gestureRoute != nil {gestureBlocked=true}; contact=nil;socketReady=false
+        if gestureRoute != nil {gestureBlocked=true}; contact=nil;cameraDrag=nil;socketReady=false
         tracker=CallTracker();phoneCall=nil;callPending=false;pendingCallID=nil;phoneAudio.stop();stopVideo()
         socketReader?.cancel();socketReader=nil
         inputTask?.cancel();inputTask=nil
@@ -279,14 +281,20 @@ import UIKit
     }
     func camera(_ action:String){ guard ready,let s=status,s.camera==true,["take","selfie","light","zoom_in","zoom_out","exit"].contains(action) else{return};call("/api/camera",["action":action],route:s.route) }
     func tap(_ point:CGPoint, start:CGPoint, end:Bool){
-        defer { if end {gestureRoute=nil;gestureBlocked=false} }
+        defer { if end {gestureRoute=nil;gestureBlocked=false;cameraDrag=nil} }
         guard !gestureBlocked,ready,let s=status else {cancelContact(); if !end {gestureBlocked=true};return}
         if gestureRoute == nil {
             if end {return}
             gestureRoute=s.route
+            if s.camera == true { cameraDrag = CameraDrag(start: start) }
         }
         guard gestureRoute==s.route else {cancelContact();gestureBlocked=true;return}
-        if s.camera==true { if !end { let dx=Double(point.x-lastLook.x)*512,dy=Double(point.y-lastLook.y)*1024;if contact != nil,!waitingInput{sendLook(dx,dy,route:s.route)};contact=(s.route,Double(point.x),Double(point.y));lastLook=point } else { contact=nil };return }
+        if s.camera == true {
+            if let delta = cameraDrag?.move(to: point, now: ProcessInfo.processInfo.systemUptime, end: end) {
+                call("/api/look", ["dx": String(delta.dx), "dy": String(delta.dy)], route: s.route)
+            }
+            return
+        }
         guard s.touch==true,s.back_only != true,s.landscape != true else{return}
         let x=Double(max(0,min(1,point.x))),y=Double(max(0,min(1,point.y)))
         if end {
@@ -299,6 +307,12 @@ import UIKit
             Task{ try? await Task.sleep(nanoseconds:100_000_000);waitingInput=false }
         }
     }
-    private func sendLook(_ dx:Double,_ dy:Double,route:UInt32){waitingInput=true;call("/api/look",["dx":String(dx),"dy":String(dy)],route:route);Task{try? await Task.sleep(nanoseconds:100_000_000);waitingInput=false}}
-    private func cancelContact(){ if gestureRoute != nil {gestureBlocked=true}; if let old=contact { contact=nil; if status?.camera != true {call("/api/touch",["x":String(old.x),"y":String(old.y),"down":"0","cancel":"1"],route:old.route)} } }
+    private func cancelContact() {
+        cameraDrag = nil
+        if gestureRoute != nil { gestureBlocked = true }
+        if let old = contact {
+            contact = nil
+            call("/api/touch", ["x": String(old.x), "y": String(old.y), "down": "0", "cancel": "1"], route: old.route)
+        }
+    }
 }
