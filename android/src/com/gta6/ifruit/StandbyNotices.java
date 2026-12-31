@@ -35,16 +35,16 @@ final class StandbyNotices implements WsClient.Listener {
     private final Consumer<PhoneSession.Origin> resumeVideo;
 
     StandbyNotices(View standby, PhoneAudio audio, Executor sender, NoticeState state,
-                   Consumer<PhoneSession.Origin> resumeVideo) {
+                   GpsOverlay gps, Consumer<PhoneSession.Origin> resumeVideo) {
         this.resumeVideo = resumeVideo;
         this.state = state;
         this.audio = audio;
+        this.gps = gps;
         prompts = new PromptControls(standby, this, sender, () -> {
             resize();
             showPreview();
         });
         dashboard = standby.findViewById(R.id.driveInfo);
-        gps = new GpsOverlay(standby.findViewById(R.id.standbyGps), sender);
         alerts = new PhoneAlerts(standby.findViewById(R.id.standbyAlerts), this, sender);
         column = standby.findViewById(R.id.standbyColumn);
         actions = standby.findViewById(R.id.standbyActions);
@@ -213,7 +213,6 @@ final class StandbyNotices implements WsClient.Listener {
         returnToVideo.clear();
         waking = true;
         alerts.stop();
-        gps.stop();
         clearDrive();
         // Unlike tapping the wallpaper, an automatic video return shouldn't
         // dismiss a text that arrived while the call was connected.
@@ -240,10 +239,15 @@ final class StandbyNotices implements WsClient.Listener {
     WsClient take(CompanionClient connection, WsClient.Listener target) {
         WsClient live = socket;
         if (live == null) return null;
+        if (live == null) {
+            stop();
+            return null;
+        }
         if (!live.handoff(connection, target)) {
             stop();
             return null;
         }
+        gps.handoffSocket(live);
         socket = null;
         return live;
     }
@@ -252,7 +256,7 @@ final class StandbyNotices implements WsClient.Listener {
 
     void stop(boolean toStandby) {
         alerts.stop();
-        gps.stop();
+        if (!toStandby) gps.stop();
         waking = false;
         clearDrive();
         returnToVideo.clear();

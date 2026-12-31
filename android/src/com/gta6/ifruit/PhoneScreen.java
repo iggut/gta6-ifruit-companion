@@ -43,10 +43,28 @@ public final class PhoneScreen extends View {
     private boolean landscape;
     private long fittedAt = Long.MAX_VALUE;
     private Bitmap frame;
-    private Runnable afterDraw;
+    private Runnable afterDraw, onFrameRectChanged;
 
     public PhoneScreen(Context context, AttributeSet attrs) {
         super(context, attrs);
+    }
+
+    void setOnFrameRectChanged(Runnable listener) {
+        onFrameRectChanged = listener;
+    }
+
+    void frameRect(RectF out) {
+        if (frame == null || bounds.isEmpty()) {
+            out.setEmpty();
+            return;
+        }
+        if (viewport.turned) {
+            // Rotate bounds from the unrotated viewport into PhoneScreen coords.
+            float h = getHeight();
+            out.set(bounds.top, h - bounds.right, bounds.bottom, h - bounds.left);
+        } else {
+            out.set(bounds);
+        }
     }
 
     void setFrame(Bitmap bitmap, Runnable onDrawn) {
@@ -91,6 +109,7 @@ public final class PhoneScreen extends View {
             // presented. Ignore contacts started before the new layout draws.
             fittedAt = Long.MAX_VALUE;
             bounds.set(x, y, viewport.width - x, viewport.height - y);
+            if (onFrameRectChanged != null) onFrameRectChanged.run();
         }
     }
 

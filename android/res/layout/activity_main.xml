@@ -20,6 +20,22 @@
             <com.gta6.ifruit.DriveDashboard android:id="@+id/driveInfo" android:visibility="gone"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:background="@drawable/notice" android:saveEnabled="false"/>
+            <LinearLayout android:id="@+id/standbyNavPill"
+                android:layout_width="wrap_content" android:layout_height="38dp"
+                android:layout_marginTop="10dp" android:minWidth="136dp"
+                android:paddingHorizontal="16dp" android:gravity="center"
+                android:orientation="horizontal" android:background="@drawable/nav_pill_bg"
+                android:clickable="true" android:focusable="true"
+                android:visibility="gone" android:saveEnabled="false"
+                android:contentDescription="Open iFruit GPS map">
+                <ImageView android:layout_width="15dp" android:layout_height="15dp"
+                    android:src="@drawable/ic_nav_pin" android:importantForAccessibility="no"/>
+                <TextView android:id="@+id/standbyNavText" style="@style/Label"
+                    android:layout_marginStart="8dp" android:text="Navigation"
+                    android:textSize="13sp" android:fontFamily="sans-serif-medium"
+                    android:textColor="#ECE9FF" android:maxLines="1" android:ellipsize="end"
+                    android:saveEnabled="false"/>
+            </LinearLayout>
             <com.gta6.ifruit.StandbyCards android:layout_width="match_parent"
                 android:layout_height="0dp" android:layout_weight="3">
                 <LinearLayout android:id="@+id/noticeCard" android:layout_width="match_parent"
@@ -138,6 +154,29 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
+    </FrameLayout>
+
+    <LinearLayout android:id="@+id/liveNavPill"
+        android:layout_width="wrap_content" android:layout_height="30dp"
+        android:layout_gravity="top|start" android:paddingHorizontal="10dp"
+        android:gravity="center" android:orientation="horizontal"
+        android:background="@drawable/nav_pill_bg" android:elevation="6dp"
+        android:clickable="true" android:focusable="true"
+        android:visibility="gone" android:saveEnabled="false"
+        android:contentDescription="Open iFruit GPS map">
+        <ImageView android:layout_width="13dp" android:layout_height="13dp"
+            android:src="@drawable/ic_nav_pin" android:importantForAccessibility="no"/>
+        <TextView android:id="@+id/liveNavText" style="@style/Label"
+            android:layout_marginStart="5dp" android:text="GPS"
+            android:textSize="11sp" android:fontFamily="sans-serif-medium"
+            android:textColor="#F4F2FF" android:maxLines="1" android:ellipsize="end"
+            android:saveEnabled="false"/>
+    </LinearLayout>
+
+    <FrameLayout android:id="@+id/gpsSheet" style="@style/Full"
+        android:visibility="gone" android:clickable="true" android:focusable="true"
+        android:elevation="12dp" android:saveEnabled="false">
+        <include layout="@layout/gps"/>
     </FrameLayout>
 
     <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
@@ -398,6 +437,8 @@
                     android:layout_weight="0" android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
                 <CheckBox android:id="@+id/chkDashboard" style="@style/Preference" android:text="Driving dashboard on standby"/>
                 <TextView style="@style/Hint" android:text="See speed and turns while iFruit is open. No notification or location access needed."/>
+                <CheckBox android:id="@+id/chkGpsTeleport" style="@style/Preference" android:text="Allow GPS long-press teleport"/>
+                <TextView style="@style/Hint" android:text="Long-press a point or place on the GPS map to open a teleport confirmation popup. Off by default."/>
                 <CheckBox android:id="@+id/chkSmooth" style="@style/Preference" android:text="Stabilize gyro camera"/>
                 <CheckBox android:id="@+id/chkVolumeShutter" style="@style/Preference" android:text="Use volume buttons for photos"/>
                 <CheckBox android:id="@+id/chkVolumeRecord" style="@style/Preference" android:text="Use volume down for video instead"/>

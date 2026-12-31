@@ -101,6 +101,34 @@ public final class GpsTest {
         check(fix.clear(230).json(400).equals("{\"t\":\"gps\",\"action\":\"clear\",\"revision\":29}"));
         check(fix.clear(1600) == null);
 
+        // Opt-in teleport command keeps revision binding and freshness limits.
+        GpsPlan.Change tp = fix.teleport(120, -45, 300);
+        check(tp != null && tp.isTeleport() && !tp.clear);
+        check(tp.json(1000).equals("{\"t\":\"gps\",\"action\":\"teleport\",\"revision\":29,\"x\":120,\"y\":-45}"));
+        check(tp.json(5000) == null);
+        check(fix.teleport(30000, 0, 300) == null);
+        check(fix.teleport(0, 0, 1600) == null);
+
+        // Tile coordinate math and zoom clamping match server-side rasterizer.
+        check(GpsTiles.zoomForScale(0.1f) == GpsTiles.MIN_ZOOM);
+        check(GpsTiles.zoomForScale(1.0f) == 0);
+        check(GpsTiles.zoomForScale(2.0f) == 1);
+        check(GpsTiles.zoomForScale(120.0f) == GpsTiles.MAX_ZOOM);
+        check(GpsTiles.tileSpan(0) == 256f && GpsTiles.tileSpan(1) == 512f);
+        check(GpsTiles.worldToTile(-1.0, 0) == -1 && GpsTiles.worldToTile(256.0, 0) == 1);
+        check(GpsTiles.tileToWorld(-1, 0) == -256.0 && GpsTiles.tileToWorld(2, 1) == 1024.0);
+        check(GpsTiles.validTile(0, 5, -5) && !GpsTiles.validTile(9, 0, 0) && !GpsTiles.validTile(0, 300, 0));
+        check(GpsTiles.key(0, 1, 2) != GpsTiles.key(0, 2, 1) && GpsTiles.key(0, -1, -2) != GpsTiles.key(1, -1, -2));
+
+        // Blip icon hex validation and zoom threshold rules.
+        check(GpsIcons.isValidSpriteHex("3b82b0c7"));
+        check(!GpsIcons.isValidSpriteHex("3B82B0C7"));
+        check(!GpsIcons.isValidSpriteHex("00000000"));
+        check(!GpsIcons.isValidSpriteHex("short"));
+        check(GpsIcons.lookAtZoom(0.5f, 0.4f, 0.1f) == 2);
+        check(GpsIcons.lookAtZoom(5.0f, 0.4f, 0.1f) == 1);
+        check(GpsIcons.lookAtZoom(25.0f, 0.4f, 0.1f) == 0);
+
         // Searching should outlive the opening sample while preserving the tapped identity.
         check(GpsPlan.matches("Shop or activity", "  ACTIVITY "));
         check(!GpsPlan.matches("Garage", "market"));

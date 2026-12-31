@@ -23,25 +23,37 @@ final class GpsPlan {
     Change select(int east, int north, long now) {
         if (east < -20000 || east > 20000 || north < -20000 || north > 20000
                 || !fresh(now)) return null;
-        return new Change(false, east, north);
+        return new Change("set", false, east, north);
+    }
+
+    Change teleport(int east, int north, long now) {
+        if (east < -20000 || east > 20000 || north < -20000 || north > 20000
+                || !fresh(now)) return null;
+        return new Change("teleport", false, east, north);
     }
 
     Change clear(long now) {
-        return fresh(now) ? new Change(true, 0, 0) : null;
+        return fresh(now) ? new Change("clear", true, 0, 0) : null;
     }
 
     final class Change {
+        final String action;
         final int x, y;
         final boolean clear;
         Change(boolean clear, int x, int y) {
+            this(clear ? "clear" : "set", clear, x, y);
+        }
+        Change(String action, boolean clear, int x, int y) {
+            this.action = action;
             this.clear = clear;
             this.x = x;
             this.y = y;
         }
+        boolean isTeleport() { return "teleport".equals(action); }
         String json(long now) {
             // Leave margin for the original sample age and wire delay (host limit 6 s).
             if (now < received || now - received >= 4000) return null;
-            return "{\"t\":\"gps\",\"action\":\"" + (clear ? "clear" : "set")
+            return "{\"t\":\"gps\",\"action\":\"" + action
                     + "\",\"revision\":" + revision + (clear ? "" : ",\"x\":" + x + ",\"y\":" + y) + "}";
         }
     }

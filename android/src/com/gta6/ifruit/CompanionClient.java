@@ -690,6 +690,16 @@ public final class CompanionClient {
         } finally { conn.close(); }
     }
 
+    /** Header-only GET for authenticated GPS map tiles and BC7 blip icons. */
+    byte[] fetchGpsAsset(String path, String query, int maxBytes) throws IOException {
+        if (authHeader == null || token == null || token.isEmpty())
+            throw new IOException("GPS assets require secure pairing");
+        KeepAliveConn conn = new KeepAliveConn();
+        try {
+            return conn.requestBytes(url(path, query), "GET", authHeader, maxBytes, true);
+        } finally { conn.close(); }
+    }
+
     boolean unpair() throws Exception {
         // A generic successful status reply does not confirm credential rotation.
         byte[] body = CONTROL_CONN.requestBytes(url("/api/unpair", null), "POST", authHeader, 4096, true);

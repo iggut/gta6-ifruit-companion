@@ -66,6 +66,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private View sharePanel;
     private Wallpaper standbyWallpaper;
     private GalleryOverlay galleryOverlay;
+    private GpsOverlay gpsOverlay;
     private final Runnable hideCaptureToast = this::hideToast;
     private StandbyNotices notices;
     private LiveNotice liveNotice;
@@ -176,7 +177,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     };
     private CameraTools cameraTools;
     private long lastSensor;
-    private CheckBox handset, dashboard, smooth;
+    private CheckBox handset, dashboard, gpsTeleport, smooth;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
     private final Object gyroLock = new Object();
@@ -271,7 +272,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (standbyWallpaper != null) standbyWallpaper.setPhoto(bitmap);
         });
         NoticeState noticeState = new NoticeState();
-        notices = new StandbyNotices(standby, audio, promptSender, noticeState, origin -> {
+        gpsOverlay = new GpsOverlay(findViewById(android.R.id.content),
+                findViewById(R.id.standbyGps), screen, standby, promptSender);
+        notices = new StandbyNotices(standby, audio, promptSender, noticeState, gpsOverlay, origin -> {
             if (sleeping && !editing && hasWindowFocus() && !galleryOverlay.isOpen()) beginViewing(origin);
         });
         liveNotice = new LiveNotice(getWindow().getDecorView(), noticeState);
@@ -295,6 +298,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         portrait = findViewById(R.id.chkLockPortrait);
         followGame = findViewById(R.id.chkFollow);
         dashboard = findViewById(R.id.chkDashboard);
+        gpsTeleport = findViewById(R.id.chkGpsTeleport);
         handset = findViewById(R.id.chkHandset);
         handset.setOnCheckedChangeListener((button, checked) -> callAccess());
         findViewById(R.id.btnCallScreen).setOnClickListener(v -> {
@@ -720,6 +724,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         polls.shutdownNow();
         promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
+        if (gpsOverlay != null) gpsOverlay.shutdown();
         lookExecutor.shutdownNow();
         commands.shutdown();
         super.onDestroy();
@@ -735,6 +740,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
+        if (gpsOverlay != null && gpsOverlay.isOpen()) { gpsOverlay.closeAnimated(); return; }
         if (cameraMode && cameraTools.restore()) return;
         if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.close();
         else if (controls.getVisibility() == View.VISIBLE) closeControls();
@@ -917,6 +923,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         portrait.setChecked(Config.lockPortrait(this));
         followGame.setChecked(prefs.getBoolean("follow_game", false));
         dashboard.setChecked(prefs.getBoolean("dashboard", true));
+        gpsTeleport.setChecked(prefs.getBoolean("gps_teleport", false));
         handset.setChecked(prefs.getBoolean("handset", false));
         smooth.setChecked(prefs.getBoolean("smooth_camera", true));
         volumeShutter.setChecked(prefs.getBoolean("volume_shutter", false));
@@ -1020,6 +1027,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                             .putBoolean("long_copy", sourceCopy.isChecked() && longCopy.isChecked())
                             .putBoolean("follow_game", followGame.isChecked())
                             .putBoolean("dashboard", dashboard.isChecked())
+                            .putBoolean("gps_teleport", gpsTeleport.isChecked())
                             .putBoolean("handset", handset.isChecked()).apply();
                     stopService(new Intent(this, HandsetService.class));
                     if (handset.isChecked()) {
@@ -1166,9 +1174,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (active) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             sharePanel.setVisibility(View.VISIBLE);
+            if (gpsOverlay != null) gpsOverlay.setUiState(controls.getVisibility() == View.VISIBLE, true);
         } else if (!requestingShare) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             sharePanel.setVisibility(View.GONE);
+            if (gpsOverlay != null) gpsOverlay.setUiState(controls.getVisibility() == View.VISIBLE, false);
             if (wasActive && resumed && prefs.getBoolean("handset", false)) HandsetService.connect(this);
         }
     }
@@ -1364,6 +1374,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     }
                 });
             }
+            @Override public void onGps(WsClient owner, org.json.JSONObject map, long startedMs) {
+                main.post(() -> {
+                    if (gpsOverlay != null) gpsOverlay.receive(owner, map, startedMs);
+                });
+            }
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
                     // A close can transfer this socket while the push is queued.
@@ -1375,6 +1390,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current || !owner.currentStatus(s)
                             || current.staleStatus(s)) return;
                     current.pushedStatus++;
+                    if (gpsOverlay != null) {
+                        gpsOverlay.pair(current.client);
+                        gpsOverlay.status(owner, s);
+                    }
                     // The initial WS snapshot can predate a newer frame. Confirm
                     // a close or call handoff before giving up the video stream.
                     if (s.callHandoff || (s.batchInput && !s.phoneVisible && current.phoneWasOpen())) {
@@ -1400,6 +1419,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     navigatingUntil = 0;
                     String message;
                     switch (reason) {
+                        case "stale_map": if (gpsOverlay != null) gpsOverlay.stale(owner); return;
                         case "delivery_unknown": message = "Delivery uncertain · Check the game before retrying"; break;
                         case "busy": message = "Input queue full · Try again"; break;
                         case "loading": message = "Game still loading"; break;
@@ -1419,6 +1439,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     wsOpen = open;
                     updateWeaponSensors();
                     if (!open) {
+                        if (gpsOverlay != null) gpsOverlay.stop();
                         preview.clear();
                         closeCatalogSearch();
                         clearDraft();
@@ -1802,6 +1823,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         if (standby.getVisibility() == View.VISIBLE) {
             standby.setVisibility(View.GONE);
+            if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
             applyCameraMode(current.status.camera && canTouch());
             if (!cameraMode) handle.setVisibility(View.VISIBLE);
             refreshLiveNotice();
@@ -1834,6 +1856,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cancelGesture();
         if (catalogPage == null) feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
+        if (gpsOverlay != null) gpsOverlay.setUiState(true, ShareService.sharing());
         controls.requestApplyInsets();
         liveNotice.position();
         updateStats();
@@ -2026,6 +2049,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         clearDraft();
         controls.setVisibility(View.GONE);
+        if (gpsOverlay != null) gpsOverlay.setUiState(false, ShareService.sharing());
         liveNotice.position();
     }
 
