@@ -1,0 +1,13 @@
+<style>
+body{background:#132341;color:white;font:24px sans-serif;text-align:center;margin:36px 0}
+input{accent-color:#35cdda;width:36px;height:36px;vertical-align:middle}
+input[type=range]{writing-mode:vertical-lr;width:60px;height:240px}
+section{display:flex;justify-content:space-evenly}
+output{display:block;color:#60f5ca;font-size:30px}
+label{display:block;padding:12px}
+</style>
+<h3>Control check</h3>
+<section><div><input type=range value=50 oninput="nextElementSibling.value=value"><output>50</output></div>
+<div><input type=range value=50 style="direction:rtl" oninput="nextElementSibling.value=value"><output>50</output></div></section>
+<label><input type=checkbox onfocus="nextElementSibling.innerText='Changed'"><span>Original</span></label>
+<label><input type=checkbox>Normal</label>

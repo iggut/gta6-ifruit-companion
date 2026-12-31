@@ -120,3 +120,19 @@ The second run got all four directions right. Horizon lock held vertical input a
 On this branch, `bash scripts/check.sh --mod-replays` passed all five optional VISE cases, including ViceGarage startup and the Grand Land Lord adapter. The local replay also exercised the VISE phone protocol, generic notification signal and ViceNet scripts for versions 2.2.3, 2.2.40 and 2.3.2. These checks used [local test inputs](development.md#replay-pengvin-phone-mods) without an active game or ViceNet service.
 
 The [iPhone simulator](ios.md#iphone-simulator) passed all 28 tests with Xcode 26.6. No physical iPhone was paired in these game sessions.
+
+## Phone-kit control checks on the Fold7
+
+On 31 December 2026 we tested the packaged adapter from `3179ac3` on PengVIn and stock Vodka under Proton. Each used VISE, phone-kit 0.3.0, a separate renderer and a private copy of the save. The Fold7 ran the build 83 preview. The [Controls fixture](../phonekit/fixtures/controls) has no game actions. To repeat, follow [the renderer instructions](phone-kit.md) and pass the absolute path to that one directory after `--apps`.
+
+1. Open **Controls** from the in-game phone. Both vertical sliders start at 50.
+2. Tap a quarter of the way down each track. The left slider should read 25 and the reversed right slider 75.
+3. Tap **Original**. Focusing the checkbox changes its label to **Changed**. The original tap must leave the box unchecked.
+4. Tap **Normal**. Only that box should be checked, as shown below.
+5. Tap **Changed** on the updated page. Both boxes should now be checked.
+
+| PengVIn | Stock Vodka |
+| --- | --- |
+| <img src="images/110/pg-kit-labels.jpg" width="180" alt="PengVIn shows 25 and 75 with only Normal checked"> | <img src="images/110/vod-kit-labels.jpg" width="180" alt="Vodka shows 25 and 75 with only Normal checked"> |
+
+Both runners passed the sequence. The [browser suite](../phonekit/test_adapter.py) repeats it and separately checks a label reassigned between frame publication and touch delivery. That exact timing case was tested in Chromium only.

@@ -35,7 +35,7 @@ class Adapter(unittest.TestCase):
         cls.out = []
         cls.render = Renderer(
             cls.root,
-            [cls.w, cls.testapp, cls.root / "docs/gallery"],
+            [cls.w, cls.testapp, cls.root / "docs/gallery", Path(__file__).resolve().parent / "fixtures/controls"],
             Path(cls.temp.name),
             cls.out.append,
         )
@@ -49,7 +49,7 @@ class Adapter(unittest.TestCase):
         self.out.clear()
         self.render.command({"t": "hello"})
         self.assertEqual(
-            [v["id"] for v in self.out[-1]["list"]], ["wallet", "catalog", "gallery"]
+            [v["id"] for v in self.out[-1]["list"]], ["wallet", "catalog", "gallery", "controls"]
         )
 
     def tearDown(self):
@@ -157,6 +157,22 @@ class Adapter(unittest.TestCase):
         self.tap("#caption")
         self.assertEqual(p.locator("#caption").inner_text(), "Delete")
         self.assertFalse(p.locator("#check").is_checked())
+
+    def test_live_controls_fixture(self):
+        p = self.open("controls")
+        for index in (1, 2):
+            self.tap(f"section div:nth-child({index}) input", fraction_y=0.25)
+            self.render.paint()
+        self.assertEqual(p.locator("output").all_text_contents(), ["25", "75"])
+        self.tap("label span")
+        self.assertEqual(p.locator("label span").inner_text(), "Changed")
+        self.assertFalse(p.locator("label input").first.is_checked())
+        self.render.paint()
+        self.tap("label:last-of-type")
+        self.assertTrue(p.locator("label input").last.is_checked())
+        self.render.paint()
+        self.tap("label span")
+        self.assertTrue(p.locator("label input").first.is_checked())
 
     def test_vertical_slider_uses_visible_direction(self):
         p = self.open("catalog")
