@@ -47,7 +47,8 @@ public final class ArTrackingTest {
     }
     static class TextView extends View {
         TextView(Activity host) {}
-        void setText(String value) {}
+        String text;
+        void setText(String value) { text = value; }
         void setMovementMethod(Object o) {}
     }
     static class CheckBox extends TextView {
@@ -381,10 +382,32 @@ public final class ArTrackingTest {
         host.drain();
         assert !host.looks.isEmpty() : "deliberate 3 cm/s movement suppressed";
         host.looks.clear();
+        // A stalled producer can resume with adjacent sensor timestamps.
+        SystemClock.time += 350;
+        pose(103,.55f,.06f,0);
+        pose(104,.55f,.06f,0);
+        host.drain();
+        assert host.looks.isEmpty() : "late frame resumed stale pan";
+        pose(105,.59f,.06f,0);
+        host.drain();
+        assert host.looks.size() == 1 : "pan did not recover after stall";
+        host.looks.clear();
+        SystemClock.time += 199;
+        pose(105,.59f,.06f,0);
+        host.drain();
+        assert bar.stop.text.startsWith("AR physical pan") : "brief duplicate paused tracking";
+        SystemClock.time++;
+        pose(105,.59f,.06f,0);
+        host.drain();
+        assert bar.stop.text.startsWith("AR paused") : "frozen feed still labelled active";
+        pose(106,.63f,.06f,0);
+        host.drain();
+        assert bar.stop.text.startsWith("AR physical pan") : "tracking did not resume";
+        assert host.looks.isEmpty() : "duplicate frame bridged a tracking gap";
         bar.hold.send(MotionEvent.ACTION_UP);
-        pose(103,.51f,.06f,0);
+        pose(107,.63f,.06f,0);
         SystemClock.time += 15001;
-        Session.frames.add(new Frame(TrackingState.TRACKING,103,0,0,0));
+        Session.frames.add(new Frame(TrackingState.TRACKING,107,0,0,0));
         assert event().equals("closed") : "idle camera did not time out on frozen frames";
         host.drain();
         assert bar.hold.visibility==View.GONE;

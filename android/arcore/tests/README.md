@@ -7,6 +7,7 @@ The test substitutes a scripted camera and a manually drained UI queue for Andro
 - With the default hold control, two seconds of simulated drift must send nothing. The first pose of each press sets the reference. A 3 cm/s move while held must reach the camera callback. Release, cancellation and a second pointer must drop pending motion. Frozen frames must still end tracking while idle.
 - A 4 cm right, 3 cm up sample at 33 ms must send positive X and negative Y for the displayed route. Locking the horizon must preserve X and suppress Y. Moving in depth alone must produce no pan.
 - Pausing and reacquiring before UI delivery, stopping, losing focus, resizing, stowing or replacing the route must suppress stale motion. Reopening while the old camera update is blocked must wait for teardown.
+- After a 350 ms delivery stall with adjacent sensor timestamps, discard the old position and smoothing remainder. The first fresh pose must be silent and the next deliberate move must pan. Duplicate timestamps at 199 ms and 200 ms check the transition to **AR paused**.
 - Duplicate or backward frame times cannot provide new motion. Fifteen seconds without a fresh pose must end tracking when the frame pump next returns.
 
 ## Repeat on each runner

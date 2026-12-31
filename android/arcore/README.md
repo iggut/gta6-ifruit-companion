@@ -28,7 +28,7 @@ The output is `android/arcore/build/outputs/apk/debug/CompanionArPreview-debug.a
 
 Only the rear camera's display-relative translation from [ARCore poses](https://developers.google.com/ar/reference/java/com/google/ar/core/Camera) contributes to a pan. Companion neither displays the physical camera image nor sends it to the desktop. The game receives ordinary relative aim commands through the existing camera route. Google Play Services for AR processes sensor data on the device under Google's own policies. This project does not enable Cloud Anchors or Geospatial tracking.
 
-A 20 cm movement gives about the same input as a 0.1 radian gyro turn at the selected sensitivity. An anchor keeps adjacent pose measurements in one local coordinate system. A small neutral zone filters tremor. Losing tracking clears deferred movement, and a prolonged loss stops the session. Rotation still uses the regular gyro if enabled. Touch drag and pinch remain available independently. The game controls camera position, roll and zoom steps.
+A 20 cm movement gives about the same input as a 0.1 radian gyro turn at the selected sensitivity. An anchor keeps adjacent pose measurements in one local coordinate system. A small neutral zone filters tremor. If fresh poses stop for 200 ms, the next camera update resets the reference. The first fresh pose sets the new starting point without moving the game camera. Losing tracking clears deferred movement, and a prolonged loss stops the session. Rotation still uses the regular gyro if enabled. Touch drag and pinch remain available independently. The game controls camera position, roll and zoom steps.
 
 Run the motion tests from this directory with only a JDK.
 

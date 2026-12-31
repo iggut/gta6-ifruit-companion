@@ -237,7 +237,15 @@ public final class ArApplication extends Application implements CameraTracking.F
                         if (current != this) return;
                         // A frozen feed can report TRACKING with the same timestamp.
                         long received = SystemClock.elapsedRealtime();
-                        if (received - lastTracking > 15000) return;
+                        long gap = received - lastTracking;
+                        if (gap > 15000) return;
+                        // Sensor timestamps can stay adjacent when delivery stalls.
+                        // Discard both the old position and any smoothed remainder.
+                        if (gap >= 200 && tracking != null) {
+                            setTracking(false);
+                            previous = null;
+                            motion.reset();
+                        }
                         Camera camera = frame.getCamera();
                         if (camera.getTrackingState() == TrackingState.STOPPED) return;
                         if (camera.getTrackingState() != TrackingState.TRACKING
