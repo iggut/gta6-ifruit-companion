@@ -34,8 +34,8 @@ On each desktop, revoking a test pairing closed its socket and rejected its next
 
 Two earlier Android attempts needed a fresh code and left extra records on the disposable desktop. The trigger was not isolated. The Android confirmation check now uses a separate connection and retries an interrupted status read once. A transport test drops the first read and checks that a 403 never retries. A pairing POST is never replayed. The updated preview paired successfully on the first attempt with each runner. If setup still fails, compare the saved references with the desktop list and revoke unused pairings.
 
-The final Android change affected pairing only. The live tests used the updated preview on both runners. Vodka loaded the desktop build from just before the APK was repackaged. PengVIn also ran the rebuilt archive.
+The last change in the parked test affected pairing only. The live tests used the updated preview on both runners. Vodka loaded the desktop build from just before the APK was repackaged. PengVIn also ran the rebuilt archive.
 
 ## Coverage limits
 
-The test covered two upstream phone-kit 0.3.0 examples with the optional Linux renderer. Custom canvases, unrelated mod combinations and native Windows were outside this run. The vehicle was stationary. The REDMAGIC reported no English text-to-speech voice, so audible announcements and turn timing while driving remain unverified. The tests used private pairing links. They did not exercise the handset camera scanner.
+The test covered two upstream phone-kit 0.3.0 examples with the optional Linux renderer. Custom canvases, unrelated mod combinations and native Windows were outside this run. The vehicle was stationary in these checks. [Later driving tests](voice-driving.md) cover movement, rerouting, offline voice playback and the downloaded game map on both hosts. The tests used private pairing links. They did not exercise the handset camera scanner.

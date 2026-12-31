@@ -32,6 +32,8 @@ When the game identifies two upcoming maneuvers, **Then** shows the distance fro
 
 ## Use spoken guidance on Android
 
+See [driving tests on PengVIn and Vodka](voice-driving.md) for example warning distances and playback checks.
+
 1. Set your distance units on the standby dashboard. Open **GPS** and tick **Voice**. You should hear “Spoken guidance enabled.” Check media volume and the phone’s selected audio output if the confirmation is silent.
 2. Set a waypoint and drive toward a turn. Leave the panel open. Guidance starts when the vehicle moves at about 3 km/h or faster. You hear a preview, then a shorter instruction near the junction. Faster driving gives more warning. When the nearest turn is already close, you get the short instruction directly.
 3. Untick **Voice** or close **GPS** to stop. A lost route or expired position stops current directions. Leaving standby or an incoming in-game call closes the panel and turns guidance off.

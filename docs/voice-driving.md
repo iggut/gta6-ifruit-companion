@@ -1,0 +1,35 @@
+# Driving with a downloaded map and spoken guidance
+
+Tested on 31 December 2026 with the [1.1.0 development branch](companion-goals.md), PengVIn on Linux and stock Vodka with VISE under Proton. A REDMAGIC 9 used an isolated Android preview over Wi-Fi. Its separate app ID and signing key kept the installed app and pairings intact.
+
+## Results
+
+Both runs started from independent copies of the same save. Android **Nearby → Food** placed the game waypoint 372 m away in a straight line. The initial route was 662 m, with a left in 61 m followed by another left 18 m later. A test-only VISE script asked the game's AI to drive the truck to the waypoint in live traffic. It steered independently of the companion and took a different road. That exercised rerouting and U-turn guidance. The route length changed during the trip.
+
+| In-game observation | PengVIn | Vodka |
+| --- | ---: | ---: |
+| Peak vehicle speed | 47.8 km/h | 45.2 km/h |
+| First left warning / immediate cue | 62 m / 17 m | 61 m / 16 m |
+| Immediate U-turn cue after rerouting | 33 m | 36 m |
+| First right warning / immediate cue | 146 m / 36 m | 145 m / 35 m |
+| Next distinct right warning | 148 m | 147 m |
+| Arrival cue, rounded | 35 m | 34 m |
+| Stopped distance from pin, rounded | 13 m | 13 m |
+| Completed playback events including voice confirmation | 9 | 8 |
+
+The road data disappeared near the destination on both drives. Android switched to the direct pin and announced arrival within the 35 m threshold. The final distance comes from the game's rounded horizontal waypoint offsets. The phone's media player logged completion for every prompt in these two runs. This confirms the bundled voice playback path. No microphone recorded the speaker and the phone had no local English TTS engine.
+
+## One download per drive
+
+We opened each game's north-up 2D pause map, took a screenshot of the isolated game window and approved a square in desktop setup. Android downloaded and aligned the still while the truck was parked. **Clear PC map** removed the relay copy before either drive began. The phone continued to pan the roads beneath the live route, places and heading arrow. The paired connection remained active for telemetry. No map pixels are in the test fixtures or the shipped packages.
+
+* PengVIn used an 821 × 821 crop set to 681 m. The pin fell outside its north edge. The live diagram continued over the grid.
+* Vodka used a 1037 × 1037 crop set to 834 m. The pin fit but a strip of pause-menu navigation remained visible at the top. The updated client marked the original position with a grey dot instead of a second heading arrow and fitted the view to the image.
+
+These widths depend on game zoom and crop size. For better coverage zoom out inside the game before capturing. A single still covers only the visible area. See [capture and alignment](interactive-gps.md#download-the-game-map-on-android).
+
+## Fixes checked during the drives
+
+An earlier PengVIn run repeated the same right turn after a 1.776 s GPS gap. The app now remembers the junction across a brief outage while cancelling stale audio. The repeat runs on both hosts announced one immediate instruction at that right. A second issue affected fast reroutes. A short preview could be interrupted by the urgent cue. The phone now skips the preview when it has less than two seconds to finish. Vodka went straight to the urgent U-turn. PengVIn slowed enough for both cues to finish. [Regression samples](../android/tests/GpsTest.java) cover both cases.
+
+These driving checks used desktop map support through commit 01413d3 and Android guidance through 2a269b8. The Vodka map check also included the fit and capture-point changes in f971836. They did not exercise Apple hardware, native Windows, prolonged connection loss or automatic map extraction.
