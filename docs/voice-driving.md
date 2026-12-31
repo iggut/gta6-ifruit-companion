@@ -196,3 +196,38 @@ An additional **PengVIn southbound dropped-pin drive** (Nearby Cancel kept `pin=
 * No microphone recorded the room speaker; playback completion and audio-focus pairs confirm the Android audio path, not acoustic loudness or intelligibility.
 * The Fold7 was lockscreen-locked during the build 85 live drives, so live system-TTS drive coverage remains build 84 plus build 85's Android 36 emulator test and Fold7 silent `HandsetSpeech` check.
 * Sample gaps on both runners prevent claims of continuous telemetry delivery throughout every drive.
+
+## Build 86 stale-drive reset and post-arrival pin replacement
+
+When `GpsOverlay.MapView.update(...)` detected a direct waypoint replacement via `GpsPlan.PinTracker`, `receive(...)` immediately called `showDirections(reading)` with the previous pin's `Handset.Drive` before the next `status` packet arrived. If the vehicle was parked inside the 35 m arrival radius, that stale reading could falsely announce `"You have arrived."` for the new pin. Build 86 clears `reading = null` alongside setting `pinResetPending = true` whenever the pin changes.
+
+### Automated verification
+
+* **JVM tests** (`bash android/tests/run.sh`) and signed APK build 86 (`versionCode=86`, SHA-256 `5e3a38a5...`, cert `69a1472f...`): passed.
+* **Android 36 voice emulator** (`IFRUIT_EMULATOR_PORT=5576 IFRUIT_TEST_BUNDLED_APK=1 /usr/bin/python3 android/tests/gps_voice_emulator.py`): paused `status` updates while replacing the pin from `[140, 140]` to `[400, 140]` at `34 m` arrival; confirmed **zero false arrival** while status stayed paused and after resuming far away (`junction=(100, 300)`), then confirmed a second `"You have arrived."` once reaching the new pin (`junction=(8, 26)`).
+* **Android 36 map emulator** (`IFRUIT_EMULATOR_PORT=5578 IFRUIT_TEST_BUNDLED_APK=1 /usr/bin/python3 android/tests/gps_map_emulator.py`): passed with **1 GPS image request**.
+
+### Live REDMAGIC 9 drives over Wi-Fi
+
+Fold7 was actively running another user app, so we used only the unlocked USB-connected REDMAGIC 9 (`NX769J`, build 86 preview APK `com.gta6.ifruit.preview`, `STREAM_MUSIC` unmuted speaker `3/15`, bundled Ogg Opus voice). Both runners used independent save copies, replaced Nearby → Landmark (`[-37, 129]`, 134 m) directly with Nearby → Food (`[74, 365]`, 372 m / 662 m road), drove to arrival (`13.0 m`), and then **directly replaced the Food pin while parked inside 35 m** with a southbound map tap (`[0, -736]`, `743 m` road) without tapping **Clear pin**.
+
+| Observation | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Spoken guidance enabled (rel. to first pin) | −13.23 s / −11.34 s | −3.42 s / −1.56 s |
+| First left preview / immediate | 62 m / 18 m | 61 m / 16 m |
+| Rerouted U-turn (short preview skipped) | 36 m | 35 m |
+| First right preview / immediate | 147 m / 35 m | 149 m / 29 m |
+| Final right preview / immediate (snapped 12 m endpoint) | 148 m / 35 m | 149 m / 39 m |
+| Arrival start / completion (rel. to first pin) | 212.40 s / 213.56 s at 32 m | 143.98 s / 145.11 s at 32 m |
+| Peak vehicle speed | 45.3 km/h | 49.5 km/h |
+| Final straight-line distance to Food pin | 13.0 m | 13.0 m |
+| Bundled cues through arrival / duplicates | 9 / 0 | 9 / 0 |
+| `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` audio-focus requests | 9 (captured pre-turn) | 10 (incl. new route) |
+| Post-arrival replacement to `[0, -736]` (`743 m` road) | 0 false arrivals; armed `Turn left now.` at 11 m | 0 false arrivals; armed `Turn left now.` at 12 m |
+| Largest gap between pinned Food PC samples | 1.542 s (`5.2 m` travel) | 0.810 s (`10.6 m` travel) |
+
+### Limitations
+
+* No microphone recorded the room speaker; playback completion and `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` audio-focus events verify the Android audio path, not room loudness or intelligibility.
+* Fold7 was intentionally untouched during the build 86 pass while the user was actively using it, so live system-TTS drive coverage remains build 84 plus the Android 36 emulator tests.
+* PengVIn again showed a `1.542 s` sample gap near `[-6470.4, 3261.8]`; stock Vodka stayed under `0.810 s` throughout.

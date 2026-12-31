@@ -73,6 +73,7 @@ def exercise(f, port, code, local, apk):
     wait_for(lambda: 'standbySetup' in views())
     end = threading.Event()
     paused = threading.Event()
+    pause_status = threading.Event()
     junction = (0, 0)
     following = "left"
     pin_pos = [140, 140]
@@ -85,7 +86,8 @@ def exercise(f, port, code, local, apk):
             if ahead:
                 f.drive = dict(vehicle=True, distance=min(200, road_after+ahead), bearing=45, vehicle_mps=10,
                                road_m=road_after+ahead, turn='right', turn_m=ahead, then=following, then_m=40)
-            e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+            if not pause_status.is_set():
+                e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
             for path, command in f.events[index:]:
                 index += 1
                 if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
@@ -155,14 +157,24 @@ def exercise(f, port, code, local, apk):
         assert events.count('start ' + arrival) == 1
         assert events.count('start path=bundled cue="Turn right now."') == 1
         print('Arrival survived distance jitter without repeated speech')
-        # Directly replace the pin without clearing it first.
+        # Directly replace the pin while parked at arrival before fresh status arrives.
+        pause_status.set()
         pin_pos = [400, 140]
+        time.sleep(1.5)
+        events = log()
+        assert events.count('start ' + arrival) == 1, 'False arrival on stale drive reading after pin replacement'
+        junction = (100, 300)
+        pause_status.clear()
+        time.sleep(0.8)
+        events = log()
+        assert events.count('start ' + arrival) == 1, 'False arrival after status resumed far from new pin'
+        junction = (8, 26)
         wait_for(lambda: log().count('done ' + arrival) == 2, timeout=12)
         events = log()
         assert events.count('start ' + arrival) == 2
         assert events.count('done ' + arrival) == 2
         assert events.count('start path=bundled cue="Turn right now."') == 1
-        print('Direct pin replacement reset arrival state without clearing the pin')
+        print('Direct pin replacement cleared stale drive reading and reset arrival without clearing the pin')
         print('Two-turn speech, stale cancellation, quiet recovery and single urgent fallback passed')
     finally:
         end.set()

@@ -330,6 +330,7 @@ final class GpsOverlay {
             if (pinTracker.resetNeeded(value.optString("origin", ""), pin, hasOffset,
                     hasOffset ? offset.optInt(0) : 0, hasOffset ? offset.optInt(1) : 0, pinX, pinY)) {
                 pinResetPending = true;
+                reading = null;
             }
             JSONArray line = value.optJSONArray("route");
             route = new int[line == null ? 0 : Math.min(121, line.length()) * 2];
