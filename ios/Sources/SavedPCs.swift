@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+
+struct SavedPC: Codable, Identifiable {
+    let id: UUID
+    var name: String
+    let pairing: Pairing
+}
+
+// Keep selection and credentials together in one device-only Keychain item.
+// Different runners may use the same host, port and even certificate.
+struct SavedPCs: Codable {
+    private(set) var entries: [SavedPC] = []
+    private(set) var selected: UUID?
+
+    var current: Pairing? { entries.first { $0.id == selected }?.pairing }
+
+    mutating func select(_ pairing: Pairing) throws {
+        try pairing.validate()
+        if let match = entries.first(where: { $0.pairing == pairing }) {
+            selected = match.id
+            return
+        }
+        let host = pairing.base.host ?? "PC"
+        var name = host
+        var suffix = 2
+        while entries.contains(where: { $0.name == name }) {
+            name = host + " (\(suffix))"
+            suffix += 1
+        }
+        let pc = SavedPC(id: UUID(), name: name, pairing: pairing)
+        entries.append(pc)
+        selected = pc.id
+    }
+
+    mutating func rename(_ id: UUID, to value: String) throws {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              !name.isEmpty, name.count <= 64,
+              name.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ProtocolError(message: "Choose a name of 1 to 64 characters.")
+        }
+        entries[index].name = name
+    }
+
+    mutating func forget(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+        if selected == id { selected = nil }
+    }
+
+    static func read(_ data: Data) throws -> Self {
+        let decoder = JSONDecoder()
+        if let legacy = try? decoder.decode(Pairing.self, from: data) {
+            var saved = Self()
+            try saved.select(legacy)
+            return saved
+        }
+        let saved = try decoder.decode(Self.self, from: data)
+        guard Set(saved.entries.map(\.id)).count == saved.entries.count,
+              saved.selected == nil || saved.current != nil else {
+            throw ProtocolError(message: "Could not identify the saved PC.")
+        }
+        for pc in saved.entries { try pc.pairing.validate() }
+        return saved
+    }
+}

@@ -3,7 +3,24 @@ import SwiftUI
 import UIKit
 
 @MainActor final class Companion: ObservableObject {
-    @Published var pairing: Pairing? = Vault.standard.load()
+    private let vault: Vault
+    @Published private(set) var saved = SavedPCs()
+    private var loaded = false
+    var pairing: Pairing? { saved.current }
+
+    init(vault: Vault = .standard) {
+        self.vault = vault
+        loadSaved()
+    }
+
+    private func loadSaved() {
+        do {
+            saved = try vault.load()
+            loaded = true
+        } catch {
+            message = "Could not read saved PCs. Unlock this iPhone and try again."
+        }
+    }
     @Published var status: Status?
     @Published var frame: VideoFrame?
     @Published var message = "Disconnected"
@@ -42,19 +59,29 @@ import UIKit
     private var cameraDrag: CameraDrag?
 
     func pair(base: String, token: String, pin: String, link: String) async -> Bool {
+        await checkAndSelect {
+            if !link.isEmpty { return try await API.redeem(PairLink.parse(link)) }
+            let pc = Pairing(base: try Pairing.endpoint(base), token: token, pin: pin)
+            try pc.validate()
+            return pc
+        }
+    }
+
+    func switchPC(_ id: UUID) async -> Bool {
+        guard let pc = saved.entries.first(where: { $0.id == id }) else { return false }
+        return await checkAndSelect { pc.pairing }
+    }
+
+    private func checkAndSelect(_ candidate: () async throws -> Pairing) async -> Bool {
         guard !busy && foreground else { return false }
+        if !loaded { loadSaved() }
+        guard loaded else { return false }
         busy = true
         defer { busy = false }
         disconnect()
         let attempt = connectionID
         do {
-            let p: Pairing
-            if !link.isEmpty {
-                p = try await API.redeem(PairLink.parse(link))
-            } else {
-                p = Pairing(base: try Pairing.endpoint(base), token: token, pin: pin)
-                try p.validate()
-            }
+            let p = try await candidate()
             let check = API(p)
             do { _ = try await check.status() }
             catch let error as URLError where [.networkConnectionLost, .timedOut].contains(error.code) {
@@ -62,8 +89,10 @@ import UIKit
                 _ = try await check.status()
             }
             guard attempt == connectionID, foreground, !Task.isCancelled else { return false }
-            try Vault.standard.save(p)
-            pairing = p
+            var next = saved
+            try next.select(p)
+            try vault.save(next)
+            saved = next
             connect()
             return true
         } catch {
@@ -139,6 +168,7 @@ import UIKit
         video=v;do{try v.start(p)}catch{video=nil}
     }
     func setForeground(_ active: Bool, settingsOpen: Bool) {
+        if active && !loaded { loadSaved() }
         switch lifecycle.update(active: active, paired: pairing != nil, connected: connected,
                                 settingsOpen: settingsOpen, busy: busy) {
         case .suspend: suspendTransport()
@@ -272,7 +302,19 @@ import UIKit
         notice = nil
         lastNotice = 0
     }
-    func forget(){disconnect();Vault.standard.clear();pairing=nil}
+    func editPC(_ id: UUID, name: String?) {
+        guard loaded, !busy, saved.entries.contains(where: { $0.id == id }) else { return }
+        do {
+            var next = saved
+            if let name { try next.rename(id, to: name) }
+            else { next.forget(id) }
+            try vault.save(next)
+            if next.selected != saved.selected { disconnect() }
+            saved = next
+        } catch {
+            message = (error as? ProtocolError)?.message ?? "Could not update saved PCs."
+        }
+    }
     func button(_ btn:String){
         guard ready,let s=status,!(s.back_only == true && btn != "B") else{return}
         // MVP: common navigation only, no unscoped gamepad commands.

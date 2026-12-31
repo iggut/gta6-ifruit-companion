@@ -118,9 +118,16 @@ struct Vault {
                  kSecAttrAccount as String: "pairing"]
     }
 
-    func save(_ pairing: Pairing) throws {
-        try pairing.validate()
-        let data = try JSONEncoder().encode(pairing)
+    func save(_ saved: SavedPCs) throws {
+        if saved.entries.isEmpty {
+            try clear()
+            return
+        }
+        try write(JSONEncoder().encode(saved))
+    }
+
+    func write(_ data: Data) throws {
+        _ = try SavedPCs.read(data)
         let changes = [kSecValueData as String: data]
         let updated = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
         if updated == errSecItemNotFound {
@@ -135,19 +142,25 @@ struct Vault {
         }
     }
 
-    func load() -> Pairing? {
+    func load() throws -> SavedPCs {
         var lookup = query
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let pairing = try? JSONDecoder().decode(Pairing.self, from: data),
-              (try? pairing.validate()) != nil else { return nil }
-        return pairing
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecItemNotFound { return SavedPCs() }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw ProtocolError(message: "Could not read saved PCs. Unlock this iPhone and try again.")
+        }
+        return try SavedPCs.read(data)
     }
 
-    func clear() { SecItemDelete(query as CFDictionary) }
+    func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ProtocolError(message: "Could not remove the saved pairing.")
+        }
+    }
 }
 
 struct VideoFrame {

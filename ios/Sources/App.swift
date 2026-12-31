@@ -266,18 +266,17 @@ struct RootView: View {
                 } header: {
                     Text("Pair a PC")
                 } footer: {
-                    Text("Pair only with your own PC. Confirm the address before continuing. The saved pairing is replaced only after a successful check.")
+                    Text("Pair only with your own PC. Confirm the address before continuing. Each new pairing is saved after the connection check.")
                 }
-                if let p = model.pairing {
-                    Section("Saved PC") {
-                        Text(p.base.absoluteString)
-                        if let reference = p.reference {
-                            LabeledContent("Device reference", value: reference)
+                if !model.saved.entries.isEmpty {
+                    Section {
+                        ForEach(model.saved.entries) { pc in
+                            SavedPCRow(pc: pc, setup: $setup)
                         }
-                        Button("Reconnect") { model.connect(); setup = false }
-                        Button("Forget this PC", role: .destructive) { model.forget() }
-                        Text("Forget removes the saved pairing from this iPhone. Revoke its access from Paired devices on the PC.")
-                            .font(.caption).foregroundStyle(.secondary)
+                    } header: {
+                        Text("Saved PCs")
+                    } footer: {
+                        Text("Forget removes only this iPhone’s copy. Revoke access in Paired devices on the PC.")
                     }
                 }
                 Section("Phone") {
@@ -302,6 +301,55 @@ struct RootView: View {
                 }
             }
             .interactiveDismissDisabled(model.busy)
+        }
+    }
+}
+
+private struct SavedPCRow: View {
+    @EnvironmentObject var model: Companion
+    let pc: SavedPC
+    @Binding var setup: Bool
+    @State private var name = ""
+    @State private var editing = false
+    @State private var forgetting = false
+
+    var body: some View {
+        let current = model.saved.selected == pc.id
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(pc.name).font(.headline)
+                if current { Label("Selected", systemImage: "checkmark").font(.caption) }
+            }
+            Text(pc.pairing.base.absoluteString).font(.caption.monospaced())
+            if pc.pairing.base.scheme == "http" {
+                Label("Unencrypted", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if let reference = pc.pairing.reference {
+                LabeledContent("Device reference", value: reference)
+            }
+            HStack(spacing: 20) {
+                Button(current ? "Reconnect" : "Connect") {
+                    Task {
+                        if await model.switchPC(pc.id) { setup = false }
+                    }
+                }
+                Button("Rename") {
+                    name = pc.name
+                    editing = true
+                }
+                Button("Forget", role: .destructive) { forgetting = true }
+            }
+            .buttonStyle(.borderless)
+        }
+        .alert("Rename PC", isPresented: $editing) {
+            TextField("PC name", text: $name)
+            Button("Save") { model.editPC(pc.id, name: name) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Forget " + pc.name + " on this iPhone?",
+                            isPresented: $forgetting, titleVisibility: .visible) {
+            Button("Forget", role: .destructive) { model.editPC(pc.id, name: nil) }
+            Button("Cancel", role: .cancel) {}
         }
     }
 }

@@ -46,27 +46,44 @@ final class AppleTransportTests: XCTestCase {
         XCTAssertFalse(RelayDelegate.verify(trust: try trust(firstLeaf), host: "192.168.2.2", fingerprint: firstPin))
     }
 
-    func testKeychainPersistsReplacesAndForgetsOnlyItsOwnPairing() throws {
+    func testKeychainMigratesAndForgetsOnlyTheSelectedProfile() throws {
         let service = "com.gta6.ifruit.ios.tests." + UUID().uuidString
         let store = Vault(service: service)
         let other = Vault(service: service + ".other")
-        defer { store.clear(); other.clear() }
+        defer { try? store.clear(); try? other.clear() }
         var pc = Pairing(base: try Pairing.endpoint("https://192.168.2.1:9768"),
                          token: String(repeating: "a", count: 32), pin: "0123",
                          certificate: firstPin, deviceID: String(repeating: "e", count: 24))
-        try store.save(pc)
-        try other.save(pc)
-        XCTAssertEqual(Vault(service: service).load(), pc)
+        // Legacy single-pairing data must remain available after an update.
+        let legacy = try JSONEncoder().encode(pc)
+        try store.write(legacy)
+        try other.write(legacy)
+        var saved = try store.load()
+        XCTAssertTrue(saved.current == pc)
+        let first = try XCTUnwrap(saved.selected)
+        try saved.rename(first, to: "PengVIn")
         pc.certificate = secondPin
-        try store.save(pc)
-        XCTAssertEqual(Vault(service: service).load(), pc)
+        try saved.select(pc)
+        let second = try XCTUnwrap(saved.selected)
+        XCTAssertNotEqual(first, second)
+        try saved.rename(second, to: "Vodka")
+        try store.save(saved)
+        let reader = Vault(service: service)
+        saved = try reader.load()
+        XCTAssertTrue(saved.current == pc)
+        XCTAssertEqual(saved.entries.map(\.name), ["PengVIn", "Vodka"])
         var invalid = pc
         invalid.token = ""
-        XCTAssertThrowsError(try store.save(invalid))
-        XCTAssertEqual(store.load(), pc)
-        store.clear()
-        XCTAssertNil(Vault(service: service).load())
-        XCTAssertEqual(other.load()?.certificate, firstPin)
+        XCTAssertThrowsError(try store.write(JSONEncoder().encode(invalid)))
+        XCTAssertTrue(try store.load().current == pc)
+        saved.forget(second)
+        try store.save(saved)
+        XCTAssertNil(try reader.load().selected)
+        XCTAssertEqual(try reader.load().entries.map(\.name), ["PengVIn"])
+        saved.forget(first)
+        try store.save(saved)
+        XCTAssertTrue(try reader.load().entries.isEmpty)
+        XCTAssertEqual(try other.load().current?.certificate, firstPin)
     }
 
     func testAllPhoneCuesCanBeDecodedFromAppBundle() throws {

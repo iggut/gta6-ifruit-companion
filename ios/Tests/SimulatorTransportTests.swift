@@ -83,13 +83,26 @@ final class SimulatorTransportTests: XCTestCase {
 
     @MainActor
     private func checkLifecycle(_ primary: Pairing, peer: Pairing, fixture: Fixture) async throws {
-        let first = Companion()
-        let other = Companion()
+        let store = Vault(service: "com.gta6.ifruit.tests." + UUID().uuidString)
+        let peerStore = Vault(service: "com.gta6.ifruit.tests." + UUID().uuidString)
+        defer { try? store.clear(); try? peerStore.clear() }
+        var saved = SavedPCs()
+        try saved.select(primary)
+        let primaryID = try XCTUnwrap(saved.selected)
+        try store.save(saved)
+        try saved.select(peer)
+        let peerID = try XCTUnwrap(saved.selected)
+        try saved.select(primary)
+        try peerStore.save(saved)
+        let first = Companion(vault: store)
+        let other = Companion(vault: peerStore)
         defer { first.disconnect(); other.disconnect() }
-        first.pairing = primary
-        other.pairing = peer
         first.setForeground(true, settingsOpen: false)
-        other.setForeground(true, settingsOpen: false)
+        other.setForeground(true, settingsOpen: true)
+        XCTAssertEqual(other.saved.selected, primaryID)
+        let switched = await other.switchPC(peerID)
+        XCTAssertTrue(switched)
+        XCTAssertEqual(try peerStore.load().selected, peerID)
         try await waitFor { first.ready && other.ready }
         first.setForeground(false, settingsOpen: false)
         XCTAssertFalse(first.connected)
@@ -114,6 +127,17 @@ final class SimulatorTransportTests: XCTestCase {
         XCTAssertEqual(other.frame?.route, 42)
         let status = try await API(peer).status()
         XCTAssertTrue(status.ready)
+        let rejected = await other.switchPC(primaryID)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(other.saved.selected, peerID)
+        XCTAssertEqual(try peerStore.load().selected, peerID)
+        XCTAssertNil(other.frame)
+        let restored = await other.switchPC(peerID)
+        XCTAssertTrue(restored)
+        try await waitFor { other.ready }
+        other.editPC(primaryID, name: nil)
+        XCTAssertTrue(other.ready)
+        XCTAssertEqual(try peerStore.load().entries.map(\.id), [peerID])
         try await fixture.revoke(peer)
         try await waitFor { !other.connected }
         XCTAssertNil(other.frame)
