@@ -48,6 +48,21 @@ public class ShareFramesTest {
             ShareFrames.pack(src, 13, 2, 2, packed);
             throw new AssertionError("truncated row");
         } catch (IllegalArgumentException expected) {}
+        // Separate position/limit calls must not mutate the encoder's buffer on Android.
+        ByteBuffer input = ByteBuffer.allocateDirect(24);
+        for (int i = 0; i < input.capacity(); i++) input.put((byte)i);
+        input.position(3);
+        input.limit(23);
+        ByteBuffer plane = input.asReadOnlyBuffer();
+        for (int stride : new int[]{8, 12}) {
+            ShareFrames.pack(plane, stride, 2, 2, packed);
+            if (plane.position() != 3 || plane.limit() != 23 || packed.remaining() != 16)
+                throw new AssertionError("frame packing changed input bounds");
+            for (int i = 0; i < 16; i++) {
+                int expected = 3 + (i / 8)*stride + i%8;
+                if (packed.get(i) != expected) throw new AssertionError("row offset changed");
+            }
+        }
         System.out.println("Screen sharing frame layout, motion and heartbeat passed");
     }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <application android:name=".ArApplication" android:label="iFruit AR preview"
+        tools:replace="android:label">
+        <meta-data android:name="com.google.ar.core" android:value="optional"/>
+        <activity android:name=".IncomingCallActivity" android:taskAffinity="${applicationId}.incoming"
+            tools:replace="android:taskAffinity"/>
+    </application>
+</manifest>

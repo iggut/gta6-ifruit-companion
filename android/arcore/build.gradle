@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+}
+
+android {
+    namespace 'com.gta6.ifruit'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.gta6.ifruit.arpreview'
+        minSdk 29
+        targetSdk 34
+    }
+    sourceSets {
+        main {
+            manifest.srcFile '../AndroidManifest.xml'
+            java.srcDir '../src'
+            res.srcDir '../res'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    debugImplementation 'com.google.ar:core:1.58.0'
+}

@@ -33,11 +33,14 @@ final class ShareFrames {
         ByteBuffer pixels = source.duplicate();
         packed.clear();
         if (stride == row) {
-            packed.put(pixels.limit(pixels.position() + row * height));
+            pixels.limit(pixels.position() + row * height);
+            packed.put(pixels);
         } else {
             for (int y = 0; y < height; ++y) {
                 int start = source.position() + y * stride;
-                packed.put(pixels.limit(start + row).position(start));
+                pixels.limit(start + row);
+                pixels.position(start);
+                packed.put(pixels);
             }
         }
         packed.flip();

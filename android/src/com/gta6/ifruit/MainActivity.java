@@ -454,7 +454,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return true;
         });
         cameraBar = findViewById(R.id.cameraBar);
-        cameraTools = new CameraTools(prefs, screen, cameraBar);
+        cameraTools = new CameraTools(this, prefs, screen, cameraBar, (right, up) -> {
+            if (!resumed || !cameraMode || !canTouch() || !hasWindowFocus()) return;
+            // A 20 cm lean gives the same input as about 0.1 rad of gyro pan.
+            float scale = .5f * GYRO_PX_PER_RAD * gyroGain;
+            enqueueLook(right * scale, prefs.getBoolean("camera_lock", false) ? 0 : -up * scale, now());
+        });
         record = findViewById(R.id.camRecord);
         copyStatus = findViewById(R.id.camCopyStatus);
         review = findViewById(R.id.camReview);
@@ -751,6 +756,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (cameraTools != null) cameraTools.focus(focused);
         appGeneration++;
         if (focused) noteAppDisplay(getResources().getConfiguration().orientation, false);
         else appDisplay = -1;

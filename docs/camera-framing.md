@@ -26,3 +26,7 @@ Choose **Rule of thirds**, **Golden ratio** or **Center cross** for a guide over
 Run `bash android/tests/run.sh` for the motion and viewport tests. These simulate hand tremor and a deliberate pan at five sampling rates, check the original Steady response, reset motion after a sensor gap, and check the fit and hit bounds on tall and wide screens.
 
 For a live check on each runner, use a stationary landmark. Start a slow pan, lift the phone slightly and verify that Horizon lock prevents the gyro from changing the angle vertically. Compare the three filters after the pan stops. Check that a guide divides the actual square rather than the whole device. Hide controls, drag and pinch, restore with Back and then try a single tap. With the volume shortcuts enabled, check that taking a photo and starting a video each restore their controls. Reopen Camera after leaving it and verify that the controls are back. Check the saved clip for unwanted guide lines.
+
+## Optional ARCore preview
+
+The [separate Android build](../android/arcore/README.md) can use the real phone camera to steer a pan when you lean left, right, up or down. The standard app uses no camera permission. The preview needs a supported Android device, explicit permission and a fresh opt-in from Camera Pro. Physical movement maps to existing aim controls. It cannot move the in-game camera to a new position.

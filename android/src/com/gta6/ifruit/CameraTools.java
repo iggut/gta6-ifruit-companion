@@ -1,5 +1,6 @@
 package com.gta6.ifruit;
 
+import android.app.Activity;
 import android.content.SharedPreferences;
 import android.view.MotionEvent;
 import android.view.View;
@@ -19,13 +20,17 @@ final class CameraTools {
     private final PhoneScreen screen;
     private final View[] rows;
     private final int slop;
+    private final CameraTracking tracking;
     final CameraMotion motion = new CameraMotion();
     private boolean clean, tap;
     private float downX, downY;
     private long epoch;
 
-    CameraTools(SharedPreferences prefs, PhoneScreen screen, LinearLayout bar) {
+    CameraTools(Activity host, SharedPreferences prefs, PhoneScreen screen, LinearLayout bar,
+                CameraTracking.Pan pan) {
         this.prefs = prefs;
+        tracking = host.getApplication() instanceof CameraTracking.Factory
+                ? ((CameraTracking.Factory) host.getApplication()).create(host, bar, pan) : null;
         this.screen = screen;
         rows = new View[] {(View) bar.findViewById(R.id.camPhoto).getParent(),
                 (View) bar.findViewById(R.id.camGyro).getParent(),
@@ -44,7 +49,12 @@ final class CameraTools {
         return value >= 0 && value < CameraGuides.LABELS.length ? value : 0;
     }
 
+    void focus(boolean focused) {
+        if (tracking != null) tracking.focus(focused);
+    }
+
     void route(boolean active) {
+        if (tracking != null) tracking.stop();
         epoch++;
         restore();
         motion.set(profile(), prefs.getBoolean("camera_lock", false));
@@ -84,13 +94,14 @@ final class CameraTools {
         final ScrollView scroll;
         private final long opened = epoch;
         private final Spinner profileChoice, guideChoice;
-        private final CheckBox pitch, hide;
+        private final CheckBox pitch, hide, physical;
         Options(LinearLayout box, boolean allowClean) {
             profileChoice = choose(box, "Gyro stabilization", PROFILES, profile());
             pitch = toggle(box, "Horizon lock · hold tilt while panning", prefs.getBoolean("camera_lock", false));
             guideChoice = choose(box, "Framing guides", CameraGuides.LABELS, guide());
             hide = toggle(box, "Hide controls · tap or Back to restore", false);
             hide.setEnabled(allowClean);
+            physical = tracking == null ? null : tracking.addOption(box);
             scroll = new ScrollView(box.getContext());
             scroll.addView(box);
         }
@@ -111,6 +122,7 @@ final class CameraTools {
                         Toast.LENGTH_SHORT).show();
             }
             screen.cameraView(grid, clean);
+            if (physical != null && physical.isChecked()) tracking.request();
         }
     }
 

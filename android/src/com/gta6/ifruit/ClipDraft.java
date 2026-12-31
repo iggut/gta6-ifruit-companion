@@ -49,7 +49,9 @@ final class ClipDraft {
             if (!ready || size <= 0 || size > LIMIT || pts <= last || (count == 0 && (!sync || pts != 0)))
                 throw new IOException("Invalid video sample");
             if (buffer.length < size) buffer = new byte[Math.min(LIMIT, size * 2)];
-            src.duplicate().position(offset).get(buffer, 0, size);
+            ByteBuffer sample = src.duplicate();
+            sample.position(offset);
+            sample.get(buffer, 0, size);
             out.writeInt(sync ? -size : size);
             out.writeLong(pts);
             out.write(buffer, 0, size);
