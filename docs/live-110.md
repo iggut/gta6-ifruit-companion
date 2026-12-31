@@ -196,6 +196,17 @@ On 31 December 2026 we re-ran the everyday controls, privacy, sharing and notifi
 
 Personal notification forwarding access and live physical Quick Settings sharing stops remain unverified on user handsets to avoid granting broad notification access or capturing personal screens without an explicit user session.
 
+### Build 86 everyday controls, privacy and alerts
+
+On 31 December 2026 we re-verified everyday controls, sharing privacy and opt-in notification forwarding on build 86 (Fold7 was left untouched throughout this pass):
+
+* **Native relay, setup and stop race**: `python3 scripts/test-native.py --packaged`, `python3 scripts/test-setup.py` and `go test -race -run '^TestAndroidStopDuringUpload$' .` (`ok 1.206s`) all passed.
+* **Android 36 emulator suites**: `share_emulator.py` (Quick Settings stop, power-report exclusion, pairing/upgrade/paste), `phone_alert_emulator.py` (explicit grant/select, content-free signal, revocation/leave/duplicate suppression) and `handset_emulator.py` (8 Hz stabilization `137.7` vs `595.2` unstabilized, 3 locked calls, private message ordering/dismissal/restoration) all passed.
+* **Physical message cards**: `bash android/tests/message-cards/run.sh` passed on **REDMAGIC 9** (`NX769J`, `INSTRUMENTATION_CODE: -1`).
+* **Live in-game privacy stop and notification tip**: Because host `MemAvailable` was `11.67 GiB` idle with `70 MiB` free swap—leaving `3.47–3.76 GiB` once either game loaded while a `swangle` Android 36 AVD required `3.9 GiB`—we ran the live in-game checks with a paired pinned-TLS/WebSocket client rather than running a concurrent AVD. On both **PengVIn** and **stock Vodka under Proton** with `ifruit_phone_alerts.luau` loaded, `/api/status` exposed `phone_alert: true` in standby, a WebSocket `{"t":"phone_alert"}` displayed the generic **Phone notification** tip with no content, an immediate duplicate stayed suppressed and the tip cleared cleanly afterward. Opening the in-game **Android** tile displayed four `512×1024` checkerboard frames; `POST /api/share/stop` returned HTTP `204` in `2.9 ms` (PengVIn) and `8.0 ms` (stock Vodka), and both runners returned the in-game tile to **Ready to share** by `0.5 s` and stayed idle at `2.5 s`. Test pairings were revoked afterward.
+
+Personal notification access and live physical Quick Settings sharing stops remain unverified on user handsets.
+
 ### Physical Android message cards
 
 The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card check](../android/tests/message-cards/run.sh). The test posted synthetic, interleaved messages for two contacts. It checked line order, separate and stable notification tags, private visibility metadata and a positive expiry of at most two minutes. After cancelling one card, the next message from that sender started a new history while the other contact kept its messages. Adding more lines trimmed the oldest messages across both contacts and removed the empty card at the eight-message limit.
