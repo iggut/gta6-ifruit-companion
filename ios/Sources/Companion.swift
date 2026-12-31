@@ -316,9 +316,7 @@ import UIKit
         }
     }
     func button(_ btn:String){
-        guard ready,let s=status,!(s.back_only == true && btn != "B") else{return}
-        // MVP: common navigation only, no unscoped gamepad commands.
-        guard ["UP","DOWN","LEFT","RIGHT","A","B"].contains(btn) else{return}
+        guard ready,let s=status,s.allowsButton(btn) else{return}
         call("/api/input",["btn":btn,"ms":"55"],route:s.route);if vibrationEnabled { UISelectionFeedbackGenerator().selectionChanged() }
     }
     func camera(_ action:String){ guard ready,let s=status,s.camera==true,["take","selfie","light","zoom_in","zoom_out","exit"].contains(action) else{return};call("/api/camera",["action":action],route:s.route) }

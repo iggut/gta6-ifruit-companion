@@ -157,6 +157,10 @@ struct RootView: View {
                 HStack { control("minus.magnifyingglass","Zoom −"){model.camera("zoom_out")};control("camera.shutter.button","Photo"){model.camera("take")};control("plus.magnifyingglass","Zoom +"){model.camera("zoom_in")};control("arrow.triangle.2.circlepath.camera","Selfie"){model.camera("selfie")} }.disabled(!model.ready)
             } else if model.phoneCall==nil && model.status?.phone_visible==true {
                 HStack(spacing:8){control("chevron.left","Left"){model.button("LEFT")};control("chevron.up","Up"){model.button("UP")};control("checkmark.circle","Select"){model.button("A")};control("chevron.down","Down"){model.button("DOWN")};control("chevron.right","Right"){model.button("RIGHT")}}.disabled(!model.ready)
+                if model.status?.canPage == true {
+                    let pages = model.status?.swipe_pages == true
+                    HStack(spacing:12){control("chevron.backward.2",pages ? "Previous page" : "LB"){model.button("LB")};control("chevron.forward.2",pages ? "Next page" : "RB"){model.button("RB")}}.disabled(!model.ready)
+                }
             }
             if model.connected && model.phoneCall==nil { HStack{Button {model.button("B")}label:{Label("Back",systemImage:"arrow.uturn.backward")}.disabled(!model.ready);Spacer();Button {model.stow()}label:{Label("Stow",systemImage:"lock.fill")}}.buttonStyle(.bordered).padding(.horizontal,18) }
     }

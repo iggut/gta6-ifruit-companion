@@ -2,7 +2,7 @@
 
 The [native iPhone client](../ios/) targets iOS 17 and newer. It connects to the same desktop relay as Android on PengVIn and stock Vodka. It is experimental. This repository contains source and tests. There is no signed iPhone download for this version.
 
-The client supports a live view of iFruit, portrait touch, camera controls, a left-edge Back gesture and foreground call controls, sounds and alerts when the game provides them. Only a picture matching the current input route can receive taps. If a page shows **View only**, use the game controls.
+The client supports a live view of iFruit, portrait touch, camera controls, page controls (`LB`/`RB` or Previous/Next when the game advertises `swipe_pages`), a left-edge Back gesture and foreground call controls, sounds and alerts when the game provides them. Only a picture matching the current input route can receive taps. If a page shows **View only**, use the game controls.
 
 ## Build on macOS
 

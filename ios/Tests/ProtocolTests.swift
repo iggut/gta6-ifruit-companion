@@ -29,4 +29,32 @@ final class ProtocolTests:XCTestCase {
         let noRoute=Data("{\"phone_visible\":true,\"game_hooked\":true}".utf8)
         XCTAssertFalse(try JSONDecoder().decode(Status.self,from:noRoute).ready)
     }
+    func testPagingButtonsAndBackOnly() throws {
+        func decode(_ json: String) throws -> Status {
+            try JSONDecoder().decode(Status.self, from: Data(json.utf8))
+        }
+        let swipe = try decode("{\"swipe_pages\":true}")
+        XCTAssertTrue(swipe.canPage)
+        XCTAssertTrue(swipe.allowsButton("LB"))
+        XCTAssertTrue(swipe.allowsButton("RB"))
+        XCTAssertFalse(swipe.allowsButton("X"))
+
+        let menu = try decode("{\"menu_touch\":true,\"tap_select\":false,\"app_controls\":0}")
+        XCTAssertTrue(menu.canPage)
+        XCTAssertTrue(menu.allowsButton("LB"))
+        XCTAssertTrue(menu.allowsButton("RB"))
+
+        let tapSelect = try decode("{\"menu_touch\":true,\"tap_select\":true,\"app_controls\":0}")
+        XCTAssertFalse(tapSelect.canPage)
+        XCTAssertFalse(tapSelect.allowsButton("LB"))
+
+        let appControls = try decode("{\"menu_touch\":true,\"tap_select\":false,\"app_controls\":2}")
+        XCTAssertFalse(appControls.canPage)
+        XCTAssertFalse(appControls.allowsButton("RB"))
+
+        let backOnly = try decode("{\"swipe_pages\":true,\"back_only\":true}")
+        XCTAssertTrue(backOnly.allowsButton("B"))
+        XCTAssertFalse(backOnly.allowsButton("A"))
+        XCTAssertFalse(backOnly.allowsButton("LB"))
+    }
 }

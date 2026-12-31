@@ -172,6 +172,8 @@ struct PairLink: Equatable {
 
 struct Status: Decodable {
     let phone_visible, game_hooked, viewer, stowing, touch, view_only, scoped_input, frame_routes, camera, menu_touch, managed_app, back_only, landscape: Bool?
+    let swipe_pages, tap_select: Bool?
+    let app_controls: Int?
     let standby_notices, ws, call_handoff, confirm_touch: Bool?
     let ended_call_id: Int?
     let route_id: UInt32?
@@ -179,6 +181,15 @@ struct Status: Decodable {
     struct Notice: Decodable { let id: Int; let kind: String; let name: String; let body: String? }
     var route: UInt32 { route_id ?? 0 }
     var ready: Bool { phone_visible == true && game_hooked == true && viewer != false && stowing != true && view_only != true && scoped_input == true && frame_routes == true && route > 0 }
+    var canPage: Bool { swipe_pages == true || (menu_touch == true && tap_select != true && (app_controls ?? 0) == 0) }
+    func allowsButton(_ btn: String) -> Bool {
+        if back_only == true { return btn == "B" }
+        switch btn {
+        case "UP", "DOWN", "LEFT", "RIGHT", "A", "B": return true
+        case "LB", "RB": return canPage
+        default: return false
+        }
+    }
 }
 
 // Native host includes a stamped JPEG APP15 marker. Match the displayed frame to
