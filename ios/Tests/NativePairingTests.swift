@@ -84,5 +84,10 @@ final class NativePairingTests: XCTestCase {
         invalid.pin = "0001"
         invalid.certificate = certificateHex
         XCTAssertThrowsError(try invalid.validate())
+        let tailnet = "ifruit://pair?cert=\(certificateHex)&code=\(code)&host=https%3A%2F%2Fgame.home.ts.net%3A8768"
+        XCTAssertThrowsError(try PairLink.parse(tailnet))
+        let tailnetURL = try Pairing.endpoint("https://game.home.ts.net:8768")
+        XCTAssertNoThrow(try Pairing(base: tailnetURL, token: token, pin: pin, certificate: nil).validate())
+        XCTAssertThrowsError(try Pairing(base: tailnetURL, token: token, pin: pin, certificate: certificateHex).validate())
     }
 }

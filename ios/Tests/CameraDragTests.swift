@@ -37,4 +37,35 @@ final class CameraDragTests: XCTestCase {
         drag = CameraDrag(start: CGPoint(x: 0.5, y: 0.25))
         XCTAssertEqual(drag.move(to: CGPoint(x: 0.5, y: 0.5), now: 1.02, end: false)?.dy, 256)
     }
+
+    func testCameraZoomStepsAndRejectsInvalidScale() {
+        var zoom = CameraZoom()
+        for bad in [0.0, -1.0, .nan, .infinity] {
+            XCTAssertNil(zoom.update(scale: bad))
+        }
+        XCTAssertNil(zoom.update(scale: 1.1))
+        XCTAssertEqual(zoom.update(scale: 1.2), "zoom_in")
+        XCTAssertEqual(zoom.update(scale: 1.45), "zoom_in")
+        XCTAssertEqual(zoom.update(scale: 1.0), "zoom_out")
+        zoom.reset()
+        XCTAssertNil(zoom.update(scale: 1.1))
+        XCTAssertEqual(zoom.update(scale: 0.8), "zoom_out")
+    }
+
+    func testCameraGuideGeometry() {
+        XCTAssertEqual(CameraGuide.allCases.map(\.label),
+                       ["None", "Rule of thirds", "Center cross", "Golden ratio"])
+        XCTAssertEqual(CameraGuide.allCases.map { $0.lines.count }, [0, 4, 2, 4])
+        for guide in CameraGuide.allCases {
+            for line in guide.lines {
+                XCTAssertTrue((0.0...1.0).contains(line.x1))
+                XCTAssertTrue((0.0...1.0).contains(line.y1))
+                XCTAssertTrue((0.0...1.0).contains(line.x2))
+                XCTAssertTrue((0.0...1.0).contains(line.y2))
+            }
+        }
+        let goldenX = CameraGuide.golden.lines.filter { $0.x1 == $0.x2 }.map(\.x1)
+        XCTAssertEqual(goldenX.count, 2)
+        XCTAssertEqual(goldenX[0] + goldenX[1], 1.0, accuracy: 0.000001)
+    }
 }

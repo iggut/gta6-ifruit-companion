@@ -2,7 +2,7 @@
 
 The [native iPhone client](../ios/) targets iOS 17 and newer. It connects to the same desktop relay as Android on PengVIn and stock Vodka. It is experimental. This repository contains source and tests. There is no signed iPhone download for this version.
 
-The client supports a live view of iFruit, portrait touch, camera controls, page controls (`LB`/`RB` or Previous/Next when the game advertises `swipe_pages`), a left-edge Back gesture and foreground call controls, sounds and alerts when the game provides them. Only a picture matching the current input route can receive taps. If a page shows **View only**, use the game controls.
+The client supports a live view of iFruit, portrait touch, camera controls (`Zoom −`, `Photo`, `Zoom +`, `Selfie`, `Light`), pinch zoom, local framing guides (None, Rule of thirds, Center cross, Golden ratio in **Settings → Phone**), page controls (`LB`/`RB` or Previous/Next when the game advertises `swipe_pages`), a left-edge Back gesture and foreground call controls, sounds and alerts when the game provides them. Only a picture matching the current input route can receive taps. If a page shows **View only**, use the game controls.
 
 ## Build on macOS
 
@@ -38,7 +38,7 @@ After a certificate change, generate a fresh native code and review the new addr
 
 The older browser link ending in `/setup#…` and manual token/PIN entry are available for compatible relays. HTTP mode sends data unencrypted. Use it only on a trusted network. HTTPS browser links require a certificate the system trusts. For a PC using the built-in self-signed certificate, use **Pair Android securely**. Current native pairings are private to each device. Manual credentials are shared and cannot be revoked individually.
 
-Supported addresses include private IPv4, Tailscale IPv4 and HTTPS tailnet names under `.ts.net`. The relay must support authenticated WebSockets and route-stamped frames for interactive control. Available calls depend on the game and installed mods. Background call notifications, landscape gestures, Android screen sharing, interactive GPS and Camera Pro motion controls are outside this initial iPhone port.
+Supported addresses include private IPv4, Tailscale IPv4 and HTTPS tailnet names under `.ts.net`. Pinned self-signed certificates (`cert=`) are accepted only for private/Tailscale IPv4 addresses, matching Android; HTTPS `.ts.net` names use system-trusted certificates. The relay must support authenticated WebSockets and route-stamped frames for interactive control. Available calls depend on the game and installed mods. Background call notifications, landscape gestures, Android screen sharing, interactive GPS and Camera Pro gyro/ARCore motion controls are outside this initial iPhone port.
 
 ## Verification
 

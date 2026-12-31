@@ -76,7 +76,7 @@ struct Pairing: Codable, Equatable {
         _ = try Self.endpoint(base.absoluteString, exact: true)
         guard Self.credential(token), token.count >= 16, Self.credential(pin),
               deviceID.map({ lowerHex($0, count: 24) }) ?? true,
-              certificate.map({ base.scheme == "https" && lowerHex($0, count: 64) }) ?? true else {
+              certificate.map({ base.scheme == "https" && Self.privateHost(base.host ?? "") && lowerHex($0, count: 64) }) ?? true else {
             throw ProtocolError(message: "Invalid pairing. Generate a fresh code on your PC.")
         }
     }
@@ -131,7 +131,7 @@ struct PairLink: Equatable {
             base = try Pairing.endpoint(target, exact: true)
             code = ticket
             if let fingerprint = fields["cert"] {
-                guard base.scheme == "https", lowerHex(fingerprint, count: 64) else { throw invalid }
+                guard base.scheme == "https", Pairing.privateHost(base.host ?? ""), lowerHex(fingerprint, count: 64) else { throw invalid }
                 certificate = fingerprint
             }
         } else if c.path == "/setup", c.query == nil, let ticket = c.fragment,

@@ -25,8 +25,11 @@ struct RootView: View {
         return !manual || (!token.isEmpty && !pin.isEmpty)
     }
     @AppStorage("immersivePhone") private var immersivePhone = true
+    @AppStorage("cameraGuide") private var cameraGuideRaw = 0
     @State private var controlsExpanded = false
     @State private var edgeSwipe: PhoneEdgeSwipe?
+    @State private var cameraZoom = CameraZoom()
+    private var cameraGuide: CameraGuide { CameraGuide(rawValue: cameraGuideRaw) ?? .none }
     private var immersiveActive: Bool {
         immersivePhone && model.phoneCall == nil && model.frame != nil && model.status?.phone_visible == true
     }
@@ -63,12 +66,31 @@ struct RootView: View {
                         let width=min(geo.size.width,geo.size.height*ratio),height=width/ratio
                         Image(uiImage:frame.image).resizable().frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:immersiveActive ? 0 : 16))
                             .overlay {
+                                if model.status?.camera == true && !cameraGuide.lines.isEmpty {
+                                    Canvas { context, size in
+                                        var path = Path()
+                                        for line in cameraGuide.lines {
+                                            path.move(to: CGPoint(x: line.x1 * size.width, y: line.y1 * size.height))
+                                            path.addLine(to: CGPoint(x: line.x2 * size.width, y: line.y2 * size.height))
+                                        }
+                                        context.stroke(path, with: .color(.white.opacity(0.55)), lineWidth: 1)
+                                    }
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .overlay {
                                 Rectangle().fill(.clear).contentShape(Rectangle())
                                     .gesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
                                         .onChanged { v in handlePhoneDrag(v,width:width,height:height,end:false) }
                                         .onEnded { v in handlePhoneDrag(v,width:width,height:height,end:true) })
+                                    .simultaneousGesture(MagnifyGesture()
+                                        .onChanged { v in
+                                            guard model.ready, model.status?.camera == true else { return }
+                                            if let action = cameraZoom.update(scale: Double(v.magnification)) { model.camera(action) }
+                                        }
+                                        .onEnded { _ in cameraZoom.reset() })
                             }
-                            .onDisappear { edgeSwipe=nil }
+                            .onDisappear { edgeSwipe=nil; cameraZoom.reset() }
                             .accessibilityLabel("In-game phone display")
                             .accessibilityAction(named: Text("Back")) { performBack() }
                         if !model.ready { VStack { HStack{Spacer();Text(model.status?.view_only==true ? "View only" : "Synchronizing").font(.caption.bold()).padding(8).background(.ultraThinMaterial,in:Capsule())};Spacer() }.padding(12).allowsHitTesting(false) }
@@ -115,12 +137,14 @@ struct RootView: View {
         }
         .statusBarHidden(immersiveActive)
         .onChange(of:immersiveActive) { _,_ in controlsExpanded=false }
+        .onChange(of:model.status?.camera) { _,_ in cameraZoom.reset() }
+        .onChange(of:model.status?.route) { _,_ in cameraZoom.reset() }
         .sheet(isPresented: $setup, onDismiss: {
             clearDraft()
             model.setForeground(phase == .active, settingsOpen: false)
         }) { setupView }
         .onChange(of: phase, initial: true) { _, new in
-            if new != .active { edgeSwipe = nil }
+            if new != .active { edgeSwipe = nil; cameraZoom.reset() }
             model.setForeground(new == .active, settingsOpen: setup)
             // An iOS local network permission prompt can briefly make the scene
             // inactive. Only invalidate a pairing attempt on a real background.
@@ -154,7 +178,7 @@ struct RootView: View {
     }
     @ViewBuilder private var controlPanel: some View {
             if model.phoneCall==nil && model.status?.camera==true {
-                HStack { control("minus.magnifyingglass","Zoom −"){model.camera("zoom_out")};control("camera.shutter.button","Photo"){model.camera("take")};control("plus.magnifyingglass","Zoom +"){model.camera("zoom_in")};control("arrow.triangle.2.circlepath.camera","Selfie"){model.camera("selfie")} }.disabled(!model.ready)
+                HStack(spacing:8) { control("minus.magnifyingglass","Zoom −"){model.camera("zoom_out")};control("camera.shutter.button","Photo"){model.camera("take")};control("plus.magnifyingglass","Zoom +"){model.camera("zoom_in")};control("arrow.triangle.2.circlepath.camera","Selfie"){model.camera("selfie")};control("flashlight.on.fill","Light"){model.camera("light")} }.disabled(!model.ready)
             } else if model.phoneCall==nil && model.status?.phone_visible==true {
                 HStack(spacing:8){control("chevron.left","Left"){model.button("LEFT")};control("chevron.up","Up"){model.button("UP")};control("checkmark.circle","Select"){model.button("A")};control("chevron.down","Down"){model.button("DOWN")};control("chevron.right","Right"){model.button("RIGHT")}}.disabled(!model.ready)
                 if model.status?.canPage == true {
@@ -286,6 +310,11 @@ struct RootView: View {
                 Section("Phone") {
                     Toggle("Immersive display", isOn: $immersivePhone)
                     Text("Swipe right from the left edge for Back. Tap ••• for controls and settings.").font(.caption)
+                    Picker("Camera guides", selection: $cameraGuideRaw) {
+                        ForEach(CameraGuide.allCases, id: \.rawValue) { guide in
+                            Text(guide.label).tag(guide.rawValue)
+                        }
+                    }
                     Toggle("Sounds and ringtones", isOn: $model.soundEnabled)
                     Toggle("Vibration", isOn: $model.vibrationEnabled)
                     Text("Calls and notifications are active while iFruit is open. Pairing credentials stay in this iPhone’s Keychain.")
