@@ -186,6 +186,7 @@ final class StandbyNotices implements WsClient.Listener {
     void start(CompanionClient connection, boolean feedback, WsClient live, boolean followEnabled,
                boolean dashboardEnabled) {
         if (socket != null || connection.authHeader == null) return;
+        gps.pair(connection);
         this.followEnabled = followEnabled;
         this.dashboardEnabled = dashboardEnabled;
         clearDrive();

@@ -4,9 +4,8 @@
     android:padding="10dp" style="@style/Full">
     <LinearLayout style="@style/Row">
         <Button android:id="@+id/gpsDone" style="@style/CameraControl" android:text="Done"/>
-        <TextView style="@style/Label" android:textColor="#7BF4CF" android:textStyle="bold"
-            android:text="GPS" android:gravity="center" android:layout_weight="1"
-            android:layout_width="0dp" android:layout_height="match_parent"/>
+        <Button android:id="@+id/gpsMap" style="@style/CameraControl"
+            android:textColor="#7BF4CF" android:text="Map" android:layout_margin="0dp"/>
         <CheckBox android:id="@+id/gpsVoice" style="@style/Preference" android:layout_width="wrap_content"
             android:minWidth="78dp" android:text="Voice"/>
     </LinearLayout>

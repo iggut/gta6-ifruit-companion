@@ -21,6 +21,7 @@ final class GpsOverlay {
     private final View link;
     private final Executor sender;
     private final Context context;
+    private final GpsBackground background;
     private final Runnable expire = this::lost;
     private final Runnable staleDirections = () -> showDirections(null);
     private Dialog panel;
@@ -38,8 +39,12 @@ final class GpsOverlay {
         this.link = link;
         context = link.getContext();
         this.sender = sender;
+        background = new GpsBackground(link, () -> { if (map != null) map.invalidate(); },
+                (c, scale) -> { if (map != null) map.drawAlignment(c, scale); });
         link.setOnClickListener(v -> open());
     }
+
+    void pair(CompanionClient connection) { background.pair(connection); }
 
     void status(WsClient socket, CompanionClient.Status status) {
         if (!status.interactiveGps || status.phoneVisible || status.stowing || status.viewer
@@ -65,6 +70,7 @@ final class GpsOverlay {
     }
 
     private void close() {
+        background.pause();
         active = null;
         link.removeCallbacks(poll);
         link.removeCallbacks(expire);
@@ -96,6 +102,7 @@ final class GpsOverlay {
         panel.setOnDismissListener(d -> { if (d == panel) close(); });
         ((FrameLayout)panel.findViewById(R.id.gpsCanvas)).addView(map = new MapView(context));
         instruction = panel.findViewById(R.id.gpsInstruction);
+        panel.findViewById(R.id.gpsMap).setOnClickListener(v -> background.show());
         panel.findViewById(R.id.gpsDone).setOnClickListener(v -> panel.dismiss());
         panel.findViewById(R.id.gpsOut).setOnClickListener(v -> map.zoom(2));
         panel.findViewById(R.id.gpsIn).setOnClickListener(v -> map.zoom(.5f));
@@ -150,6 +157,7 @@ final class GpsOverlay {
 
     private void lost() {
         if (map == null) return;
+        background.pause();
         if (alert != null) alert.dismiss();
         panel.findViewById(R.id.gpsClear).setEnabled(false);
         panel.findViewById(R.id.gpsPlaces).setEnabled(false);
@@ -299,7 +307,26 @@ final class GpsOverlay {
                 if (p != null && p.has("x") && p.has("y"))
                     items.add(new Place(p.optString("name","Place"),p.optInt("x"),p.optInt("y")));
             }
+            background.update(value, plan);
             invalidate();
+        }
+
+        private void drawAlignment(Canvas c, float scale) {
+            paint.setStyle(Paint.Style.FILL);
+            for (Place item : items) {
+                paint.setColor(0xff18152b);
+                c.drawCircle(item.x/scale, -item.y/scale, 5*unit, paint);
+                paint.setColor(0xffd8b2ff);
+                c.drawCircle(item.x/scale, -item.y/scale, 3.5f*unit, paint);
+            }
+            if (pin) {
+                paint.setColor(0xffff7197);
+                c.drawCircle(pinX/scale, -pinY/scale, 6*unit, paint);
+            }
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3*unit);
+            paint.setColor(0xff73f6d6);
+            c.drawCircle(0, 0, 9*unit, paint);
         }
 
         private void select(float x, float y) {
@@ -320,6 +347,7 @@ final class GpsOverlay {
             if (!fresh()) return;
             float w = getWidth()/2f, h = getHeight()/2f, scale = scale();
             c.translate(w,h);
+            background.draw(c, scale);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(unit);
             paint.setColor(0xff34384b);

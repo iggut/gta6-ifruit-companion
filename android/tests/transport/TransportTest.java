@@ -247,6 +247,48 @@ public final class TransportTest {
         }
     }
 
+    private static void oneShotMap() throws Exception {
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 3, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(3500);
+            String host = "https://localhost:" + server.getLocalPort();
+            FutureTask<Void> tls = new FutureTask<>(() -> {
+                for (String response : new String[]{OK,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2097153\r\n\r\n"}) {
+                    try (Socket socket = server.accept()) {
+                        Map<String,String> headers = new HashMap<>();
+                        assert readRequest(socket, headers).equals("GET /api/gps/background HTTP/1.1");
+                        assert "Bearer token:1234".equals(headers.get("authorization"));
+                        socket.getOutputStream().write(response.getBytes(US_ASCII));
+                    }
+                }
+                return null;
+            });
+            new Thread(tls).start();
+            for (CompanionClient c : new CompanionClient[]{
+                    new CompanionClient(host, "token", "1234", true),
+                    new CompanionClient(host.replace("https:", "http:"), "token", "1234", false),
+                    new CompanionClient(host, "", "", false)}) {
+                try {
+                    c.gpsBackground();
+                    throw new AssertionError("accepted an unpaired map download");
+                } catch (IOException expected) { }
+            }
+            CompanionClient client = new CompanionClient(host, "token", "1234", false);
+            assert Arrays.equals(client.gpsBackground(), "{}".getBytes(US_ASCII));
+            try {
+                client.gpsBackground();
+                throw new AssertionError("accepted missing map");
+            } catch (CompanionClient.HttpException expected) { assert expected.code == 404; }
+            try {
+                client.gpsBackground();
+                throw new AssertionError("accepted oversized image");
+            } catch (IOException expected) { }
+            tls.get(4, TimeUnit.SECONDS);
+        }
+    }
+
     // A trusted certificate issued for localhost must not be accepted for a different host.
     private static void tlsHostname() throws Exception {
         try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
@@ -1842,6 +1884,7 @@ public final class TransportTest {
         noReplay("HTTP/1.1 409 Conflict\r\nContent-Length: 10\r\n\r\ntoken-body");
         cancelBlockedInput();
         tlsHostname();
+        oneShotMap();
         pinnedTls();
         pairingCheck(false);
         pairingCheck(true);

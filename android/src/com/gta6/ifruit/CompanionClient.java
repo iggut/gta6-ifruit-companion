@@ -675,6 +675,17 @@ public final class CompanionClient {
         return GALLERY_CONN.requestBytes(url("/api/gallery/photo", "name=" + enc(name)), "GET", authHeader, MAX_PHOTO_BYTES);
     }
 
+    // A fresh, non-reused connection prevents implicit GET retries. Never fall
+    // back to a legacy token query, image stream or unencrypted HTTP endpoint.
+    byte[] gpsBackground() throws IOException {
+        if (authHeader == null || token == null || token.isEmpty() || !base.startsWith("https://"))
+            throw new IOException("Map download requires a paired HTTPS connection");
+        KeepAliveConn conn = new KeepAliveConn();
+        try {
+            return conn.requestBytes(url("/api/gps/background", null), "GET", authHeader, 2 * 1024 * 1024, true);
+        } finally { conn.close(); }
+    }
+
     boolean unpair() throws Exception {
         // A generic successful status reply does not confirm credential rotation.
         byte[] body = CONTROL_CONN.requestBytes(url("/api/unpair", null), "POST", authHeader, 4096, true);
