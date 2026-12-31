@@ -164,13 +164,7 @@ echo "==> Running Android JVM tests"
 bash android/tests/run.sh
 bash android/tests/phone-alert/run.sh
 bash android/tests/privacy/run.sh
-(
-    cd android/arcore
-    classes=$(mktemp -d)
-    trap 'rm -rf -- "$classes"' EXIT
-    javac --release 11 -d "$classes" src/debug/java/com/gta6/ifruit/ArMotion.java tests/ArMotionTest.java
-    java -cp "$classes" com.gta6.ifruit.ArMotionTest
-)
+"$python" android/arcore/tests/run.py
 
 if [[ "$emulator" == true ]]; then
     echo "==> Building Android APK and exercising a disposable emulator"

@@ -123,7 +123,9 @@ public final class ArApplication extends Application implements CameraTracking.F
         private final class Run implements Runnable {
             final int rotation, width, height;
             final ArMotion motion = new ArMotion();
-            volatile boolean tracking;
+            // A fast relocalization can finish before the UI handles old poses.
+            // Give each uninterrupted tracking period its own identity.
+            private volatile Object tracking;
 
             Run(int rotation, int width, int height) {
                 this.rotation = rotation;
@@ -132,18 +134,20 @@ public final class ArApplication extends Application implements CameraTracking.F
             }
 
             private void setTracking(boolean active) {
-                if (tracking == active) return;
-                tracking = active;
+                if ((tracking != null) == active) return;
+                Object period = active ? new Object() : null;
+                tracking = period;
                 host.runOnUiThread(() -> {
-                    if (current == this)
+                    if (current == this && tracking == period)
                         indicator.setText(active ? "AR physical pan · Stop" : "AR paused · Stop");
                 });
             }
 
             private void push(float x, float y) {
+                Object period = tracking;
                 long received = SystemClock.elapsedRealtime();
                 host.runOnUiThread(() -> {
-                    if (current != this || !tracking || !host.hasWindowFocus()) return;
+                    if (current != this || period == null || tracking != period || !host.hasWindowFocus()) return;
                     View root = host.getWindow().getDecorView();
                     if (root.getDisplay().getRotation() != rotation || root.getWidth() != width
                             || root.getHeight() != height) {
@@ -173,6 +177,7 @@ public final class ArApplication extends Application implements CameraTracking.F
                 } catch (Exception | LinkageError unavailable) {
                     // Turn off the optional input. Never log physical positions or camera data.
                 } finally {
+                    tracking = null;
                     host.runOnUiThread(() -> {
                         if (current != this) return;
                         stop();
@@ -197,6 +202,9 @@ public final class ArApplication extends Application implements CameraTracking.F
                     while (current == this) {
                         Frame frame = session.update();
                         if (current != this) return;
+                        // A frozen feed can report TRACKING with the same timestamp.
+                        long received = SystemClock.elapsedRealtime();
+                        if (received - lastTracking > 15000) return;
                         Camera camera = frame.getCamera();
                         if (camera.getTrackingState() == TrackingState.STOPPED) return;
                         if (camera.getTrackingState() != TrackingState.TRACKING
@@ -206,12 +214,11 @@ public final class ArApplication extends Application implements CameraTracking.F
                             origin = null;
                             previous = null;
                             motion.reset();
-                            if (SystemClock.elapsedRealtime() - lastTracking > 15000) return;
                             continue;
                         }
                         long now = frame.getTimestamp();
-                        if (now == 0 || now == stamp) continue;
-                        lastTracking = SystemClock.elapsedRealtime();
+                        if (now <= stamp) continue;
+                        lastTracking = received;
                         setTracking(true);
                         // ARCore may refine its world coordinates between frames. Keep both
                         // poses relative to one local anchor, then resolve travel in screen axes.
