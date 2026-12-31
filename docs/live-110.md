@@ -50,7 +50,7 @@ After the [navigation drives](voice-driving.md) we launched both rebuilt plugin 
 | Clean viewfinder | Hid controls, panned by touch and restored the controls by tapping | Same result |
 | [Optional phone alerts](phone-alerts.md) | Generic on-screen tip appeared and a second immediate signal was rejected | Same result |
 
-The camera guide followed the square game image when we hid the controls. The regular build changes how the game responds to aiming input. We did not measure physical horizon drift or try the separate ARCore build on a phone.
+The camera guide followed the square game image when we hid the controls. The regular build changes how the game responds to aiming input. We did not measure physical horizon drift or try the separate ARCore build on a phone. The preview APK built successfully. [Simulated tracking tests](../android/arcore/tests/) verified that a lost pose cancels queued movement even if tracking recovers before the next UI update. Repeated frame times stop the tracker after 15 seconds without fresh data when the frame loop is still running.
 
 For the alerts test we installed the optional script in each test profile and sent a synthetic signal over a securely paired connection. Both games displayed **Phone notification**. On the REDMAGIC we opened the permission explanation and cancelled. We did not grant access to personal notifications. The notification listener and sharing controls were checked separately on a disposable emulator. The personal phone was never used as a notification source.
 
@@ -61,3 +61,9 @@ The signed APK also passed `android/tests/handset_emulator.py` on a disposable A
 The [sharing check](../android/tests/share_emulator.py) started two single-app shares of a synthetic grid on a separate Android 36 emulator. During the second share we tapped **iFruit privacy** in Quick Settings. The relay received the stop command, Android released the projection, and the notification disappeared. Tapping the idle tile did not restart the frame stream. A physical phone and an in-game viewer still need a combined stop check.
 
 The [notification listener check](../android/tests/phone_alert_emulator.py) used two signed test senders on a fresh Android 36 emulator. Granting notification access alone stayed silent. The selected sender produced a single `{"t":"phone_alert"}` with no content. The wrong app, old, ongoing or grouped posts, a withdrawn offer and an immediate duplicate produced no signals. Revoking and granting access again or leaving and returning to Companion required a fresh choice. The test exercised Android's real listener with system commands for the permission changes.
+
+## Additional compatibility checks
+
+On this branch, `bash scripts/check.sh --mod-replays` passed all five optional VISE cases, including ViceGarage startup and the Grand Land Lord adapter. The local replay also exercised the VISE phone protocol, generic notification signal and ViceNet scripts for versions 2.2.3, 2.2.40 and 2.3.2. These checks used [local test inputs](development.md#replay-pengvin-phone-mods) without an active game or ViceNet service.
+
+The [iPhone simulator](ios.md#iphone-simulator) passed all 24 tests with Xcode 26.6. No physical iPhone was paired in these game sessions.

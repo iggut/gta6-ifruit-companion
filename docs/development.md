@@ -93,7 +93,7 @@ The mod checks also run the [VISE phone protocol replay](../pengvin/ifruit-compa
 LUAU=/path/to/luau bash pengvin/ifruit-companion/tests/test-vise-protocol.sh
 ```
 
-The normal Rust and Python suites exercise the two stock ViceNet notice writers and all three patched versions when the inputs are set. The additional VISE stage runs four tests listed as ignored in the normal Rust pass. Look for all four to pass in that stage. The December 29 build 67 check passed on copies of 243 script files with their contents unchanged. These replays cover input, script adaptation and fallback. They do not start a game or contact ViceNet.
+The normal Rust and Python suites exercise the two stock ViceNet notice writers and all three patched versions when the inputs are set. The additional VISE stage runs five tests listed as ignored in the normal Rust pass. Look for all five to pass in that stage. The December 29 build 67 check passed on copies of 243 script files with their contents unchanged. These replays cover input, script adaptation and fallback. They do not start a game or contact ViceNet.
 
 ### Side-by-side Android checks
 

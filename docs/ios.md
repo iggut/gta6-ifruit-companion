@@ -43,6 +43,18 @@ python3 ios/Checks/test_relay.py
 
 The Swift tests cover native and legacy pairing, invalid input, device references, route markers, multipart video parsing, calls, sound routing and the Back gesture. The Linux relay check uses a disposable configuration and a simulated game. Swift builds the requests and parses the responses. Python sends them to the packaged relay over loopback using the relay certificate. Only the PC address in the Swift parser’s sample is substituted to represent a phone on the LAN. The check verifies the device label and reference, authenticated status and HTTP 403 after revocation.
 
-Apple-specific checks still require Xcode and an iPhone. Verify certificate matching and rejection after certificate replacement, Keychain persistence after restart, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, sound and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected.
+### iPhone simulator
+
+On macOS with XcodeGen and an installed iPhone simulator, run `bash ios/Checks/simulator.sh` from the repository root. This builds the app and runs XCTest without a signing team.
+
+The [Xcode 26.6 run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52912286757) passed 21 portable Swift tests and all 24 app-hosted tests on the simulator. The simulator suite includes the same 21 tests, covering interruptions, reconnects and call handoff among other cases. The three additional checks use Apple frameworks to verify the following.
+
+* A native relay certificate matches its advertised fingerprint and host. Another certificate for the same host requires a new pairing. The fixtures contain only public certificates from temporary relays.
+* An isolated Keychain entry survives a new reader, accepts a replacement, rejects malformed updates and can be removed independently of another entry.
+* Every phone cue resolves to a bundled audio file that AVAudioPlayer can decode.
+
+### Physical device checks
+
+On a physical iPhone, check local network permission, the actual QR link, persistence after restarting the app, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, audible output and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected. These live-device checks remain open.
 
 [Source and attribution](../ios/NOTICE.md) · [Desktop setup](guide.md) · [Device management](device-management.md)
