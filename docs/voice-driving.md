@@ -19,6 +19,14 @@ Both runs started from independent copies of the same save. Android **Nearby →
 
 The road data disappeared near the destination on both drives. Android switched to the direct pin and announced arrival within the 35 m threshold. The final distance comes from the game's rounded horizontal waypoint offsets. The phone's media player logged completion for every prompt in these two runs. This confirms the bundled voice playback path. No microphone recorded the speaker and the phone had no local English TTS engine.
 
+## Fold7 and stock Vodka through arrival
+
+On December 31 we repeated the Food route with stock Vodka, VISE and the Fold7 over Wi-Fi. The isolated build 78 preview had the same code and resources as the signed APK. We cleared the relay’s 886 × 886 map after the phone downloaded it. This drive still used the manually aligned 708 m square.
+
+Android system speech completed **eight prompts**. The two-turn preview started at 62 m and finished in 3.81 seconds. The immediate left came at 17 m. On rerouting, “Prepare to turn around” at 42 m finished 1.09 seconds before “Turn around” started at 28 m. A right preview at 148 m played once through a traffic stop. Android gave the immediate instruction at 36 m and previewed the next right at 148 m. Road guidance ended before that turn. Arrival played at 34 m and the truck stopped about 13 m from the waypoint.
+
+Peak sampled speed was 46.5 km/h. The independent PC recorder stopped and missed 10.2 seconds between road readings of 490 m and 376 m. The handset stayed connected. Every system speech start had a matching completion and there were no duplicate junction warnings. These are real handset playback callbacks. We did not independently listen to or record the speaker.
+
 ## Build 77 in live traffic
 
 We repeated the Food route with signed Android build 77 (823cd3c) on a disposable Android 36 emulator. Each game used its own save copy and paired separately. We downloaded a square from the parked truck’s 2D map, set its width to 708 m and cleared the PC map before setting the waypoint. The pin was 365 m north of the truck, 11 m beyond the edge of the square. The route continued onto the grid.
