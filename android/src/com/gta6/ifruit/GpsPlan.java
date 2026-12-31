@@ -161,6 +161,41 @@ final class GpsPlan {
         }
     }
 
+    /** Detects clearing or replacing a waypoint without using absolute coordinates. */
+    static final class PinTracker {
+        private String origin;
+        private int targetX, targetY;
+        private boolean active;
+
+        boolean resetNeeded(String session, boolean pin, boolean hasOffset,
+                            int offsetX, int offsetY, int pinX, int pinY) {
+            if (!pin) {
+                boolean was = active;
+                active = false;
+                origin = null;
+                return was;
+            }
+            if (session == null || session.isEmpty() || !hasOffset) {
+                active = true;
+                origin = null;
+                return false;
+            }
+            int x = offsetX + pinX, y = offsetY + pinY;
+            boolean changed = active && origin != null && (!origin.equals(session)
+                    || Math.hypot(x - targetX, y - targetY) > 15);
+            active = true;
+            origin = session;
+            targetX = x;
+            targetY = y;
+            return changed;
+        }
+
+        void clear() {
+            active = false;
+            origin = null;
+        }
+    }
+
     /** One preview and one short instruction per junction. Allow more lead time
      * at highway speeds. Repeated status/map frames must never repeat a cue. */
     static final class Voice {

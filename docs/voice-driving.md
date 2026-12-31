@@ -155,3 +155,44 @@ We repeated the 662 m Food drive with the same Fold7 preview APK (build 84), sep
 | Largest gap between pinned PC samples | 1.691 s | 0.735 s |
 
 On both runs, the Fold7 completed one immediate instruction for each of the two distinct right turns and one arrival. Each run cancelled the outdated two-left preview once. PengVIn completed eight system phrases and Vodka seven. PengVIn had time for an extra U-turn preview. The PC sample gap on PengVIn prevents a claim of continuous coverage. Android callbacks do not establish speaker audibility.
+
+## Build 85 direct pin replacement and REDMAGIC 9 repeat
+
+Previously, replacing an active waypoint directly without tapping **Clear pin** first kept the previous pin's arrival and turn-suppression state. `GpsPlan.PinTracker` now tracks `origin`, `offset` and `pin`, tolerates rounding jitter up to 15 m, and resets voice guidance when the pin is cleared, replaced or moved to a new game session. Minimal payloads without `origin`/`offset` still reset on a cleared pin. When a reset occurs during playback, `GpsVoice` clears pending guidance and stops any active prompt as `stale` without interrupting the spoken-guidance confirmation (`Cue.ON`).
+
+### Automated verification
+
+* **JVM suites** (`bash android/tests/run.sh`): passed, including `PinTracker` unit checks for jitter tolerance, 50 m replacement, session change, clear-once semantics and missing `origin`/`offset`.
+* **Native relay GPS tests** (`cargo test --locked --manifest-path pengvin/ifruit-companion/Cargo.toml gps`): 8 passed.
+* **Web client tests** (`node --test relay/test_web.cjs`): 90 passed.
+* **Android 36 emulator** (`IFRUIT_TEST_BUNDLED_APK=1 /usr/bin/python3 android/tests/gps_voice_emulator.py`): passed two-turn speech, stale cancellation, quiet recovery, single urgent fallback, arrival jitter survival and direct pin replacement resetting arrival without clearing the pin.
+* **Android 36 map emulator** (`IFRUIT_EMULATOR_PORT=5578 IFRUIT_TEST_BUNDLED_APK=1 /usr/bin/python3 android/tests/gps_map_emulator.py`): passed automatic roads, persistence, game-change refresh, 80 m east → 137.0 px west panning, stale/recovery, 5,974 m / 150 m zoom red patch check, Forget map, driving-east priority and **1 GPS image request**.
+* **Fold7 silent `HandsetSpeech`**: passed on build 85 (`com.google.android.tts`, `en-US`, metric 3.866 s, imperial 4.363 s, 70 m preview 2.450 s, 50 m preview 1.537 s, urgent 1.197 s, arrival 1.203 s, instrumentation code `-1`).
+
+### Live REDMAGIC 9 drives over Wi-Fi
+
+The Fold7 screen was locked during the build 85 live window, so we ran the live drives on the unlocked USB-connected REDMAGIC 9 (`NX769J`) over router Wi-Fi using an isolated build 85 preview (`com.gta6.ifruit.preview`, bundled Ogg Opus voice, `STREAM_MUSIC` unmuted on speaker at volume 3/15). Both runners started from independent copies of the same save. On each drive, Nearby → Landmark (`[-37, 129]`, 134 m direct / 465.6 m road) was directly replaced with Nearby → Food (`[74, 365]`, 372 m direct / 661.6 m road) without tapping **Clear pin**.
+
+| Observation | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Spoken guidance enabled (rel. to first pin) | −3.78 s / −1.90 s | −4.81 s / −2.92 s |
+| First left preview / immediate | 62 m / 17 m | 61 m / 16 m |
+| Rerouted U-turn (short preview skipped) | 34 m | 35 m |
+| First right preview / immediate | 147 m / 29 m | 146 m / 32 m |
+| Final right preview / immediate (snapped 12 m endpoint) | 148 m / 31 m | 148 m / 31 m |
+| Arrival start / completion (rel. to first pin) | 186.61 s / 187.74 s at 31 m | 137.61 s / 138.73 s at 32 m |
+| Peak vehicle speed | 45.7 km/h | 45.3 km/h |
+| Final straight-line distance to pin | 12.8 m | 12.8 m |
+| Bundled cues started / completed / duplicates | 9 / 9 / 0 | 9 / 9 / 0 |
+| `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` audio focus pairs | 9 / 9 | 9 / 9 |
+| Largest gap between pinned PC samples | 1.715 s (5.8 m travel) | 2.645 s (27.4 m straight, 25.0 m road) |
+
+On REDMAGIC 9's `dumpsys audio` output, `MediaPlayer` recorded `usage=USAGE_UNKNOWN` in `new player` while `requestAudioFocus`/`abandonAudioFocus` recorded `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`/`CONTENT_TYPE_SPEECH` for all 9 cues on each drive.
+
+An additional **PengVIn southbound dropped-pin drive** (Nearby Cancel kept `pin=None`, then a map tap set `[-90, -413]`, 422.7 m direct / 651.3 m road) exercised live rerouting: `Prepare to turn left.` was cancelled as `stale` and replaced by `Prepare to turn right.` **29 ms** later (8.34 s → 8.37 s after first pin). Peak speed reached 50.9 km/h, arrival played at 34 m passing the off-road pin, and subsequent loop turns (`route_m` 351 → 338 → 327 → 306 m) were distinct junctions. Its largest gap was 1.530 s (`[-6374.968, 2917.962]` → `[-6371.117, 2919.932]`, 4.3 m travel, road 598.4 → 595.8 m), showing that PengVIn's ~1.5–1.7 s title-thread stall is not specific to the Food approach (`[-6470.115, 3261.035]`, 5.8 m travel, road 207.2 → 204.3 m). On stock Vodka, the 2.645 s gap at 64.1 s (`road_m` 630.1 → 605.2 m) and 2.135 s gap at 138.6 s (`road_m` 23.4 → 11.4 m) occurred with host swap nearly full (`SwapFree: 248 kB`).
+
+### Limitations
+
+* No microphone recorded the room speaker; playback completion and audio-focus pairs confirm the Android audio path, not acoustic loudness or intelligibility.
+* The Fold7 was lockscreen-locked during the build 85 live drives, so live system-TTS drive coverage remains build 84 plus build 85's Android 36 emulator test and Fold7 silent `HandsetSpeech` check.
+* Sample gaps on both runners prevent claims of continuous telemetry delivery throughout every drive.

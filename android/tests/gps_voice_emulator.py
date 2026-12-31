@@ -75,6 +75,7 @@ def exercise(f, port, code, local, apk):
     paused = threading.Event()
     junction = (0, 0)
     following = "left"
+    pin_pos = [140, 140]
 
     def drive():
         revision = 0
@@ -90,7 +91,8 @@ def exercise(f, port, code, local, apk):
                 if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
                     revision += 1
                     e.push_json(f, dict(t='gps', ttl_ms=1500, revision=revision, heading=0,
-                                        route=[[0, 0], [0, ahead], [40, ahead]], pin=[140, 140], places=[]))
+                                        origin='sim-1', offset=[0, 0],
+                                        route=[[0, 0], [0, ahead], [40, ahead]], pin=pin_pos, places=[]))
 
     def log():
         return shell("logcat -d -v brief -s iFruitGPS:D FixtureVoice:I")
@@ -153,6 +155,14 @@ def exercise(f, port, code, local, apk):
         assert events.count('start ' + arrival) == 1
         assert events.count('start path=bundled cue="Turn right now."') == 1
         print('Arrival survived distance jitter without repeated speech')
+        # Directly replace the pin without clearing it first.
+        pin_pos = [400, 140]
+        wait_for(lambda: log().count('done ' + arrival) == 2, timeout=12)
+        events = log()
+        assert events.count('start ' + arrival) == 2
+        assert events.count('done ' + arrival) == 2
+        assert events.count('start path=bundled cue="Turn right now."') == 1
+        print('Direct pin replacement reset arrival state without clearing the pin')
         print('Two-turn speech, stale cancellation, quiet recovery and single urgent fallback passed')
     finally:
         end.set()

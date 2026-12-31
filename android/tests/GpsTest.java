@@ -173,6 +173,22 @@ public final class GpsTest {
         // Leaving without a turn also re-arms arrival.
         check(voice.next(new Handset.Drive(60, 0, -1, 1000)) == null);
         check(voice.next(arrived) == GpsPlan.Cue.ARRIVED);
+        // Direct waypoint replacement resets arrival and turn state without clearing first.
+        GpsPlan.PinTracker tracker = new GpsPlan.PinTracker();
+        check(!tracker.resetNeeded("s1", true, true, 0, 0, 140, 140));
+        check(!tracker.resetNeeded("s1", true, true, 80, 0, 62, 138));
+        check(tracker.resetNeeded("s1", true, true, 80, 0, 112, 138));
+        check(!tracker.resetNeeded("s1", true, true, 90, 0, 102, 138));
+        check(tracker.resetNeeded("s2", true, true, 90, 0, 102, 138));
+        check(tracker.resetNeeded("s2", false, true, 90, 0, 0, 0));
+        check(!tracker.resetNeeded("s2", false, true, 90, 0, 0, 0));
+        // Minimal frames lacking origin/offset stay quiet while pinned, yet still reset on clear.
+        check(!tracker.resetNeeded("s2", true, true, 0, 0, 100, 100));
+        check(!tracker.resetNeeded("", true, false, 0, 0, 500, 500));
+        check(!tracker.resetNeeded("s2", true, true, 0, 0, 100, 100));
+        check(tracker.resetNeeded("", false, false, 0, 0, 0, 0));
+        tracker.clear();
+        check(!tracker.resetNeeded("s1", true, true, 0, 0, 100, 100));
         // Every fixed prompt ships in the direct SDK build, without installing TTS.
         for (GpsPlan.Cue cue : GpsPlan.Cue.values()) {
             java.io.File asset = new java.io.File("../res/raw/gps_"

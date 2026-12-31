@@ -83,11 +83,12 @@ final class GpsVoice {
         }
     }
 
-    void update(Handset.Drive current, boolean pinCleared) {
-        if (closed || live == Cue.ON) return;
-        if (pinCleared) guidance.clear();
+    void update(Handset.Drive current, boolean pinReset) {
+        if (closed) return;
+        if (pinReset) guidance.clear();
+        if (live == Cue.ON) return;
         long at = PhoneSound.nowMs();
-        if (live != null && (current == null || current.direct < 0
+        if (live != null && (pinReset || current == null || current.direct < 0
                 || (live == Cue.ARRIVED ? !guidance.stillArrived(current)
                 : current.ahead > 250
                         || ("system".equals(path) && live.followingChanged(reading, current))

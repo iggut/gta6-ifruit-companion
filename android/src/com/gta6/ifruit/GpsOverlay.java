@@ -30,6 +30,8 @@ final class GpsOverlay {
     private MapView map;
     // Keep completed blocks across Done → GPS, never across standby connections.
     private GpsRoads roads;
+    private final GpsPlan.PinTracker pinTracker = new GpsPlan.PinTracker();
+    private boolean pinResetPending;
     private TextView instruction;
     private volatile WsClient active;
     private WsClient standby;
@@ -84,6 +86,8 @@ final class GpsOverlay {
         refreshResults = null;
         panel = null;
         map = null;
+        pinTracker.clear();
+        pinResetPending = false;
         voice(false);
     }
 
@@ -124,6 +128,8 @@ final class GpsOverlay {
 
     private void voice(boolean enabled) {
         if (voice != null) voice.close();
+        pinTracker.clear();
+        pinResetPending = false;
         voice = enabled ? new GpsVoice(context, miles) : null;
         if (enabled) message("Voice on · Drive toward a turn for directions");
     }
@@ -132,7 +138,9 @@ final class GpsOverlay {
         reading = current;
         if (map == null) return;
         boolean fresh = map.fresh();
-        if (voice != null) voice.update(fresh && map.pin ? current : null, fresh && !map.pin);
+        boolean reset = fresh && (!map.pin || pinResetPending);
+        if (fresh) pinResetPending = false;
+        if (voice != null) voice.update(fresh && map.pin ? current : null, reset);
         if (!fresh) {
             instruction.setText("Waiting for the game… Keep iFruit stowed.");
             return;
@@ -316,6 +324,12 @@ final class GpsOverlay {
             if (pin) {
                 pinX = target.optInt(0);
                 pinY = target.optInt(1);
+            }
+            JSONArray offset = value.optJSONArray("offset");
+            boolean hasOffset = offset != null && offset.length() == 2;
+            if (pinTracker.resetNeeded(value.optString("origin", ""), pin, hasOffset,
+                    hasOffset ? offset.optInt(0) : 0, hasOffset ? offset.optInt(1) : 0, pinX, pinY)) {
+                pinResetPending = true;
             }
             JSONArray line = value.optJSONArray("route");
             route = new int[line == null ? 0 : Math.min(121, line.length()) * 2];
