@@ -117,4 +117,4 @@ The second run got all four directions right. Horizon lock held vertical input a
 
 On this branch, `bash scripts/check.sh --mod-replays` passed all five optional VISE cases, including ViceGarage startup and the Grand Land Lord adapter. The local replay also exercised the VISE phone protocol, generic notification signal and ViceNet scripts for versions 2.2.3, 2.2.40 and 2.3.2. These checks used [local test inputs](development.md#replay-pengvin-phone-mods) without an active game or ViceNet service.
 
-The [iPhone simulator](ios.md#iphone-simulator) passed all 25 tests with Xcode 26.6. No physical iPhone was paired in these game sessions.
+The [iPhone simulator](ios.md#iphone-simulator) passed all 28 tests with Xcode 26.6. No physical iPhone was paired in these game sessions.
