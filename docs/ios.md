@@ -60,3 +60,5 @@ The fourth check runs only in the [hosted workflow](../.github/workflows/ios-sim
 On a physical iPhone, check local network permission, the actual QR link, persistence after restarting the app, cancellation when pairing a different PC, WebSocket and MJPEG startup, route changes during a held touch, camera controls, audible output and call handoff. On each runner, revoke an active iPhone and check that the video closes while a second client stays connected. These live-device checks remain open.
 
 [Source and attribution](../ios/NOTICE.md) · [Desktop setup](guide.md) · [Device management](device-management.md)
+
+The [two-client simulator run](https://github.com/iggut/gta6-ifruit-companion/actions/runs/52934185430) also verified that revoking one client clears its frame while the other receives a newer frame and can still request status. This used a simulated game and the native relay.
