@@ -17,10 +17,9 @@ final class Handset {
         private static final String[] COMPASS = {"Ahead", "Ahead right", "Right", "Behind right",
                 "Behind", "Behind left", "Left", "Ahead left"};
         final int lifetime;
-        private final double direct, angle, speed, road, gap;
-        final double ahead;
-        private final String following;
-        private final String action;
+        private final double angle;
+        final double direct, speed, road, ahead, gap;
+        final String action, following;
         private final boolean measured;
 
         Drive(double metres, double angle, double estimate, int remaining) {

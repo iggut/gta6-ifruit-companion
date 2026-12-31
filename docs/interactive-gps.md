@@ -18,7 +18,13 @@ Pale dots represent nearby places. Android labels up to four at a time, hiding l
 
 When the game identifies two upcoming maneuvers, **Then** shows the distance from the first turn to the second. A later known turn cannot stand in for an unknown junction. The ordinary standby panel still works with a single maneuver or only a direction to the pin.
 
-On Android, select **Voice** inside GPS for English turn announcements. This uses the phone's selected text-to-speech engine and requires an English voice. Guidance plays while the panel is open. Closing GPS or leaving standby stops the voice. Toggle distance units on the ordinary dashboard before opening GPS.
+## Use spoken guidance on Android
+
+1. Set your distance units on the standby dashboard. Open **GPS** and tick **Voice**. You should hear “Spoken guidance enabled.” Check media volume and the phone’s selected audio output if the confirmation is silent.
+2. Set a waypoint and drive toward a turn. Leave the panel open. Guidance starts when the vehicle moves at about 3 km/h or faster. You hear a preview, then a shorter instruction near the junction. Faster driving gives more warning. When the nearest turn is already close, you get the short instruction directly.
+3. Untick **Voice** or close **GPS** to stop. A lost route or expired position stops current directions. Leaving standby or an incoming in-game call closes the panel and turns guidance off.
+
+English cues are bundled with the app. No speech engine installation, network voice or location permission is needed. If Android has a local English voice, the app uses it for turn directions and can include approximate distances and a closely following turn. If the engine cannot start, the app uses its shorter built-in instructions. Both paths request temporary navigation audio focus. They respect other calls and audio focus changes.
 
 ## Freshness and scope
 
@@ -39,6 +45,17 @@ node --test relay/test_web.cjs
 ```
 
 For a live check, use a disposable game profile. Test a cancelled selection, a new waypoint, a replacement and a clear. Compare the actual pin with the game, then drive through two junctions. Change the waypoint in game during confirmation and verify the original selection cannot overwrite it. Check focus loss, calls, reconnection and leaving GPS. Repeat on both runners and distinguish scripted fixtures from live gameplay results.
+
+To diagnose Android playback, opt in to the GPS debug log on a connected test phone.
+
+```sh
+adb shell setprop log.tag.iFruitGPS DEBUG
+adb logcat -s iFruitGPS:D
+```
+
+Look for `start` and `done` with `path=bundled` or `path=system`. The log includes the local cue, relative distance to the maneuver, vehicle speed and remaining route distance. A value of −1 means unavailable. It omits coordinates, waypoint names and device identifiers. The events report playback callbacks. Check the actual output separately to confirm audibility. Stop logcat and run `adb shell setprop log.tag.iFruitGPS INFO` to disable tracing.
+
+The SDK build packages twelve checked-in Ogg Opus clips from `android/res/raw/gps_*.ogg`. The optional generator `python android/gps_sounds.py` uses local eSpeak NG and FFmpeg to synthesize the English phrases defined in `GpsPlan.Cue`.
 
 ## References
 

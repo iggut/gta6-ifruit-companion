@@ -1,14 +1,61 @@
 package com.gta6.ifruit;
 
 public final class GpsTest {
+    private static Handset.Drive drive(String turn, double metres, double speed) {
+        return new Handset.Drive(600, 0, -1, 2000, speed, 680 + metres, turn, metres);
+    }
+
+    private static Handset.Drive sample(double road, double ahead, double speed) {
+        return new Handset.Drive(170, 0, -1, 2000, speed, road, "right", ahead);
+    }
+
+    // PengVIn drive, delta 152.6–163.7 s. A 1.776 s gap expires the map just
+    // before the first right. The second right is 159.9 m farther down the road.
+    private static void missedMapSample() {
+        GpsPlan.Voice voice = new GpsPlan.Voice();
+        check(voice.next(sample(271.4, 73.2, 1.50)) == GpsPlan.Cue.RIGHT_SOON);
+        check(voice.next(sample(237.4, 39.3, 12.26)) == null);
+        check(voice.next(sample(231.9, 33.7, 12.15)) == GpsPlan.Cue.RIGHT);
+        check(voice.next(sample(209.0, 10.8, 11.50)) == null);
+        check(voice.next(null) == null);
+        check(voice.next(sample(204.0, 5.8, 11.11)) == null);
+        check(voice.next(sample(198.9, .7, 10.53)) == null);
+        check(voice.next(sample(194.1, 155.9, 9.98)) == null);
+        check(voice.next(sample(185.4, 147.2, 9.17)) == GpsPlan.Cue.RIGHT_SOON);
+        check(voice.next(sample(58.3, 20.0, 10.0)) == GpsPlan.Cue.RIGHT);
+        // Two close junctions can pass between updates even if distance never increases.
+        check(voice.next(null) == null);
+        check(voice.next(sample(35.3, 15.0, 10.0)) == GpsPlan.Cue.RIGHT);
+    }
+
+    private static void changingApproach() {
+        // PengVIn recalculated while reversing. Two similar left previews
+        // arrived 1.38 s apart before either junction was near.
+        GpsPlan.Voice v = new GpsPlan.Voice();
+        check(v.next(new Handset.Drive(373, 0, -1, 2000, 2, 662.2, "left", 61.6), 21100)
+                == GpsPlan.Cue.LEFT_SOON);
+        check(v.next(new Handset.Drive(376, 0, -1, 2000, 1.84, 636.2, "left", 53.6), 22480)
+                == null);
+        check(v.next(new Handset.Drive(362, 0, -1, 2000, 8, 598.7, "left", 16.1), 38630)
+                == GpsPlan.Cue.LEFT);
+        check(v.next(new Handset.Drive(350, 0, -1, 2000, 10, 580, "left", 15), 39900)
+                == GpsPlan.Cue.LEFT);
+    }
+
     private static void check(boolean condition) {
         if (!condition) throw new AssertionError();
     }
     public static void main(String[] args) {
+        missedMapSample();
+        changingApproach();
         Handset.Drive pair = new Handset.Drive(600, 0, 8, 2000, 8, 765, "left", 90, "right", 60);
         Handset.Drive.Display page = new Handset.Drive.Display(pair, false);
         check(page.detail.equals("Then right in 60 m"));
         check(page.notice.contains("Then right in 60 m") && page.notice.contains("765 m remaining"));
+        check(GpsPlan.Cue.LEFT_SOON.speech(pair, false).equals("In 90 meters, turn left. Then turn right."));
+        check(GpsPlan.Cue.LEFT_SOON.speech(pair, true).equals("In 300 feet, turn left. Then turn right."));
+        check(GpsPlan.Cue.LEFT.speech(pair, false).equals("Turn left now."));
+        check(GpsPlan.Cue.RIGHT_SOON.speech(drive("right", 123, 12), false).equals("In 120 meters, turn right."));
         Handset.Drive invalid = new Handset.Drive(600, 0, 8, 2000, 8, 765, "left", 90, "right", 900);
         check(new Handset.Drive.Display(invalid, false).detail.equals("765 m remaining"));
 
@@ -47,10 +94,46 @@ public final class GpsTest {
         check(layout.place(0, 40, 65) > 4);
 
         GpsPlan.Voice voice = new GpsPlan.Voice();
-        check(voice.next("left", 190) && !voice.next("left", 170));
-        check(voice.next("left", 30) && !voice.next("left", 29));
-        check(!voice.next("", 0) && !voice.next("left", Double.NaN));
-        check(voice.next("right", 20));
+        check(voice.next(drive("left", 190, 0)) == null);
+        check(voice.next(drive("left", 350, 20)) == null);
+        check(voice.next(drive("left", 190, 20)) == GpsPlan.Cue.LEFT_SOON);
+        check(voice.next(drive("left", 190, 20)) == null);
+        check(voice.next(drive("left", 75, 18)) == null);
+        check(voice.next(drive("left", 30, 18)) == GpsPlan.Cue.LEFT);
+        check(voice.next(drive("left", 29, 0)) == null);
+        check(voice.next(drive("left", 33, 18)) == null);
+        check(voice.next(drive("left", 3, 10)) == null);
+        // The next junction can also be a left turn.
+        check(voice.next(new Handset.Drive(600, 0, -1, 2000, 10, 661, "left", 21))
+                == GpsPlan.Cue.LEFT);
+        check(voice.next(drive("right", 22, 12)) == GpsPlan.Cue.RIGHT);
+        check(voice.next(new Handset.Drive(600, 0, 1, 2000, 1, 765, "left", 61, "left", 18))
+                == GpsPlan.Cue.LEFT_SOON);
+        check(voice.next(new Handset.Drive(600, 0, 1, 2000, 1, 720, "left", 13, "left", 18))
+                == GpsPlan.Cue.LEFT);
+        check(voice.next(new Handset.Drive(600, 0, 1, 2000, 1, 716, "left", 9, "left", 18))
+                == null);
+        check(voice.next(drive("left", 18, 1)) == GpsPlan.Cue.LEFT_SOON);
+        check(voice.next(drive("keep_left", 22, 2)) == GpsPlan.Cue.KEEP_LEFT_SOON);
+        check(voice.next(drive("keep_right", 10, 2)) == GpsPlan.Cue.KEEP_RIGHT);
+        check(voice.next(drive("u_turn", 60, 24)) == GpsPlan.Cue.U_TURN);
+        check(voice.next(drive("left", Double.NaN, 15)) == null);
+        check(voice.next(drive("made_up", 30, 15)) == null);
+        check(voice.next(drive("right", 30, -1)) == null);
+        check(voice.next(new Handset.Drive(700, 0, 12, 1000, -1, 780, "right", 100))
+                == GpsPlan.Cue.RIGHT_SOON);
+        check(voice.next(null) == null);
+        check(voice.next(drive("right", 100, 12)) == null);
+        check(voice.next(new Handset.Drive(-1, 0, 12, 1000)) == null);
+        check(voice.next(drive("right", 100, 12)) == GpsPlan.Cue.RIGHT_SOON);
+        Handset.Drive arrived = new Handset.Drive(24, 0, 0, 1000);
+        check(voice.next(arrived) == GpsPlan.Cue.ARRIVED && voice.next(arrived) == null);
+        // Every fixed prompt ships in the direct SDK build, without installing TTS.
+        for (GpsPlan.Cue cue : GpsPlan.Cue.values()) {
+            java.io.File asset = new java.io.File("../res/raw/gps_"
+                    + cue.name().toLowerCase(java.util.Locale.ROOT) + ".ogg");
+            check(asset.isFile() && asset.length() > 1000 && asset.length() < 30000);
+        }
         System.out.println("Interactive GPS and consecutive turns passed");
     }
 }

@@ -6,14 +6,12 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.speech.tts.TextToSpeech;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.concurrent.Executor;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,10 +32,7 @@ final class GpsOverlay {
     private WsClient standby;
     private Handset.Drive reading;
     private boolean miles;
-    private TextToSpeech speech;
-    private boolean speechReady;
-    private GpsPlan.Voice voice;
-    private long speechGeneration;
+    private GpsVoice voice;
 
     GpsOverlay(View link, Executor sender) {
         this.link = link;
@@ -48,7 +43,7 @@ final class GpsOverlay {
 
     void status(WsClient socket, CompanionClient.Status status) {
         if (!status.interactiveGps || status.phoneVisible || status.stowing || status.viewer
-                || status.promptPresent || status.gameCall != null || (status.notice != null && status.notice.call)) {
+                || status.callHandoff || status.promptPresent || status.gameCall != null || (status.notice != null && status.notice.call)) {
             stop();
             return;
         }
@@ -115,46 +110,26 @@ final class GpsOverlay {
     }
 
     private void voice(boolean enabled) {
-        long generation = ++speechGeneration;
-        speechReady = false;
-        if (speech != null) {
-            speech.stop();
-            speech.shutdown();
-            speech = null;
-        }
-        if (!enabled) return;
-        voice = new GpsPlan.Voice();
-        speech = new TextToSpeech(context, result -> link.post(() -> {
-            if (generation != speechGeneration || speech == null) return;
-            speechReady = result == TextToSpeech.SUCCESS && speech.setLanguage(Locale.US) >= 0;
-            if (speechReady) showDirections(reading);
-            else {
-                ((CheckBox)panel.findViewById(R.id.gpsVoice)).setChecked(false);
-                message("English voice unavailable on this device");
-            }
-        }));
+        if (voice != null) voice.close();
+        voice = enabled ? new GpsVoice(context, miles) : null;
+        if (enabled) message("Voice on · Drive toward a turn for directions");
     }
 
     private void showDirections(Handset.Drive current) {
         reading = current;
         if (map == null) return;
-        if (!map.fresh()) {
+        boolean fresh = map.fresh();
+        if (voice != null) voice.update(fresh && map.pin ? current : null, fresh && !map.pin);
+        if (!fresh) {
             instruction.setText("Waiting for the game… Keep iFruit stowed.");
-            if (speech != null) speech.stop();
             return;
         }
         if (current == null) {
             instruction.setText(map.pin ? "Game waypoint active" : "Tap the map or choose a nearby place.");
-            if (speech != null) speech.stop();
             return;
         }
         Handset.Drive.Display d = new Handset.Drive.Display(current, miles);
         instruction.setText(d.symbol == Handset.Drive.Display.Symbol.PIN ? "Tap the map to set a waypoint." : d.notice);
-        boolean turn = d.symbol == Handset.Drive.Display.Symbol.TURN || d.symbol == Handset.Drive.Display.Symbol.KEEP
-                || d.symbol == Handset.Drive.Display.Symbol.U_TURN;
-        if (speechReady && voice.next(turn ? d.heading : "", current.ahead))
-            speech.speak(d.heading + " in " + d.distance + (d.detail.startsWith("Then ") ? ". " + d.detail : ""),
-                    TextToSpeech.QUEUE_FLUSH, null, "gps");
     }
 
     void receive(WsClient owner, JSONObject value, long started) {

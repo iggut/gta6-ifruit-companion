@@ -99,24 +99,114 @@ final class GpsPlan {
         }
     }
 
-    /** Say each maneuver once when approaching, and once when imminent. */
+    /** Only these local phrases can be sent to Android speech or played from resources. */
+    enum Cue {
+        ON("Spoken guidance enabled."),
+        ARRIVED("You have arrived."),
+        LEFT("Turn left now."),
+        LEFT_SOON("Prepare to turn left."),
+        RIGHT("Turn right now."),
+        RIGHT_SOON("Prepare to turn right."),
+        KEEP_LEFT("Stay left."),
+        KEEP_LEFT_SOON("Prepare to keep left."),
+        KEEP_RIGHT("Stay right."),
+        KEEP_RIGHT_SOON("Prepare to keep right."),
+        U_TURN("Turn around."),
+        U_TURN_SOON("Prepare to turn around.");
+
+        final String text;
+        Cue(String text) { this.text = text; }
+
+        // Use full units on local speech engines. Avoid a long preview when the
+        // junction is close. Unrecognized map strings can never become speech.
+        String speech(Handset.Drive drive, boolean miles) {
+            if (!name().endsWith("_SOON") || drive.ahead < drive.speed * 5) return text;
+            String distance = miles ? 25 * Math.round(drive.ahead / (.3048 * 25)) + " feet"
+                    : 10 * Math.round(drive.ahead / 10) + " meters";
+            String then = drive.gap <= 100 ? instruction(drive.following) : "";
+            return "In " + distance + ", " + instruction(drive.action) + "."
+                    + (then.isEmpty() ? "" : " Then " + then + ".");
+        }
+
+        private static String instruction(String turn) {
+            switch (turn) {
+                case "left": return "turn left";
+                case "right": return "turn right";
+                case "keep_left": return "keep left";
+                case "keep_right": return "keep right";
+                case "u_turn": return "turn around";
+                default: return "";
+            }
+        }
+    }
+
+    /** One preview and one short instruction per junction. Allow more lead time
+     * at highway speeds. Repeated status/map frames must never repeat a cue. */
     static final class Voice {
         private String last = "";
         private int stage;
-        boolean next(String turn, double ahead) {
-            if (turn.isEmpty() || !(ahead >= 0) || ahead > 250) {
-                stage = 0;
-                last = "";
-                return false;
+        private double afterTurn, previewDistance;
+        private long previewAt;
+
+        void clear() {
+            last = "";
+            stage = 0;
+        }
+
+        // The road remaining beyond the junction stays constant as we approach.
+        // This distinguishes two rights even if the nearer one passed during a
+        // gap in updates. Allow a few metres of route sampling error.
+        boolean sameTurn(Handset.Drive drive) {
+            return last.equals(drive.action) && Math.abs(drive.road - drive.ahead - afterTurn) <= 4;
+        }
+
+        // Keep a near-identical preview together when the game replans mid-sentence.
+        // The imminent instruction at each junction is never subject to this guard.
+        boolean samePreview(Handset.Drive drive, long at) {
+            return stage == 1 && last.equals(drive.action) && at - previewAt < 2500
+                    && Math.abs(previewDistance - drive.ahead) < 15;
+        }
+
+        Cue next(Handset.Drive drive) {
+            return next(drive, System.nanoTime() / 1_000_000L);
+        }
+
+        Cue next(Handset.Drive drive, long at) {
+            // A lost sample cancels playback but does not mean the pin was removed.
+            if (drive == null) return null;
+            if (drive.direct < 0) {
+                clear();
+                return null;
             }
-            if (!last.equals(turn)) {
+            if (drive.direct < 35 && drive.road < 35) {
+                if (last.equals("arrived")) return null;
+                last = "arrived";
                 stage = 0;
-                last = turn;
+                return Cue.ARRIVED;
             }
-            int now = ahead <= 45 ? 2 : 1;
-            if (now <= stage) return false;
-            stage = now;
-            return true;
+            if (drive.action.isEmpty() || drive.speed < .8) return null;
+            double ahead = drive.ahead;
+            if (!sameTurn(drive)) {
+                afterTurn = drive.road - ahead;
+                stage = samePreview(drive, at) ? 1 : 0;
+                last = drive.action;
+            }
+            if (ahead > Math.min(250, Math.max(150, 10 * drive.speed))) return null;
+            boolean now = ahead <= Math.min(75, Math.max(16, 3 * drive.speed));
+            if (stage >= (now ? 2 : 1)) return null;
+            stage = now ? 2 : 1;
+            if (!now) {
+                previewAt = at;
+                previewDistance = ahead;
+            }
+            switch (last) {
+                case "left": return now ? Cue.LEFT : Cue.LEFT_SOON;
+                case "right": return now ? Cue.RIGHT : Cue.RIGHT_SOON;
+                case "keep_left": return now ? Cue.KEEP_LEFT : Cue.KEEP_LEFT_SOON;
+                case "keep_right": return now ? Cue.KEEP_RIGHT : Cue.KEEP_RIGHT_SOON;
+                case "u_turn": return now ? Cue.U_TURN : Cue.U_TURN_SOON;
+                default: return null;
+            }
         }
     }
 }
