@@ -27,5 +27,24 @@ jobs:
           fi
       - name: Test the portable Swift package
         run: swift test --package-path ios
-      - name: Build the app and run XCTest on iOS
-        run: bash ios/Checks/simulator.sh
+      - name: Run the app-hosted tests against the native relay
+        if: github.event_name == 'push' && runner.environment == 'github-hosted'
+        env:
+          IFRUIT_SIMULATOR_TRANSPORT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$IFRUIT_SIMULATOR_TRANSPORT" = github-hosted
+          # Pairing allows private IPv4, but intentionally rejects 127.0.0.1.
+          # Only the disposable macOS runner gets a temporary /32 on loopback.
+          address=192.168.254.229
+          interfaces=$(/sbin/ifconfig -a)
+          if awk -v ip="$address" '$1=="inet" && $2==ip {found=1} END {exit !found}' <<<"$interfaces"; then
+            echo "The test address is already assigned" >&2
+            exit 1
+          fi
+          sudo -n /sbin/ifconfig lo0 alias "$address" netmask 255.255.255.255
+          trap 'sudo -n /sbin/ifconfig lo0 -alias "$address"' EXIT
+          /sbin/ifconfig lo0 | awk -v ip="$address" '$1=="inet" && $2==ip && $4=="0xffffffff" {found=1} END {exit !found}'
+          python3 ios/Checks/simulator_transport.py
