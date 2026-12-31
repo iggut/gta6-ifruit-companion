@@ -38,7 +38,7 @@ See [driving tests on PengVIn and Vodka](voice-driving.md) for example warning d
 2. Set a waypoint and drive toward a turn. Leave the panel open. Guidance starts when the vehicle moves at about 3 km/h or faster. You hear a preview, then a shorter instruction near the junction. Faster driving gives more warning. When the nearest turn is already close, you get the short instruction directly.
 3. Untick **Voice** or close **GPS** to stop. A lost route or expired position stops current directions. Leaving standby or an incoming in-game call closes the panel and turns guidance off.
 
-English cues are bundled with the app. No speech engine installation, network voice or location permission is needed. If Android has a local English voice, the app uses it for turn directions and can include approximate distances and a closely following turn. If the engine cannot start, the app uses its shorter built-in instructions. Both paths request temporary navigation audio focus. They respect other calls and audio focus changes.
+English cues are bundled with the app. No speech engine installation, network voice or location permission is needed. If Android has a local English voice, the app uses it for turn directions and can include approximate distances and a closely following turn. When less than 5.5 seconds remain before the urgent cue, the preview omits the following turn. Below four seconds it also omits the distance. Below two seconds it waits for the urgent cue. These are estimates based on current speed. If the engine cannot start, the app uses its shorter built-in instructions. Both paths request temporary navigation audio focus. They respect other calls and audio focus changes.
 
 ## Freshness and scope
 

@@ -25,6 +25,33 @@ On December 31, signed build 76 passed a [separate speech test](../android/tests
 
 These results cover the Android speech callbacks and the fallback on an emulator. The two live drives above used the bundled player throughout. A handset with its own offline voice still needs a listening check.
 
+## Fold7 speech timing
+
+A separate [handset test](../android/tests/gps-voice/HandsetSpeech.java) on the Fold7 used Companion’s voice selection and GPS phrases. It requested synthesis into private temporary WAV files and verified non-silent samples. It never opened a screen or played audio. The test process reported Google’s local US English voice. We left the phone’s Samsung speech preference unchanged.
+
+At 10 m/s the urgent instruction starts at 30 m. Previously a full sentence could start at 50 m, leaving only two seconds to finish. Build 77 now chooses the preview length based on time to the urgent cue. The second turn stays on screen.
+
+| Distance to turn | Time until urgent cue | Preview | Fold7 audio length |
+| --- | ---: | --- | ---: |
+| 100 m | 7 s | Distance and two turns, metric | 3.866 s |
+| 100 m | 7 s | Distance and two turns, imperial | 4.363 s |
+| 70 m | 4 s | Distance and first turn, metric | 2.450 s |
+| 50 m | 2 s | Prepare to turn right | 1.537 s |
+
+The signed build 77 emulator test confirmed the three preview lengths at 100, 70 and 50 m. It also verified cancellation on an expired fix and one bundled fallback after an urgent speech error.
+
+The urgent cue lasted 1.197 s and arrival lasted 1.203 s. These durations exclude engine startup and vary by voice and speaking rate. They measure synthesis on the handset. The live drives above predate this change.
+
+To repeat the silent check, use a dedicated Android test device with an installed local English voice. Build the separate test APK with `bash android/tests/gps-voice/build-handset.sh /absolute/path/speech.apk`. Verify that `com.gta6.ifruit.speechcheck` is absent before installing. Substitute the test device serial for `SERIAL` and use a new output file.
+
+```sh
+adb -s SERIAL install -t --no-incremental /absolute/path/speech.apk
+adb -s SERIAL shell am instrument -w com.gta6.ifruit.speechcheck/com.gta6.ifruit.HandsetSpeech
+adb -s SERIAL uninstall com.gta6.ifruit.speechcheck
+```
+
+A passing run reports the engine, language, six durations and instrumentation code `-1`. The test needs no microphone, camera or network permission.
+
 ## One download per drive
 
 We opened each game's north-up 2D pause map, took a screenshot of the isolated game window and approved a square in desktop setup. Android downloaded and aligned the still while the truck was parked. **Clear PC map** removed the relay copy before either drive began. The phone continued to pan the roads beneath the live route, places and heading arrow. The paired connection remained active for telemetry. No map pixels are in the test fixtures or the shipped packages.

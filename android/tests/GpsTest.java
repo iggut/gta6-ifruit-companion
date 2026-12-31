@@ -5,6 +5,12 @@ public final class GpsTest {
         return new Handset.Drive(600, 0, -1, 2000, speed, 680 + metres, turn, metres);
     }
 
+    private static String preview(double ahead, double speed, boolean miles) {
+        Handset.Drive turn = new Handset.Drive(200, 45, -1, 1500, speed, 350,
+                "right", ahead, "left", 40);
+        return GpsPlan.Cue.RIGHT_SOON.speech(turn, miles);
+    }
+
     private static Handset.Drive sample(double road, double ahead, double speed) {
         return new Handset.Drive(170, 0, -1, 2000, speed, road, "right", ahead);
     }
@@ -62,6 +68,16 @@ public final class GpsTest {
         check(GpsPlan.Cue.LEFT_SOON.speech(pair, true).equals("In 300 feet, turn left. Then turn right."));
         check(GpsPlan.Cue.LEFT.speech(pair, false).equals("Turn left now."));
         check(GpsPlan.Cue.RIGHT_SOON.speech(drive("right", 123, 12), false).equals("In 120 meters, turn right."));
+        // At 10 m/s the urgent cue begins at 30 m. At 50 m only two
+        // seconds remain, even though the turn itself is five seconds away.
+        check(preview(50, 10, true).equals("Prepare to turn right."));
+        check(preview(69, 10, false).equals("Prepare to turn right."));
+        check(preview(70, 10, false).equals("In 70 meters, turn right."));
+        check(preview(84, 10, false).equals("In 80 meters, turn right."));
+        check(preview(85, 10, false).equals("In 90 meters, turn right. Then turn left."));
+        // At walking speed use the 16 m floor. At high speed use the 75 m cap.
+        check(preview(22, 2, false).equals("Prepare to turn right."));
+        check(preview(240, 30, false).equals("In 240 meters, turn right. Then turn left."));
         Handset.Drive invalid = new Handset.Drive(600, 0, 8, 2000, 8, 765, "left", 90, "right", 900);
         check(new Handset.Drive.Display(invalid, false).detail.equals("765 m remaining"));
 

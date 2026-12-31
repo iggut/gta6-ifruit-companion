@@ -46,6 +46,9 @@ public final class FixtureVoice extends TextToSpeechService {
         String file;
         if (phrase.equals("In 100 meters, turn right. Then turn left.")) file = "metric";
         else if (phrase.equals("In 325 feet, turn right. Then turn left.")) file = "imperial";
+        else if (phrase.equals("In 70 meters, turn right.")) file = "singleMetric";
+        else if (phrase.equals("In 225 feet, turn right.")) file = "singleImperial";
+        else if (phrase.equals("Prepare to turn right.")) file = "short";
         else {
             Log.e("FixtureVoice", "unexpected phrase");
             callback.error();

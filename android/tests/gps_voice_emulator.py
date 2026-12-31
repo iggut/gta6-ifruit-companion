@@ -42,8 +42,15 @@ def install(out):
         '--min-sdk-version', '29', '--target-sdk-version', '35')
     with zipfile.ZipFile(out / 'raw.zip', 'a', zipfile.ZIP_DEFLATED) as archive:
         archive.write(out / 'classes.dex', 'classes.dex')
-        for name, units in [('metric', '100 meters'), ('imperial', '325 feet')]:
-            run('espeak-ng', '-v', 'en-us', '-w', 'preview.wav', f'In {units}, turn right. Then turn left.')
+        phrases = {
+            'metric': 'In 100 meters, turn right. Then turn left.',
+            'imperial': 'In 325 feet, turn right. Then turn left.',
+            'singleMetric': 'In 70 meters, turn right.',
+            'singleImperial': 'In 225 feet, turn right.',
+            'short': 'Prepare to turn right.',
+        }
+        for name, phrase in phrases.items():
+            run('espeak-ng', '-v', 'en-us', '-w', 'preview.wav', phrase)
             with wave.open(str(out / 'preview.wav'), 'rb') as audio:
                 assert audio.getparams()[:3] == (1, 2, 22050)
                 archive.writestr('assets/' + name, audio.readframes(audio.getnframes()))
@@ -66,13 +73,13 @@ def exercise(f, port, code, local, apk):
     wait_for(lambda: 'standbySetup' in views())
     end = threading.Event()
     paused = threading.Event()
-    road_after = 430
-    ahead = 0
+    junction = (0, 0)
 
     def drive():
         revision = 0
         index = len(f.events)
         while not end.wait(.15):
+            ahead, road_after = junction
             if ahead:
                 f.drive = dict(vehicle=True, distance=200, bearing=45, vehicle_mps=10,
                                road_m=road_after+ahead, turn='right', turn_m=ahead, then='left', then_m=40)
@@ -95,11 +102,11 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: 'gpsVoice' in views())
         tap(views()['gpsVoice'])
         wait_for(lambda: 'done path=bundled' in log())
-        ahead = 100
+        junction = (100, 430)
         wait_for(lambda: 'done path=system' in log(), timeout=12)
         # A later right turn has a different remaining route beyond the junction.
         # Drop only the GPS fixes during speech, while vehicle status stays live.
-        road_after = 250
+        junction = (100, 350)
         wait_for(lambda: log().count('start path=system') == 2)
         paused.set()
         wait_for(lambda: 'stale path=system' in log())
@@ -107,12 +114,19 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: views()['gpsClear'].get('enabled') == 'true')
         time.sleep(1)
         assert log().count('start path=system') == 2, 'Replayed preview after GPS recovery'
-        ahead = 15
+        # At 10 m/s the urgent threshold is 30 m. Leave four seconds,
+        # then two, for the next two previews.
+        junction = (70, 300)
+        wait_for(lambda: log().count('done path=system') == 2)
+        junction = (50, 250)
+        wait_for(lambda: log().count('done path=system') == 3)
+        junction = (15, 250)
         wait_for(lambda: 'done path=bundled cue="Turn right now."' in log())
         time.sleep(1)
         events = log()
-        assert events.count('preview ') == events.count('start path=system') == 2
-        for text in ('done path=system', 'stale path=system', 'urgent error',
+        assert events.count('preview ') == events.count('start path=system') == 4
+        assert events.count('done path=system') == 3
+        for text in ('preview single', 'preview short', 'stale path=system', 'urgent error',
                      'fallback path=system', 'start path=bundled cue="Turn right now."'):
             assert events.count(text) == 1, text
         assert 'unexpected phrase' not in events

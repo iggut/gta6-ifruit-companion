@@ -99,6 +99,10 @@ final class GpsPlan {
         }
     }
 
+    private static double urgentDistance(double speed) {
+        return Math.min(75, Math.max(16, 3 * speed));
+    }
+
     /** Only these local phrases can be sent to Android speech or played from resources. */
     enum Cue {
         ON("Spoken guidance enabled."),
@@ -120,10 +124,14 @@ final class GpsPlan {
         // Use full units on local speech engines. Avoid a long preview when the
         // junction is close. Unrecognized map strings can never become speech.
         String speech(Handset.Drive drive, boolean miles) {
-            if (!name().endsWith("_SOON") || drive.ahead < drive.speed * 5) return text;
+            if (!name().endsWith("_SOON")) return text;
+            // Budget until the urgent cue, which replaces any ongoing speech.
+            // A two-turn instruction took up to 4.36 s on the test handset.
+            double room = drive.ahead - urgentDistance(drive.speed);
+            if (room < 4 * drive.speed) return text;
             String distance = miles ? 25 * Math.round(drive.ahead / (.3048 * 25)) + " feet"
                     : 10 * Math.round(drive.ahead / 10) + " meters";
-            String then = drive.gap <= 100 ? instruction(drive.following) : "";
+            String then = room >= 5.5 * drive.speed && drive.gap <= 100 ? instruction(drive.following) : "";
             return "In " + distance + ", " + instruction(drive.action) + "."
                     + (then.isEmpty() ? "" : " Then " + then + ".");
         }
@@ -192,7 +200,7 @@ final class GpsPlan {
                 last = drive.action;
             }
             if (ahead > Math.min(250, Math.max(150, 10 * drive.speed))) return null;
-            double urgent = Math.min(75, Math.max(16, 3 * drive.speed));
+            double urgent = urgentDistance(drive.speed);
             boolean now = ahead <= urgent;
             // A reroute can start just outside the urgent window. Leave time
             // for a short preview to finish before the next instruction.
