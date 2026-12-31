@@ -235,6 +235,7 @@ impl Map {
             return;
         }
         let Some(fix) = fix(invoke) else {
+            gps::reset();
             s.reset();
             return;
         };
@@ -247,7 +248,9 @@ impl Map {
         }
         let mut line = Vec::new();
         if let Some(goal) = fix.pin {
-            gps::read_route(fix.position, goal, Some(&mut line));
+            gps::read_route(fix.player, fix.position, goal, Some(&mut line));
+        } else {
+            gps::reset();
         }
         if s.places
             .as_ref()

@@ -3,6 +3,35 @@
 //! All title reads use the host's guarded copy. No raw points leave this module.
 use super::{base_addr, host, ptr_ok, u32_at, u64_at};
 use crate::server::handset::Road;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy)]
+struct Match {
+    player: [u64; 2],
+    goal: Point,
+    end: Point,
+    at: Instant,
+}
+
+// Map and dashboard sample the same title on different ticks. Retain only
+// the endpoint identity. Always read the current route and instructions.
+static LAST: Mutex<Option<Match>> = Mutex::new(None);
+
+pub(super) fn reset() {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+impl Match {
+    fn previous(self, player: [u64; 2], goal: Point, now: Instant) -> Option<Point> {
+        (self.player == player
+            && self.goal == goal
+            && now.saturating_duration_since(self.at) < Duration::from_millis(1500))
+        .then_some(self.end)
+    }
+}
 
 type Point = (f32, f32);
 const MANAGER: u64 = 0x7bc7e88;
@@ -35,7 +64,18 @@ fn maneuver(code: u32, side: u32) -> Option<&'static str> {
 
 // Project the vehicle onto the line. Distances are accumulated in driving order,
 // even when the title stores the destination at index zero.
+#[cfg(test)]
 fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Option<Road> {
+    project(points, instructions, here, goal, None)
+}
+
+fn project(
+    points: &[u8],
+    instructions: &[u8],
+    here: Point,
+    goal: Point,
+    prior: Option<Point>,
+) -> Option<Road> {
     let n = points.len() / 16;
     if !(2..=MAX_POINTS).contains(&n)
         || !points.len().is_multiple_of(16)
@@ -48,8 +88,9 @@ fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Opt
     let reversed = distance(at(0), goal) < distance(at(n - 1), goal);
     let index = |i: usize| if reversed { n - 1 - i } else { i };
     let direct = distance(here, goal);
-    if !direct.is_finite() || direct < 5.0 || distance(at(index(n - 1)), goal) > pin_radius(direct)
-    {
+    let end = at(index(n - 1));
+    let radius = match_radius(direct, end, prior);
+    if !direct.is_finite() || direct < 5.0 || distance(end, goal) > radius {
         return None;
     }
     let mut along = vec![0.0f32; n];
@@ -80,7 +121,7 @@ fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Opt
     let remaining = total - progress;
     if closest > SNAP
         || !(5.0..100000.).contains(&remaining)
-        || remaining + closest + pin_radius(direct) + 1.0 < direct
+        || remaining + closest + radius + 1.0 < direct
     {
         return None;
     }
@@ -118,6 +159,25 @@ fn guidance(points: &[u8], instructions: &[u8], here: Point, goal: Point) -> Opt
     })
 }
 
+fn endpoint(first: Point, last: Point, goal: Point) -> Point {
+    if distance(first, goal) < distance(last, goal) {
+        first
+    } else {
+        last
+    }
+}
+
+fn match_radius(direct: f32, end: Point, prior: Option<Point>) -> f32 {
+    // The Food route ends 12 m from the pin. Keep a small snapped gap
+    // only for the exact endpoint already validated on this approach.
+    let radius = pin_radius(direct);
+    if prior == Some(end) {
+        radius.max(15.)
+    } else {
+        radius
+    }
+}
+
 fn pin_radius(direct: f32) -> f32 {
     // Road endpoints can be snapped to a nearby street. A pin close to the
     // player needs a tighter bound to avoid accepting a previous destination.
@@ -147,15 +207,31 @@ fn instruction_table(slot: u64) -> Option<Vec<u8>> {
     (header == read(slot + 0x80, 16)?).then_some(items)
 }
 
-pub(super) fn route(here: Point, goal: Point) -> Option<Road> {
-    read_route(here, goal, None)
-}
-
 pub(super) fn read_route(
+    player: [u64; 2],
     here: Point,
     goal: Point,
     line: Option<&mut Vec<[i32; 2]>>,
 ) -> Option<Road> {
+    let now = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let prior = last.take().and_then(|m| m.previous(player, goal, now));
+    let (road, end) = read_current(here, goal, line, prior)?;
+    *last = Some(Match {
+        player,
+        goal,
+        end,
+        at: now,
+    });
+    Some(road)
+}
+
+fn read_current(
+    here: Point,
+    goal: Point,
+    line: Option<&mut Vec<[i32; 2]>>,
+    prior: Option<Point>,
+) -> Option<(Road, Point)> {
     // The Windows plugin validates the title image before installing the host.
     #[cfg(not(windows))]
     if host()?.title_timestamp() != 0x6af783d4 {
@@ -174,25 +250,26 @@ pub(super) fn read_route(
         return None;
     }
     let mut best = None;
-    let mut limit = pin_radius(distance(here, goal));
+    let direct = distance(here, goal);
+    let mut limit = f32::INFINITY;
     for i in 0..8 {
         let slot = slots + STRIDE * i;
         let n = u32_at(slot + 0x10) as usize;
         if !(2..=MAX_POINTS).contains(&n) {
             continue;
         }
-        let ends =
-            |idx: usize| read(slot + 0xa0 + 16 * idx as u64, 16).map(|b| distance(point(&b), goal));
+        let ends = |idx: usize| read(slot + 0xa0 + 16 * idx as u64, 16).map(|b| point(&b));
         let (Some(a), Some(b)) = (ends(0), ends(n - 1)) else {
             continue;
         };
-        let error = a.min(b);
-        if error.is_finite() && error <= limit && (best.is_none() || error < limit) {
-            best = Some((slot, n));
+        let end = endpoint(a, b, goal);
+        let error = distance(end, goal);
+        if error <= match_radius(direct, end, prior) && error < limit {
+            best = Some((slot, n, end));
             limit = error;
         }
     }
-    let (slot, n) = best?;
+    let (slot, n, end) = best?;
     let points = read(slot + 0xa0, n * 16)?;
     let instructions = instruction_table(slot)?;
     // Reject a reroute racing the copy. Never retain a slot pointer between ticks.
@@ -204,7 +281,12 @@ pub(super) fn read_route(
     {
         return None;
     }
-    let road = guidance(&points, &instructions, here, goal)?;
+    let first = point(&points);
+    let last = point(&points[(n - 1) * 16..]);
+    if end != endpoint(first, last, goal) {
+        return None;
+    }
+    let road = project(&points, &instructions, here, goal, prior)?;
     if let Some(path) = line {
         let mut ordered: Vec<_> = points
             .as_chunks::<16>()
@@ -231,7 +313,7 @@ pub(super) fn read_route(
         );
         path.dedup();
     }
-    Some(road)
+    Some((road, end))
 }
 
 #[cfg(test)]
@@ -323,6 +405,40 @@ mod tests {
         let short = path(&[here, (84., 0.)]);
         assert!(guidance(&short, &[], here, (100., 0.)).is_none());
         assert!(guidance(&short, &[], here, (98., 0.)).is_some());
+    }
+
+    #[test]
+    fn final_right_survives_only_for_the_same_recent_snapped_endpoint() {
+        let now = Instant::now();
+        let player = [77, 8];
+        let end = (100., -39.);
+        let goal = (88., -39.);
+        let points = path(&[(0., 0.), (100., 0.), end]);
+        let turn = step(1, 2, 1);
+        let start = (0., 0.);
+        assert!(guidance(&points, &turn, start, goal).is_some());
+        let seen = Match {
+            player,
+            goal,
+            end,
+            at: now,
+        };
+        let prior = seen.previous(player, goal, now + Duration::from_millis(450));
+        let here = (70., 0.);
+        assert!(guidance(&points, &turn, here, goal).is_none());
+        let road = project(&points, &turn, here, goal, prior).unwrap();
+        assert_eq!(road.turn, Some(("right", 30.)));
+        assert_eq!(road.remaining, 69.);
+        assert_eq!(project(&points, &[], here, goal, prior).unwrap().turn, None);
+        assert!(project(&points, &turn, here, goal, Some((101., -39.))).is_none());
+        assert!(project(&points, &turn, (70., 50.), goal, prior).is_none());
+        assert!(seen.previous([78, 8], goal, now).is_none());
+        assert!(seen.previous(player, (89., -39.), now).is_none());
+        assert!(
+            seen.previous(player, goal, now + Duration::from_millis(1500))
+                .is_none()
+        );
+        assert!(project(&points, &turn, here, (84., -39.), prior).is_none());
     }
 
     #[test]

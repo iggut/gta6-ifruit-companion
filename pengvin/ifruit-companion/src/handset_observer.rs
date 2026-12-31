@@ -685,7 +685,7 @@ fn drive(invoke: &Native<'_>, delivery: Option<(f32, f32)>) -> Drive {
         entity,
         position,
         waypoint: target.map(|t| t.0),
-        road: target.and_then(|(_, goal)| gps::route(position?, goal)),
+        road: target.and_then(|(_, goal)| gps::read_route([a, b], position?, goal, None)),
         speed,
     })
 }
@@ -709,14 +709,19 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invo
         } else {
             None
         };
+        let vehicle = drive(invoke, delivery);
+        if vehicle.is_none_or(|v| v.waypoint.is_none()) {
+            gps::reset();
+        }
         bridge.events.sample(
             now,
             call(mobile),
             mobile,
             messages(now).unwrap_or_default(),
-            drive(invoke, delivery),
+            vehicle,
         );
     } else {
+        gps::reset();
         bridge.events.sample(now, None, None, vec![], None);
     }
     bridge.notify_status();
