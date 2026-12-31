@@ -152,6 +152,23 @@ After extending [touch.js](../phonekit/touch.js) with unavailable-option skippin
 
 The browser suite (17/17 tests) separately verifies `optgroup[disabled]`, hidden options, `pad left`/`right` clamping, `pad a` wrapping and stale-tap invalidation when distinct options share the same `value`.
 
+## Build 85 Camera Pro and ARCore verification
+
+On 31 December 2026 we repeated the Camera Pro framing check on foot with the isolated build 85 preview APK on REDMAGIC 9 (`NX769J`) over Wi-Fi against both PengVIn and stock Vodka under Proton (separate save copies, no phone-kit renderer):
+
+| Check | PengVIn | Stock Vodka under Proton |
+| --- | --- | --- |
+| Preset, horizon lock and guide | Cinema, Horizon lock on, Rule of thirds | Glide, Horizon lock on, Golden ratio |
+| Guide alignment | Aligned to the square viewfinder | Aligned to the square viewfinder |
+| Clean viewfinder | Centered square, controls hidden, toast shown | Centered square, controls hidden, toast shown |
+| Touch pan while hidden | Viewfinder panned cleanly on horizontal drag | Viewfinder panned cleanly on horizontal drag |
+| Restore and reopen | Back restored controls; exit/reopen showed controls | Back restored controls; exit/reopen showed controls |
+| Saved clip cleanliness | Recorded a `512×512` H.264 clip (`37.6 s`) with Rule of thirds active; extracted frame showed zero guide lines | Not re-recorded in this pass |
+
+The temporary test clip created during the PengVIn check was pulled for frame inspection and removed from REDMAGIC 9.
+
+For the optional [ARCore preview](../android/arcore/), build 85 passed all simulated tracking and hold-to-pan checks (`python3 android/arcore/tests/run.py`), compiled both debug APKs cleanly with Gradle 8.10.2, and passed `bash android/arcore/tests/support.sh` on both **REDMAGIC 9** and **Fold7** (`availability=SUPPORTED_INSTALLED`, `INSTRUMENTATION_CODE: -1`, camera permission denied before and after, test packages removed on exit). Physical rear-camera tracking was not opened on user handsets.
+
 ### Physical Android message cards
 
 The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card check](../android/tests/message-cards/run.sh). The test posted synthetic, interleaved messages for two contacts. It checked line order, separate and stable notification tags, private visibility metadata and a positive expiry of at most two minutes. After cancelling one card, the next message from that sender started a new history while the other contact kept its messages. Adding more lines trimmed the oldest messages across both contacts and removed the empty card at the eight-message limit.
