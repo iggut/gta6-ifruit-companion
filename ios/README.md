@@ -1,8 +1,9 @@
 # iFruit for iPhone
 
-This is an experimental SwiftUI client for iOS 17 and newer. Use [the setup guide](../docs/ios.md) to build, pair and test it. The simulator and a physical iPhone still need verification before distributing a build.
+This is an experimental SwiftUI client for iOS 17 and newer. Use [the setup guide](../docs/ios.md) to build, pair and test it. The app builds and runs XCTest on an iPhone simulator. A physical iPhone still needs verification before distribution.
 
 - **Build the app on macOS** with XcodeGen using `project.yml`. Open the generated `iFruitCompanion.xcodeproj` in Xcode.
+- **Run the iOS tests on macOS** with `bash Checks/simulator.sh` here. The script selects an installed iPhone simulator and runs the app-hosted XCTest suite.
 - **Test the wire format on macOS or Linux** with `swift test` here. `Package.swift` only builds portable code.
 - **Test a packaged Linux relay** with `python3 Checks/test_relay.py`. The check starts its own relay and game fixture. It does not interact with your game or saved pairings.
 

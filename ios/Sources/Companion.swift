@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 @MainActor final class Companion: ObservableObject {
-    @Published var pairing: Pairing? = Vault.load()
+    @Published var pairing: Pairing? = Vault.standard.load()
     @Published var status: Status?
     @Published var frame: VideoFrame?
     @Published var message = "Disconnected"
@@ -62,7 +62,7 @@ import UIKit
                 _ = try await check.status()
             }
             guard attempt == connectionID, foreground, !Task.isCancelled else { return false }
-            try Vault.save(p)
+            try Vault.standard.save(p)
             pairing = p
             connect()
             return true
@@ -270,7 +270,7 @@ import UIKit
         notice = nil
         lastNotice = 0
     }
-    func forget(){disconnect();Vault.clear();pairing=nil}
+    func forget(){disconnect();Vault.standard.clear();pairing=nil}
     func button(_ btn:String){
         guard ready,let s=status,!(s.back_only == true && btn != "B") else{return}
         // MVP: common navigation only, no unscoped gamepad commands.

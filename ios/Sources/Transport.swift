@@ -108,21 +108,46 @@ final class API {
 }
 
 // Credentials never leave the device except in headers to the explicitly selected host.
-enum Vault {
-    static let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"com.gta6.ifruit.ios",kSecAttrAccount as String:"pairing"]
-    static func save(_ p: Pairing) throws {
-        let data = try JSONEncoder().encode(p)
-        let updated = SecItemUpdate(query as CFDictionary,[kSecValueData as String:data] as CFDictionary)
+struct Vault {
+    static let standard = Vault(service: "com.gta6.ifruit.ios")
+    private let query: [String: Any]
+
+    init(service: String) {
+        query = [kSecClass as String: kSecClassGenericPassword,
+                 kSecAttrService as String: service,
+                 kSecAttrAccount as String: "pairing"]
+    }
+
+    func save(_ pairing: Pairing) throws {
+        try pairing.validate()
+        let data = try JSONEncoder().encode(pairing)
+        let changes = [kSecValueData as String: data]
+        let updated = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
         if updated == errSecItemNotFound {
-            var q = query; q[kSecValueData as String] = data; q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            guard SecItemAdd(q as CFDictionary,nil) == errSecSuccess else { throw ProtocolError(message:"Could not save this pairing to Keychain.") }
-        } else if updated != errSecSuccess { throw ProtocolError(message:"Could not update the saved pairing.") }
+            var item = query
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+                throw ProtocolError(message: "Could not save this pairing to Keychain.")
+            }
+        } else if updated != errSecSuccess {
+            throw ProtocolError(message: "Could not update the saved pairing.")
+        }
     }
-    static func load() -> Pairing? {
-        var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?; guard SecItemCopyMatching(q as CFDictionary,&result) == errSecSuccess, let d = result as? Data, let p = try? JSONDecoder().decode(Pairing.self,from:d), (try? p.validate()) != nil else { return nil }; return p
+
+    func load() -> Pairing? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let pairing = try? JSONDecoder().decode(Pairing.self, from: data),
+              (try? pairing.validate()) != nil else { return nil }
+        return pairing
     }
-    static func clear() { SecItemDelete(query as CFDictionary) }
+
+    func clear() { SecItemDelete(query as CFDictionary) }
 }
 
 struct VideoFrame {

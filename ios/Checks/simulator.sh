@@ -15,4 +15,4 @@ print(max(phones)[1])
 ')
 xcodebuild test -project iFruitCompanion.xcodeproj -scheme iFruitCompanion \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-    -derivedDataPath "$PWD/DerivedData" -quiet
+    -derivedDataPath "$PWD/DerivedData"

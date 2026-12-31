@@ -48,7 +48,7 @@ struct CallTracker {
     func live(now: TimeInterval) -> PhoneCall? { now < expires ? current : nil }
 }
 struct PhoneSound: Decodable {
-    enum Cue: String, Decodable {
+    enum Cue: String, Decodable, CaseIterable {
         case move, select, back, ringback, pickup, hangup, ring, end, message
         var file: String { self == .hangup ? "phone_end" : "phone_" + rawValue }
         var channel: String {

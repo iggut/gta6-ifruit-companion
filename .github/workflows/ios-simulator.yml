@@ -25,5 +25,7 @@ jobs:
           if ! command -v xcodegen >/dev/null; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
+      - name: Test the portable Swift package
+        run: swift test --package-path ios
       - name: Build the app and run XCTest on iOS
         run: bash ios/Checks/simulator.sh
