@@ -19,6 +19,17 @@ Both runs started from independent copies of the same save. Android **Nearby →
 
 The road data disappeared near the destination on both drives. Android switched to the direct pin and announced arrival within the 35 m threshold. The final distance comes from the game's rounded horizontal waypoint offsets. The phone's media player logged completion for every prompt in these two runs. This confirms the bundled voice playback path. No microphone recorded the speaker and the phone had no local English TTS engine.
 
+## Build 77 in live traffic
+
+We repeated the Food route with signed Android build 77 (823cd3c) on a disposable Android 36 emulator. Each game used its own save copy and paired separately. We downloaded a square from the parked truck’s 2D map, set its width to 708 m and cleared the PC map before setting the waypoint. The pin was 365 m north of the truck, 11 m beyond the edge of the square. The route continued onto the grid.
+
+For these runs a test-only Android speech service returned local English audio synthesized with eSpeak NG. We measured the app’s system speech callbacks with emulator audio output disabled. These checks cover the path from live game telemetry through Android playback completion. They do not measure loudness, intelligibility or a vendor voice’s timing.
+
+Both runners reported the same initial route and Android finished “In 60 meters, turn left. Then turn left.” in 3.32 seconds on each. The immediate left started at 16 m on PengVIn and 18 m on Vodka. After rerouting, both completed a single “Turn around.” issued at 31 m.
+
+* **PengVIn** peaked at 49.5 km/h. The first right preview at 149 m finished in 2.65 s. During a traffic stop Android showed 73 m to the turn and the game showed 242 ft. The preview did not repeat. Android gave the immediate cue at 35 m and previewed the next right at 148 m. Road guidance ended before that second turn. Android switched to the direct pin, announced arrival at 34 m and showed the truck stopped about 13 m from the pin. All seven system prompts finished.
+* **Vodka** peaked at 44.1 km/h. The observer timed out under host memory pressure after 86 seconds of waypoint samples, with 396 m of road left. Android displayed “Waiting for the game” and issued no further prompts before shutdown. This run only verifies the first three navigation cues.
+
 ## Android system speech
 
 On December 31, signed build 76 passed a [separate speech test](../android/tests/gps_voice_emulator.py) with the native relay and simulated driving data. A test-only Android speech service returned locally synthesized English audio through the system playback interface. The app completed “In 100 meters, turn right. Then turn left.” at 10 m/s. At a second junction we interrupted GPS fixes mid-sentence while continuing to send vehicle status. The app stopped the stale preview and did not repeat it when fixes resumed. At 15 m the test engine returned an error. The bundled “Turn right now” started and finished once.
@@ -73,4 +84,4 @@ The two live drives verified continued operation with the PC image removed. Only
 
 An earlier PengVIn run repeated the same right turn after a 1.776 s GPS gap. The app now remembers the junction across a brief outage while cancelling stale audio. The repeat runs on both hosts announced one immediate instruction at that right. A second issue affected fast reroutes. A short preview could be interrupted by the urgent cue. The phone now skips the preview when it has less than two seconds to finish. Vodka went straight to the urgent U-turn. PengVIn slowed enough for both cues to finish. [Regression samples](../android/tests/GpsTest.java) cover both cases.
 
-These driving checks used desktop map support through commit 01413d3 and Android guidance through 2a269b8. The Vodka map check also included the fit and capture-point changes in f971836. They did not exercise Apple hardware, native Windows, prolonged connection loss or automatic map extraction.
+The earlier REDMAGIC 9 driving checks used desktop map support through commit 01413d3 and Android guidance through 2a269b8. The Vodka map check also included the fit and capture-point changes in f971836. They did not exercise Apple hardware, native Windows, prolonged connection loss or automatic map extraction.
