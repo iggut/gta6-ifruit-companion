@@ -19,3 +19,19 @@ Run `python3 android/tests/share_emulator.py` on a machine with the Android 36 e
 The [live checks on PengVIn and stock Vodka](live-110.md#android-privacy-controls-in-both-games) confirmed that both in-game tiles returned to **Ready to share**. On Vodka, the last frame was briefly visible after Android stopped capture.
 
 To check on a phone, use a test screen with no private content. Verify that pressing the idle tile never opens consent. During a share, press the tile and confirm that the Android projection indicator and sharing notification disappear. Confirm that the game stops receiving pictures. Start a new session and repeat with the notification’s Stop button, the in-app control and screen lock. Each new share should ask for consent again.
+
+### Stock Vodka draw scheduling
+
+Stopping a share leaves the Android tile open. Previously, the direct D3D12 renderer could defer the replacement screen until its 80 ms refresh interval when two uploads were pending or in flight. The first draw of a new idle revision now bypasses that scheduling check. The renderer still requires a free upload slot with a completed fence. This cannot recall a picture already submitted to the GPU.
+
+Run `bash vodka/asi/tests/run.sh` after building the plugin. The draw test covers a stop one millisecond after a video draw with two occupied uploads, repeated idle draws, replacement video and revocation. The Rust reverse display tests check that Stop and lease expiry advance to a distinct idle revision while retaining the open tile.
+
+We used the signed Android build 84 on a disposable Android 36 emulator, sharing only the moving grid to stock Vodka with VISE under Proton. The game log confirmed direct D3D12 presentation. Times below measure from issuing the Quick Settings tap to completion of each observation. The Android query and in-game sampling ran independently.
+
+| Run | Android projection and notification gone by | Last grid sample | First idle sample | Final sample, still idle |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 170 ms | 638 ms | 706 ms | 3.567 s |
+| 2 | 459 ms | 759 ms | 825 ms | 3.851 s |
+| 3 | 255 ms | 210 ms | 272 ms | 3.638 s |
+
+No grid reappeared after the first idle sample. Two runs were slower than the [earlier 289 ms observation](live-110.md#stop-during-an-upload). The test did not timestamp receipt of Stop inside the plugin or establish how much time each stage took. The scheduling test establishes priority under load. End-to-end latency remains variable and physical Quick Settings behaviour is unverified.

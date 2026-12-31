@@ -305,6 +305,12 @@ int main() {
         assert(budget.due(240, 4, 1, 2)); // Abandoned list watchdog.
         assert(!budget.due(280, 4, 0, 0));
         assert(budget.due(290, 5, 0, 0)); // Resume immediately.
+        // Stop and lease expiry advance the revision while keeping the
+        // Android app open. Do not wait for the 80 ms watchdog to hide it.
+        assert(budget.due(291, 6, 1, 1, true));
+        assert(!budget.due(292, 6, 1, 1, true)); // Still idle.
+        assert(!budget.due(293, 7, 1, 1, false)); // Replacement video is paced.
+        assert(budget.due(294, 8, 0, 2, true));
         assert(budget.due(300, 0, 1, 2)); // Revocation always clears.
     }
     {

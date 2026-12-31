@@ -16,6 +16,7 @@ using Microsoft::WRL::ComPtr;
 extern "C" void portrait_seen(bool app);
 extern "C" bool android_presenting();
 extern "C" uint64_t android_frame(uint64_t, uint64_t, void *, bool (*)(void *, const uint8_t *, size_t));
+extern "C" uint64_t android_draw_revision(uint64_t, bool *);
 extern "C" unsigned stream_mode();
 extern "C" unsigned capture_route(bool camera);
 extern "C" bool stage_hook(uintptr_t, uintptr_t, uintptr_t *);
@@ -360,7 +361,8 @@ extern "C" void android_stage(uint64_t owner) {
 extern "C" bool android_draw_due(uint64_t id, uint64_t now, phone_surface::DrawBudget *budget) {
     // Fetch the revision without copying any bytes. Release the bridge
     // lock before querying the GPU and fail open on renderer contention.
-    auto latest = android_frame(id, 0, nullptr, [](void *, const uint8_t *, size_t) { return true; });
+    bool idle = false;
+    auto latest = android_draw_revision(id, &idle);
     unsigned pending = 0, inFlight = 0;
     {
         std::unique_lock lock(guard, std::try_to_lock);
@@ -371,7 +373,7 @@ extern "C" bool android_draw_due(uint64_t id, uint64_t now, phone_surface::DrawB
             else if (slot.fence && slot.fence->GetCompletedValue() < slot.serial) ++inFlight;
         }
     }
-    return budget->due(now, latest, pending, inFlight);
+    return budget->due(now, latest, pending, inFlight, idle);
 }
 
 extern "C" bool android_direct(uint64_t owner) {

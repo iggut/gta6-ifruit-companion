@@ -37,6 +37,14 @@ struct Tile {
 }
 
 impl Tile {
+    #[cfg(any(windows, test))]
+    fn draw_revision(&self, owner: u64) -> (u64, bool) {
+        if owner == 0 || self.owner != owner {
+            return (0, true);
+        }
+        (self.serial, self.pixels.is_none())
+    }
+
     fn advance(&mut self) -> u64 {
         self.serial = self.serial.wrapping_add(1).max(1);
         self.serial
@@ -140,6 +148,11 @@ pub(crate) fn setup(id: u64) {
 
 pub(super) fn clear() {
     tile().reset();
+}
+
+#[cfg(windows)]
+pub(crate) fn draw_revision(owner: u64) -> (u64, bool) {
+    tile().draw_revision(owner)
 }
 
 pub(crate) fn frame(id: u64, previous: u64) -> Option<(u64, Arc<[u8]>)> {
@@ -360,6 +373,32 @@ mod tests {
         assert!(tile.spare.is_some());
         tile.close(owner);
         assert!(tile.spare.is_none());
+    }
+
+    #[test]
+    fn stop_and_expiry_advance_to_idle_without_closing_the_tile() {
+        let mut tile = Tile::default();
+        let now = Instant::now();
+        let owner = tile.open();
+        for expire in [false, true] {
+            assert!(tile.start("a", now));
+            assert!(tile.write("a", Some(Arc::from([1])), now));
+            let (video, idle) = tile.draw_revision(owner);
+            assert!(!idle);
+            assert_ne!(video, 0);
+            if expire {
+                tile.expire(now + LEASE);
+            } else {
+                tile.reset();
+            }
+            let (cleared, idle) = tile.draw_revision(owner);
+            assert!(idle);
+            assert_ne!(cleared, video);
+            assert_ne!(cleared, 0);
+            assert_eq!(tile.draw_revision(owner + 1), (0, true));
+        }
+        tile.close(owner);
+        assert_eq!(tile.draw_revision(owner), (0, true));
     }
 
     #[test]

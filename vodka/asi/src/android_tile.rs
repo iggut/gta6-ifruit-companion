@@ -121,6 +121,18 @@ extern "C" fn android_close(owner: u64) {
     }
 }
 
+// The script tick supplies a writable local bool. Read both values under
+// the same bridge lock so a stop cannot label a video revision as idle.
+#[unsafe(no_mangle)]
+extern "C" fn android_draw_revision(owner: u64, idle: &mut bool) -> u64 {
+    if owner == 0 || OWNER.load(Ordering::Acquire) != owner {
+        return 0;
+    }
+    let (revision, empty) = reverse::draw_revision(owner);
+    *idle = empty;
+    revision
+}
+
 type Upload = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
 
 #[unsafe(no_mangle)]

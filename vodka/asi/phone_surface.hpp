@@ -46,11 +46,18 @@ inline void fill(uint8_t *dst, const uint8_t *src) {
 struct DrawBudget {
     uint64_t lastPaint{}, lastChange{}, revision{};
 
-    bool due(uint64_t now, uint64_t latest, unsigned pending, unsigned inFlight) {
+    bool due(uint64_t now, uint64_t latest, unsigned pending, unsigned inFlight, bool idle = false) {
         if (!latest) return true; // Let the renderer clear a revoked picture.
         if (latest != revision) {
             revision = latest;
             lastChange = now;
+            // Stop can leave the tile open. Queue the neutral underlay
+            // immediately, even when both regular uploads are occupied.
+            // Slot selection still requires completed GPU fences.
+            if (idle) {
+                lastPaint = now;
+                return true;
+            }
         }
         // Refresh periodically even if a list was abandoned or the game
         // stopped sampling the target. Stay inside the 250 ms watchdog.
