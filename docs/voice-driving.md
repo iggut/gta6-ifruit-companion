@@ -113,3 +113,25 @@ The preview started once and was cancelled once on each runner. The first left r
 Voice announces arrival below 35 m when both the direct distance and any available road distance are inside that boundary. Once announced, small corrections no longer interrupt the phrase. Either distance reaching 40 m resumes normal guidance. Clearing the pin resets arrival immediately.
 
 The signed APK on a disposable Android emulator received a simulated drive from 34 m to 36 m and back to 34 m during bundled playback. The log showed one arrival start and one completion with no extra turn. The JVM regression also checks an alternate road route of 95 m to a pin 34 m away, leaving without a turn and clearing the pin. The previous planner failed the 36 m check. This test did not measure speaker output or repeat the in-game drives.
+
+## Build 84 through arrival
+
+We drove the same 662 m Food route on PengVIn and stock Vodka with VISE. Each session used a separate copy of the same save, the Fold7 preview built from `cbe28c8` and a fresh pairing. We selected Nearby → Food → Set pin on Android. A test script started the game AI driver five seconds after the pin appeared. The phone showed world coordinates X −6399, Y 2930 at the start, nearby roads during motion and two upcoming turns.
+
+| Observation | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Two-left speech started after pin | 5.6 s | 5.2 s |
+| PC first observed second turn change to right | 7.0 s | 6.9 s |
+| Android stopped the outdated preview | 7.1 s | 6.9 s |
+| Immediate left | 15 m | 17 m |
+| Rerouted U-turn | 34 m | 34 m |
+| First right preview / immediate | 149 m / 38 m | 145 m / 34 m |
+| Next right preview | 147 m | 148 m |
+| Peak speed | 45.7 km/h | 49.2 km/h |
+| Arrival start / completion after pin | 124.3 s / 125.6 s | 130.4 s / 131.7 s |
+| Final distance to pin | 12.6 m | 12.6 m |
+| Largest gap between pinned PC samples | 1.540 s | 0.790 s |
+
+Each Android log had seven system speech starts, one stale cancellation and six completions, including one arrival. The right previews covered distinct junctions with about 199 m and 39 m of road beyond them. Both routes lost the last turn before the immediate instruction, leaving direct distance for arrival. Neither drive crossed back above 35 m after arrival began. The emulator check above covers that reversal.
+
+The PC observer and Android speech callbacks used separate clocks. The times show event order within each log and do not measure network latency. One PengVIn observation gap at 109.2 s exceeded the map lifetime, so continuous delivery is unverified. We did not measure acoustic output.
