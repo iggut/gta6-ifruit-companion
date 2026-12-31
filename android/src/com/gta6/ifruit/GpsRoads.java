@@ -21,8 +21,10 @@ final class GpsRoads {
     private String origin;
     private boolean ready;
     private Integer pending;
+    private final GpsRoadPriority priority = new GpsRoadPriority();
 
     void pause() {
+        priority.sample(null, WIDTH);
         pending = null;
         ready = false;
     }
@@ -47,7 +49,7 @@ final class GpsRoads {
                     int id = key(x, y);
                     if (tiles.containsKey(id)) continue;
                     double dx = (x + .5) * WIDTH - fix.east, dy = (y + .5) * WIDTH - fix.north;
-                    double distance = dx * dx + dy * dy;
+                    double distance = priority.score(dx, dy, x == cx && y == cy);
                     if (distance < best) {
                         pending = id;
                         best = distance;
@@ -67,8 +69,11 @@ final class GpsRoads {
             tiles.clear();
             pending = null;
             origin = ready ? (String)session : null;
+            priority.sample(null, WIDTH);
+            if (ready) priority.sample(fix, WIDTH);
             return;
         }
+        priority.sample(fix, WIDTH);
         JSONArray data = value.optJSONArray("roads");
         if (pending == null || data == null || data.length() != 3 || !near(pending, fix)
                 || data.optDouble(0) != east(pending) || data.optDouble(1) != north(pending)

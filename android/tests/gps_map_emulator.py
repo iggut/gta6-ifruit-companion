@@ -105,6 +105,8 @@ def exercise(f, port, code, local, apk):
                     requests.append(tile)
                     reply['roads'] = [*tile, road if tile == [-3, 3] else '0' * 256]
                 position = east
+                if session == "fixture-driving" and tile == [-3, 3]:
+                    position += 32
                 responses.append(position)
                 e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
                                     world=[-345.25 + position, 501.75], origin=session, offset=[position, 0], heading=90,
@@ -190,12 +192,14 @@ def exercise(f, port, code, local, apk):
         ui = views()
         for _ in range(2):  # 600 -> 300 -> 150 metres
             tap(ui['gpsIn'])
+            time.sleep(.25)
         time.sleep(.4)
         check_close_zoom(canvas, metres)
         # Bring the original green marker back into view so Forget still
         # has to remove a visibly present image.
         for _ in range(5):
             tap(ui['gpsOut'])
+            time.sleep(.25)
         wait_for(lambda: marker(canvas))
         tap(views()['gpsMap'])
         dialog_item('Forget map')
@@ -205,6 +209,13 @@ def exercise(f, port, code, local, apk):
         canvas = open_map()
         assert not marker(canvas) and not f.bad_auth
         print('GPS reopened with the same alignment, then stayed clear after Forget map')
+        previous = requests.count([-3, 3])
+        session = "fixture-driving"
+        wait_for(lambda: requests.count([-3, 3]) > previous)
+        start = len(requests) - 1 - requests[::-1].index([-3, 3])
+        wait_for(lambda: len(requests) > start + 1)
+        assert requests[start + 1] == [-2, 3], requests[start:]
+        print("Driving east prioritised the next eastern block over the closer northern block")
     finally:
         end.set()
         thread.join(timeout=3)

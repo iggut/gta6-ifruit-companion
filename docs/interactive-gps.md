@@ -20,7 +20,7 @@ These coordinates identify a point in the game. They do not tell Companion which
 
 With build 80 and the matching PengVIn or Vodka VISE plugin, open **GPS** while playing. Nearby roads appear as blue-grey bands around the cyan arrow. No pause menu, image download or alignment is needed for this layer. The bright route and dotted direct line still show the trip to the pin.
 
-Companion checks the estimated ground height and whether a point lies on a road at 4 m intervals. Android requests 128 m squares in order of distance from your position, up to five squares across and five high. The host processes one square at a time. Each game tick checks at most 64 points and stops starting new checks after 200 microseconds. A single call can run past that budget. Road checks run only when requested, and the game never receives a file path or a custom sampling distance from the phone.
+Companion checks the estimated ground height and whether a point lies on a road at 4 m intervals. Android requests 128 m squares around your position, up to five squares across and five high. Build 82 requests the current square first when choosing new work. During movement it favours squares ahead by projecting the last change in position four polls forward, capped at 64 m. A change below 2 m or above 64 m disables prediction for that sample. The host processes one square at a time. Each game tick checks at most 64 points and stops starting new checks after 200 microseconds. A single call can run past that budget. Road checks run only when requested, and the game never receives a file path or a custom sampling distance from the phone.
 
 A finished square contains 1,024 yes/no values. Android draws it at the game's world coordinates and retains up to 96 squares in memory. In build 81, **Done** stops the requests but keeps completed squares so reopening GPS on the same standby connection can reuse them. Leaving standby or receiving a different game session clears them. No map is drawn until a fresh position arrives. No road images or game files are transferred. The first squares take time to fill in. Blank space can mean an area has not been checked yet. Narrow lanes, bridges, tunnels and roads outside the loaded area can have gaps. This sketch does not show buildings, water or terrain.
 
@@ -83,6 +83,12 @@ We then drove the [Food route](voice-driving.md) on both runners using game AI, 
 The separate recorder had one gap longer than the 1.6 s map lifetime on PengVIn. It restarted on Vodka with 0.348 s between the two sets of observations. These intervals measure the PC observer. They do not measure handset latency or the effect on game frame rate.
 
 The [Android 36 test](../android/tests/gps_map_emulator.py) placed a synthetic road southwest of a negative-X fix. It checked the pixels on screen, confirmed the completed block was requested once, then exercised the optional image download.
+
+### Road request order in build 82
+
+The Android 36 fixture moved 32 m east and verified that the phone requested the eastern square before the closer northern square. JVM tests cover reversals, turns, jitter, large jumps and clearing the motion sample.
+
+An offline simulation replayed the build 80 drives using moving observations above 1 m/s and 64 possible grid origins spaced 16 m apart because the recorder stored relative positions. We assumed one completed square per three observations and checked whether the square needed eight observations later was ready. With a continuous cache, both orderings tied on both drives. In a cold-start stress test clearing the cache every 12 observations, hits increased from 14,331 to 14,567 of 16,192 on PengVIn and from 13,282 to 13,548 of 15,040 on Vodka. These are modelled cache hits. Actual handset latency remains unmeasured.
 
 ### Coordinates in build 79
 
