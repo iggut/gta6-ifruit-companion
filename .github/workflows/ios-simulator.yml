@@ -1,0 +1,29 @@
+name: iPhone simulator
+
+on:
+  push:
+    branches: [feature/1.1.0]
+    paths:
+      - 'ios/**'
+      - 'android/res/raw/phone_*.wav'
+      - '.github/workflows/ios-simulator.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare XcodeGen
+        run: |
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+      - name: Build the app and run XCTest on iOS
+        run: bash ios/Checks/simulator.sh
