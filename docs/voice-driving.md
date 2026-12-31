@@ -93,3 +93,17 @@ The two live drives verified continued operation with the PC image removed. Only
 An earlier PengVIn run repeated the same right turn after a 1.776 s GPS gap. The app now remembers the junction across a brief outage while cancelling stale audio. The repeat runs on both hosts announced one immediate instruction at that right. A second issue affected fast reroutes. A short preview could be interrupted by the urgent cue. The phone now skips the preview when it has less than two seconds to finish. Vodka went straight to the urgent U-turn. PengVIn slowed enough for both cues to finish. [Regression samples](../android/tests/GpsTest.java) cover both cases.
 
 The earlier REDMAGIC 9 driving checks used desktop map support through commit 01413d3 and Android guidance through 2a269b8. The Vodka map check also included the fit and capture-point changes in f971836. They did not exercise Apple hardware, native Windows, prolonged connection loss or automatic map extraction.
+
+## Build 83 live second-turn cancellation
+
+We repeated the opening of the [build 82 Food drive](interactive-gps.md#build-82-on-the-fold7-with-voice-and-automatic-roads) on both runners with the same Fold7 and build 83 (`0079aed`). The truck moved under game AI control. Time starts when the separate PC observer first saw the waypoint. Speech times come from Android callbacks rounded to a tenth of a second.
+
+| Event | PengVIn | Stock Vodka |
+| --- | ---: | ---: |
+| Two-left preview started | 5.6 s | 5.6 s |
+| PC first observed second left at 18 m change to right at 384 m | 6.9 s | 7.9 s |
+| Android stopped the stale utterance | 7.0 s | 7.9 s |
+| Immediate left started | 22.7 s at 17 m | 23.3 s at 16 m |
+| Immediate left completed | 23.9 s | 24.6 s |
+
+The preview started once and was cancelled once on each runner. The first left remained valid. Its immediate cue played once on each runner. Both focused checks ended after the first immediate cue. The earlier build 82 runs covered arrival. These timestamps establish event order within each log. Different device clocks and the PC sampling interval limit comparisons across logs. We did not record the speaker, so we cannot say exactly how much of the interrupted sentence was audible.
