@@ -28,6 +28,8 @@ final class GpsOverlay {
     private AlertDialog alert;
     private Runnable refreshResults;
     private MapView map;
+    // Keep completed blocks across Done → GPS, never across standby connections.
+    private GpsRoads roads;
     private TextView instruction;
     private volatile WsClient active;
     private WsClient standby;
@@ -52,6 +54,7 @@ final class GpsOverlay {
             stop();
             return;
         }
+        if (standby != socket) roads = new GpsRoads();
         standby = socket;
         link.setVisibility(View.VISIBLE);
         long left = status.driveDeadline() - android.os.SystemClock.elapsedRealtime();
@@ -62,6 +65,7 @@ final class GpsOverlay {
 
     void stop() {
         standby = null;
+        roads = null;
         link.setVisibility(View.GONE);
         if (panel != null) panel.dismiss();
         close();
@@ -70,6 +74,7 @@ final class GpsOverlay {
     }
 
     private void close() {
+        if (roads != null) roads.pause();
         background.pause();
         active = null;
         link.removeCallbacks(poll);
@@ -86,7 +91,7 @@ final class GpsOverlay {
         public void run() {
             WsClient owner = active;
             if (owner == null || !owner.isOpen()) return;
-            String request = map.roads.request(map.world, map.fresh() && !background.hasImage());
+            String request = roads.request(map.world, map.fresh() && !background.hasImage());
             sender.execute(() -> {
                 if (owner == active) owner.sendText(request);
             });
@@ -257,7 +262,6 @@ final class GpsOverlay {
         private final float unit = getResources().getDisplayMetrics().density;
         private float widthMetres = background.fit(1200), heading;
         private GpsMapProjection.World world;
-        private final GpsRoads roads = new GpsRoads();
         private int pinX, pinY;
         private boolean pin;
         private final ArrayList<Place> items = new ArrayList<>();

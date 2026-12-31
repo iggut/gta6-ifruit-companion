@@ -74,6 +74,7 @@ def exercise(f, port, code, local, apk):
     east = 0
     responses = []
     requests = []
+    session = "fixture-one"
     # One 16 by 32 m road at the southwest corner of the current 128 m tile.
     road = ('f' + '0' * 7) * 8 + '0' * 192
 
@@ -106,7 +107,7 @@ def exercise(f, port, code, local, apk):
                 position = east
                 responses.append(position)
                 e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
-                                    world=[-345.25 + position, 501.75], origin='fixture-one', offset=[position, 0], heading=90,
+                                    world=[-345.25 + position, 501.75], origin=session, offset=[position, 0], heading=90,
                                     route=[[0, 0], [100 - position, 0], [100 - position, 70]],
                                     pin=[100 - position, 70], places=[], road_step=4, **reply))
 
@@ -133,6 +134,14 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: len(requests) >= 3)
         assert requests[0] == [-3, 3] and requests.count([-3, 3]) == 1, requests
         print('Road appeared southwest without a screenshot or alignment and was requested once')
+        tap(views()['gpsDone'])
+        canvas = open_map()
+        wait_for(lambda: has_road(canvas))
+        assert requests.count([-3, 3]) == 1, requests
+        session = "fixture-two"
+        wait_for(lambda: requests.count([-3, 3]) == 2)
+        wait_for(lambda: has_road(canvas))
+        print('Roads survived Done and reopened GPS, then refreshed on game change')
         tap(views()['gpsMap'])
         dialog_item('Download')
         wait_for(lambda: 'gpsAlignUse' in views())

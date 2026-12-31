@@ -10,7 +10,7 @@ import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Temporary road samples for this open GPS panel. North is up, including at negative coordinates. */
+/** Temporary road samples for one standby session. North is up, including at negative coordinates. */
 final class GpsRoads {
     private static final int SIDE = 32, STEP = 4, WIDTH = SIDE * STEP;
     private static final int LIMIT = 96;
@@ -21,6 +21,11 @@ final class GpsRoads {
     private String origin;
     private boolean ready;
     private Integer pending;
+
+    void pause() {
+        pending = null;
+        ready = false;
+    }
 
     private static int key(int x, int y) { return x << 16 | (y & 65535); }
     private static int east(int id) { return id >> 16; }
