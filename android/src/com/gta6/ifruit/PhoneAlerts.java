@@ -86,8 +86,13 @@ public final class PhoneAlerts {
 
     void status(WsClient owner) {
         socket = owner;
-        button.setVisibility(selection != null || owner.alertOffer(standby) != null
-                ? View.VISIBLE : View.GONE);
+        // A delayed status can withdraw the offer between aiming at GPS and tapping.
+        // Once shown, keep its space until standby ends. Older hosts need no gap.
+        if (selection != null || owner.alertOffer(standby) != null) {
+            button.setVisibility(View.VISIBLE);
+        } else if (button.getVisibility() == View.VISIBLE) {
+            button.setVisibility(View.INVISIBLE);
+        }
     }
 
     void stop() {

@@ -20,6 +20,8 @@ A new notification from **one app you choose** can show a generic **Phone notifi
 
 ## Verification
 
+In build 77, withdrawing **Alerts** on a 1080-pixel-wide screen moved the right edge of **Gallery** from 539 to 632 px, across the center of **GPS**. Build 78 keeps the space for **Alerts** after it first appears until standby ends. The emulator test withdraws the offer, checks that the surrounding buttons stay put and taps the original **GPS** position to open the map.
+
 Run `bash android/tests/phone-alert/run.sh` for filtering, rate limits and manifest defaults. Run `bash android/tests/transport/run.sh` for an actual local TLS connection, wire payload, loss of consent, withdrawn capability, stale status, reconnect and cleartext rejection.
 
 On Android 36, run `IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/phone_alert_emulator.py` with the [emulator prerequisites](../android/README.md#tests). The signed app opens Android Settings. The test uses Android’s notification command to grant and revoke access on the disposable emulator. Two test apps post synthetic notifications through Android. The test checks the actual listener, source selection and the exact signal at the relay. It also checks that neither restoring access nor returning to the app restores forwarding.

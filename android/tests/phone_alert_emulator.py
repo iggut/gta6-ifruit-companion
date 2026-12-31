@@ -91,13 +91,28 @@ def exercise(f, port, code, local, apk):
     assert 'PhoneAlerts$Listener' not in shell('settings get secure enabled_notification_listeners')
 
     def status(offer):
-        e.push_json(f, dict(e.Fixture.status(f), t='status', phone_alert=offer))
+        e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_alert=offer))
 
     status(False)
     wait_for(lambda: 'standbySetup' in views())
     assert 'standbyAlerts' not in views()
     status(True)
     wait_for(lambda: 'standbyAlerts' in views())
+    # A late status can withdraw the Alerts offer between aiming at GPS and tapping.
+    before = views()
+    status(False)
+    wait_for(lambda: 'standbyAlerts' not in views())
+    after = views()
+    for name in ('standbyGallery', 'standbyGps', 'standbySetup'):
+        old, new = before[name].get('bounds'), after[name].get('bounds')
+        assert old == new, (name, old, new)
+    tap(before['standbyGps'])
+    wait_for(lambda: 'gpsMap' in views())
+    shell('input keyevent BACK')
+    wait_for(lambda: 'standbyGps' in views())
+    status(True)
+    wait_for(lambda: 'standbyAlerts' in views())
+    print('GPS opened at its original position while Alerts was hidden.', flush=True)
     print('Signed APK paired through pinned relay. Standby offer controls visibility.', flush=True)
 
     def standby(previous):
