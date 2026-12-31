@@ -4,13 +4,13 @@ import XCTest
 
 final class NativePairingTests: XCTestCase {
     let code = String(repeating: "c", count: 32)
-    let hash = String(repeating: "b", count: 64)
+    let certificateHex = String(repeating: "b", count: 64)
     let token = "test-client-" + String(repeating: "1", count: 48)
     let pin = "1234567890abcdef"
     let id = "abcdef1234567890abcdef12"
 
     var url: String {
-        "ifruit://pair?cert=\(hash)&code=\(code)&host=https%3A%2F%2F192.168.2.1%3A9768"
+        "ifruit://pair?cert=\(certificateHex)&code=\(code)&host=https%3A%2F%2F192.168.2.1%3A9768"
     }
 
     func reply(port: Int = 9768, reference: String? = nil) throws -> Data {
@@ -21,7 +21,7 @@ final class NativePairingTests: XCTestCase {
 
     func testNativeRelay() throws {
         let link = try PairLink.parse(url)
-        XCTAssertEqual(link.certificate, hash)
+        XCTAssertEqual(link.certificate, certificateHex)
         let request = link.request()
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.absoluteString, "https://192.168.2.1:9768/pair")
@@ -29,7 +29,7 @@ final class NativePairingTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-iFruit-Device"), "iPhone")
         let pc = try link.pairing(from: reply())
         XCTAssertEqual(pc.reference, "abcdef")
-        XCTAssertEqual(pc.certificate, hash)
+        XCTAssertEqual(pc.certificate, certificateHex)
         let saved = try JSONDecoder().decode(Pairing.self, from: JSONEncoder().encode(pc))
         try saved.validate()
         XCTAssertEqual(saved, pc)
@@ -53,8 +53,8 @@ final class NativePairingTests: XCTestCase {
 
     func testMalformedLinks() {
         for candidate in [
-            url + "&cert=" + hash, url + "&host=other", url + "&code=" + code, url + "&extra=1",
-            url + "#fragment", url.replacingOccurrences(of: hash, with: "a"),
+            url + "&cert=" + certificateHex, url + "&host=other", url + "&code=" + code, url + "&extra=1",
+            url + "#fragment", url.replacingOccurrences(of: certificateHex, with: "a"),
             url.replacingOccurrences(of: "https", with: "http"),
             url.replacingOccurrences(of: "192.168.2.1", with: "192.168.02.1"),
             url.replacingOccurrences(of: "192.168.2.1", with: "example.org"),
@@ -63,7 +63,7 @@ final class NativePairingTests: XCTestCase {
             url.replacingOccurrences(of: "pair?", with: "user@pair?"),
             url.replacingOccurrences(of: "9768", with: "0"),
             url.replacingOccurrences(of: "9768", with: "9768%2Fsetup"),
-            url.replacingOccurrences(of: hash, with: String(repeating: "g", count: 64))
+            url.replacingOccurrences(of: certificateHex, with: String(repeating: "g", count: 64))
         ] { XCTAssertThrowsError(try PairLink.parse(candidate)) }
     }
 
@@ -82,7 +82,7 @@ final class NativePairingTests: XCTestCase {
         invalid.pin = "bad\r\npin"
         XCTAssertThrowsError(try invalid.request("/stream"))
         invalid.pin = "0001"
-        invalid.certificate = hash
+        invalid.certificate = certificateHex
         XCTAssertThrowsError(try invalid.validate())
     }
 }
