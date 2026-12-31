@@ -3,11 +3,28 @@
 // The renderer keeps this description local, including all labels and values.
 const ids = new WeakMap();
 let nextElement = 0;
+function identity(el) {
+  if (!ids.has(el)) ids.set(el, ++nextElement);
+  return ids.get(el);
+}
+
+function labels(el) {
+  return Array.from(el.labels || [], label => {
+    const {left,top,width,height} = label.getBoundingClientRect();
+    return [identity(label), left, top, width, height, label.innerText];
+  });
+}
+
+function rangeAxis(el) {
+  if (!isRange(el)) return null;
+  const style = getComputedStyle(el);
+  return [style.writingMode, style.direction];
+}
+
 function controls() {
   const rows = all().map(el => {
-    if (!ids.has(el)) ids.set(el, ++nextElement);
     const {left,top,width,height} = el.getBoundingClientRect();
-    return [ids.get(el), left, top, width, height, el.outerHTML, el.value, el.checked];
+    return [identity(el), left, top, width, height, el.outerHTML, el.value, el.checked, labels(el), rangeAxis(el)];
   });
   return JSON.stringify([location.href, rows, ids.get(current)]);
 }
@@ -27,7 +44,7 @@ function action(el) {
   const clone = el.cloneNode(true);
   clone.classList.remove('pk-focus');
   if (!clone.className) clone.removeAttribute('class');
-  return JSON.stringify([clone.outerHTML, el.value, el.checked]);
+  return JSON.stringify([clone.outerHTML, el.value, el.checked, labels(el), rangeAxis(el)]);
 }
 
 function touch(msg) {
@@ -46,8 +63,11 @@ function touch(msg) {
   if (isRange(target)) {
     const r=target.getBoundingClientRect();
     const lo=Number(target.min || 0), hi=Number(target.max || 100);
-    const f=Math.max(0,Math.min(1,(x-r.left)/r.width));
-    target.value=String(lo+(hi-lo)*(getComputedStyle(target).direction==='rtl'?1-f:f));
+    const [mode, direction] = rangeAxis(target);
+    const along = mode === 'horizontal-tb' ? (x-r.left)/r.width : (y-r.top)/r.height;
+    const f = Math.max(0, Math.min(1, along));
+    const reversed = (direction === 'rtl') !== (mode === 'sideways-lr');
+    target.value = String(lo + (hi-lo) * (reversed ? 1-f : f));
     for(const name of ['input','change']) target.dispatchEvent(new Event(name, {bubbles:true}));
   } else press();
   return true;

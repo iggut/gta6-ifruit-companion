@@ -65,7 +65,7 @@ class Adapter(unittest.TestCase):
         self.assertIsNotNone(self.render.layout)
         return self.render.page
 
-    def tap(self, css, revision=None):
+    def tap(self, css, revision=None, *, fraction_y=0.5):
         box = self.render.page.locator(css).bounding_box()
         self.render.command(
             {
@@ -74,7 +74,7 @@ class Adapter(unittest.TestCase):
                 "revision": revision or self.render.revision,
                 "key": "tap",
                 "x": round(2 * box["x"] + box["width"]),
-                "y": round(2 * box["y"] + box["height"]),
+                "y": round(2 * (box["y"] + fraction_y * box["height"])),
             }
         )
 
@@ -127,6 +127,54 @@ class Adapter(unittest.TestCase):
         p = self.open("catalog")
         self.tap("#caption")
         self.assertTrue(p.locator("#check").is_checked())
+
+    def test_label_retarget_requires_new_frame(self):
+        p = self.open("catalog")
+        p.evaluate("""document.body.insertAdjacentHTML('afterbegin',
+          '<label id="switch" for="a">Option</label><input type=checkbox id=a><input type=checkbox id=b>')""")
+        # A layout change during capture can defer publication to the next frame.
+        for _ in range(5):
+            self.render.paint()
+            if p.evaluate("() => __ifruit.controls()") == self.render.layout:
+                break
+        else:
+            self.fail("Label layout never published")
+        revision = self.render.revision
+        p.locator("#switch").evaluate("label => label.htmlFor = 'b'")
+        self.tap("#switch", revision)
+        self.assertFalse(p.locator("#b").is_checked())
+        self.render.paint()
+        self.assertGreater(self.render.revision, revision)
+        self.tap("#switch")
+        self.assertTrue(p.locator("#b").is_checked())
+        self.assertFalse(p.locator("#a").is_checked())
+
+    def test_label_changed_on_focus_does_not_toggle(self):
+        p = self.open("catalog")
+        p.locator("#check").evaluate("""el => el.onfocus = () => {
+          document.querySelector('#caption').textContent = 'Delete';
+        }""")
+        self.tap("#caption")
+        self.assertEqual(p.locator("#caption").inner_text(), "Delete")
+        self.assertFalse(p.locator("#check").is_checked())
+
+    def test_vertical_slider_uses_visible_direction(self):
+        p = self.open("catalog")
+        slider = p.locator("#slider")
+        slider.evaluate("""el => {
+          el.style.cssText = 'position:fixed;top:100px;left:50px;height:160px;writing-mode:vertical-lr';
+          el.max = 100;
+        }""")
+        self.render.paint()
+        self.tap("#slider", fraction_y=0.25)
+        self.assertEqual(slider.input_value(), "25")
+        self.render.paint()
+        p.add_style_tag(content="#slider { direction: rtl }")
+        self.tap("#slider", fraction_y=0.25)
+        self.assertEqual(slider.input_value(), "25")
+        self.render.paint()
+        self.tap("#slider", fraction_y=0.25)
+        self.assertEqual(slider.input_value(), "75")
 
     def test_replaced_button_modal_disabled_and_slider(self):
         p = self.open("catalog")
