@@ -117,6 +117,55 @@ class Adapter(unittest.TestCase):
         self.assertEqual(page.locator("#go-label").inner_text(), "Withdraw $1,000")
         self.assertFalse(any(e.get("fn") == "money.move" for e in self.out))
 
+    def select_page(self, html):
+        page = self.open("catalog")
+        page.evaluate("html => document.body.innerHTML = html", html)
+        page.evaluate("""() => {
+            window.changes = [];
+            document.addEventListener('change', e => changes.push(e.target.selectedIndex));
+        }""")
+        self.render.paint()
+        return page
+
+    def test_select_skips_unavailable_choices(self):
+        page = self.select_page("""
+            <select id=menu><option>First</option><option disabled>Locked</option>
+            <optgroup disabled><option>Locked group</option></optgroup>
+            <option hidden>Hidden</option><option>Last</option></select>""")
+        self.tap("#menu")
+        self.assertEqual(page.evaluate("changes"), [4])
+        self.render.paint()
+        self.tap("#menu")
+        self.assertEqual(page.evaluate("changes"), [4, 0])
+        self.render.command({"t": "pad", "b": "left"})
+        self.assertEqual(page.evaluate("changes"), [4, 0])
+        self.render.command({"t": "pad", "b": "right"})
+        self.render.command({"t": "pad", "b": "right"})
+        self.assertEqual(page.evaluate("changes"), [4, 0, 4])
+        self.render.command({"t": "pad", "b": "a"})
+        self.assertEqual(page.evaluate("changes"), [4, 0, 4, 0])
+        self.render.command({"t": "pad", "b": "right"})
+        self.render.command({"t": "pad", "b": "left"})
+        self.assertEqual(page.evaluate("changes"), [4, 0, 4, 0, 4, 0])
+
+    def test_listbox_taps_visible_option(self):
+        page = self.select_page("""
+            <select id=list size=4><option>First</option><option disabled>Locked</option>
+            <option>Third</option><option>Last</option></select>""")
+        self.tap("#list", fraction_y=.375)
+        self.assertEqual(page.evaluate("changes"), [])
+        self.render.paint()
+        self.tap("#list", fraction_y=.875)
+        self.assertEqual(page.evaluate("changes"), [3])
+
+    def test_same_value_selection_invalidates_tap(self):
+        page = self.select_page("""
+            <select id=menu><option value=x>First</option><option value=x>Second</option>
+            <option>Third</option></select>""")
+        page.locator("#menu").evaluate("s => s.selectedIndex = 1")
+        self.tap("#menu")
+        self.assertEqual(page.evaluate("changes"), [])
+
     def test_focus_changing_action_is_not_a_press(self):
         p = self.open("catalog")
         self.tap("#price")
@@ -163,7 +212,12 @@ class Adapter(unittest.TestCase):
         for index in (1, 2):
             self.tap(f"section div:nth-child({index}) input", fraction_y=0.25)
             self.render.paint()
-        self.assertEqual(p.locator("output").all_text_contents(), ["25", "75"])
+        self.assertEqual(p.locator("section output").all_text_contents(), ["25", "75"])
+        self.assertLessEqual(
+            p.locator("#choiceOut").bounding_box()["y"]
+            + p.locator("#choiceOut").bounding_box()["height"],
+            603,
+        )
         self.tap("label span")
         self.assertEqual(p.locator("label span").inner_text(), "Changed")
         self.assertFalse(p.locator("label input").first.is_checked())
@@ -173,6 +227,20 @@ class Adapter(unittest.TestCase):
         self.render.paint()
         self.tap("label span")
         self.assertTrue(p.locator("label input").first.is_checked())
+        self.render.paint()
+        # First tap on an unfocused dropdown focuses it without changing its value.
+        self.tap("#mode")
+        self.assertEqual(p.locator("#modeOut").text_content(), "First")
+        self.render.paint()
+        self.tap("#mode")
+        self.assertEqual(p.locator("#modeOut").text_content(), "Last")
+        self.render.paint()
+        # Tapping the disabled option in the listbox leaves selection unchanged.
+        self.tap("#choices", fraction_y=0.375)
+        self.assertEqual(p.locator("#choiceOut").text_content(), "None")
+        self.render.paint()
+        self.tap("#choices", fraction_y=0.875)
+        self.assertEqual(p.locator("#choiceOut").text_content(), "Four")
 
     def test_vertical_slider_uses_visible_direction(self):
         p = self.open("catalog")

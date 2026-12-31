@@ -1,13 +1,18 @@
 <style>
-body{background:#132341;color:white;font:24px sans-serif;text-align:center;margin:36px 0}
-input{accent-color:#35cdda;width:36px;height:36px;vertical-align:middle}
-input[type=range]{writing-mode:vertical-lr;width:60px;height:240px}
+body{background:#132341;color:white;font:20px sans-serif;text-align:center;margin:16px 0}
+h3{margin:8px 0 12px}
+input{accent-color:#35cdda;width:30px;height:30px;vertical-align:middle}
+input[type=range]{writing-mode:vertical-lr;width:54px;height:160px}
+select{font:18px sans-serif;color:white;background:#1c3158;border:2px solid #35cdda;border-radius:8px;padding:4px 8px;width:280px}
 section{display:flex;justify-content:space-evenly}
-output{display:block;color:#60f5ca;font-size:30px}
-label{display:block;padding:12px}
+output{display:block;color:#60f5ca;font-size:24px}
+label{display:block;padding:8px}
+.pick{margin:8px auto}
 </style>
 <h3>Control check</h3>
 <section><div><input type=range value=50 oninput="nextElementSibling.value=value"><output>50</output></div>
 <div><input type=range value=50 style="direction:rtl" oninput="nextElementSibling.value=value"><output>50</output></div></section>
 <label><input type=checkbox onfocus="nextElementSibling.innerText='Changed'"><span>Original</span></label>
 <label><input type=checkbox>Normal</label>
+<div class=pick><select id=mode aria-label="Mode" onchange="modeOut.value=value"><option>First</option><option disabled>Locked</option><option>Last</option></select><output id=modeOut>First</output></div>
+<div class=pick><select id=choices size=4 aria-label="Choices" onchange="choiceOut.value=value"><option>One</option><option disabled>Skip</option><option>Three</option><option>Four</option></select><output id=choiceOut>None</output></div>

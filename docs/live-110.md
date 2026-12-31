@@ -137,6 +137,21 @@ On 31 December 2026 we tested the packaged adapter from `3179ac3` on PengVIn and
 
 Both runners passed the sequence. The [browser suite](../phonekit/test_adapter.py) repeats it and separately checks a label reassigned between frame publication and touch delivery. That exact timing case was tested in Chromium only.
 
+### Select and listbox checks on REDMAGIC 9
+
+After extending [touch.js](../phonekit/touch.js) with unavailable-option skipping, listbox row hit-testing and `selectedIndex` revision tracking, we expanded the [Controls fixture](../phonekit/fixtures/controls) with a dropdown (`#mode`: `First`, disabled `Locked`, `Last`) and a 4-row listbox (`#choices`: `One`, disabled `Skip`, `Three`, `Four`). On REDMAGIC 9 (`NX769J`, build 85 preview APK) over Wi-Fi, both PengVIn and stock Vodka under Proton passed the full sequence identically:
+
+1. Both vertical sliders started at 50 and moved to 24 and 76 (reversed) when tapped roughly a quarter down the track.
+2. Tapping **Original** changed its label to **Changed** without checking the box; tapping **Normal** and then **Changed** checked both.
+3. Tapping unfocused **Mode** (`First`) drew the focus ring without changing the value; tapping again skipped disabled **Locked** and selected **Last**.
+4. Tapping disabled **Skip** in unfocused **Choices** drew the focus ring and kept **None**; tapping **Four** selected and highlighted **Four**.
+
+| PengVIn | Stock Vodka |
+| --- | --- |
+| <img src="images/110/pg-kit-select.jpg" width="180" alt="PengVIn shows 24 and 76, both checked, Last and Four"> | <img src="images/110/vod-kit-select.jpg" width="180" alt="Vodka shows 24 and 76, both checked, Last and Four"> |
+
+The browser suite (17/17 tests) separately verifies `optgroup[disabled]`, hidden options, `pad left`/`right` clamping, `pad a` wrapping and stale-tap invalidation when distinct options share the same `value`.
+
 ### Physical Android message cards
 
 The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card check](../android/tests/message-cards/run.sh). The test posted synthetic, interleaved messages for two contacts. It checked line order, separate and stable notification tags, private visibility metadata and a positive expiry of at most two minutes. After cancelling one card, the next message from that sender started a new history while the other contact kept its messages. Adding more lines trimmed the oldest messages across both contacts and removed the empty card at the eight-message limit.
