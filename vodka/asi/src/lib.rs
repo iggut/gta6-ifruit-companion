@@ -301,6 +301,10 @@ unsafe extern "C" fn companion_phone_event(
         // callback returns. Parsing retains only a bounded, sanitized banner.
         let topic = unsafe { std::slice::from_raw_parts(name, len) };
         let payload = unsafe { std::slice::from_raw_parts(data, size) };
+        if topic == server::phone_alert::READY.as_bytes() {
+            bridge.alerts.heartbeat(payload, Instant::now());
+            return;
+        }
         if topic == b"ifruit:kit_host_v1" {
             phone_kit::send(payload);
             return;
@@ -363,6 +367,7 @@ pub struct State {
     key: u32,
     x: f32,
     y: f32,
+    phone_alert: u32,
 }
 // Called once per VISE tick with a writable stack buffer. Consume the
 // pending tap before returning to C++ so no lock spans event dispatch.
@@ -477,6 +482,12 @@ extern "C" fn companion_tick(menu: bool) -> State {
         key: if back { 0x1b } else { input.key.into() },
         x: input.aim[0],
         y: input.aim[1],
+        phone_alert: u32::from(ifruit::INSTANCE.get().is_some_and(|bridge| {
+            bridge.alert_tick(
+                play && focused && !private && !title::camera(),
+                Instant::now(),
+            )
+        })),
     }
 }
 

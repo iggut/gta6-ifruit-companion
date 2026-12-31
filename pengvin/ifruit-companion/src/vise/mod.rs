@@ -114,6 +114,19 @@ pub(crate) fn native_back(host: Host) {
     }
 }
 
+pub(crate) fn alert_tick(host: Host, bridge: &Bridge, playing: bool) {
+    if bridge.alert_tick(
+        playing && plugin::READY.load(Ordering::Acquire),
+        std::time::Instant::now(),
+    ) {
+        host.events().emit(
+            "vise:emit_event",
+            r#"{"name":"ifruit:phone_alert_input_v1","payload":{}}"#,
+            EVENT_EXCLUDE_SELF,
+        );
+    }
+}
+
 pub(crate) fn phone_kit_tick(host: Host) {
     if plugin::READY.load(Ordering::Acquire) {
         for _ in 0..8 {

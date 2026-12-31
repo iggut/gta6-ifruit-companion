@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 final class StandbyNotices implements WsClient.Listener {
     private final DriveDashboard dashboard;
     private final GpsOverlay gps;
+    final PhoneAlerts alerts;
     private final View card, date, brand, spacer, column;
     private final TextView name, body, clock;
     private final LinearLayout actions, links;
@@ -44,6 +45,7 @@ final class StandbyNotices implements WsClient.Listener {
         });
         dashboard = standby.findViewById(R.id.driveInfo);
         gps = new GpsOverlay(standby.findViewById(R.id.standbyGps), sender);
+        alerts = new PhoneAlerts(standby.findViewById(R.id.standbyAlerts), this, sender);
         column = standby.findViewById(R.id.standbyColumn);
         actions = standby.findViewById(R.id.standbyActions);
         links = standby.findViewById(R.id.standbyLinks);
@@ -176,6 +178,7 @@ final class StandbyNotices implements WsClient.Listener {
         weight(R.id.standbyMessages, split ? 20 : 42);
         weight(R.id.standbyGallery, split ? 25 : 32);
         weight(R.id.standbyGps, split ? 15 : 22);
+        weight(R.id.standbyAlerts, split ? 20 : 26);
         weight(R.id.standbySetup, split ? 22 : 26);
     }
 
@@ -209,6 +212,7 @@ final class StandbyNotices implements WsClient.Listener {
         this.dashboardEnabled = dashboardEnabled;
         returnToVideo.clear();
         waking = true;
+        alerts.stop();
         gps.stop();
         clearDrive();
         // Unlike tapping the wallpaper, an automatic video return shouldn't
@@ -247,6 +251,7 @@ final class StandbyNotices implements WsClient.Listener {
     void stop() { stop(false); }
 
     void stop(boolean toStandby) {
+        alerts.stop();
         gps.stop();
         waking = false;
         clearDrive();
@@ -288,6 +293,7 @@ final class StandbyNotices implements WsClient.Listener {
     @Override public void onState(WsClient owner, boolean open) {
         if (!open) card.post(() -> {
             if (owner != socket) return;
+            alerts.stop();
             gps.stop();
             clearDrive();
             returnToVideo.clear();
@@ -317,6 +323,7 @@ final class StandbyNotices implements WsClient.Listener {
         long now = SystemClock.elapsedRealtime();
         NoticeState.Change change = state.update(status, now);
         if (change == NoticeState.Change.IGNORE) return;
+        alerts.status(owner);
         gps.status(owner, status);
         refreshDrive(status, now);
         prompts.update(owner, status.phonePrompt, now);

@@ -15,6 +15,7 @@ class PhoneEvents {
     };
     std::array<vise_handle_t, topics.size()> handles{};
     vise_handle_t calls{}, wallpaper{}, page{}, kit{}, kitControls{}, kitHost{};
+    vise_handle_t alert{};
     vise_handle_t handoff{}, folder{}, folder_controls{}, palmshift{}, palm_controls{}, trap_page{}, trap_open{}, trap_controls{};
     std::atomic_bool active{false};
     std::atomic_bool controls{false};
@@ -72,6 +73,7 @@ public:
         if (vise_handle_valid(trap_open) && h->emit_event)
             observe("ifruit:trap_v1", trap_controls);
         if (h->emit_event) {
+            observe("ifruit:phone_alert_ready_v1", alert);
             observe("ifruit:kit_open_v1", kit);
             if (vise_handle_valid(kit)) observe("ifruit:kit_v1", kitControls);
             if (vise_handle_valid(kitControls)) observe("ifruit:kit_host_v1", kitHost);
@@ -86,6 +88,12 @@ public:
         }
         active.store(true);
         return true;
+    }
+
+    bool sendAlert(const vise_host_api_v1 *h) const {
+        constexpr std::string_view topic = "ifruit:phone_alert_input_v1";
+        return active.load() && vise_handle_valid(alert) &&
+               h->emit_event(h->ctx, {topic.data(), topic.size()}, {"{}", 2}, 0) == VISE_OK;
     }
 
     bool sendCall(const vise_host_api_v1 *h, const char *json, size_t len) const {
@@ -128,7 +136,7 @@ public:
 
     void stop(const vise_host_api_v1 *h) {
         active.store(false);
-        for (auto *entry : {&kitHost, &kitControls, &kit, &folder_controls, &folder, &handoff, &palm_controls, &palmshift, &trap_controls, &trap_open, &trap_page}) {
+        for (auto *entry : {&alert, &kitHost, &kitControls, &kit, &folder_controls, &folder, &handoff, &palm_controls, &palmshift, &trap_controls, &trap_open, &trap_page}) {
             if (vise_handle_valid(*entry)) h->unsubscribe_event(h->ctx, *entry);
             *entry = {};
         }

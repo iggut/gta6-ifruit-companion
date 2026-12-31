@@ -1666,6 +1666,11 @@ impl NativeMod for Companion {
         let focused = self
             .bridge
             .update_phone_focus(ready, window && !self.host.input_ext().focus_held());
+        vise::alert_tick(
+            self.host,
+            &self.bridge,
+            focused && sample.is_some() && !private && !cell_cam && !visible,
+        );
         let phone_active = visible && interactive_open && !camera_mode && !private;
         let touch_active = phone_active && !call_only;
         // Palmshift reads the physical keys directly via VISE. Keep the

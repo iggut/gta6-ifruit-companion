@@ -18,6 +18,7 @@
 struct State {
     unsigned key;
     float x, y;
+    uint32_t phoneAlert;
 };
 
 extern "C" State companion_tick(bool);
@@ -423,6 +424,7 @@ void tick(void *, double) {
     int menu = 0;
     h->is_menu_open(h->ctx, &menu);
     State input = companion_tick(menu != 0);
+    if (input.phoneAlert && !menu) phoneEvents.sendAlert(h);
     // Deliver on the game thread after polling focus. Never synthesize a key
     // or retry a press if the owning script has gone away.
     char payload[2048];

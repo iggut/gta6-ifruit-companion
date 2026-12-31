@@ -100,6 +100,7 @@ if [[ "$mod_replays" == true ]]; then
     # and the generated notice writers. Only the installed VISE cases are ignored.
     echo "==> Checking the VISE phone protocol with Luau"
     LUAU="$IFRUIT_LUAU" bash pengvin/ifruit-companion/tests/test-vise-protocol.sh
+    bash phone-alerts/test.sh
     echo "==> Replaying VISE phone mods with Luau"
     RUSTFLAGS="-D warnings" cargo test --offline --locked --manifest-path pengvin/ifruit-companion/Cargo.toml \
         vise:: -- --ignored --nocapture
@@ -161,6 +162,15 @@ fi
 
 echo "==> Running Android JVM tests"
 bash android/tests/run.sh
+bash android/tests/phone-alert/run.sh
+bash android/tests/privacy/run.sh
+(
+    cd android/arcore
+    classes=$(mktemp -d)
+    trap 'rm -rf -- "$classes"' EXIT
+    javac --release 11 -d "$classes" src/debug/java/com/gta6/ifruit/ArMotion.java tests/ArMotionTest.java
+    java -cp "$classes" com.gta6.ifruit.ArMotionTest
+)
 
 if [[ "$emulator" == true ]]; then
     echo "==> Building Android APK and exercising a disposable emulator"

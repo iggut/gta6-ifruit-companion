@@ -42,6 +42,9 @@ final class WsClient implements Runnable {
 
     private final String url;
     private final String authHeader;
+    private final boolean hasToken;
+    private volatile Object alertConnection;
+    private volatile boolean alertReady;
     private final int idleTimeoutMs;
     private volatile Listener listener;
     private final SecureRandom rng = new SecureRandom();
@@ -64,6 +67,7 @@ final class WsClient implements Runnable {
     WsClient(String baseUrl, String token, String pin, int idleTimeoutMs, Listener listener) {
         this.url = baseUrl + "/api/ws";
         this.authHeader = CompanionClient.bearerHeader(token, pin);
+        this.hasToken = token != null && !token.isEmpty();
         this.idleTimeoutMs = idleTimeoutMs;
         this.listener = listener;
         this.maskSeed = new AtomicLong(rng.nextLong());
@@ -79,6 +83,7 @@ final class WsClient implements Runnable {
     }
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
+        alertReady = status.phoneAlert && frameAge >= 0 && frameAge <= 500;
         if (frameAge < 0 || frameAge > 500) {
             status.endedCallId = 0;
             status.gameCall = null;
@@ -94,6 +99,20 @@ final class WsClient implements Runnable {
 
     boolean offers(Listener standby, PhonePrompt prompt) {
         return prompt != null && prompt == prompts.current && listener == standby && isOpen();
+    }
+
+    // Status changes retire the offer on the reader, before the UI queue.
+    // A new socket must never inherit consent from a previous connection.
+    Object alertOffer(Listener standby) {
+        return isOpen() && listener == standby && alertReady ? alertConnection : null;
+    }
+
+    boolean sendPhoneAlert(Listener standby, Object connection, BooleanSupplier consent) {
+        synchronized (writeLock) {
+            if (connection == null || alertOffer(standby) != connection || !consent.getAsBoolean()
+                    || alertOffer(standby) != connection) return false;
+            return sendFrame(0x1, "{\"t\":\"phone_alert\"}".getBytes(StandardCharsets.US_ASCII)) == Delivery.SENT;
+        }
     }
 
     // The reader retires the old offer before posting its UI callback.
@@ -371,6 +390,8 @@ final class WsClient implements Runnable {
                 }
 
                 synchronized (writeLock) { activeOut = out; }
+                alertReady = false;
+                alertConnection = endpoint.pinned() && hasToken ? new Object() : null;
                 editorRoute = searchRoute = 0;
                 openedAfter = CompanionClient.Status.latestReceipt();
                 open = true;
@@ -453,6 +474,7 @@ final class WsClient implements Runnable {
                     try { connected.close(); } catch (IOException ignored) {}
                 }
                 open = false;
+                alertConnection = null;
                 prompts = new PhonePrompt.Stream();
                 synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;

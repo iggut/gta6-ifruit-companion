@@ -214,6 +214,7 @@ public final class TransportTest {
         byte[] leaf = keys.getCertificate("test").getEncoded();
         for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(leaf))
             pin.append(String.format("%02x", b & 255));
+        phoneAlerts(pin.toString());
         try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
                 0, 2, InetAddress.getByName("127.0.0.2"))) {
             server.setSoTimeout(4000);
@@ -1414,6 +1415,62 @@ public final class TransportTest {
         assert expected.equals(actual) : actual;
     }
 
+    private static void phoneAlerts(String pin) throws Exception {
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 2, InetAddress.getByName("127.0.0.2"))) {
+            String host = "https://127.0.0.2:" + server.getLocalPort();
+            HttpWire.paired(host, pin);
+            server.setSoTimeout(4000);
+            CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(2);
+            WsClient.Listener standby = new WsClient.Listener() {
+                public void onStatus(WsClient owner, CompanionClient.Status s) {}
+                public void onState(WsClient owner, boolean open) {
+                    if (open) { first.countDown(); second.countDown(); }
+                }
+            };
+            WsClient ws = new WsClient(host, "token", "", standby);
+            Thread worker = new Thread(ws);
+            worker.start();
+            Object original;
+            CompanionClient.Status offered = new CompanionClient.Status();
+            offered.phoneAlert = true;
+            try {
+                try (Socket peer = server.accept()) {
+                    peer.setSoTimeout(3000);
+                    upgrade(peer);
+                    assert first.await(2, TimeUnit.SECONDS);
+                    assert ws.alertOffer(standby) == null;
+                    ws.receiveStatus(offered, 501);
+                    assert ws.alertOffer(standby) == null;
+                    ws.receiveStatus(offered, 0);
+                    original = ws.alertOffer(standby);
+                    assert original != null;
+                    assert !ws.sendPhoneAlert(standby, original, () -> false);
+                    assert !ws.sendPhoneAlert(standby, original, () -> {
+                        ws.receiveStatus(new CompanionClient.Status(), 0);
+                        return true;
+                    });
+                    ws.receiveStatus(offered, 0);
+                    assert ws.sendPhoneAlert(standby, original, () -> true);
+                    expectShortText(peer, "{\"t\":\"phone_alert\"}");
+                }
+                try (Socket peer = server.accept()) {
+                    upgrade(peer);
+                    assert second.await(2, TimeUnit.SECONDS);
+                    assert ws.alertOffer(standby) == null;
+                    ws.receiveStatus(offered, 0);
+                    assert ws.alertOffer(standby) != null;
+                    assert !ws.sendPhoneAlert(standby, original, () -> true);
+                }
+            } finally {
+                ws.stop();
+                worker.join(1000);
+            }
+        } finally {
+            HttpWire.paired("", "");
+        }
+    }
+
     private static void reconnectDuringTouch() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(2);
@@ -1501,6 +1558,9 @@ public final class TransportTest {
                 String insert = "{\"t\":\"phone_text\",\"action\":\"insert\",\"text\":\"café\",\"route_id\":8}";
                 assert !ws.sendEdit(8, field, insert, () -> true) : "HTTP snapshot armed typing";
                 CompanionClient.Status stale = new CompanionClient.Status();
+                stale.phoneAlert = true;
+                ws.receiveStatus(stale, 0);
+                assert ws.alertOffer(live) == null : "cleartext connection authorized a phone alert";
                 stale.gameCall = CompanionClient.Notice.from(1,900,"call","Marina","");
                 stale.gameMessages.add(CompanionClient.Notice.from(2,900,"sms","Marina","Hello"));
                 stale.drive = new Handset.Drive(50, 90, 10, 3000);

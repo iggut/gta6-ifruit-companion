@@ -690,6 +690,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onPause() {
         resumed = false;
+        notices.alerts.stop();
         HandsetService.foreground = false;
         main.removeCallbacks(driveTick);
         notices.interruptPromptTap();
@@ -756,6 +757,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (notices != null) notices.alerts.focus(focused);
         if (cameraTools != null) cameraTools.focus(focused);
         appGeneration++;
         if (focused) noteAppDisplay(getResources().getConfiguration().orientation, false);
@@ -1239,7 +1241,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         PhoneSession.Origin interrupted = !stow && last != null && last.callHandoff
                 && session.lastFrame != 0 && hasWindowFocus() ? session.origin : null;
         standbyCapable = last != null && session.client.authHeader != null
-                && (last.standbyNotices || (last.followCapable && prefs.getBoolean("follow_game", false))
+                && (last.standbyNotices || last.phoneAlert || (last.followCapable && prefs.getBoolean("follow_game", false))
                     || (last.driveCapable && prefs.getBoolean("dashboard", true)));
         WsClient carry = standbyCapable && last.ws ? wsClient : null;
         if (carry != null) {

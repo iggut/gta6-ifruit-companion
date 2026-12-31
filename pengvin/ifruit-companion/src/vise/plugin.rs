@@ -135,6 +135,12 @@ unsafe extern "C" fn phone_event(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
+            if topic == crate::server::phone_alert::READY {
+                bridge
+                    .alerts
+                    .heartbeat(body.as_bytes(), std::time::Instant::now());
+                return;
+            }
             if topic == "ifruit:kit_host_v1" {
                 crate::phone_kit::send(body.as_bytes());
                 return;
@@ -220,6 +226,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
             listen(notice::PREVIEW, phone_event);
             listen(super::trap_route::TOPIC, phone_event);
             listen("ifruit:kit_host_v1", phone_event);
+            listen(crate::server::phone_alert::READY, phone_event);
         }
         READY.store(status == 0, Ordering::Release);
         status
@@ -232,6 +239,9 @@ unsafe extern "C" fn stop(_: *const Api) {
         READY.store(false, Ordering::Release);
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
             bridge.vise_overlay.store(false, Ordering::Release);
+            bridge
+                .alerts
+                .heartbeat(br#"{"ready":false}"#, std::time::Instant::now());
             bridge.palmshift_search.store(false, Ordering::Release);
             bridge.trap_route.clear();
             bridge.calls.clear();

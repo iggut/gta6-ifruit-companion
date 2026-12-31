@@ -328,6 +328,16 @@ fn handle_command(
     let replace = cmd.replace.unwrap_or(0) != 0;
     let result = match cmd.t.as_str() {
         #[cfg(not(feature = "standalone"))]
+        "phone_alert" => {
+            // The common parser accepts extra keys. This command has no payload.
+            if serde_json::from_str::<Value>(text).is_ok_and(|v| v == json!({"t":"phone_alert"}))
+                && touch.phone_alert(std::time::Instant::now())
+            {
+                return None;
+            }
+            return rejection("phone_alert", "unavailable");
+        }
+        #[cfg(not(feature = "standalone"))]
         "gps" => {
             let now = std::time::Instant::now();
             let position = match (cmd.action.as_deref(), cmd.x, cmd.y) {
@@ -483,8 +493,15 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     bridge: Arc<Bridge>,
     preview: bool,
+    _alert_epoch: Option<u64>,
 ) {
     let touch = server::TouchSession::new(&bridge);
+    #[cfg(not(feature = "standalone"))]
+    let touch = {
+        let mut touch = touch;
+        touch.alert_epoch = _alert_epoch;
+        touch
+    };
     let mut status_rx = bridge.status_tx.subscribe();
     let mut auth_rx = bridge.auth_tx.subscribe();
     let mut sounds = bridge.sounds.subscribe();
@@ -652,6 +669,7 @@ fn valid_upgrade_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Response {
+    let epoch = bridge.auth_epoch.load(std::sync::atomic::Ordering::Acquire);
     if !bridge.raw_authorized(req.headers(), req.uri().query()) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -681,10 +699,11 @@ pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Res
     let Ok(accept_hdr) = HeaderValue::from_str(&accept) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let alert_epoch = bridge.raw_authorized(req.headers(), None).then_some(epoch);
     let on_upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
         if let Ok(upgraded) = on_upgrade.await {
-            run_session(TokioIo::new(upgraded), bridge, preview).await;
+            run_session(TokioIo::new(upgraded), bridge, preview, alert_epoch).await;
         }
     });
     Response::builder()
@@ -799,7 +818,7 @@ mod tests {
                 let mut expected = encode_frame(1, status_message(&bridge).as_bytes());
                 tokio::time::timeout(
                     Duration::from_secs(1),
-                    run_session(&mut stream, Arc::clone(&bridge), false),
+                    run_session(&mut stream, Arc::clone(&bridge), false, None),
                 )
                 .await
                 .unwrap();
@@ -1138,6 +1157,45 @@ mod tests {
         assert!(take().is_none());
         assert_eq!(original, bridge.status_snapshot().route_id);
         assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
+    fn phone_alert_requires_an_opted_in_live_game_and_an_empty_command() {
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let mut client = server::TouchSession::new(&bridge);
+        client.alert_epoch = Some(0);
+        let send = |body| handle_command(&bridge, &client, body);
+        let alert = r#"{"t":"phone_alert"}"#;
+        let now = std::time::Instant::now();
+        assert!(send(alert).is_some());
+        assert_ne!(bridge.status_json()["phone_alert"], true);
+        bridge.alerts.heartbeat(br#"{"ready":true}"#, now);
+        assert!(!bridge.alert_tick(true, now));
+        assert_eq!(bridge.status_json()["phone_alert"], true);
+        for extra in [
+            r#"{"t":"phone_alert","text":"private"}"#,
+            r#"{"t":"phone_alert","message":null}"#,
+            r#"{"t":"phone_alert","source":"app"}"#,
+            r#"{"t":"phone_alert","action":"open"}"#,
+            r#"{"t":"phone_alert","t":"phone_alert"}"#,
+        ] {
+            let error = send(extra).unwrap();
+            assert!(!error.contains("private"));
+        }
+        assert!(send(alert).is_none());
+        assert!(send(alert).is_some());
+        drop(client);
+        assert!(!bridge.alert_tick(true, std::time::Instant::now()));
+        let mut second = server::TouchSession::new(&bridge);
+        assert!(handle_command(&bridge, &second, alert).is_some());
+        second.alert_epoch = Some(0);
+        assert!(handle_command(&bridge, &second, alert).is_none());
+        assert!(bridge.alert_tick(true, std::time::Instant::now()));
+        assert!(!bridge.alert_tick(true, std::time::Instant::now()));
+        assert_ne!(bridge.status_json()["phone_alert"], true);
+        assert!(handle_command(&bridge, &second, alert).is_some());
     }
 
     #[test]
@@ -1779,7 +1837,7 @@ mod tests {
         let b = Arc::clone(&bridge);
         let task = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
-            run_session(sock, b, preview).await;
+            run_session(sock, b, preview, None).await;
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Read initial status frame.
@@ -1882,7 +1940,7 @@ mod tests {
             let bridge = Arc::clone(&bridge);
             async move {
                 let (server_end, _) = listener.accept().await.unwrap();
-                run_session(server_end, bridge, false).await;
+                run_session(server_end, bridge, false, None).await;
             }
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();

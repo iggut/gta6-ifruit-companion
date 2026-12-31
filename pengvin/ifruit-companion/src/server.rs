@@ -7,6 +7,9 @@ pub(crate) mod handset;
 #[path = "notice.rs"]
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) mod notice;
+#[cfg(not(feature = "standalone"))]
+#[path = "phone_alert.rs"]
+pub(crate) mod phone_alert;
 #[cfg(windows)]
 #[path = "vise/standby.rs"]
 #[allow(dead_code)]
@@ -517,6 +520,8 @@ impl PendingControls {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusSnapshot {
     handset_epoch: u64,
+    #[cfg(not(feature = "standalone"))]
+    phone_alert: bool,
     pub visible: bool,
     pub camera: bool,
     pub cell_cam: bool,
@@ -595,6 +600,8 @@ pub struct Bridge {
     pub(crate) events: handset::Handset,
     #[cfg(not(feature = "standalone"))]
     pub(crate) gps: crate::phone_touch::observer::gps_map::Map,
+    #[cfg(not(feature = "standalone"))]
+    pub(crate) alerts: phone_alert::Alerts,
     pub(crate) sounds: cues::Sounds,
     pub(crate) config: RwLock<Config>,
     config_path: Option<PathBuf>,
@@ -683,6 +690,8 @@ impl Bridge {
         let (weapon_hits, _) = tokio::sync::broadcast::channel(8);
         let initial_status = StatusSnapshot {
             handset_epoch: 0,
+            #[cfg(not(feature = "standalone"))]
+            phone_alert: false,
             visible: false,
             camera: false,
             cell_cam: false,
@@ -726,6 +735,8 @@ impl Bridge {
             events: Default::default(),
             #[cfg(not(feature = "standalone"))]
             gps: Default::default(),
+            #[cfg(not(feature = "standalone"))]
+            alerts: Default::default(),
             config: RwLock::new(config),
             config_path,
             auth_epoch: AtomicU64::new(0),
@@ -887,6 +898,8 @@ impl Bridge {
     }
 
     pub fn status_snapshot(&self) -> StatusSnapshot {
+        #[cfg(not(feature = "standalone"))]
+        let phone_alert = self.alert_available(Instant::now());
         // A change or expiry warrants a push. The countdown alone does not.
         let notice_id = self
             .notice_support
@@ -1004,6 +1017,8 @@ impl Bridge {
         let text_input = false;
         StatusSnapshot {
             handset_epoch: self.events.epoch(),
+            #[cfg(not(feature = "standalone"))]
+            phone_alert,
             visible,
             camera,
             cell_cam,
@@ -1292,6 +1307,9 @@ impl Bridge {
         #[cfg(not(feature = "standalone"))]
         {
             status["interactive_gps"] = Value::Bool(true);
+            if snap.phone_alert {
+                status["phone_alert"] = Value::Bool(true);
+            }
         }
         self.events.write(&mut status);
         status["android_tile"] = json!(reverse::active());
@@ -2698,6 +2716,8 @@ impl Bridge {
 pub(crate) struct TouchSession<'a> {
     bridge: &'a Bridge,
     pub(crate) id: u64,
+    #[cfg(not(feature = "standalone"))]
+    pub(crate) alert_epoch: Option<u64>,
     // The socket reader processes one frame at a time. A rejected contact
     // belongs to this connection, even when another client owns the pointer.
     rejected_route: std::cell::Cell<Option<u32>>,
@@ -2709,6 +2729,8 @@ impl<'a> TouchSession<'a> {
         Self {
             bridge,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            #[cfg(not(feature = "standalone"))]
+            alert_epoch: None,
             rejected_route: Default::default(),
         }
     }
@@ -2870,6 +2892,8 @@ impl Drop for TouchSession<'_> {
         self.bridge.calls.disconnect(self.id);
         #[cfg(not(feature = "standalone"))]
         self.bridge.gps.disconnect(self.id);
+        #[cfg(not(feature = "standalone"))]
+        self.bridge.alerts.disconnect(self.id);
         #[cfg(unix)]
         self.bridge.offers.disconnect(self.id);
         #[cfg(unix)]

@@ -154,6 +154,7 @@ public final class CompanionClient {
         public boolean batchInput;
         public boolean ws;
         boolean standbyNotices, promptPresent, callHandoff, followCapable, driveCapable, interactiveGps;
+        boolean phoneAlert;
         int endedCallId;
         long deliveryDelay;
         Notice notice, gameCall;
@@ -418,6 +419,9 @@ public final class CompanionClient {
         }
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
+        s.phoneAlert = Boolean.TRUE.equals(o.opt("phone_alert")) && Boolean.TRUE.equals(o.opt("ws"))
+                && Boolean.TRUE.equals(o.opt("header_auth")) && Boolean.FALSE.equals(o.opt("viewer"))
+                && Boolean.FALSE.equals(o.opt("phone_visible")) && !s.stowing;
         // Older hosts can supply a reading without advertising future vehicle changes.
         s.interactiveGps = s.ws && s.headerAuth && Boolean.TRUE.equals(o.opt("interactive_gps"));
         s.driveCapable = s.ws && s.headerAuth

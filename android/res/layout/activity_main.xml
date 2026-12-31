@@ -130,6 +130,9 @@
                         android:layout_weight="32" android:text="Gallery"/>
                     <Button android:id="@+id/standbyGps" style="@style/StandbyLink"
                         android:layout_weight="20" android:text="GPS" android:visibility="gone"/>
+                    <Button android:id="@+id/standbyAlerts" style="@style/StandbyLink"
+                        android:layout_weight="26" android:text="Alerts" android:visibility="gone"
+                        android:contentDescription="Send phone alerts to game" android:saveEnabled="false"/>
                     <Button android:id="@+id/standbySetup" style="@style/StandbyLink"
                         android:layout_weight="26" android:text="Setup"/>
                 </LinearLayout>
