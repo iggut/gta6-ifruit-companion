@@ -214,6 +214,8 @@ final class GpsTiles {
         ui.removeCallbacks(retry);
     }
 
+    void trim(boolean visible) { cache.trimToSize(visible ? 24 : 0); }
+
     void shutdown() {
         clear();
         connection = null;

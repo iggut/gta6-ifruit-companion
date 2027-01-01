@@ -786,6 +786,14 @@ public final class CompanionClient {
         } finally { conn.close(); }
     }
 
+    JSONObject modCards() throws Exception {
+        if (authHeader == null) throw new IOException("Pair first");
+        KeepAliveConn conn = new KeepAliveConn();
+        try {
+            return new JSONObject(execute(conn,url("/api/mods",null),"GET",false));
+        } finally { conn.close(); }
+    }
+
     List<PhotoItem> gallery() throws Exception {
         String body = execute(GALLERY_CONN, url("/api/gallery", null), "GET", false);
         JSONObject obj = new JSONObject(body);

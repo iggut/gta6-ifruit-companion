@@ -72,7 +72,7 @@ _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 # Vodka sees relay traffic as localhost, including requests from the network.
 # Only expose the companion API, never local pairing/administration routes.
 COMPANION_ROUTES = {
-    "GET": {"/", "/manifest.json", "/sw.js", "/icon.svg", "/api/status", "/api/handset", "/api/ws", "/stream", "/api/gallery", "/api/gallery/photo"},
+    "GET": {"/", "/manifest.json", "/sw.js", "/icon.svg", "/api/status", "/api/handset", "/api/ws", "/stream", "/api/mods", "/api/gallery", "/api/gallery/photo"},
     "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config", "/api/unpair", "/api/quick/messages"},
 }
 

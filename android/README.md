@@ -8,7 +8,7 @@ Build 91 keeps the open map following the player when getting into or out of a v
 
 At wide zoom, the map shows the available roads while terrain loads. Areas without terrain data use a light grid. Install the matching host for continuous navigation, transparent map tiles and [Camera Pro frame recovery](../docs/camera-pro.md).
 
-[Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. Slide to unlock or tap the wallpaper to wake it.
+[Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. The GPS shortcut stays in the dock even while disconnected. Slide to unlock or tap the wallpaper to wake iFruit. The lock screen lifts when the first frame arrives, respecting disabled Android animations.
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
@@ -233,3 +233,13 @@ In Camera Pro, tap the picture to meter brightness and drag the gold slider. **�
 Open Gallery and tap the album name to switch between Snapmatic on the PC and **On iFruit** for JPEGs this installation saved in Pictures/iFruit. Tap a heart to mark a favourite, then use the filter beside the album name. Swipe or double-tap a photo to browse or zoom. Rotate, Crop (centred square), and Mono affect the preview. Reset undoes all three. Save copy keeps the original intact. Edited copies use the decoded preview resolution. Share saves a copy before Android asks where to send it. The wallpaper action always uses the original.
 
 Tap the top-right sliders, pull down from the upper right of standby or hold the clock to open Control Centre. Cycle Clock or Shortcut to personalise standby. Auto restores system-controlled brightness for the app window. Sound, haptic, stabilisation and distance settings are shared with the other iFruit controls. Screen sharing still uses the regular confirmation flow.
+
+### Game apps in build 102
+
+With a paired PengVIn host, open Control Centre on standby and tap **Game apps**. Refresh reads the latest available files, which can lag gameplay or remain after a mod is disabled. Missing or unsupported data is omitted.
+
+* The Contractor shows recorded career totals and the last saved job.
+* Real Garages VI lists supported lots with their configured prices. Tap one to preview its first parking bay on a fresh GPS fix. Confirm **Set pin** to change the game's waypoint. A listing does not indicate ownership.
+* ViceDrive shows station names and genres. Playback stays in the game.
+
+The read-only host endpoint projects selected fields from local mod files on demand. It does not execute scripts, send stream URLs or write to mod saves.

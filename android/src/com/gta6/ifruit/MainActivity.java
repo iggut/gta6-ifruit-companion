@@ -67,6 +67,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private Wallpaper standbyWallpaper;
     private GalleryOverlay galleryOverlay;
     private ControlCentre centre;
+    private ModHub modHub;
     private GpsOverlay gpsOverlay;
     private final Runnable hideCaptureToast = this::hideToast;
     private StandbyNotices notices;
@@ -292,6 +293,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     notices.setFeedback(hapticsEnabled);
                     audio.enable(Config.soundsEnabled(this));
                 });
+        modHub = new ModHub(this,gpsOverlay,notices);
+        centre.gameApps = () -> modHub.show(activeOrSavedClient());
         liveNotice = new LiveNotice(getWindow().getDecorView(), noticeState);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
@@ -725,6 +728,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onPause() {
+        modHub.close();
         centre.pause();
         notices.background();
         resumed = false;
@@ -750,6 +754,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             showStandby("Slide to unlock");
         } else endSession(true);
         super.onPause();
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (galleryOverlay != null) galleryOverlay.trim();
+            if (gpsOverlay != null) gpsOverlay.trim();
+        }
     }
 
     @Override protected void onDestroy() {
@@ -1423,6 +1435,28 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
     }
 
+    private void revealPhone() {
+        // Draw the departing lock screen over the first frame without delaying
+        // the live state or leaving an invisible touch target above the phone.
+        if (resumed && !editing && standby.isShown() && standby.getHeight() > 0
+                && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            android.view.animation.AnimationSet lift = new android.view.animation.AnimationSet(true);
+            lift.addAnimation(new android.view.animation.TranslateAnimation(
+                    0, 0, 0, -.23f * standby.getHeight()));
+            lift.addAnimation(new android.view.animation.AlphaAnimation(1f, 0f));
+            lift.setDuration(360);
+            lift.setInterpolator(new android.view.animation.PathInterpolator(.32f, 0f, .18f, 1f));
+            standby.startAnimation(lift);
+
+            android.view.animation.ScaleAnimation settle = new android.view.animation.ScaleAnimation(
+                    1.12f, 1f, 1.12f, 1f, screen.getWidth() * .5f, screen.getHeight() * .5f);
+            settle.setDuration(460);
+            settle.setInterpolator(new android.view.animation.PathInterpolator(.2f, .78f, .22f, 1f));
+            screen.startAnimation(settle);
+        }
+        standby.setVisibility(View.GONE);
+    }
+
     private void showStandby(String text) {
         liveNotice.clear();
         if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
@@ -1431,6 +1465,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             closeControls();
             cancelGesture();
             handle.setVisibility(View.GONE);
+            standby.clearAnimation();
+            screen.clearAnimation();
             standby.setVisibility(View.VISIBLE);
         }
         if (!text.contentEquals(statusText.getText())) statusText.setText(text);
@@ -1967,7 +2003,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             else if (!saving && !recordable(clip.route)) finishClip();
         }
         if (standby.getVisibility() == View.VISIBLE) {
-            standby.setVisibility(View.GONE);
+            revealPhone();
             if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
             applyCameraMode(current.status.camera && canTouch());
             if (!cameraMode) handle.setVisibility(View.VISIBLE);

@@ -106,7 +106,7 @@ def exercise(f, port, code, local, apk):
     worker = threading.Thread(target=drive, daemon=True)
     worker.start()
     try:
-        wait_for(lambda: 'standbyGps' in views())
+        wait_for(lambda: 'standbyNavPill' in views())
         tap(views()['standbyGps'])
         wait_for(lambda: 'gpsFollow' in views())
         ui = views()

@@ -63,6 +63,7 @@ final class GalleryOverlay {
     private ScaleGestureDetector scaleDetector;
     private boolean open, local, favourites, crop, mono, saving;
     private int generation, turns;
+    private volatile int albumEpoch;
     private Bitmap source, edited;
     private Button album, filter;
     private android.widget.ImageButton heart;
@@ -101,7 +102,7 @@ final class GalleryOverlay {
     GalleryOverlay(Activity activity, Callbacks callbacks) {
         this.activity = activity;
         this.callbacks = callbacks;
-        int cacheKb = Math.max(2048, (int) (Runtime.getRuntime().maxMemory() / 1024L / 16L));
+        int cacheKb = (int)Math.max(2048, Math.min(12288, Runtime.getRuntime().maxMemory() / 16384L));
         this.thumbCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override protected int sizeOf(String key, Bitmap value) {
                 return value.getByteCount() / 1024;
@@ -127,9 +128,19 @@ final class GalleryOverlay {
         if (viewer != null) viewer.setVisibility(View.GONE);
         if (root != null) root.setVisibility(View.GONE);
         open = false;
+        albumEpoch++;
+        items.clear();
+        library.clear();
+        if (adapter != null) adapter.notifyDataSetInvalidated();
+        thumbCache.trimToSize(2048);
         generation++;
         source = edited = null;
         if (fullImage != null) fullImage.setImageDrawable(null);
+    }
+
+    void trim() {
+        if (!open) albumEpoch++;
+        thumbCache.evictAll();
     }
 
     void destroy() {
@@ -205,14 +216,18 @@ final class GalleryOverlay {
                 Bitmap cached = thumbCache.get(key(item));
                 iv.setImageBitmap(cached);
                 if (cached == null && client != null) {
+                    int epoch = albumEpoch;
                     CompanionClient activeClient = client;
                     loader.execute(() -> {
                         try {
+                            if (epoch != albumEpoch) return;
                             byte[] data = GalleryCopies.read(activity.getContentResolver(), activeClient, item);
+                            if (epoch != albumEpoch) return;
                             Bitmap bm = decodeSampled(data, 360);
                             if (bm == null) return;
-                            thumbCache.put(id, bm);
                             main.post(() -> {
+                                if (epoch != albumEpoch) return;
+                                thumbCache.put(id, bm);
                                 if (id.equals(iv.getTag())) iv.setImageBitmap(bm);
                             });
                         } catch (Exception ignored) {}
@@ -398,6 +413,7 @@ final class GalleryOverlay {
         ensureViews();
         client = activeClient;
         open = true;
+        albumEpoch++;
         int request = ++generation;
         boolean phone = local;
         library.clear();

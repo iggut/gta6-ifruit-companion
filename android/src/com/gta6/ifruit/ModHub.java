@@ -1,0 +1,139 @@
+package com.gta6.ifruit;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.view.Gravity;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** User-requested PengVIn projections. Never calls scripts or sends a gameplay command. */
+final class ModHub {
+    private final Activity activity;
+    private final GpsOverlay gps;
+    private final StandbyNotices notices;
+    private Dialog panel;
+    private LinearLayout list;
+    private final Runnable watch = this::check;
+
+    ModHub(Activity activity, GpsOverlay gps, StandbyNotices notices) {
+        this.activity = activity;
+        this.gps = gps;
+        this.notices = notices;
+    }
+
+    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density*n); }
+
+    private void check() {
+        if (panel == null) return;
+        if (notices.prompting() || !activity.findViewById(R.id.standby).isShown()) close();
+        else list.postDelayed(watch, 350);
+    }
+
+    void close() {
+        if (panel != null) panel.dismiss();
+        if (list != null) list.removeCallbacks(watch);
+        panel = null;
+    }
+
+    private TextView line(String value, boolean title) {
+        TextView text = new TextView(activity,null,0,title ? R.style.FruitHeadline : R.style.Label);
+        text.setText(value);
+        text.setTextColor(title ? 0xff91f4db : 0xfffafaff);
+        text.setPadding(dp(12),dp(title ? 16 : 8),dp(12),dp(8));
+        if (!title) text.setBackgroundResource(R.drawable.notice);
+        list.addView(text,-1,-2);
+        return text;
+    }
+
+    private Button button(String label, Runnable task) {
+        Button b = new Button(activity,null,0,R.style.FruitAction);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        b.setOnClickListener(v -> task.run());
+        list.addView(b,-1,-2);
+        return b;
+    }
+
+    void show(CompanionClient client) {
+        if (client == null || notices.prompting()) return;
+        close();
+        Dialog current = new Dialog(activity,R.style.FruitAlert);
+        panel = current;
+        current.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll = new ScrollView(activity);
+        list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12),dp(4),dp(12),dp(16));
+        scroll.addView(list);
+        button("‹  Done",this::close);
+        line("Game apps",true).setTextSize(24);
+        TextView status = line("Reading saved data…",false);
+        current.setContentView(scroll);
+        current.setCanceledOnTouchOutside(true);
+        current.setOnDismissListener(d -> { if (panel == current) { list.removeCallbacks(watch); panel = null; } });
+        Window w = current.getWindow();
+        w.setWindowAnimations(R.style.IslandMotion);
+        w.setBackgroundDrawableResource(R.drawable.sheet);
+        w.setLayout(Math.min(dp(430),activity.getWindow().getDecorView().getWidth()-dp(24)),-2);
+        current.show();
+        check();
+        new Thread(() -> {
+            JSONObject data = null;
+            try { data = client.modCards(); } catch (Exception ignored) {}
+            JSONObject result = data;
+            activity.runOnUiThread(() -> {
+                if (panel != current || !current.isShowing()) return;
+                status.setText(result == null ? "Connect to PengVIn with build 101 or newer." : "Saved data · PengVIn");
+                button("Refresh", () -> show(client));
+                if (result != null) populate(result);
+            });
+        },"ifruit-game-apps").start();
+    }
+
+    private static String number(JSONObject object,String key) {
+        return object.has(key) ? String.format(Locale.US,"%,d",object.optLong(key)) : "—";
+    }
+
+    private void populate(JSONObject data) {
+        JSONObject jobs = data.optJSONObject("jobs");
+        if (jobs != null) {
+            line("The Contractor",true);
+            line("Earned   $" + number(jobs,"earned") + "     Owed   $" + number(jobs,"owed")
+                    + "\nCompleted   " + number(jobs,"done") + "     Failed   " + number(jobs,"failed")
+                    + "\nStreak   " + number(jobs,"streak") + "     Silent Assassin   " + number(jobs,"sa")
+                    + (jobs.has("last") ? "\nLast job   " + jobs.optString("last") : ""),false);
+        }
+        JSONArray lots = data.optJSONArray("lots");
+        if (lots != null && lots.length()>0) {
+            line("Real Garages VI",true);
+            line("Choose a first parking bay to preview in GPS. Prices are listings, not ownership.",false);
+            for (int i=0;i<Math.min(32,lots.length());i++) {
+                JSONObject lot = lots.optJSONObject(i);
+                if (lot == null) continue;
+                String name = lot.optString("name");
+                GpsMapProjection.World point = GpsMapProjection.World.at(lot.optDouble("x"),lot.optDouble("y"));
+                if (point == null || name.isEmpty()) continue;
+                button(name + "  ·  $" + number(lot,"price") + "  ›", () -> {
+                    close();
+                    gps.previewLot(point,name);
+                });
+            }
+        }
+        JSONArray stations = data.optJSONArray("radio");
+        if (stations != null && stations.length()>0) {
+            line("ViceDrive · Stations",true);
+            for (int i=0;i<Math.min(48,stations.length());i++) {
+                JSONObject station = stations.optJSONObject(i);
+                if (station != null) line(station.optString("name")+"   ·   "+station.optString("genre"),false);
+            }
+        }
+        if (list.getChildCount()==4) line("No supported mod data found.",false);
+    }
+}

@@ -50,7 +50,7 @@ final class WsClient implements Runnable {
 
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_FRAME_LEN = 64 * 1024;
-    private static final int DEFAULT_IDLE_TIMEOUT_MS = 15_000;
+    private static final int DEFAULT_IDLE_TIMEOUT_MS = 8_000;
 
     private final String url;
     private final String authHeader;
@@ -384,11 +384,18 @@ final class WsClient implements Runnable {
             throw new IOException("Driving status ping failed");
     }
 
+    // A successful upgrade followed by an immediate close is still a failed session.
+    static int reconnectDelay(int previous, long connectedMs) {
+        if (connectedMs >= 5000) return 250;
+        return Math.min(3000, Math.max(400, previous * 2));
+    }
+
     @Override
     public void run() {
-        int backoffMs = 400;
+        int backoffMs = 0;
         while (running) {
             boolean announced = false;
+            long connectedAt = 0;
             Socket connected = null;
             try (Socket raw = new Socket()) {
                 activeSocket = raw;
@@ -441,7 +448,7 @@ final class WsClient implements Runnable {
                 editorRoute = searchRoute = 0;
                 openedAfter = CompanionClient.Status.latestReceipt();
                 open = true;
-                backoffMs = 400;
+                connectedAt = PhoneSound.nowMs();
                 announced = true;
                 listener.onState(this, true);
 
@@ -535,10 +542,12 @@ final class WsClient implements Runnable {
                 if (announced && running) listener.onState(this, false);
             }
             if (!running) return;
+            backoffMs = reconnectDelay(backoffMs, announced ? PhoneSound.nowMs() - connectedAt : 0);
             synchronized (this) {
+                if (!running) return;
                 try { wait(backoffMs); } catch (InterruptedException e) { return; }
             }
-            backoffMs = Math.min(3000, backoffMs * 2);
+
         }
     }
 

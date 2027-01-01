@@ -2972,6 +2972,34 @@ async fn unpair_route(
     }
 }
 
+#[cfg(unix)]
+#[path = "mod_cards.rs"]
+mod mod_cards;
+
+#[cfg(unix)]
+async fn mod_cards_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    let Some(dir) = bridge
+        .config_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_owned)
+    else {
+        return Json(json!({})).into_response();
+    };
+    let summary = tokio::task::spawn_blocking(move || mod_cards::snapshot(&dir))
+        .await
+        .unwrap_or_else(|_| json!({}));
+    Json(summary).into_response()
+}
+
 #[cfg(any(unix, feature = "gallery"))]
 async fn gallery_list_route(
     State(bridge): State<Arc<Bridge>>,
@@ -3968,6 +3996,8 @@ impl RunningServer {
         let app = app
             .route("/api/gallery", get(gallery_list_route))
             .route("/api/gallery/photo", get(gallery_photo_route));
+        #[cfg(unix)]
+        let app = app.route("/api/mods", get(mod_cards_route));
         let app = app.with_state(bridge);
         let (stop, done) = oneshot::channel();
         let task = thread::Builder::new()

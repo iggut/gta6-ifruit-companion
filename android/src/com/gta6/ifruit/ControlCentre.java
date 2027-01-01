@@ -20,6 +20,7 @@ final class ControlCentre {
     private final Runnable updateSound;
     private final float density;
     private Dialog dialog;
+    Runnable gameApps;
     private boolean candidate;
     private float startX, startY;
     private static final String[] SHORTCUTS = {"None", "Photos", "Messages", "Setup"};
@@ -209,6 +210,10 @@ final class ControlCentre {
         LinearLayout look = row(list);
         cycle(look,"Clock","lock_face",CLOCKS);
         cycle(look,"Shortcut","lock_shortcut",SHORTCUTS);
+        tile(row(list),"Game apps   ›").setOnClickListener(v -> {
+            close();
+            root.post(() -> { if (available.getAsBoolean()) gameApps.run(); });
+        });
         LinearLayout apps = row(list);
         launch(apps,"Photos",R.id.standbyGallery);
         launch(apps,"Share screen",R.id.standbyShare);

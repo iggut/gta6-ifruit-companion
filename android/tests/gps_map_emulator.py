@@ -124,7 +124,7 @@ def exercise(f, port, code, local, apk):
 
     def open_map():
         start = len(responses)
-        wait_for(lambda: 'standbyGps' in views())
+        wait_for(lambda: 'standbyNavPill' in views())
         tap(views()['standbyGps'])
         wait_for(lambda: len(responses) >= start + 2)
         bounds = views()['gpsCanvas'].get('bounds')

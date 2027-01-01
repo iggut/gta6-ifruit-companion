@@ -446,8 +446,14 @@ impl Map {
                 // Share each validated batch immediately, but coalesce disk writes.
                 let mut pending_since = None;
                 let mut gate = map_pressure::Gate::default();
+                let mut last_stall = None::<Instant>;
                 while !done.load(Ordering::Acquire) {
-                    let low = gate.check() || map_pressure::Gate::stalled();
+                    let low_memory = gate.check();
+                    if !low_memory && map_pressure::Gate::stalled() {
+                        last_stall = Some(Instant::now());
+                    }
+                    let low = low_memory
+                        || last_stall.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                     if pressure.set(low, gate.pinched) {
                         host.log(
                             pengvin_mod::LogLevel::Info,

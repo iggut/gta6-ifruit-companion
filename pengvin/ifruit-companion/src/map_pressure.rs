@@ -64,7 +64,10 @@ impl Gate {
                 } else {
                     floor + margin / 4
                 };
-            if available < headroom {
+            // Optional collection competes with streaming well before the exit guard.
+            // Reserve up to another 512 MiB without changing keyboard handling.
+            let collection_floor = headroom + (margin / 4).min(512);
+            if available < collection_floor {
                 self.paused = true;
                 self.clear_since = None;
             } else if self.paused
@@ -188,14 +191,15 @@ mod tests {
         let mut gate = Gate::default();
         let mut sample = |mib, ms| gate.observe(Some((31773, mib)), ms);
         assert!(!sample(3500, 0));
+        assert!(sample(2150, 250));
         assert!(sample(1550, 500));
         assert!(sample(1100, 1000));
         assert!(sample(1650, 3500));
         assert!(sample(2000, 4000));
         assert!(sample(1400, 4300));
-        assert!(sample(2100, 5000));
-        assert!(sample(2100, 6500));
-        assert!(!sample(2100, 7000));
+        assert!(sample(2600, 5000));
+        assert!(sample(2600, 6500));
+        assert!(!sample(2600, 7000));
     }
 
     #[test]

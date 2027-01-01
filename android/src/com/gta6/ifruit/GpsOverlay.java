@@ -206,7 +206,10 @@ final class GpsOverlay {
             }
         });
 
-        link.setOnClickListener(v -> openFrom(v));
+        link.setOnClickListener(v -> {
+            if (dockReady()) openFrom(v);
+            else message("GPS unavailable · Connect to a running game");
+        });
         if (standbyPill != null) standbyPill.setOnClickListener(v -> openFrom(v));
         if (livePill != null) livePill.setOnClickListener(v -> openFrom(v));
 
@@ -291,6 +294,11 @@ final class GpsOverlay {
         link.removeCallbacks(staleDirections);
     }
 
+    void trim() {
+        tiles.trim(open);
+        icons.trim(open);
+    }
+
     void shutdown() {
         stop();
         tiles.shutdown();
@@ -299,7 +307,7 @@ final class GpsOverlay {
 
     void updatePillVisibility() {
         boolean showStandby = hasInteractiveGps && !liveMode && !reverseSharing;
-        link.setVisibility(showStandby ? View.VISIBLE : View.GONE);
+        // The dock stays in place even while the navigation pill is offline.
         if (standbyPill != null && (standbyPill.getVisibility() == View.VISIBLE) != showStandby) {
             standbyPill.setVisibility(showStandby ? View.VISIBLE : View.GONE);
             if (showStandby && standbyPill.isShown()) {
@@ -450,6 +458,28 @@ final class GpsOverlay {
         out.set(0, 0, rw, rh);
     }
 
+    private GpsMapProjection.World lot;
+    private String lotName;
+    private long lotDeadline;
+
+    private boolean dockReady() {
+        return hasInteractiveGps && !liveMode && !reverseSharing
+                && sessionSocket != null && sessionSocket.isOpen();
+    }
+
+    void previewLot(GpsMapProjection.World point, String name) {
+        if (open || !link.isShown() || !dockReady()) {
+            message("GPS unavailable");
+            return;
+        }
+        openFrom(link);
+        if (open) {
+            lot = point;
+            lotName = name;
+            lotDeadline = PhoneSound.nowMs() + 5000;
+        }
+    }
+
     private void openFrom(View sourcePill) {
         if (sessionSocket == null || !sessionSocket.isOpen() || open) return;
         if (roads == null) roads = new GpsRoads();
@@ -539,6 +569,7 @@ final class GpsOverlay {
     }
 
     private void closeImmediate() {
+        lot = null;
         if (!open) return;
         if (morphAnim != null) {
             morphAnim.cancel();
@@ -685,6 +716,17 @@ final class GpsOverlay {
             preview.show(roads, map.world, map.pinX, map.pinY, map.route, map.heading, sample);
         else preview.clear();
         updateDestinations(map.pin && !sample.readOnly);
+        if (lot != null && !closing) {
+            if (now >= lotDeadline) {
+                lot = null;
+                message("Location unavailable. Choose the garage again.");
+            } else if (map.world != null) {
+                int x = (int)Math.round(lot.east - map.world.east);
+                int y = (int)Math.round(lot.north - map.world.north);
+                lot = null;
+                if (canEdit()) confirm(sample.select(x,y,now),lotName);
+            }
+        }
         link.removeCallbacks(expire);
         link.postDelayed(expire, sample.nextTransition(now));
         showDirections(reading);

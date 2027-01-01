@@ -94,6 +94,8 @@ final class GpsIcons {
         connection = client;
     }
 
+    void trim(boolean visible) { cache.trimToSize(visible ? 32 : 0); }
+
     void shutdown() {
         if (loader != null) {
             loader.shutdownNow();

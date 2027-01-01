@@ -139,7 +139,7 @@ def exercise(f, port, code, local, apk):
     shell('wm dismiss-keyguard')
     e.pair_standby(f, local, apk)
     e.push_json(f, dict(e.Fixture.status(f), t='status'))
-    idle = screen('standbySetup', 'standbyUnlock', 'status')
+    idle = screen('standbySetup', 'standbyUnlock', 'status', 'standbyGps', absent=('standbyNavPill',))
     capture('standby')
     assert idle['status'].get('text') == 'Slide to unlock', idle['status'].get('text')
     streams = f.streams
@@ -201,7 +201,7 @@ def exercise(f, port, code, local, apk):
     try:
         ui = screen('standbyNavPill', 'standbyGps', absent=('driveInfo', 'standbyMiniMap'))
         capture('standby-navigation')
-        tap(ui['standbyNavPill'])
+        tap(ui['standbyGps'])
         gps = screen('gpsCanvas', 'gpsWorld', 'gpsHeading', 'gpsGrab',
                      absent=('gpsClear', 'gpsFollow', 'liveNavPill'))
         assert gps['gpsHeading'].get('text') == 'Navigation'

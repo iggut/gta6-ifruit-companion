@@ -170,7 +170,7 @@
                     android:text="Share" android:contentDescription="Share to game"/>
                 <Button android:id="@+id/standbyMessages" style="@style/DockAction" android:text="Messages"/>
                 <Button android:id="@+id/standbyGallery" style="@style/DockAction" android:text="Gallery"/>
-                <Button android:id="@+id/standbyGps" style="@style/DockAction" android:text="GPS" android:visibility="gone"/>
+                <Button android:id="@+id/standbyGps" style="@style/DockAction" android:text="GPS"/>
                 <Button android:id="@+id/standbyAlerts" style="@style/DockAction" android:text="Alerts"
                     android:contentDescription="Send phone alerts to game" android:visibility="gone"/>
                 <Button android:id="@+id/standbySetup" style="@style/DockAction" android:text="Setup"/>
