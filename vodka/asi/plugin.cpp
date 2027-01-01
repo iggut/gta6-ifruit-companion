@@ -21,7 +21,7 @@ struct State {
     uint32_t phoneAlert;
 };
 
-extern "C" State companion_tick(bool);
+extern "C" State companion_tick(bool, bool);
 extern "C" void portrait_activity();
 extern "C" bool companion_start(uintptr_t, size_t);
 extern "C" void companion_stop();
@@ -43,6 +43,7 @@ vise_handle_t pauseHandle{};
 vise_handle_t keyHandle{};
 PhoneEvents phoneEvents;
 bool attached = false;
+bool suspectNative = false;
 
 std::atomic<PadMode> padMode{PadMode::None};
 std::atomic<unsigned> gKey{0};
@@ -423,7 +424,7 @@ void tick(void *, double) {
     }
     int menu = 0;
     h->is_menu_open(h->ctx, &menu);
-    State input = companion_tick(menu != 0);
+    State input = companion_tick(menu != 0, suspectNative);
     if (input.phoneAlert && !menu) phoneEvents.sendAlert(h);
     // Deliver on the game thread after polling focus. Never synthesize a key
     // or retry a press if the owning script has gone away.
@@ -473,6 +474,7 @@ void logHostName() {
         return;
     const wchar_t *base = std::wcsrchr(path, L'\\');
     base = base ? base + 1 : path;
+    suspectNative = _wcsicmp(base, L"suspect-native.exe") == 0;
     char utf8[128]{};
     int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8, static_cast<int>(sizeof(utf8) - 1), nullptr, nullptr);
     if (len > 0) {

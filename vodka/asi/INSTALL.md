@@ -21,6 +21,17 @@ Each pairing code works once. Web pairing codes expire after five minutes. The d
 - **Bogdy VIctory AMD** (`victory-amd.exe`, fac3da1a) is experimental. With VISE 0.9.8, the live phone, camera on foot, saved photos, reconnect and Android setup screen worked. The embedded relay started automatically. Both handset previews paired, streamed a single Android app over Wi-Fi, recorded the game camera and displayed live guidance. These checks used a warm shader cache and a custom Android port. Wait for gameplay to settle before opening the tile. Recording pauses and a missed tap just after loading remain under investigation. Use a separate profile with the correct VISE version. Leave older VISE 0.7.1 profiles intact.
 - **VIvidia** (`victory.exe`) is unsupported. The tested build hit a GPU queue timeout and device removal on an RX 7900 XTX before free roam. The checked installer refuses this filename. Do not rename the runner to get past this check.
 
+### Suspect Native
+
+This source revision adds experimental support for Suspect Native 3.3.1 on Proton with Windows x64 VISE 1.2.6 and retail Series X 1.0.2.1. Build the [VISE package](README.md) from this checkout to try it. Packages from earlier releases use a different phone wake path.
+
+1. In Suspect Launcher, select Native and find its engine folder. The default is `~/.local/share/Suspect/native` on Linux and `%LOCALAPPDATA%\Suspect\native` on Windows.
+2. With the game closed, install the VISE 1.2.6 XInput bundle there. On Proton, configure `xinput1_4` as native first for `suspect-native.exe` in Suspect's Wine prefix. Put Windows x64 `SDL3.dll` beside the VISE bundle so Suspect can detect the virtual controller.
+3. Run the checked installer against that folder. Start through Suspect Launcher. Look for `iFruit host: suspect-native.exe` and `iFruit virtual gamepad ready (SDL3 virtual)` in `vise.log`.
+4. Open [desktop setup](http://127.0.0.1:18767/) to pair. Return focus to the game and wait for free roam before waking the phone.
+
+See the [Suspect test coverage](../../docs/compatibility.md#suspect-native) for the exact build and scope.
+
 ## Checked install, upgrade and removal
 
 Use Python 3.9 or later. Close the game and extract this ZIP **outside** the runner directory. Open a terminal in the extracted folder. On Windows use `py -3` in place of `python3`.

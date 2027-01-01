@@ -28,7 +28,7 @@ MANUAL_RELEASES = {
     MANUAL_RC1: "1.0.0-rc.1 (prerelease)",
 }
 PLUGIN = "ifruit-companion.asi"
-RUNNERS = ("vodka.exe", "victory-amd.exe")
+RUNNERS = ("vodka.exe", "victory-amd.exe", "suspect-native.exe")
 
 
 def digest(data):
@@ -89,18 +89,27 @@ def preflight(root):
     matches = [path for path in (member(root, name) for name in RUNNERS) if plain(path)]
     check(len(matches) == 1, "Choose a folder containing exactly one of " + ", ".join(RUNNERS))
     bundle = json.loads(read(member(root, "vise-bundle.json")))
-    version = bundle.get("version", "") if isinstance(bundle, dict) else ""
+    check(isinstance(bundle, dict), "Invalid VISE bundle manifest.")
+    version = bundle.get("version", "")
+    runner = matches[0].name.casefold()
     legacy = (isinstance(version, str) and re.fullmatch(r"0\.\d+\.\d+", version)
               and tuple(map(int, version.split("."))) >= (0, 9, 8))
     stock_12 = (version in ("1.2.1", "1.2.2")
-                and matches[0].name.casefold() == "vodka.exe"
+                and runner == "vodka.exe"
                 and bundle.get("schema") == "vise.bundle_manifest.v1")
-    check((legacy or stock_12)
+    suspect = (version == "1.2.6" and runner == "suspect-native.exe"
+               and bundle.get("schema") == "vise.bundle_manifest.v1")
+    if runner == "suspect-native.exe":
+        supported = suspect
+    else:
+        supported = legacy or stock_12
+    check(supported
           and bundle.get("target_build") == "1.0.2.1"
           and bundle.get("platform") == "windows-x64"
           and bundle.get("entry_proxy") == "xinput1_4.dll"
           and bundle.get("core_library") == "vise_core.dll",
-          "Use x64 VISE 0.9.8 or, on stock Vodka, 1.2.1 or 1.2.2 for retail 1.0.2.1 with the XInput proxy.")
+          "Use a Windows x64 VISE bundle for retail 1.0.2.1 with the XInput proxy. "
+          "Suspect Native requires VISE 1.2.6. Stock Vodka also accepts 1.2.1 and 1.2.2.")
     x64(matches[0])
     for name in ("SDL3.dll", "vise_core.dll", "xinput1_4.dll"):
         x64(member(root, name))
@@ -124,7 +133,7 @@ def preflight(root):
                 stem = re.sub("[^a-z0-9]", "", file.stem.lower())
                 check(not stem.startswith(("ifruit", "phone2d", "fruitbowl")),
                       f"Move the potential conflicting mod outside the runner first: {file}")
-    if matches[0].name.casefold() == "victory-amd.exe":
+    if runner == "victory-amd.exe":
         print("Experimental Bogdy profile. See INSTALL.md for tested build and limits.")
     print(f"Found {matches[0].name} and VISE {version}. Runtime compatibility requires a game test.")
 

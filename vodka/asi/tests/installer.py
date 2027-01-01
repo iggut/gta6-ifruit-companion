@@ -108,6 +108,28 @@ class Installer(unittest.TestCase):
                 self.assertIn("matches this package", self.invoke("status"))
                 self.invoke("remove")
 
+    def test_suspect_requires_its_vise_bundle_and_sdl3(self):
+        stock = self.root / "vodka.exe"
+        suspect = stock.rename(self.root / "suspect-native.exe")
+        manifest = json.loads(self.bundle.read_text())
+        for version in ("0.9.8", "1.2.2", "1.2.5", "1.2.7"):
+            with self.subTest(version=version):
+                self.bundle.write_text(json.dumps({
+                    **manifest, "version": version, "schema": "vise.bundle_manifest.v1",
+                }))
+                self.invoke("install", False)
+                self.assertFalse(self.target.exists())
+        manifest.update(version="1.2.6", schema="vise.bundle_manifest.v1")
+        self.bundle.write_text(json.dumps(manifest))
+        sdl = self.root / "SDL3.dll"
+        sdl.unlink()
+        self.assertIn("SDL3.dll", self.invoke("install", False))
+        sdl.write_bytes(PE)
+        self.assertIn("suspect-native.exe and VISE 1.2.6", self.invoke("install"))
+        self.invoke("remove")
+        suspect.rename(stock)
+        self.invoke("install", False)
+
     def test_vise_121_call_controls_keep_utf8_preview_and_restore(self):
         self.check_vise_12_calls("1.2.1", "IFRUIT_PHONE_COMMS_121")
 
