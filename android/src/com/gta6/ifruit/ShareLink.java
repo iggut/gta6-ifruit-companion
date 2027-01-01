@@ -72,6 +72,11 @@ final class ShareLink {
     // Open lazily after motion detection. Old relays answer a heartbeat
     // without an offer, so the normal pinned connection remains usable.
     void beginMotion() throws IOException {
+        if (endpoint.isLoopback()) {
+            // ADB reverse tunnels TCP only; skip UDP probe on USB loopback.
+            disableUdp(false);
+            return;
+        }
         if (!transport.probe(SystemClock.elapsedRealtime())) return;
         String keys = wire.offer();
         try {

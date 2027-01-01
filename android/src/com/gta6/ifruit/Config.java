@@ -40,6 +40,10 @@ public final class Config {
     public static void setLiveUpdatesEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("live_updates", enabled).apply();
     }
+    public static boolean usbTransportEnabled(Context c) { return prefs(c).getBoolean("usb_transport", true); }
+    public static void setUsbTransportEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("usb_transport", enabled).apply();
+    }
 
     static void recordVerifiedSpki(Context c, String origin, String spki) {
         if (!LanDiscovery.isValidSha256Hex(spki)) return;

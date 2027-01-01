@@ -443,6 +443,7 @@
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
                 <CheckBox android:id="@+id/chkLanDiscovery" style="@style/Preference" android:text="Auto-find PC on LAN (mDNS)"/>
+                <CheckBox android:id="@+id/chkUsbTransport" style="@style/Preference" android:text="Prefer USB cable when plugged in (ADB)"/>
                 <CheckBox android:id="@+id/chkForwardAvc" style="@style/Preference" android:text="Low-bandwidth H.264 video (beta)"/>
                 <CheckBox android:id="@+id/chkLiveUpdates" style="@style/Preference" android:text="Live updates on lock screen &amp; watch"/>
                 <Button android:id="@+id/btnLiveChipPerm" style="@style/Action" android:layout_width="match_parent"

@@ -24,6 +24,33 @@ final class UsbEndpoint {
 
     private UsbEndpoint() {}
 
+    static int extractPort(String baseUrl) {
+        if (baseUrl == null) return -1;
+        try {
+            URI uri = new URI(baseUrl.trim());
+            String scheme = uri.getScheme();
+            if (scheme == null) return -1;
+            String lower = scheme.toLowerCase();
+            if (!"https".equals(lower) && !"http".equals(lower)) return -1;
+            int port = uri.getPort();
+            if (port == 0 || port > 65535) return -1;
+            return port > 0 ? port : ("https".equals(lower) ? 443 : 80);
+        } catch (URISyntaxException e) {
+            return -1;
+        }
+    }
+
+    static boolean isUsbLoopbackUrl(String url) {
+        if (url == null) return false;
+        try {
+            URI uri = new URI(url.trim());
+            String h = uri.getHost();
+            return "127.0.0.1".equals(h) || "::1".equals(h) || "localhost".equalsIgnoreCase(h);
+        } catch (URISyntaxException e) {
+            return false;
+        }
+    }
+
     static String rewriteForUsbLoopback(String baseUrl, int localPort, boolean requireTls) {
         if (baseUrl == null || localPort < 1 || localPort > 65535) return null;
         try {

@@ -79,9 +79,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
     private Button liveChipPermBtn;
     private boolean pendingOpenGps;
+    private volatile boolean usingUsb;
+    private volatile boolean skipUsbOnce;
     private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
     private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
     private final LanRecovery lanRecovery = new LanRecovery();
@@ -349,6 +351,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sourceCopy.setOnCheckedChangeListener((button, enabled) ->
                 longCopy.setVisibility(enabled ? View.VISIBLE : View.GONE));
         lanDiscoveryChk = findViewById(R.id.chkLanDiscovery);
+        usbTransportChk = findViewById(R.id.chkUsbTransport);
         forwardAvcChk = findViewById(R.id.chkForwardAvc);
         liveUpdatesChk = findViewById(R.id.chkLiveUpdates);
         liveChipPermBtn = findViewById(R.id.btnLiveChipPerm);
@@ -1015,6 +1018,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         longCopy.setVisibility(sourceCopy.isChecked() ? View.VISIBLE : View.GONE);
         longCopy.setChecked(prefs.getBoolean("long_copy", false));
         lanDiscoveryChk.setChecked(Config.lanDiscoveryEnabled(this));
+        usbTransportChk.setChecked(Config.usbTransportEnabled(this));
         forwardAvcChk.setChecked(Config.forwardAvcEnabled(this));
         boolean liveOn = Config.liveUpdatesEnabled(this);
         liveUpdatesChk.setChecked(liveOn);
@@ -1117,6 +1121,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         Config.recordVerifiedSpki(this, p.host, observedSpki);
                     }
                     Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
+                    Config.setUsbTransportEnabled(this, usbTransportChk.isChecked());
                     Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
                     Config.setLiveUpdatesEnabled(this, liveUpdatesChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
@@ -1521,8 +1526,55 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showStandby("Connecting…");
         openedAt = now();
-        PhoneSession next = new PhoneSession(new CompanionClient(Config.host(this), Config.token(this),
-                Config.pin(this), Config.legacyQuery(this)), origin);
+        String savedHost = Config.host(this);
+        String savedToken = Config.token(this);
+        String savedPin = Config.pin(this);
+        boolean legacyMode = Config.legacyQuery(this);
+        String savedCert = Config.certificate(this, savedHost);
+        String savedSpki = Config.spki(this);
+        boolean tryUsb = Config.usbTransportEnabled(this) && !legacyMode && !skipUsbOnce;
+        skipUsbOnce = false;
+        String usbUrl = tryUsb
+                ? UsbEndpoint.rewriteForUsbLoopback(savedHost, UsbEndpoint.extractPort(savedHost),
+                        savedHost.toLowerCase(java.util.Locale.ROOT).startsWith("https://"))
+                : null;
+        if (usbUrl == null || usbUrl.equals(savedHost)) {
+            HttpWire.setUsbAlias("");
+            usingUsb = false;
+            startViewingSession(savedHost, savedToken, savedPin, legacyMode, origin);
+            return;
+        }
+        String authHdr = CompanionClient.bearerHeader(savedToken, savedPin);
+        int myAttempt = ++pairingAttempt;
+        commands.execute(() -> {
+            boolean usbOk = false;
+            HttpWire.beginUsbProbe(usbUrl, savedCert, savedSpki);
+            try {
+                usbOk = HttpWire.probeStatus(usbUrl, authHdr, 400);
+            } finally {
+                HttpWire.endUsbProbe();
+            }
+            final boolean useLoopback = usbOk;
+            main.post(() -> {
+                if (myAttempt != pairingAttempt || !resumed || editing || session != null) return;
+                if (useLoopback) {
+                    HttpWire.setUsbAlias(usbUrl);
+                    usingUsb = true;
+                    android.util.Log.i("iFruitUsb", "Connected over USB loopback " + usbUrl);
+                    startViewingSession(usbUrl, savedToken, savedPin, false, origin);
+                } else {
+                    HttpWire.setUsbAlias("");
+                    usingUsb = false;
+                    startViewingSession(savedHost, savedToken, savedPin, legacyMode, origin);
+                }
+            });
+        });
+    }
+
+    private void startViewingSession(String activeHost, String token, String pin,
+            boolean legacyMode, PhoneSession.Origin origin) {
+        if (!resumed || session != null || requestingShare || ShareService.sharing()) return;
+        PhoneSession next = new PhoneSession(new CompanionClient(activeHost, token, pin, legacyMode), origin);
         session = next;
         commands.execute(() -> main.post(() -> {
             if (next != session) return;
@@ -2065,6 +2117,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 if (!current.staleStatus(status)) applyStatus(current, wasLive, status);
             } else {
                 consecutivePollFailures++;
+                if (usingUsb && consecutivePollFailures >= 2) {
+                    android.util.Log.i("iFruitUsb", "USB tunnel lost; failing over to Wi-Fi");
+                    HttpWire.setUsbAlias("");
+                    usingUsb = false;
+                    skipUsbOnce = true;
+                    consecutivePollFailures = 0;
+                    endSession(false);
+                    beginViewing();
+                    return;
+                }
                 if (consecutivePollFailures >= 2) {
                     tryLanRecovery(current.client.base, current.client.token, current.client.pin,
                             Config.certificate(this, current.client.base),
@@ -2259,6 +2321,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void updateStats() {
         if (controls.getVisibility() != View.VISIBLE || session == null) return;
         String info = fps > 0 ? fps + " fps" : "Live";
+        if (usingUsb) info = "USB · " + info;
         long http = session.client.recentHttpMs(System.nanoTime());
         if (http >= 0) info += " · HTTP " + http + " ms";
         if (wsOpen) info += " · WS";

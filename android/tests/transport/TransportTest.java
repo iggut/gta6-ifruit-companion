@@ -205,6 +205,48 @@ public final class TransportTest {
     }
 
     // A pin mismatch fails even when the platform would trust the certificate.
+    private static void usbLoopbackPin() throws Exception {
+        java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
+        try (InputStream file = new java.io.FileInputStream(System.getProperty("javax.net.ssl.keyStore"))) {
+            keys.load(file, System.getProperty("javax.net.ssl.keyStorePassword").toCharArray());
+        }
+        java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) keys.getCertificate("test");
+        String pin = HttpWire.sha256Hex(cert.getEncoded());
+        String spki = HttpWire.spkiDigest(cert);
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 2, InetAddress.getByName("127.0.0.2"))) {
+            server.setSoTimeout(4000);
+            FutureTask<Void> peer = new FutureTask<>(() -> {
+                try (Socket wrong = server.accept()) {
+                    try { readRequest(wrong); } catch (IOException expected) {}
+                }
+                try (Socket right = server.accept()) {
+                    readRequest(right);
+                    right.getOutputStream().write(OK.getBytes(US_ASCII));
+                }
+                return null;
+            });
+            new Thread(peer).start();
+            String usbUrl = "https://127.0.0.2:" + server.getLocalPort();
+            // Mismatched pin on aliased endpoint must fail.
+            HttpWire.beginUsbProbe(usbUrl, "0".repeat(64), spki);
+            try {
+                assert !HttpWire.probeStatus(usbUrl, "Bearer token:pin", 1000) : "mismatched USB cert accepted";
+            } finally {
+                HttpWire.endUsbProbe();
+            }
+            // Matching pin aliased from LAN origin must succeed.
+            HttpWire.paired("https://192.168.2.37:53317", pin, spki);
+            HttpWire.setUsbAlias(usbUrl);
+            try {
+                assert HttpWire.probeStatus(usbUrl, "Bearer token:pin", 1000) : "matching USB alias rejected";
+            } finally {
+                HttpWire.paired("", "");
+            }
+            peer.get(4, TimeUnit.SECONDS);
+        }
+    }
+
     private static void pinnedTls() throws Exception {
         java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
         try (InputStream file = new java.io.FileInputStream(System.getProperty("javax.net.ssl.keyStore"))) {
@@ -2166,6 +2208,10 @@ public final class TransportTest {
                         + "X-iFruit-Framing: ifv1\r\nX-iFruit-Video: avc-v1\r\n\r\n"));
         assert "ifv1".equals(ifv1Resp.framing) : "missing x-ifruit-framing";
         assert "avc-v1".equals(ifv1Resp.videoMode) : "missing x-ifruit-video";
+        // USB loopback alias keeps strict pinned TLS verification on 127.0.0.1.
+        assert new HttpWire.Endpoint("https://127.0.0.1:53317/api/status").isLoopback();
+        assert !new HttpWire.Endpoint("https://192.168.2.37:53317/api/status").isLoopback();
+        usbLoopbackPin();
         System.out.println("Transport tests passed");
     }
 }

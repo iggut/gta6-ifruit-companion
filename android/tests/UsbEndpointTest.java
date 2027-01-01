@@ -36,5 +36,13 @@ public final class UsbEndpointTest {
                 null);
         require(noDowngrade.size() == 1 && noDowngrade.get(0).kind == UsbEndpoint.Kind.LAN_SAVED,
                 "plaintext mDNS candidate must be dropped for HTTPS pairing");
+
+        require(UsbEndpoint.extractPort("https://192.168.1.20:9768") == 9768, "explicit https port");
+        require(UsbEndpoint.extractPort("https://192.168.1.20") == 443, "default https port");
+        require(UsbEndpoint.extractPort("http://192.168.1.20") == 80, "default http port");
+        require(UsbEndpoint.extractPort("ftp://192.168.1.20:21") == -1, "reject ftp");
+        require(UsbEndpoint.isUsbLoopbackUrl("https://127.0.0.1:53317"), "127.0.0.1 is loopback");
+        require(UsbEndpoint.isUsbLoopbackUrl("https://localhost:53317"), "localhost is loopback");
+        require(!UsbEndpoint.isUsbLoopbackUrl("https://192.168.1.20:53317"), "LAN IP not loopback");
     }
 }

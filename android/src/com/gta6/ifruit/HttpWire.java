@@ -33,11 +33,18 @@ final class HttpWire {
     // A pending QR applies only to its redemption thread. A cancelled or failed
     // proposal must never replace the current pairing, even for the same IP.
     private static final class Pin {
-        final String origin, digest, spki;
+        final String origin, digest, spki, usbOrigin;
         Pin(String origin, String digest, String spki) {
+            this(origin, digest, spki, "");
+        }
+        Pin(String origin, String digest, String spki, String usbOrigin) {
             this.origin = origin;
             this.digest = digest;
             this.spki = spki == null ? "" : spki;
+            this.usbOrigin = usbOrigin == null ? "" : usbOrigin;
+        }
+        boolean matches(String key) {
+            return key.equals(origin) || (!usbOrigin.isEmpty() && key.equals(usbOrigin));
         }
     }
     private static final ThreadLocal<Pin> proposal = new ThreadLocal<>();
@@ -47,9 +54,17 @@ final class HttpWire {
 
     static void paired(String origin, String digest) { paired(origin, digest, ""); }
     static void paired(String origin, String digest, String spki) { saved = new Pin(origin, digest, spki); }
+    static void setUsbAlias(String usbOrigin) {
+        Pin cur = saved;
+        saved = new Pin(cur.origin, cur.digest, cur.spki, usbOrigin);
+    }
     static void beginPair(String origin, String digest) { beginPair(origin, digest, ""); }
     static void beginPair(String origin, String digest, String spki) { proposal.set(new Pin(origin, digest, spki)); }
     static void endPair() { proposal.remove(); }
+    static void beginUsbProbe(String usbOrigin, String digest, String spki) {
+        proposal.set(new Pin(usbOrigin, digest, spki));
+    }
+    static void endUsbProbe() { proposal.remove(); }
     static void beginRecovery(String origin, String newLeafDigest, String pinnedSpki) {
         proposal.set(new Pin(origin, newLeafDigest, pinnedSpki));
     }
@@ -150,21 +165,33 @@ final class HttpWire {
             key = uri.getScheme() + "://" + authority;
             Pin pin = proposal.get();
             if (pin == null) pin = saved;
-            digest = tls && key.equals(pin.origin) ? pin.digest : "";
-            spki = tls && key.equals(pin.origin) ? pin.spki : "";
+            digest = tls && pin.matches(key) ? pin.digest : "";
+            spki = tls && pin.matches(key) ? pin.spki : "";
             poolKey = key + "#" + digest;
             path = (uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
                     + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
         }
 
         boolean pinned() { return tls && !digest.isEmpty(); }
+        boolean isLoopback() {
+            return "127.0.0.1".equals(host) || "::1".equals(host) || "localhost".equalsIgnoreCase(host);
+        }
 
         Socket connect(Socket raw) throws IOException {
+            return connect(raw, 3000, 3500);
+        }
+
+        Socket probeConnect(Socket raw, int timeoutMs) throws IOException {
+            int clamped = Math.max(150, Math.min(timeoutMs, 2000));
+            return connect(raw, clamped, clamped);
+        }
+
+        private Socket connect(Socket raw, int connectMs, int readMs) throws IOException {
             raw.setTcpNoDelay(true);
             raw.setKeepAlive(true);
-            raw.setSoTimeout(3500);
+            raw.setSoTimeout(readMs);
             try {
-                raw.connect(new InetSocketAddress(host, port), 3000);
+                raw.connect(new InetSocketAddress(host, port), connectMs);
             } catch (SocketTimeoutException timeout) {
                 throw new ConnectTimeout(port);
             }
@@ -172,12 +199,29 @@ final class HttpWire {
             SSLSocketFactory factory = digest.isEmpty() ? (SSLSocketFactory) SSLSocketFactory.getDefault()
                     : HttpWire.pinned(key, host, digest, spki);
             SSLSocket socket = (SSLSocket) factory.createSocket(raw, host, port, true);
-            socket.setSoTimeout(3500);
+            socket.setSoTimeout(readMs);
             SSLParameters parameters = socket.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             socket.setSSLParameters(parameters);
             socket.startHandshake();
             return socket;
+        }
+    }
+
+    static boolean probeStatus(String baseUrl, String authHeader, int timeoutMs) {
+        try (Socket raw = new Socket()) {
+            Endpoint ep = new Endpoint(baseUrl + "/api/status");
+            Socket conn = ep.probeConnect(raw, timeoutMs);
+            String req = "GET " + ep.path + " HTTP/1.1\r\n"
+                    + "Host: " + ep.authority + "\r\n"
+                    + (authHeader == null ? "" : "Authorization: " + authHeader + "\r\n")
+                    + "Connection: close\r\n\r\n";
+            conn.getOutputStream().write(req.getBytes(StandardCharsets.US_ASCII));
+            conn.getOutputStream().flush();
+            Response resp = readResponse(conn.getInputStream());
+            return resp.code == 200;
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
