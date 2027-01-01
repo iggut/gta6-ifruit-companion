@@ -1,5 +1,9 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <gradient android:angle="270" android:startColor="#EB13141B" android:endColor="#F407080D"/>
-    <corners android:radius="30dp"/>
-    <stroke android:width="1px" android:color="@color/fruitEdge"/>
-</shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/fruitHighlight">
+    <item>
+        <shape>
+            <gradient android:angle="270" android:startColor="#EB13141B" android:endColor="#F407080D"/>
+            <corners android:radius="@dimen/pillRadius"/>
+            <stroke android:width="1px" android:color="@color/fruitEdge"/>
+        </shape>
+    </item>
+</ripple>

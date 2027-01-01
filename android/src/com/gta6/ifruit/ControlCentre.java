@@ -115,10 +115,11 @@ final class ControlCentre {
     private Button tile(LinearLayout row, String title) {
         Button b = new Button(activity,null,0,R.style.FruitAction);
         b.setBackgroundResource(R.drawable.button);
+        b.setTextColor(activity.getColor(R.color.fruitInk));
         b.setText(title);
         b.setTextSize(15);
-        b.setPadding(dp(5),0,dp(5),0);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,-2,1);
+        b.setPadding(dp(6),dp(4),dp(6),dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.MATCH_PARENT,1);
         lp.setMargins(dp(4),dp(4),dp(4),dp(4));
         row.addView(b,lp);
         StandbyDock.tactile(b);
@@ -127,6 +128,7 @@ final class ControlCentre {
 
     private LinearLayout row(LinearLayout list) {
         LinearLayout row = new LinearLayout(activity);
+        row.setBaselineAligned(false);
         list.addView(row,-1,-2);
         return row;
     }
@@ -136,7 +138,7 @@ final class ControlCentre {
         Runnable refresh = () -> {
             boolean on = prefs.getBoolean(key,fallback);
             b.setText(title + (on ? " · On" : " · Off"));
-            b.setTextColor(on ? 0xff90f5de : 0xffc3c4cc);
+            b.setTextColor(activity.getColor(on ? R.color.fruitMint : R.color.fruitSecondary));
         };
         refresh.run();
         b.setOnClickListener(v -> {
@@ -218,7 +220,12 @@ final class ControlCentre {
         launch(apps,"Photos",R.id.standbyGallery);
         launch(apps,"Share screen",R.id.standbyShare);
         launch(apps,"Setup",R.id.standbySetup);
-        tile(row(list),"Done").setOnClickListener(v -> close());
+        Button done = new Button(activity, null, 0, R.style.FruitAction);
+        done.setText("Done");
+        done.setOnClickListener(v -> close());
+        LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(-1, -2);
+        doneLp.topMargin = dp(4);
+        list.addView(done, doneLp);
         dialog.setOnDismissListener(d -> { if (dialog == d) dialog = null; });
         dialog.setContentView(scroll);
         dialog.setCanceledOnTouchOutside(true);

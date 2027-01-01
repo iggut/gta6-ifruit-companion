@@ -69,7 +69,7 @@ final class GalleryOverlay {
     private android.widget.ImageButton heart;
     private final Button[] editTools = new Button[4];
     private TextView caption;
-    private static final int GOLD = 0xffffd344;
+    private final int gold;
     private final List<CompanionClient.PhotoItem> library = new ArrayList<>();
 
     private String key(CompanionClient.PhotoItem item) {
@@ -102,6 +102,7 @@ final class GalleryOverlay {
     GalleryOverlay(Activity activity, Callbacks callbacks) {
         this.activity = activity;
         this.callbacks = callbacks;
+        this.gold = activity.getColor(R.color.cameraGold);
         int cacheKb = (int)Math.max(2048, Math.min(12288, Runtime.getRuntime().maxMemory() / 16384L));
         this.thumbCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override protected int sizeOf(String key, Bitmap value) {
@@ -165,26 +166,30 @@ final class GalleryOverlay {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(activity);
+        TextView title = new TextView(activity, null, 0, R.style.FruitHeadline);
         title.setText("Photos");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(19);
+        title.setTextSize(20);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        statusLabel = new TextView(activity);
-        statusLabel.setTextColor(0xFFBAB8CE);
+        statusLabel = new TextView(activity, null, 0, R.style.Hint);
         statusLabel.setTextSize(13);
+        statusLabel.setPadding(0, 0, Math.round(4 * d), 0);
         header.addView(statusLabel);
-        Button closeBtn = new Button(activity);
+        Button closeBtn = new Button(activity, null, 0, R.style.FruitAction);
         closeBtn.setText("×");
         closeBtn.setContentDescription("Close photos");
-        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setTextColor(activity.getColor(R.color.fruitInk));
         closeBtn.setTextSize(22);
-        closeBtn.setBackgroundColor(Color.TRANSPARENT);
+        closeBtn.setPadding(0, 0, 0, 0);
+        StandbyDock.tactile(closeBtn);
         closeBtn.setOnClickListener(v -> close());
         header.addView(closeBtn, new LinearLayout.LayoutParams(Math.round(48 * d), Math.round(48 * d)));
         listCol.addView(header);
 
         LinearLayout albums = new LinearLayout(activity);
+        LinearLayout.LayoutParams albumsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        albumsLp.topMargin = Math.round(8 * d);
+        albumsLp.bottomMargin = Math.round(8 * d);
         album = actionButton("Snapmatic", v -> new android.app.AlertDialog.Builder(activity)
                 .setTitle("Photo library").setItems(new String[]{"Snapmatic · PC", "On iFruit · Phone"},
                         (dialog, index) -> { local = index == 1; open(client); })
@@ -192,7 +197,7 @@ final class GalleryOverlay {
         filter = actionButton("All photos", v -> { favourites = !favourites; refresh(); });
         albums.addView(album);
         albums.addView(filter);
-        listCol.addView(albums);
+        listCol.addView(albums, albumsLp);
         GridView grid = new GridView(activity);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(Math.round(6 * d));
@@ -206,7 +211,6 @@ final class GalleryOverlay {
                 int size = Math.max(Math.round(96 * d), parent.getWidth() / 3 - Math.round(6 * d));
                 iv.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, size));
                 iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                iv.setBackgroundColor(0xFF1C1A2C);
                 CompanionClient.PhotoItem item = items.get(position);
                 String id = key(item);
                 iv.setContentDescription(item.name + (favourite(item) ? ", favourite" : ""));
@@ -275,10 +279,10 @@ final class GalleryOverlay {
         View spacer = new View(activity);
         navRow.addView(spacer,new LinearLayout.LayoutParams(0,1,1));
         Button save = actionButton("Save copy", v -> saveCurrentPhoto(false));
-        save.setBackgroundResource(R.drawable.cam_pill);
-        save.getBackground().mutate().setTint(GOLD);
-        save.setTextColor(Color.BLACK);
-        navRow.addView(save,new LinearLayout.LayoutParams(Math.round(110*d),Math.round(42*d)));
+        save.setBackgroundResource(R.drawable.call_button);
+        save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(gold));
+        save.setTextColor(activity.getColor(R.color.fruitPrimaryInk));
+        navRow.addView(save, new LinearLayout.LayoutParams(Math.round(116 * d), Math.round(48 * d)));
 
         fullImage = new ImageView(activity);
         fullImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -343,8 +347,25 @@ final class GalleryOverlay {
         viewer.addView(vCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(viewer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        View.OnApplyWindowInsetsListener insetPadding = (view, insets) -> {
+            android.view.DisplayCutout cutout = insets.getDisplayCutout();
+            int left = Math.max(insets.getSystemWindowInsetLeft(), cutout == null ? 0 : cutout.getSafeInsetLeft());
+            int right = Math.max(insets.getSystemWindowInsetRight(), cutout == null ? 0 : cutout.getSafeInsetRight());
+            int top = Math.max(insets.getSystemWindowInsetTop(), cutout == null ? 0 : cutout.getSafeInsetTop());
+            int bottom = Math.max(insets.getSystemWindowInsetBottom(),
+                    Math.max(cutout == null ? 0 : cutout.getSafeInsetBottom(),
+                            insets.getMandatorySystemGestureInsets().bottom));
+            int h = view == vCol ? 0 : pad;
+            view.setPadding(h + left, pad + top, h + right, pad + bottom);
+            return insets;
+        };
+        listCol.setOnApplyWindowInsetsListener(insetPadding);
+        vCol.setOnApplyWindowInsetsListener(insetPadding);
+
         ViewGroup decor = activity.findViewById(android.R.id.content);
         decor.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        listCol.requestApplyInsets();
+        vCol.requestApplyInsets();
     }
 
     private android.widget.ImageButton icon(LinearLayout parent, int glyph, String name, View.OnClickListener click) {
@@ -375,7 +396,7 @@ final class GalleryOverlay {
     private void updateTools() {
         boolean[] active = {turns != 0, crop, mono, false};
         for (int i=0; i<editTools.length; i++) {
-            int color = active[i] ? GOLD : Color.WHITE;
+            int color = active[i] ? gold : activity.getColor(R.color.fruitInk);
             editTools[i].setTextColor(color);
             editTools[i].setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(color));
             editTools[i].setSelected(active[i]);
@@ -383,21 +404,24 @@ final class GalleryOverlay {
     }
 
     private Button actionButton(String label, View.OnClickListener click) {
+        float d = activity.getResources().getDisplayMetrics().density;
         Button b = new Button(activity, null, 0, R.style.FruitAction);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-        int gap = Math.round(3*activity.getResources().getDisplayMetrics().density);
-        lp.setMargins(gap,gap,gap,gap);
+        int gap = Math.round(3 * d);
+        lp.setMargins(gap, gap, gap, gap);
         b.setLayoutParams(lp);
         b.setMinWidth(0);
-        b.setPadding(2,0,2,0);
+        b.setMinHeight(Math.round(48 * d));
+        int hPad = Math.round(10 * d);
+        b.setPadding(hPad, 0, hPad, 0);
         b.setTextSize(14);
         b.setBackgroundResource(R.drawable.button);
         StandbyDock.tactile(b);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
+        b.setTextColor(activity.getColor(R.color.fruitInk));
         b.setMaxLines(1);
-        b.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        b.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         b.setOnClickListener(click);
         return b;
     }

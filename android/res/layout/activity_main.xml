@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Full"
-    android:background="#070711">
+    android:background="@color/fruitBackdrop">
 
     <com.gta6.ifruit.PhoneScreen android:id="@+id/stream" style="@style/Full"
         android:contentDescription="iFruit live screen"/>
@@ -96,14 +96,14 @@
                             <TextView android:id="@+id/callName" style="@style/Label" android:textSize="20sp"
                                 android:fontFamily="sans-serif-medium" android:ellipsize="end" android:maxLines="1"
                                 android:saveEnabled="false"/>
-                            <TextView android:id="@+id/callPhase" style="@style/Label" android:textColor="#E0DDF0"
+                            <TextView android:id="@+id/callPhase" style="@style/Label" android:textColor="@color/fruitSecondary"
                                 android:maxLines="1" android:ellipsize="end" android:saveEnabled="false"/>
                         </LinearLayout>
                     </LinearLayout>
                     <LinearLayout style="@style/Row" android:layout_marginTop="12dp">
                         <Button android:id="@+id/callDecline" style="@style/CallAction" android:text="Decline"/>
                         <Button android:id="@+id/callAnswer" style="@style/CallAction" android:text="Answer"
-                            android:backgroundTint="#08774F"/>
+                            android:backgroundTint="@color/callAnswer"/>
                         <Button android:id="@+id/callCancel" style="@style/CallAction" android:text="Cancel"
                             android:visibility="gone"/>
                         <Button android:id="@+id/callHangup" style="@style/CallAction" android:text="End call"
@@ -131,7 +131,7 @@
                                 android:maxLines="1" android:saveEnabled="false"/>
                         </LinearLayout>
                         <TextView android:id="@+id/offerTime" style="@style/Label" android:textSize="14sp"
-                            android:textColor="#E0DDF0" android:fontFeatureSettings="tnum"
+                            android:textColor="@color/fruitSecondary" android:fontFeatureSettings="tnum"
                             android:maxLines="1" android:saveEnabled="false"/>
                     </LinearLayout>
                     <ScrollView android:id="@+id/offerScroll" android:layout_width="match_parent"
@@ -143,11 +143,11 @@
                     </ScrollView>
                     <LinearLayout style="@style/Row">
                         <Button android:id="@+id/offerDecline" style="@style/CallAction" android:text="Decline"
-                            android:backgroundTint="#542A43" android:textColor="#FFCCD9"/>
+                            android:backgroundTint="@color/fruitDanger" android:textColor="@color/fruitDangerInk"/>
                         <Button android:id="@+id/offerLater" style="@style/CallAction" android:text="Later"
-                            android:backgroundTint="#44405D"/>
+                            android:backgroundTint="@color/fruitSurface"/>
                         <Button android:id="@+id/offerAccept" style="@style/CallAction" android:text="Accept"
-                            android:backgroundTint="#CDB9FF" android:textColor="#22173D"/>
+                            android:backgroundTint="@color/fruitPrimary" android:textColor="@color/fruitPrimaryInk"/>
                     </LinearLayout>
                 </LinearLayout>
             </com.gta6.ifruit.StandbyCards>
@@ -233,7 +233,8 @@
                     android:layout_height="wrap_content" android:orientation="vertical"
                     android:padding="14dp" android:visibility="gone">
                     <TextView style="@style/Label" android:text="Search catalog" android:textSize="20sp"
-                        android:textStyle="bold" android:layout_marginStart="6dp" android:labelFor="@id/catalogText"/>
+                        android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"
+                        android:layout_marginStart="6dp" android:labelFor="@id/catalogText"/>
                     <EditText android:id="@+id/catalogText" style="@style/Field" android:hint="Name, make or model ID"
                         android:saveEnabled="false" android:importantForAutofill="no" android:singleLine="true"
                         android:inputType="text|textNoSuggestions"
@@ -259,17 +260,18 @@
                     </LinearLayout>
                     <LinearLayout style="@style/Row" android:gravity="center_vertical" android:paddingHorizontal="8dp">
                         <TextView android:id="@+id/controlsTitle" style="@style/Label"
-                            android:text="iFruit" android:textStyle="bold" android:textSize="22sp"/>
+                            android:text="iFruit" android:fontFamily="sans-serif-medium"
+                            android:letterSpacing="-0.02" android:textSize="22sp"/>
                         <TextView android:id="@+id/stats" style="@style/Hint" android:textSize="13sp"
                             android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp"
                             android:gravity="end" android:lineSpacingExtra="0dp"/>
-                        <Button android:id="@+id/btnClearSearch" style="@android:style/Widget.Material.Button.Borderless"
+                        <Button android:id="@+id/btnClearSearch" style="@style/FruitAction"
                             android:layout_width="wrap_content" android:layout_height="48dp"
-                            android:text="Clear search" android:textAllCaps="false" android:textColor="#FFD1C5FF"
-                            android:visibility="gone"/>
-                        <Button android:id="@+id/closeControls" style="@android:style/Widget.Material.Button.Borderless"
+                            android:text="Clear search" android:visibility="gone"/>
+                        <Button android:id="@+id/closeControls" style="@style/FruitAction"
                             android:layout_width="48dp" android:layout_height="48dp" android:text="×"
-                            android:contentDescription="Close controls" android:textColor="#FFFFFF" android:textSize="22sp"/>
+                            android:padding="0dp" android:contentDescription="Close controls"
+                            android:textColor="@color/fruitInk" android:textSize="22sp"/>
                     </LinearLayout>
                     <LinearLayout style="@style/Row">
                         <EditText android:id="@+id/phoneText" style="@style/Field" android:hint="Text to insert"
@@ -309,8 +311,9 @@
                         <Button android:id="@+id/btnQuality" style="@style/Action" android:text="Bal 62"/>
                         <Button android:id="@+id/btnGallery" style="@style/Action" android:text="Gallery"/>
                     </LinearLayout>
-                    <Button android:id="@+id/btnShare" style="@style/Action" android:layout_width="match_parent"
-                        android:layout_weight="0" android:text="Share to game"/>
+                    <Button android:id="@+id/btnShare" style="@style/Action.Full"
+                        android:layout_marginStart="4dp" android:layout_marginEnd="4dp"
+                        android:layout_marginTop="4dp" android:layout_marginBottom="4dp" android:text="Share to game"/>
                     <TextView style="@style/Hint" android:textSize="13sp" android:layout_margin="8dp"
                         android:id="@+id/gestureHint" android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
                 </LinearLayout>
@@ -344,39 +347,39 @@
     <include layout="@layout/camera_bar"/>
 
     <ScrollView android:id="@+id/sharePanel" style="@style/Full" android:visibility="gone"
-        android:background="#12111E" android:clickable="true" android:fillViewport="true">
+        android:background="@color/fruitSurfaceDeep" android:clickable="true" android:fillViewport="true">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:padding="32dp" android:orientation="vertical" android:gravity="center">
             <TextView style="@style/Label" android:text="Sharing to game" android:textSize="26sp"
-                android:gravity="center" android:textStyle="bold" android:accessibilityLiveRegion="polite"/>
+                android:gravity="center" android:fontFamily="sans-serif-medium"
+                android:letterSpacing="-0.02" android:accessibilityLiveRegion="polite"/>
             <TextView style="@style/Hint" android:textSize="16sp" android:layout_marginVertical="16dp"
                 android:gravity="center" android:maxWidth="320dp"
                 android:text="Keep the Android tile open in the game. Use the shared app on this device.\n\nClose the tile, lock your screen or tap Stop sharing to finish."/>
-            <Button android:id="@+id/stopSharing" style="@style/Primary" android:text="Stop sharing"
-                android:layout_width="240dp" android:layout_weight="0"/>
-            <Button android:id="@+id/shareDetails" style="@style/Action" android:text="Stream details"
-                android:layout_width="240dp" android:layout_weight="0"/>
-            <Button android:id="@+id/shareHome" style="@style/Action" android:text="Go to home screen"
-                android:layout_width="240dp" android:layout_weight="0"/>
+            <Button android:id="@+id/stopSharing" style="@style/Primary.Full" android:text="Stop sharing"
+                android:layout_width="240dp" android:layout_marginTop="8dp"/>
+            <Button android:id="@+id/shareDetails" style="@style/Action.Full" android:text="Stream details"
+                android:layout_width="240dp" android:layout_marginTop="8dp"/>
+            <Button android:id="@+id/shareHome" style="@style/Action.Full" android:text="Go to home screen"
+                android:layout_width="240dp" android:layout_marginTop="8dp"/>
         </LinearLayout>
     </ScrollView>
 
     <ScrollView android:id="@+id/setup" style="@style/Full" android:visibility="gone"
-        android:background="#12111E" android:fillViewport="true" android:clickable="true">
+        android:background="@color/fruitSurfaceDeep" android:fillViewport="true" android:clickable="true">
         <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content">
             <com.gta6.ifruit.Wallpaper android:layout_width="match_parent" android:layout_height="212dp"/>
             <LinearLayout android:id="@+id/form" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_gravity="center_horizontal" android:orientation="vertical"
                 android:paddingHorizontal="24dp" android:paddingTop="56dp" android:paddingBottom="30dp">
-                <TextView style="@style/Label" android:text="iFruit" android:textStyle="bold"
+                <TextView style="@style/Label" android:text="iFruit" android:fontFamily="sans-serif-medium"
                     android:letterSpacing="-0.045" android:textSize="46sp"/>
-                <Button android:id="@+id/recoverDraft" style="@style/Action"
+                <Button android:id="@+id/recoverDraft" style="@style/Action.Full"
                     android:text="Recover interrupted recording" android:visibility="gone"
-                    android:layout_width="match_parent" android:layout_weight="0" android:layout_marginTop="12dp"/>
+                    android:layout_marginTop="12dp"/>
                 <TextView style="@style/Label" android:text="Connect your phone" android:textSize="22sp"
-                    android:layout_marginTop="38dp" android:fontFamily="sans-serif-medium"/>
-                <Button android:id="@+id/savedPcs" style="@style/Action"
-                    android:layout_width="match_parent" android:layout_weight="0"
+                    android:layout_marginTop="38dp" android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"/>
+                <Button android:id="@+id/savedPcs" style="@style/Action.Full"
                     android:visibility="gone" android:saveEnabled="false" android:text="Saved PCs"/>
                 <LinearLayout android:id="@+id/nearbyPcsBox" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:orientation="vertical"
@@ -386,8 +389,7 @@
                     <LinearLayout android:id="@+id/nearbyPcsList" android:layout_width="match_parent"
                         android:layout_height="wrap_content" android:orientation="vertical"/>
                 </LinearLayout>
-                <Button android:id="@+id/scanQrBtn" style="@style/Primary"
-                    android:layout_width="match_parent" android:layout_weight="0"
+                <Button android:id="@+id/scanQrBtn" style="@style/Primary.Full"
                     android:layout_marginTop="10dp" android:text="Scan QR code" android:textSize="16sp"/>
                 <TextView android:id="@+id/manualHint" style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
                     android:text="On your PC choose Pair Android securely, then tap Scan QR code or paste its link below. Check the PC address before pairing."/>
@@ -405,15 +407,14 @@
                 <CheckBox android:id="@+id/chkLegacy" style="@style/Preference"
                     android:text="Legacy FruitBowl only · Send credentials in URLs"/>
                 <TextView android:id="@+id/setupMsg" style="@style/Hint" android:visibility="gone"
-                    android:layout_marginTop="10dp" android:textColor="#FFFFB8AC" android:accessibilityLiveRegion="polite"/>
-                <Button android:id="@+id/connectBtn" style="@style/Primary" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="14dp"
+                    android:layout_marginTop="10dp" android:textColor="@color/fruitDangerInk" android:accessibilityLiveRegion="polite"/>
+                <Button android:id="@+id/connectBtn" style="@style/Primary.Full"
+                    android:layout_marginTop="14dp"
                     android:text="Save and connect" android:textSize="16sp"/>
-                <Button android:id="@+id/manualSetup" style="@style/Action"
-                    android:visibility="gone" android:layout_width="match_parent"
-                    android:layout_weight="0" android:text="Use manual setup"/>
+                <Button android:id="@+id/manualSetup" style="@style/Action.Full"
+                    android:visibility="gone" android:text="Use manual setup"/>
                 <TextView style="@style/Label" android:text="Touch, sound and display" android:fontFamily="sans-serif-medium"
-                    android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
+                    android:letterSpacing="-0.02" android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
                 <CheckBox android:id="@+id/chkAudioHaptics" style="@style/Preference" android:text="Vibrate with story call audio"/>
@@ -424,8 +425,8 @@
                 <CheckBox android:id="@+id/chkFollow" style="@style/Preference" android:text="Follow the in-game phone from standby"/>
                 <CheckBox android:id="@+id/chkHandset" style="@style/Preference" android:text="Lock screen calls, texts and driving directions"/>
                 <TextView android:id="@+id/handsetHint" style="@style/Hint" android:accessibilityLiveRegion="polite"/>
-                <Button android:id="@+id/btnCallScreen" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
+                <Button android:id="@+id/btnCallScreen" style="@style/Action.Full"
+                    android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
                 <CheckBox android:id="@+id/chkDashboard" style="@style/Preference" android:text="Driving dashboard on standby"/>
                 <TextView style="@style/Hint" android:text="See speed and turns while iFruit is open. No notification or location access needed."/>
                 <CheckBox android:id="@+id/chkGpsTeleport" style="@style/Preference" android:text="Allow GPS long-press teleport"/>
@@ -436,8 +437,9 @@
                 <TextView style="@style/Hint" android:layout_width="match_parent" android:text="Record silent game camera clips to Movies/iFruit. Tap Last clip in the camera to play one back."/>
                 <TextView style="@style/Label" android:labelFor="@+id/cameraPacing" android:layout_marginTop="12dp"
                     android:text="@string/camera_pacing"/>
-                <Spinner android:id="@id/cameraPacing" android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:minHeight="48dp" android:spinnerMode="dialog" android:prompt="@string/camera_pacing"
+                <Spinner android:id="@id/cameraPacing" style="@style/FruitSpinner"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp" android:spinnerMode="dialog" android:prompt="@string/camera_pacing"
                     android:entries="@array/camera_pacing_modes"/>
                 <TextView style="@style/Hint" android:layout_marginBottom="8dp"
                     android:text="Try Early pacing if turns freeze on Wi-Fi. It can skip frames. Standard pacing waits for a slowdown. Requires secure pairing and a compatible PC."/>
@@ -450,18 +452,18 @@
                 <CheckBox android:id="@+id/chkUsbTransport" style="@style/Preference" android:text="Prefer USB cable when plugged in (ADB)"/>
                 <CheckBox android:id="@+id/chkForwardAvc" style="@style/Preference" android:text="Fast low-bandwidth H.264 video"/>
                 <CheckBox android:id="@+id/chkLiveUpdates" style="@style/Preference" android:text="Live updates on lock screen &amp; watch"/>
-                <Button android:id="@+id/btnLiveChipPerm" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:visibility="gone" android:text="Allow status-bar Live Update chips"/>
+                <Button android:id="@+id/btnLiveChipPerm" style="@style/Action.Full"
+                    android:visibility="gone" android:text="Allow status-bar Live Update chips"/>
                 <CheckBox android:id="@+id/chkPhoneWeapon" style="@style/Preference" android:text="Phone weapon gyro/swing"/>
-                <Button android:id="@+id/btnPermissions" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="10dp" android:text="Review app permissions"/>
-                <Button android:id="@+id/btnResetWallpaper" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="8dp" android:text="Reset standby wallpaper"/>
-                <Button android:id="@+id/btnForget" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="8dp" android:text="Forget this PC"/>
-                <Button android:id="@+id/btnUnpair" style="@style/Action" android:layout_width="match_parent"
-                    android:layout_weight="0" android:layout_marginTop="8dp" android:textColor="#FFFFB8AC"
-                    android:backgroundTint="#FF4D2028" android:text="Unpair all devices"/>
+                <Button android:id="@+id/btnPermissions" style="@style/Action.Full"
+                    android:layout_marginTop="10dp" android:text="Review app permissions"/>
+                <Button android:id="@+id/btnResetWallpaper" style="@style/Action.Full"
+                    android:text="Reset standby wallpaper"/>
+                <Button android:id="@+id/btnForget" style="@style/Action.Full"
+                    android:text="Forget this PC"/>
+                <Button android:id="@+id/btnUnpair" style="@style/Action.Full"
+                    android:textColor="@color/fruitDangerInk"
+                    android:backgroundTint="@color/fruitDanger" android:text="Unpair all devices"/>
                 <TextView style="@style/Hint" android:layout_marginTop="14dp"
                     android:text="Tap or swipe up on the bottom handle for controls, setup and stow. Leaving the app puts the phone away unless you opened it from the game with Follow enabled."/>
             </LinearLayout>

@@ -44,10 +44,12 @@ final class ModHub {
     private TextView line(String value, boolean title) {
         TextView text = new TextView(activity,null,0,title ? R.style.FruitHeadline : R.style.Label);
         text.setText(value);
-        text.setTextColor(title ? 0xff91f4db : 0xfffafaff);
-        text.setPadding(dp(12),dp(title ? 16 : 8),dp(12),dp(8));
+        text.setTextColor(activity.getColor(title ? R.color.fruitMint : R.color.fruitInk));
+        text.setPadding(dp(12),dp(title ? 14 : 10),dp(12),dp(title ? 6 : 10));
         if (!title) text.setBackgroundResource(R.drawable.notice);
-        list.addView(text,-1,-2);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(title ? 10 : 6);
+        list.addView(text, lp);
         return text;
     }
 
@@ -56,8 +58,25 @@ final class ModHub {
         b.setText(label);
         b.setAllCaps(false);
         b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(12), 0, dp(12), 0);
         b.setOnClickListener(v -> task.run());
         list.addView(b,-1,-2);
+        return b;
+    }
+
+    private Button rowButton(String label, Runnable task) {
+        Button b = new Button(activity, null, 0, R.style.FruitAction);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setBackgroundResource(R.drawable.menu_row);
+        b.setTextColor(activity.getColor(R.color.fruitInk));
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        StandbyDock.tactile(b);
+        b.setOnClickListener(v -> task.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(6);
+        list.addView(b, lp);
         return b;
     }
 
@@ -120,7 +139,7 @@ final class ModHub {
                 String name = lot.optString("name");
                 GpsMapProjection.World point = GpsMapProjection.World.at(lot.optDouble("x"),lot.optDouble("y"));
                 if (point == null || name.isEmpty()) continue;
-                button(name + "  ·  $" + number(lot,"price") + "  ›", () -> {
+                rowButton(name + "  ·  $" + number(lot,"price") + "  ›", () -> {
                     close();
                     gps.previewLot(point,name);
                 });
@@ -140,10 +159,10 @@ final class ModHub {
             for (ModCardSchema.Item item : card.items) {
                 String label = item.secondary.isEmpty() ? item.primary : item.primary + "  ·  " + item.secondary;
                 if (item.pin == null) line(label, false);
-                else button(label + "  ›", () -> preview(item.pin, item.primary));
+                else rowButton(label + "  ›", () -> preview(item.pin, item.primary));
             }
             for (ModCardSchema.Action action : card.actions) {
-                if (action.pin != null) button(action.label + "  ›", () -> preview(action.pin, action.label));
+                if (action.pin != null) rowButton(action.label + "  ›", () -> preview(action.pin, action.label));
             }
         }
         if (list.getChildCount()==4) line("No supported mod data found.",false);

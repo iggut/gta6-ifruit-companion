@@ -398,18 +398,21 @@ public final class QrScannerActivity extends Activity {
         private final Paint corner = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF box = new RectF();
 
+        private final float d;
+
         ReticleView(Activity ctx) {
             super(ctx);
+            d = ctx.getResources().getDisplayMetrics().density;
             setLayerType(LAYER_TYPE_SOFTWARE, null);
             scrim.setColor(0x99070711);
             clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
             stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(2f);
+            stroke.setStrokeWidth(1.5f * d);
             stroke.setColor(0x88FFFFFF);
             corner.setStyle(Paint.Style.STROKE);
-            corner.setStrokeWidth(8f);
+            corner.setStrokeWidth(4f * d);
             corner.setStrokeCap(Paint.Cap.ROUND);
-            corner.setColor(Color.parseColor("#77E9DB"));
+            corner.setColor(ctx.getColor(R.color.fruitMint));
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -418,12 +421,12 @@ public final class QrScannerActivity extends Activity {
             float left = (w - side) * 0.5f;
             float top = (h - side) * 0.46f;
             box.set(left, top, left + side, top + side);
-            float rad = 28f;
+            float rad = 18f * d;
             c.drawRect(0, 0, w, h, scrim);
             c.drawRoundRect(box, rad, rad, clear);
             c.drawRoundRect(box, rad, rad, stroke);
 
-            float len = Math.min(56f, side * 0.16f);
+            float len = Math.min(32f * d, side * 0.16f);
             float d = rad * 2f;
             android.graphics.Path corners = new android.graphics.Path();
             // Top-left

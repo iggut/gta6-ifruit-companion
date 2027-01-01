@@ -38,9 +38,11 @@
         <item name="android:autoSizeStepGranularity">1sp</item>
         <item name="android:saveEnabled">false</item>
     </style>
-    <style name="CameraSettings" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#FFD64D</item>
-        <item name="android:colorBackground">#1B1B1C</item>
-        <item name="android:windowBackground">@drawable/cam_pill</item>
+    <style name="CameraAction" parent="FruitAction">
+        <item name="android:textColor">@color/cameraGold</item>
+    </style>
+    <style name="CameraSettings" parent="FruitAlert">
+        <item name="android:colorAccent">@color/cameraGold</item>
+        <item name="android:buttonBarButtonStyle">@style/CameraAction</item>
     </style>
 </resources>

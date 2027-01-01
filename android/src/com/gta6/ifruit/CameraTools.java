@@ -2,10 +2,12 @@ package com.gta6.ifruit;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,8 +33,31 @@ final class CameraTools {
                 CameraTracking.Pan pan) {
         this.prefs = prefs;
         this.bar = bar;
+        LinearLayout notices = bar.findViewById(R.id.camNotices);
         tracking = host.getApplication() instanceof CameraTracking.Factory
-                ? ((CameraTracking.Factory) host.getApplication()).create(host, bar.findViewById(R.id.camNotices), pan) : null;
+                ? ((CameraTracking.Factory) host.getApplication()).create(host, notices, pan) : null;
+        if (tracking != null) {
+            float d = host.getResources().getDisplayMetrics().density;
+            int hPad = Math.round(16 * d);
+            Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+            for (int i = 0; i < notices.getChildCount(); i++) {
+                View child = notices.getChildAt(i);
+                if (child instanceof Button && child.getId() == View.NO_ID) {
+                    Button b = (Button) child;
+                    b.setAllCaps(false);
+                    b.setTypeface(medium);
+                    b.setTextColor(host.getColor(R.color.fruitInk));
+                    b.setTextSize(14);
+                    b.setBackgroundResource(R.drawable.cam_pill);
+                    b.setMinimumHeight(Math.round(48 * d));
+                    b.setPadding(hPad, 0, hPad, 0);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = Math.round(6 * d);
+                    b.setLayoutParams(lp);
+                }
+            }
+        }
         this.screen = screen;
         bar.findViewById(R.id.camGuide).setOnClickListener(v -> {
             if (!v.isShown()) return;
@@ -129,7 +154,20 @@ final class CameraTools {
             guideChoice = choose(box, "Framing guides", CameraGuides.LABELS, guide());
             hide = toggle(box, "Hide controls · tap or Back to restore", false);
             hide.setEnabled(allowClean);
+            int before = box.getChildCount();
             physical = tracking == null ? null : tracking.addOption(box);
+            if (physical != null) {
+                float d = box.getResources().getDisplayMetrics().density;
+                for (int i = before; i < box.getChildCount(); i++) {
+                    View child = box.getChildAt(i);
+                    if (child instanceof TextView && !(child instanceof CheckBox)) {
+                        TextView info = (TextView) child;
+                        info.setTextColor(box.getContext().getColor(R.color.fruitSecondary));
+                        info.setTextSize(14);
+                        info.setPadding(0, Math.round(10 * d), 0, 0);
+                    }
+                }
+            }
             scroll = new ScrollView(box.getContext());
             scroll.addView(box);
         }
@@ -155,9 +193,11 @@ final class CameraTools {
     }
 
     private static Spinner choose(LinearLayout box, String label, String[] items, int value) {
-        TextView title = new TextView(box.getContext());
+        float d = box.getResources().getDisplayMetrics().density;
+        TextView title = new TextView(box.getContext(), null, 0, R.style.FruitHeadline);
         title.setText(label);
-        title.setPadding(0, box.getPaddingTop(), 0, 0);
+        title.setTextSize(14);
+        title.setPadding(0, Math.round(12 * d), 0, Math.round(6 * d));
         box.addView(title);
         Spinner picker = new Spinner(box.getContext());
         picker.setContentDescription(label);
@@ -166,16 +206,20 @@ final class CameraTools {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         picker.setAdapter(adapter);
         picker.setSelection(value);
-        picker.setMinimumHeight((int) (48 * box.getResources().getDisplayMetrics().density));
+        picker.setMinimumHeight(Math.round(48 * d));
         box.addView(picker);
         return picker;
     }
 
     private static CheckBox toggle(LinearLayout box, String label, boolean enabled) {
+        float d = box.getResources().getDisplayMetrics().density;
         CheckBox option = new CheckBox(box.getContext());
         option.setText(label);
         option.setChecked(enabled);
-        box.addView(option);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Math.round(4 * d);
+        box.addView(option, lp);
         return option;
     }
 }

@@ -18,7 +18,7 @@
             android:layout_marginHorizontal="10dp">
             <TextView android:id="@+id/gpsHeading" style="@style/Label"
                 android:layout_width="match_parent" android:text="Navigation"
-                android:textColor="#8EFDDA" android:textSize="20sp" android:textStyle="bold"
+                android:textColor="#8EFDDA" android:textSize="20sp" android:fontFamily="sans-serif-medium"
                 android:letterSpacing="-0.025" android:maxLines="1" android:ellipsize="end"
                 android:autoSizeTextType="uniform" android:autoSizeMinTextSize="14sp"
                 android:autoSizeMaxTextSize="21sp" android:autoSizeStepGranularity="1sp"/>
@@ -28,7 +28,7 @@
         </LinearLayout>
         <ImageButton android:id="@+id/gpsDone"
             android:layout_width="46dp" android:layout_height="46dp"
-            android:background="@drawable/gps_button" android:foreground="?android:attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/gps_button"
             android:src="@drawable/gps_ic_done" android:contentDescription="Done"/>
     </LinearLayout>
 
@@ -64,7 +64,7 @@
             android:autoSizeMaxTextSize="12sp" android:autoSizeStepGranularity="1sp"
             android:textColor="#EBF3FB" android:maxLines="1"/>
         <TextView android:id="@+id/gpsSpeed" style="@style/Label" android:layout_marginStart="12dp"
-            android:textColor="#7BF4CF" android:fontFamily="sans-serif-medium" android:maxLines="1"
+            android:textColor="@color/fruitMint" android:fontFamily="sans-serif-medium" android:maxLines="1"
             android:textSize="15sp" android:visibility="gone"/>
         <TextView android:id="@+id/gpsWorld" style="@style/Label" android:layout_marginStart="10dp"
             android:textSize="11sp" android:textColor="#C7D6E2" android:maxLines="1"
@@ -122,12 +122,13 @@
             <Button android:id="@+id/gpsClear" android:layout_width="wrap_content" android:layout_height="48dp"
                 android:layout_marginStart="8dp" android:background="@drawable/gps_danger"
                 android:paddingHorizontal="14dp" android:text="Clear pin" android:textAllCaps="false"
-                android:textColor="#FFADB4" android:textSize="14sp" android:letterSpacing="0"
+                android:fontFamily="sans-serif-medium" android:textColor="@color/fruitDangerInk"
+                android:textSize="14sp" android:letterSpacing="0"
                 android:minWidth="0dp" android:enabled="false" android:visibility="gone"/>
             <ImageButton android:id="@+id/gpsCollapsePlaces" android:contentDescription="Close search"
                 android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp"
                 android:src="@drawable/gps_ic_done" android:background="@drawable/gps_button"
-                android:foreground="?android:attr/selectableItemBackgroundBorderless" android:visibility="gone"/>
+                android:visibility="gone"/>
         </LinearLayout>
         <LinearLayout android:id="@+id/gpsWaypoint" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -140,7 +141,7 @@
                 <LinearLayout android:orientation="vertical" android:layout_width="0dp"
                     android:layout_weight="1" android:layout_height="wrap_content" android:layout_marginStart="12dp">
                     <TextView android:id="@+id/gpsPointName" style="@style/Label"
-                        android:layout_width="match_parent" android:textStyle="bold" android:textSize="17sp"
+                        android:layout_width="match_parent" android:fontFamily="sans-serif-medium" android:textSize="17sp"
                         android:letterSpacing="-0.018" android:maxLines="1" android:ellipsize="end"/>
                     <TextView android:id="@+id/gpsPointDetail" style="@style/Label"
                         android:layout_width="match_parent" android:textSize="14sp" android:textColor="#C7D6E2"
@@ -149,15 +150,13 @@
             </LinearLayout>
             <LinearLayout style="@style/Row" android:gravity="center_vertical">
                 <Button android:id="@+id/gpsCancel" style="@style/Action" android:text="Cancel"
-                    android:layout_height="48dp" android:layout_margin="0dp" android:background="@drawable/gps_button"
-                    android:foreground="?android:attr/selectableItemBackgroundBorderless"/>
+                    android:layout_height="48dp" android:layout_margin="0dp" android:background="@drawable/gps_button"/>
                 <Space android:layout_width="8dp" android:layout_height="1dp"/>
                 <Button android:id="@+id/gpsSave" style="@style/Action" android:text="Save" android:layout_height="48dp" android:layout_margin="0dp" android:background="@drawable/gps_button"/>
                 <Space android:layout_width="8dp" android:layout_height="1dp"/>
                 <Button android:id="@+id/gpsConfirm" style="@style/Action" android:text="Set pin"
                     android:layout_height="48dp" android:layout_margin="0dp" android:layout_weight="1.4"
-                    android:textStyle="bold" android:background="@drawable/gps_voice_on"
-                    android:foreground="?android:attr/selectableItemBackgroundBorderless"/>
+                    android:background="@drawable/gps_voice_on"/>
             </LinearLayout>
         </LinearLayout>
         <FrameLayout android:id="@+id/gpsResultsBody" android:visibility="gone"

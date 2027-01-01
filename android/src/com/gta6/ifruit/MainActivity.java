@@ -372,13 +372,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
         connect = findViewById(R.id.connectBtn);
         density = getResources().getDisplayMetrics().density;
-        viewOnlyLabel = new TextView(this);
+        viewOnlyLabel = new TextView(this, null, 0, R.style.Label);
         viewOnlyLabel.setText("View only");
+        viewOnlyLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         viewOnlyLabel.setTextSize(12);
-        viewOnlyLabel.setTextColor(0xFFFFFFFF);
-        viewOnlyLabel.setBackgroundResource(R.drawable.sheet);
-        int pad = Math.round(10 * density);
-        viewOnlyLabel.setPadding(pad, pad / 5, pad, pad / 5);
+        viewOnlyLabel.setBackgroundResource(R.drawable.standby_glass);
+        int hPad = Math.round(12 * density), vPad = Math.round(4 * density);
+        viewOnlyLabel.setPadding(hPad, vPad, hPad, vPad);
         viewOnlyLabel.setVisibility(View.GONE);
         viewOnlyLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ((FrameLayout) handle).addView(viewOnlyLabel, new FrameLayout.LayoutParams(
@@ -953,16 +953,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void editPc(Config.Pc pc) {
-        EditText name = new EditText(this);
+        EditText name = new EditText(this, null, 0, R.style.Field);
         name.setSingleLine(true);
         name.setHint("Name this PC or game");
         name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
         name.setText(pc.name);
         name.setSaveEnabled(false);
+        FrameLayout wrap = new FrameLayout(this);
+        int hPad = Math.round(20 * density);
+        wrap.setPadding(hPad, Math.round(8 * density), hPad, 0);
+        wrap.addView(name, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(pc.active() ? "Current PC" : "Switch PC")
                 .setMessage(pc.host + (pc.reference.isEmpty() ? "" : "\nDevice reference · " + pc.reference))
-                .setView(name)
+                .setView(wrap)
                 .setNeutralButton("Rename", (d, w) -> {
                     pc.rename(prefs, name.getText().toString());
                     refreshPcs();
@@ -1229,8 +1234,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         android.widget.LinearLayout options = new android.widget.LinearLayout(this);
         options.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int hPad = Math.round(20 * density);
+        options.setPadding(hPad, Math.round(10 * density), hPad, Math.round(4 * density));
         options.addView(motion);
-        options.addView(modes);
+        android.widget.LinearLayout.LayoutParams modesLp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        modesLp.topMargin = Math.round(4 * density);
+        options.addView(modes, modesLp);
         AlertDialog.Builder share = new AlertDialog.Builder(this)
                 .setTitle("Share to game")
                 .setView(options)
@@ -1497,35 +1507,30 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         storyCallBar = new android.widget.LinearLayout(this);
         storyCallBar.setOrientation(android.widget.LinearLayout.VERTICAL);
         storyCallBar.setVisibility(View.GONE);
-        int pad = Math.round(14 * getResources().getDisplayMetrics().density);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = Math.round(14 * d);
         storyCallBar.setPadding(pad, pad, pad, pad);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(0xe6141628);
-        bg.setCornerRadius(Math.round(20 * getResources().getDisplayMetrics().density));
-        bg.setStroke(Math.round(1 * getResources().getDisplayMetrics().density), 0x55a898ff);
-        storyCallBar.setBackground(bg);
+        storyCallBar.setBackgroundResource(R.drawable.notice);
+        storyCallBar.setElevation(Math.round(12 * d));
 
-        storyCallBarText = new android.widget.TextView(this);
-        storyCallBarText.setTextColor(android.graphics.Color.WHITE);
-        storyCallBarText.setTextSize(15);
-        storyCallBarText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        storyCallBarText = new android.widget.TextView(this, null, 0, R.style.FruitHeadline);
+        storyCallBarText.setTextSize(16);
+        storyCallBarText.setMaxLines(1);
+        storyCallBarText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         storyCallBar.addView(storyCallBarText);
 
         android.widget.LinearLayout row = new android.widget.LinearLayout(this);
         row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        row.setPadding(0, Math.round(8 * getResources().getDisplayMetrics().density), 0, 0);
-        storyCallBarA = new android.widget.Button(this);
-        storyCallBarB = new android.widget.Button(this);
-        storyCallBarC = new android.widget.Button(this);
+        row.setPadding(0, Math.round(10 * d), 0, 0);
+        storyCallBarA = new android.widget.Button(this, null, 0, R.style.CallAction);
+        storyCallBarB = new android.widget.Button(this, null, 0, R.style.CallAction);
+        storyCallBarC = new android.widget.Button(this, null, 0, R.style.CallAction);
         for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC}) {
-            b.setAllCaps(false);
-            b.setTextColor(android.graphics.Color.WHITE);
-            b.setTextSize(13);
             b.setFilterTouchesWhenObscured(true);
+            StandbyDock.tactile(b);
             android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(
-                    0, Math.round(50 * getResources().getDisplayMetrics().density), 1f);
-            bp.setMargins(Math.round(3 * getResources().getDisplayMetrics().density), 0,
-                    Math.round(3 * getResources().getDisplayMetrics().density), 0);
+                    0, Math.round(48 * d), 1f);
+            bp.setMargins(Math.round(4 * d), 0, Math.round(4 * d), 0);
             row.addView(b, bp);
         }
         storyCallBar.addView(row);
@@ -1534,9 +1539,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.TOP);
-        int margin = Math.round(12 * getResources().getDisplayMetrics().density);
-        lp.setMargins(margin, Math.round(38 * getResources().getDisplayMetrics().density), margin, 0);
+        int margin = Math.round(12 * d);
+        lp.setMargins(margin, Math.round(38 * d), margin, 0);
         root.addView(storyCallBar, lp);
+    }
+
+    private void tintStoryCallButton(android.widget.Button button, int colorRes) {
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(colorRes)));
     }
 
     private void renderStoryCallBar(StoryCallController.Snapshot snap) {
@@ -1560,28 +1569,28 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         if (sc.ringing()) {
             storyCallBarA.setText("Speaker");
-            storyCallBarA.setBackgroundColor(0xff087350);
+            tintStoryCallButton(storyCallBarA, R.color.callAnswer);
             storyCallBarA.setOnClickListener(v -> {
                 controller.answer(snap.ticket, true);
                 if (snap.service) openStoryCall(snap.ticket);
             });
             storyCallBarB.setText("Earpiece");
-            storyCallBarB.setBackgroundColor(0xff1c6ea4);
+            tintStoryCallButton(storyCallBarB, R.color.callEarpiece);
             storyCallBarB.setOnClickListener(v -> {
                 controller.answer(snap.ticket, false);
                 if (snap.service) openStoryCall(snap.ticket);
             });
             storyCallBarC.setText("Decline");
-            storyCallBarC.setBackgroundColor(0xffb22b40);
+            tintStoryCallButton(storyCallBarC, R.color.callDecline);
         } else {
             storyCallBarA.setText(snap.speaker ? "Earpiece" : "Speaker");
-            storyCallBarA.setBackgroundColor(snap.speaker ? 0xff087350 : 0xff2f3250);
+            tintStoryCallButton(storyCallBarA, snap.speaker ? R.color.callAnswer : R.color.callNeutral);
             storyCallBarA.setOnClickListener(v -> controller.toggleSpeaker(snap.ticket));
             storyCallBarB.setText(snap.onPhone ? "PC audio" : "Phone");
-            storyCallBarB.setBackgroundColor(snap.onPhone ? 0xff2f3250 : 0xff6e56cf);
+            tintStoryCallButton(storyCallBarB, snap.onPhone ? R.color.callNeutral : R.color.callRoute);
             storyCallBarB.setOnClickListener(v -> controller.togglePcAudio(snap.ticket));
             storyCallBarC.setText("End");
-            storyCallBarC.setBackgroundColor(0xffb22b40);
+            tintStoryCallButton(storyCallBarC, R.color.callDecline);
         }
         for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC})
             b.setAlpha(b.isEnabled() ? 1f : .5f);
@@ -1614,6 +1623,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     : "vodka".equals(item.runner) ? "Vodka" : "PC";
             Button btn = new Button(this, null, 0, R.style.Action);
             btn.setAllCaps(false);
+            btn.setPadding(Math.round(16 * density), 0, Math.round(16 * density), 0);
+            StandbyDock.tactile(btn);
             btn.setText(runnerLabel + " · " + item.hostIp + ":"
                     + (item.tlsPort > 0 ? item.tlsPort : item.httpPort));
             btn.setOnClickListener(v -> {
@@ -1639,7 +1650,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             });
             android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.bottomMargin = Math.round(6 * density);
+            lp.bottomMargin = Math.round(8 * density);
             nearbyPcsList.addView(btn, lp);
         }
     }
@@ -2795,11 +2806,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         LinearLayout box = new LinearLayout(dialog.getContext());
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, pad / 2, pad, 0);
-        TextView value = new TextView(box.getContext());
-        value.setTextColor(0xFFFFD64D);
+        TextView value = new TextView(box.getContext(), null, 0, R.style.FruitHeadline);
+        value.setTextColor(getColor(R.color.cameraGold));
         value.setTextSize(16);
         value.setText(String.format(Locale.US, "Sensitivity: %.2f\u00d7", gyroGain));
         SeekBar slider = new SeekBar(box.getContext());
+        slider.setMinimumHeight(Math.round(48 * density));
         slider.setMax(90); // 0.50x .. 5.00x in 0.05 steps
         slider.setProgress(Math.max(0, Math.min(90, Math.round((gyroGain - 0.5f) / 0.05f))));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -2813,7 +2825,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         box.addView(slider);
         MjpegStream current = stream;
         MjpegStream.Reader reader = current == null ? null : current.recordingSource();
-        TextView pacing = new TextView(box.getContext());
+        TextView pacing = new TextView(box.getContext(), null, 0, R.style.Hint);
         pacing.setPadding(0, pad / 2, 0, 0);
         pacing.setText(reader == null ? "Waiting for camera pacing" : reader.pacingLabel);
         box.addView(pacing);
