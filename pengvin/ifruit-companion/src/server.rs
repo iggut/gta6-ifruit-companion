@@ -8059,6 +8059,84 @@ mod tests {
         assert!(rx.has_changed().unwrap());
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn mod_cards_route_preserves_builtin_data_and_ignores_invalid_manifests() {
+        use std::os::unix::fs::symlink;
+
+        let config = temp_config_path("cards").with_file_name("ifruit-companion/companion.json");
+        let root = config.parent().unwrap().parent().unwrap();
+        let dir = root.join("ifruit-cards");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.join("vicedrive")).unwrap();
+        fs::write(root.join("vicedrive/stations.json"), r#"[{"name":"City"}]"#).unwrap();
+        let valid = json!({
+            "schema": "ifruit-card.v1", "mod_id": "couriers", "title": "Vice Couriers",
+            "items": [{"kind":"row","title":"Dock","pin":{"x":120.5,"y":-340.0}}],
+            "actions": [{"kind":"preview_pin","label":"Preview","pin":{"x":120.5,"y":-340.0}}]
+        });
+        let write_card =
+            |id: &str, content: &[u8]| fs::write(dir.join(format!("{id}.json")), content).unwrap();
+        write_card("couriers", valid.to_string().as_bytes());
+        write_card("broken", b"{");
+        write_card("huge", &vec![b' '; 1024 * 1024]);
+        write_card("mismatch", valid.to_string().as_bytes());
+        for (id, title, x, unknown) in [
+            ("control", "Bad\nTitle", 0, false),
+            ("outside", "Outside", 999_999, false),
+            ("unknown", "Unknown", 0, true),
+        ] {
+            let mut card = valid.clone();
+            card["mod_id"] = json!(id);
+            card["title"] = json!(title);
+            card["items"][0]["pin"]["x"] = json!(x);
+            if unknown {
+                card["items"][0]["script"] = json!("ignored as an invalid field");
+            }
+            write_card(id, card.to_string().as_bytes());
+        }
+        let mut linked = valid;
+        linked["mod_id"] = json!("linked");
+        let outside = root.join("elsewhere.json");
+        fs::write(&outside, linked.to_string()).unwrap();
+        symlink(outside, dir.join("linked.json")).unwrap();
+
+        let cfg = Config::generate().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}:{}", cfg.token, cfg.pin).parse().unwrap(),
+        );
+        let bridge = Arc::new(Bridge::with_config_path(cfg, config));
+        let request = || Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            mod_cards_route(State(bridge.clone()), HeaderMap::new(), request())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let snapshot = || async {
+            let response = mod_cards_route(State(bridge.clone()), headers.clone(), request()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let full = snapshot().await;
+        assert_eq!(full["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(full["cards"][0]["mod_id"], "couriers");
+        assert_eq!(full["cards"][0]["actions"][0]["pin"]["x"], 120.5);
+        let baseline = json!({"jobs":null,"lots":null,"radio":[{"name":"City","genre":""}]});
+
+        let moved = dir.with_file_name("unpublished");
+        fs::rename(&dir, &moved).unwrap();
+        symlink(moved, &dir).unwrap();
+        assert_eq!(snapshot().await, baseline);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn unpair_rotates_credentials_and_terminates_active_streams() {
         let dir = std::env::temp_dir().join(format!(

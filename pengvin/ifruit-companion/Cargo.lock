@@ -521,6 +521,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libc",
  "libloading",
  "ogg",
  "openh264",

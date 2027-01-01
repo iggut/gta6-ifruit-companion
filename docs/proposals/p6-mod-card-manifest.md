@@ -1,6 +1,6 @@
 # P6 — Declarative Companion Card Manifest for Third-Party Mods
 
-**Rank:** 6 of 8 (Medium-High Impact) · **Effort / Risk:** Medium / Low · **Status:** Scaffolded
+**Rank:** 6 of 8 (Medium-High Impact) · **Effort / Risk:** Medium / Low · **Status:** Implemented for PengVIn + Android
 
 ## 1. Goal, Impact & Prior Art
 Right now, every new third-party mod that wants to appear in **Control Centre → Game apps** (`mod_cards.rs` / `ModHub.java`) requires editing Companion’s own Rust and Java source code (currently hardcoded to Contractor, Real Garages VI, and ViceDrive). Shipping a tiny, strict, read-only JSON manifest (`ifruit-card.v1`) lets **VISE**, **`phone-kit`**, **`FruitBasket`-style**, and **native PengVIn** mod authors publish companion stats, listings, map pins, and safe route actions independently of Companion releases.
@@ -15,8 +15,8 @@ Right now, every new third-party mod that wants to appear in **Control Centre �
 ## 3. Architecture, Wire & API Contracts
 
 ### Manifest discovery path (read-only, zero script execution)
-- Mods write `<game_data_root>/ifruit-cards/<mod_id>.json` (atomic rename recommended).
-- Host validates canonical path containment, symlink refusal (`symlink_metadata().is_file()`), size cap (`<= 65536` bytes), and strict allowlisted schema — never executes Lua/Luau/JS/shell.
+- Mods write `<game_data_root>/ifruit-cards/<mod_id>.json` (atomic rename recommended). See the [author guide](../../pengvin/ifruit-companion/sdk/CARDS.md) for the root location and examples.
+- Host validates canonical path containment, symlink refusal for both the directory and files, size cap (`<= 65536` bytes), and strict allowlisted schema — never executes Lua/Luau/JS/shell.
 
 ### Schema (`ifruit-card.v1`)
 ```json
@@ -41,41 +41,25 @@ Right now, every new third-party mod that wants to appear in **Control Centre �
 ### Hard validation bounds (matching `mod_cards.rs`)
 - `schema` **must** equal `"ifruit-card.v1"`.
 - `mod_id`: `^[a-z0-9][a-z0-9_-]{0,31}$`.
-- Strings (`title`, `version`, `summary`, `label`, `value`, `subtitle`, `name`, `genre`): no control characters, `title/label/name <= 80` chars, `summary/subtitle <= 160` chars.
+- Strings (`title`, `version`, `summary`, `label`, `value`, `subtitle`, `name`, `genre`): no control characters. Limits are 80 UTF-8 bytes, with 160 for `summary/subtitle`, 40 for `genre`, and 32 for `version`.
 - `items`: max `32`. `actions`: max `8`.
 - World coordinates (`pin.x`, `pin.y`): finite floats inside `-10500.0..=8000.0` and `-9000.0..=10500.0` (matching `mod_cards.rs`).
-- Allowlisted action kinds ONLY: `preview_pin` (read-only GPS preview, never teleports without user opt-in) and `open_mod_route` (scoped through existing `route_id` validation).
+- Allowlisted action kinds ONLY: `preview_pin` (read-only GPS preview, never teleports without user opt-in) and `open_mod_route` (reserved until the host can advertise scoped third-party launch actions).
 
 ### Backward compatibility
 - `GET /api/mods` keeps existing `jobs`, `lots`, and `radio` keys untouched and adds optional `"cards": [ ... ]`. Older clients ignore the unknown key cleanly.
 
-## 4. Scaffolding Already Provided
-- `pengvin/ifruit-companion/src/mod_manifest.rs` (declared `#[allow(dead_code)] mod mod_manifest;` in `src/lib.rs`)
-  - `SCHEMA_ID = "ifruit-card.v1"`, `MAX_MANIFEST_BYTES = 65536`, `MAX_ITEMS = 32`, `MAX_ACTIONS = 8`
-  - `ModCardManifest`, `MapPin`, `CardItem` (`Stat`, `Row`, `Station`), `CardAction` (`PreviewPin`, `OpenModRoute`), `ManifestError`
-  - `parse_manifest(bytes: &[u8]) -> Result<ModCardManifest, ManifestError>` enforcing all bounds, charset, finiteness, and world-coordinate invariants
-  - Full `#[cfg(test)]` suite covering valid parse, oversized file, bad schema, control chars, out-of-bounds pin, NaN/Inf, and count caps.
-- `android/src/com/gta6/ifruit/ModCardSchema.java` + `android/tests/ModCardSchemaTest.java`
-  - `parseCards(JSONArray)` skipping malformed/oversized cards individually so one bad mod cannot break other cards in `ModHub`.
-  - Unit tests covering valid cards, skipped malformed entries, control-char rejection, and pin bounds.
+## 4. Implementation
 
-## 5. Ordered Implementation Plan for Resuming Agents
-1. **Host loader (`src/mod_cards.rs`):**
-   - Add `load_custom_cards(root: &Path) -> Vec<ModCardManifest>` scanning `ifruit-cards/*.json` (max 16 files, symlink-safe, bounded read reusing `mod_cards::read` helper), parsing via `mod_manifest::parse_manifest`, logging rejections at `Debug` level (throttled so a broken mod cannot spam logs).
-   - Include `"cards"` array in `mod_cards::snapshot(dir)`.
-2. **Android rendering (`android/src/com/gta6/ifruit/ModHub.java`):**
-   - Parse optional `obj.optJSONArray("cards")` via `ModCardSchema.parseCards(...)` and render sections using existing `line(...)` / `button(...)` helpers after Contractor/Garages/ViceDrive.
-   - Wire `preview_pin` to `gps.preview(x, y, label)` (read-only preview) and `open_mod_route` to scoped route opening only when `route_id` is currently advertised as available by the host.
-3. **Documentation for mod authors (`pengvin/ifruit-companion/sdk/CARDS.md`):**
-   - Document the schema, atomic write pattern, coordinate bounds, and one copy-paste Luau (VISE) + Python (`phone-kit`) example.
-4. **Optional Web/iOS rendering (phase 2):**
-   - Render the same `cards` array read-only in the web companion drawer and iOS Control Centre sheet.
+- PengVIn reads at most 16 eligible manifests per request and adds `cards` to the existing paired endpoint when at least one file is valid.
+- Android displays valid cards after the built-in sections. Map actions preview a local marker with no waypoint or teleport command. The current bridge's route ID scopes input to an already open screen. Android has no launch button until a scoped third-party launch capability exists.
+- Web and iOS rendering remain optional follow-up work.
 
-## 6. Verification & Acceptance Criteria
-- **Unit tests:** `cargo test mod_manifest`, `bash android/tests/run.sh`.
-- **Fuzz/abuse check:** Place a symlink pointing outside game data, a 1 MiB file, invalid JSON, control characters, and `x = 999999` in `ifruit-cards/`; confirm `/api/mods` and `ModHub` skip them cleanly while still rendering valid cards.
-- **Integration check:** Write a sample `vice-couriers.json` card on PengVIn and verify it appears in Control Centre → Game apps and previews its pin in GPS without touching any game code.
+## 5. Verification & Acceptance Criteria
+- `bash scripts/check.sh` and `./android/build.sh` passed. The paired endpoint test covers malformed JSON, control characters, oversized files, invalid coordinates, unknown fields, mismatched IDs, and symlinked files and directories.
+- A live PengVIn preview served the sample through `/api/mods`, rejected an unauthenticated request, and returned the legacy keys after the file was removed. REDMAGIC 9 displayed the sample from the live host.
+- On REDMAGIC 9, a separate GPS fixture verified the pinned row and explicit preview action. The fixture observed only GPS map reads after each tap. The live title did not supply a fresh GPS fix during the smoke test.
 
-## 7. Non-Goals & Rollback
+## 6. Non-Goals & Rollback
 - **Non-goals:** Executing third-party scripts/HTML inside Companion, granting arbitrary button injection, or silently auto-teleporting.
 - **Rollback:** Removing `ifruit-cards/*.json` returns `/api/mods` to exact v1.1.0 output; existing hardcoded cards are unaffected.

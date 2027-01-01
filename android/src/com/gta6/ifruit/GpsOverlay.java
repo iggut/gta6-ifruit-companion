@@ -461,6 +461,7 @@ final class GpsOverlay {
     private GpsMapProjection.World lot;
     private String lotName;
     private long lotDeadline;
+    private boolean cardPinPreview;
 
     private boolean dockReady() {
         return hasInteractiveGps && !liveMode && !reverseSharing
@@ -468,6 +469,14 @@ final class GpsOverlay {
     }
 
     void previewLot(GpsMapProjection.World point, String name) {
+        previewFromStandby(point, name, false);
+    }
+
+    void previewCardPin(GpsMapProjection.World point, String name) {
+        previewFromStandby(point, name, true);
+    }
+
+    private void previewFromStandby(GpsMapProjection.World point, String name, boolean readOnly) {
         if (open || !link.isShown() || !dockReady()) {
             message("GPS unavailable");
             return;
@@ -476,6 +485,7 @@ final class GpsOverlay {
         if (open) {
             lot = point;
             lotName = name;
+            cardPinPreview = readOnly;
             lotDeadline = PhoneSound.nowMs() + 5000;
         }
     }
@@ -644,6 +654,10 @@ final class GpsOverlay {
         }
         if (voice != null) voice.update(map.pin ? current : null, !map.pin || pinResetPending);
         pinResetPending = false;
+        if (map.cardPin != null && map.browsed && !map.fullMap) {
+            guidance(map.cardPinName, "Card location preview", R.drawable.gps_ic_pin, false, 0);
+            return;
+        }
         if (map.fullMap && !map.pin) {
             guidance("Full map", map.mapSetup ? GpsBackground.MAP_SETUP : "Pinch to zoom or drag to explore",
                     R.drawable.gps_ic_overview, false, 0);
@@ -719,12 +733,14 @@ final class GpsOverlay {
         if (lot != null && !closing) {
             if (now >= lotDeadline) {
                 lot = null;
-                message("Location unavailable. Choose the garage again.");
+                message(cardPinPreview ? "Location unavailable. Choose the card again."
+                        : "Location unavailable. Choose the garage again.");
             } else if (map.world != null) {
                 int x = (int)Math.round(lot.east - map.world.east);
                 int y = (int)Math.round(lot.north - map.world.north);
+                if (cardPinPreview) map.showCardPin(lot, lotName, x, y);
+                else if (canEdit()) confirm(sample.select(x,y,now),lotName);
                 lot = null;
-                if (canEdit()) confirm(sample.select(x,y,now),lotName);
             }
         }
         link.removeCallbacks(expire);
@@ -942,6 +958,8 @@ final class GpsOverlay {
         private ValueAnimator steering;
         private boolean following, browsed;
         private GpsPlan.Change pendingPin;
+        private GpsMapProjection.World cardPin;
+        private String cardPinName;
         private float angleTarget = Float.NaN, offsetTarget;
         private ValueAnimator motion;
         private float zoomTarget = widthMetres;
@@ -1010,6 +1028,16 @@ final class GpsOverlay {
         void preview(GpsPlan.Change change) {
             pendingPin = change != null && "set".equals(change.action) ? change : null;
             invalidate();
+        }
+
+        void showCardPin(GpsMapProjection.World point, String name, int x, int y) {
+            cardPin = point;
+            cardPinName = name;
+            browsed = true;
+            following = false;
+            followControls();
+            steer();
+            animateTo(widthMetres, x, y);
         }
 
         private void followControls() {
@@ -1575,6 +1603,15 @@ final class GpsOverlay {
             c.translate(0, course.ahead);
             c.rotate(-course.degrees);
             c.translate(-panX / scale, panY / scale);
+            if (cardPin != null && world != null) {
+                float x = (float) (cardPin.east - world.east) / scale;
+                float y = (float) (world.north - cardPin.north) / scale;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xff140f24);
+                c.drawCircle(x, y, 10 * unit, paint);
+                paint.setColor(0xff73f6d6);
+                c.drawCircle(x, y, 7 * unit, paint);
+            }
             if (pendingPin != null) {
                 float x = pendingPin.x / scale, y = -pendingPin.y / scale;
                 paint.setStyle(Paint.Style.FILL);

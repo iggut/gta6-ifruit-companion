@@ -15,13 +15,14 @@ const MIN_Y: f64 = -9_000.0;
 const MAX_Y: f64 = 10_500.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MapPin {
     pub x: f64,
     pub y: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardItem {
     Stat {
         label: String,
@@ -42,13 +43,14 @@ pub enum CardItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAction {
     PreviewPin { label: String, pin: MapPin },
     OpenModRoute { label: String, route_id: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModCardManifest {
     pub schema: String,
     pub mod_id: String,
@@ -81,10 +83,10 @@ fn valid_text(value: &str, max_len: usize, allow_empty: bool) -> bool {
     if !allow_empty && trimmed.is_empty() {
         return false;
     }
-    trimmed.len() <= max_len && !value.chars().any(char::is_control)
+    value.len() <= max_len && !value.chars().any(char::is_control)
 }
 
-fn valid_mod_id(id: &str) -> bool {
+pub(crate) fn valid_mod_id(id: &str) -> bool {
     if id.is_empty() || id.len() > 32 {
         return false;
     }

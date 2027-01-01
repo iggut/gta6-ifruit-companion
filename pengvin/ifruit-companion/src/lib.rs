@@ -8,7 +8,7 @@ mod input_queue;
 mod jpeg;
 mod managed;
 mod mirror;
-#[allow(dead_code)]
+#[cfg(unix)]
 mod mod_manifest;
 mod navigation;
 mod phone_audio;

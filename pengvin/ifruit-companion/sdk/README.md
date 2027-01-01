@@ -2,6 +2,8 @@
 
 Use this opt-in interface for a Linux mod that owns a private phone texture. The game keeps its existing keyboard and controller input. The companion never registers a tile, claims focus, opens another mod from disk or sends synthetic keys through this interface. Apps using [VISE render targets](../VISE.md) can use the Luau module instead.
 
+For read-only listings, stats and GPS pins in Android Game apps, see [Companion cards](CARDS.md).
+
 ## Add a provider
 
 Apps that already submit one full 512×1024 RGBA rectangle through PengVIn’s texture layers can be mirrored with the updated renderer helper. Add a provider for touch input. If your app uses both paths, give the provider the same pixels as the texture layer. A disagreement blocks input until the images match.

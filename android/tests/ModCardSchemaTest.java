@@ -50,5 +50,28 @@ public final class ModCardSchemaTest {
         ModCardSchema.ModCard c = cards.get(0);
         require("vice-couriers".equals(c.modId) && c.items.size() == 2 && c.actions.size() == 2,
                 "valid card contents preserved");
+
+        Map<String, Object> candidate = new LinkedHashMap<>(valid);
+        candidate.put("items", "not an array");
+        require(ModCardSchema.parseCardMap(candidate) == null, "reject malformed collections");
+        candidate.put("items", List.of(map("kind", "row", "title", "Dock",
+                "pin", map("x", "12", "y", -34))));
+        require(ModCardSchema.parseCardMap(candidate) == null, "reject string coordinates");
+        candidate.put("items", valid.get("items"));
+        candidate.put("summary", "a\u0085b");
+        require(ModCardSchema.parseCardMap(candidate) == null, "reject Unicode controls");
+        candidate.remove("summary");
+        for (Number route : List.of(1.5, 0x100000001L)) {
+            candidate.put("actions", List.of(map("kind", "open_mod_route", "label", "Open",
+                    "route_id", route)));
+            require(ModCardSchema.parseCardMap(candidate) == null, "reject lossy route IDs");
+        }
+        candidate.put("actions", List.of(map("kind", "open_mod_route", "label", "Open",
+                "route_id", 0xffffffffL)));
+        require(ModCardSchema.parseCardMap(candidate).actions.get(0).routeId == 0xffffffffL,
+                "accept the largest u32 route ID");
+        require(ModCardSchema.parseCardsList(List.of(valid, valid)).size() == 1,
+                "duplicate IDs render only once");
+
     }
 }

@@ -134,6 +134,25 @@ final class ModHub {
                 if (station != null) line(station.optString("name")+"   ·   "+station.optString("genre"),false);
             }
         }
+        for (ModCardSchema.ModCard card : ModCardSchema.parseCards(data.optJSONArray("cards"))) {
+            line(card.title, true);
+            if (!card.summary.isEmpty()) line(card.summary, false);
+            for (ModCardSchema.Item item : card.items) {
+                String label = item.secondary.isEmpty() ? item.primary : item.primary + "  ·  " + item.secondary;
+                if (item.pin == null) line(label, false);
+                else button(label + "  ›", () -> preview(item.pin, item.primary));
+            }
+            for (ModCardSchema.Action action : card.actions) {
+                if (action.pin != null) button(action.label + "  ›", () -> preview(action.pin, action.label));
+            }
+        }
         if (list.getChildCount()==4) line("No supported mod data found.",false);
+    }
+
+    private void preview(ModCardSchema.Pin pin, String name) {
+        GpsMapProjection.World point = GpsMapProjection.World.at(pin.x, pin.y);
+        if (point == null) return;
+        close();
+        gps.previewCardPin(point, name);
     }
 }
