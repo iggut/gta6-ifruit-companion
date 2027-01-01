@@ -443,6 +443,7 @@
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
                 <CheckBox android:id="@+id/chkLanDiscovery" style="@style/Preference" android:text="Auto-find PC on LAN (mDNS)"/>
+                <CheckBox android:id="@+id/chkForwardAvc" style="@style/Preference" android:text="Low-bandwidth H.264 video (beta)"/>
                 <CheckBox android:id="@+id/chkPhoneWeapon" style="@style/Preference" android:text="Phone weapon gyro/swing"/>
                 <Button android:id="@+id/btnResetWallpaper" style="@style/Action" android:layout_width="match_parent"
                     android:layout_weight="0" android:layout_marginTop="10dp" android:text="Reset standby wallpaper"/>

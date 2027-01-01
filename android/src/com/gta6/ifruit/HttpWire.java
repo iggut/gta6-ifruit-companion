@@ -184,7 +184,7 @@ final class HttpWire {
     static final class Response {
         final int code;
         boolean closeAfter, avc, requestSync;
-        String datagram, cameraPacing, cameraPack, copyResume;
+        String datagram, cameraPacing, cameraPack, copyResume, framing, videoMode;
         int copySeconds;
         private int length = -1;
         private boolean chunked;
@@ -245,6 +245,10 @@ final class HttpWire {
             } else if ("x-ifruit-camera-pacing".equals(name)) {
                 // An unknown or repeated advisory cannot invalidate the video stream.
                 response.cameraPacing = response.cameraPacing == null ? value : "";
+            } else if ("x-ifruit-framing".equals(name)) {
+                response.framing = value;
+            } else if ("x-ifruit-video".equals(name)) {
+                response.videoMode = value;
             } else if ("x-ifruit-avc".equals(name)) {
                 response.avc = "1".equals(value);
             } else if ("x-ifruit-datagram".equals(name)) {

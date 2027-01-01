@@ -2160,6 +2160,12 @@ public final class TransportTest {
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: -1\r\n\r\n")));
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: 8oops\r\n\r\n")));
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: 9999999\r\n\r\n")));
+        // IFV1 response header parsing
+        HttpWire.Response ifv1Resp = HttpWire.readResponse(bytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                        + "X-iFruit-Framing: ifv1\r\nX-iFruit-Video: avc-v1\r\n\r\n"));
+        assert "ifv1".equals(ifv1Resp.framing) : "missing x-ifruit-framing";
+        assert "avc-v1".equals(ifv1Resp.videoMode) : "missing x-ifruit-video";
         System.out.println("Transport tests passed");
     }
 }

@@ -32,6 +32,10 @@ public final class Config {
     public static void setLanDiscoveryEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("lan_discovery", enabled).apply();
     }
+    public static boolean forwardAvcEnabled(Context c) { return prefs(c).getBoolean("forward_avc", false); }
+    public static void setForwardAvcEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("forward_avc", enabled).apply();
+    }
 
     static void recordVerifiedSpki(Context c, String origin, String spki) {
         if (!LanDiscovery.isValidSha256Hex(spki)) return;

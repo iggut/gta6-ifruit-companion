@@ -79,7 +79,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, forwardAvcChk, phoneWeaponChk, legacy;
     private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
     private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
     private final LanRecovery lanRecovery = new LanRecovery();
@@ -347,6 +347,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sourceCopy.setOnCheckedChangeListener((button, enabled) ->
                 longCopy.setVisibility(enabled ? View.VISIBLE : View.GONE));
         lanDiscoveryChk = findViewById(R.id.chkLanDiscovery);
+        forwardAvcChk = findViewById(R.id.chkForwardAvc);
         nearbyPcsBox = findViewById(R.id.nearbyPcsBox);
         nearbyPcsList = findViewById(R.id.nearbyPcsList);
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
@@ -994,6 +995,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         longCopy.setVisibility(sourceCopy.isChecked() ? View.VISIBLE : View.GONE);
         longCopy.setChecked(prefs.getBoolean("long_copy", false));
         lanDiscoveryChk.setChecked(Config.lanDiscoveryEnabled(this));
+        forwardAvcChk.setChecked(Config.forwardAvcEnabled(this));
         phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
         stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
@@ -1092,6 +1094,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         Config.recordVerifiedSpki(this, p.host, observedSpki);
                     }
                     Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
+                    Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
@@ -1499,7 +1502,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         session = next;
         commands.execute(() -> main.post(() -> {
             if (next != session) return;
-            MjpegStream reader = new MjpegStream(next.client, this, prefs.getInt("camera_pacing", 0));
+            MjpegStream reader = new MjpegStream(next.client, this,
+                    prefs.getInt("camera_pacing", 0), Config.forwardAvcEnabled(this));
             stream = reader;
             new Thread(reader, "ifruit-video").start();
             poll();
