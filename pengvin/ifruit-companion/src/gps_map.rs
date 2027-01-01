@@ -447,14 +447,14 @@ impl Map {
                 let mut pending_since = None;
                 let mut gate = map_pressure::Gate::default();
                 while !done.load(Ordering::Acquire) {
-                    let low = gate.check();
+                    let low = gate.check() || map_pressure::Gate::stalled();
                     if pressure.set(low, gate.pinched) {
                         host.log(
                             pengvin_mod::LogLevel::Info,
                             if low {
-                                "iFruit atlas: low PC memory, pausing collection"
+                                "iFruit atlas: resource pressure, pausing collection"
                             } else {
-                                "iFruit atlas: memory available, resuming collection"
+                                "iFruit atlas: resuming collection"
                             },
                         );
                     }
@@ -462,19 +462,21 @@ impl Map {
                         std::thread::park_timeout(Duration::from_millis(500));
                         continue;
                     }
-                    let changed = g.scan(&read, base, 128, None);
+                    let changed =
+                        g.scan(&read, base, if g.shapes.complete() { 8 } else { 32 }, None);
                     if changed {
                         publish(&g);
                         pending_since.get_or_insert_with(Instant::now);
                     }
                     if pending_since
-                        .is_some_and(|t| !changed || t.elapsed() >= Duration::from_secs(3))
+                        .is_some_and(|t| !changed && t.elapsed() >= Duration::from_secs(3))
+                        && !map_pressure::Gate::stalled()
                     {
                         g.flush();
                         pending_since = None;
                     }
                     std::thread::park_timeout(if changed {
-                        Duration::from_millis(75)
+                        Duration::from_millis(100)
                     } else {
                         SCAN_INTERVAL
                     });

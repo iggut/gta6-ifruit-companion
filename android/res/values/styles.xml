@@ -1,4 +1,37 @@
 <resources>
+    <style name="FruitTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:alertDialogTheme">@style/FruitAlert</item>
+        <item name="android:colorAccent">#69B6FF</item>
+        <item name="android:colorControlHighlight">#24FFFFFF</item>
+        <item name="android:popupMenuStyle">@style/FruitMenu</item>
+    </style>
+    <style name="FruitMenu" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/sheet</item>
+        <item name="android:popupElevation">18dp</item>
+    </style>
+    <style name="FruitMotion">
+        <item name="android:windowEnterAnimation">@anim/fruit_in</item>
+        <item name="android:windowExitAnimation">@anim/fruit_out</item>
+    </style>
+    <style name="FruitAlert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/sheet</item>
+        <item name="android:windowElevation">22dp</item>
+        <item name="android:backgroundDimAmount">0.48</item>
+        <item name="android:windowAnimationStyle">@style/FruitMotion</item>
+        <item name="android:colorAccent">#6CBBFF</item>
+        <item name="android:textColorPrimary">#FAFAFF</item>
+        <item name="android:textColorSecondary">#C6C6D0</item>
+        <item name="android:buttonBarButtonStyle">@style/FruitAction</item>
+        <item name="android:listDivider">@drawable/fruit_divider</item>
+    </style>
+    <style name="FruitAction" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">#70BDFF</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:letterSpacing">-0.01</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">48dp</item>
+    </style>
     <style name="Label" parent="@android:style/Widget.Material.TextView">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
@@ -6,7 +39,7 @@
         <item name="android:textSize">15sp</item>
     </style>
     <style name="Hint" parent="Label">
-        <item name="android:textColor">#FFBAB8CE</item>
+        <item name="android:textColor">#FFC0C0CA</item>
         <item name="android:textSize">14sp</item>
         <item name="android:lineSpacingExtra">3dp</item>
     </style>
@@ -32,7 +65,7 @@
         <item name="android:gravity">left|center_vertical</item>
         <item name="android:textColor">#FFEDEBF8</item>
         <item name="android:textSize">15sp</item>
-        <item name="android:buttonTint">#FFC5B1FF</item>
+        <item name="android:buttonTint">#FF69B6FF</item>
     </style>
     <style name="Action" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:background">@drawable/button</item>

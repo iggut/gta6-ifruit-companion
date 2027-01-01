@@ -23,6 +23,25 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    // Linux PSI reports the percentage of time all runnable tasks stalled.
+    // Pause optional work independently of the keyboard exit guard.
+    pub(super) fn stalled() -> bool {
+        [("/proc/pressure/memory", 5.), ("/proc/pressure/io", 25.)]
+            .iter()
+            .any(|(path, threshold)| {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .is_some_and(|s| Self::over(&s, *threshold))
+            })
+    }
+
+    fn over(text: &str, threshold: f32) -> bool {
+        text.lines()
+            .find_map(|line| line.strip_prefix("full avg10="))
+            .and_then(|s| s.split_whitespace().next()?.parse::<f32>().ok())
+            .is_some_and(|n| n.is_finite() && n >= threshold)
+    }
+
     pub(super) fn check(&mut self) -> bool {
         // Only the background thread reads procfs. Missing data fails open.
         let sample = std::fs::read_to_string("/proc/meminfo")
@@ -232,5 +251,22 @@ fn one_exit_warning_only_with_a_fresh_pause_and_real_exit_edge() {
         assert!(exit.confirm(key, 2001));
         exit.observe(true, 11000);
         assert!(exit.confirm(key, 11001));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shed_background_work_only_for_full_stalls() {
+    assert!(Gate::over(
+        "some avg10=80.00\nfull avg10=25.00 avg60=3.10",
+        25.
+    ));
+    for sample in [
+        "some avg10=90.00",
+        "full avg10=bad",
+        "full avg10=0.22 avg60=95.00",
+        "",
+    ] {
+        assert!(!Gate::over(sample, 5.));
     }
 }

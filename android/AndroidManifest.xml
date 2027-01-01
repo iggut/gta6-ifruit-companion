@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gta6.ifruit"
-    android:versionCode="93"
+    android:versionCode="94"
     android:versionName="1.1.0">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -30,13 +30,13 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/FruitTheme"
         android:usesCleartextTraffic="true">
 
         <activity android:name=".IncomingCallActivity" android:exported="false"
             android:taskAffinity="com.gta6.ifruit.incoming" android:excludeFromRecents="true"
             android:launchMode="singleTask" android:noHistory="true"
-            android:theme="@android:style/Theme.Material.NoActionBar"/>
+            android:theme="@style/FruitTheme"/>
         <service android:name=".HandsetService" android:exported="false"
             android:foregroundServiceType="connectedDevice" android:stopWithTask="true"/>
         <service android:name=".PhoneAlerts$Listener" android:enabled="false" android:exported="false"

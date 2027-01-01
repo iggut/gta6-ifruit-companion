@@ -3,10 +3,13 @@
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:paddingHorizontal="12dp" android:paddingBottom="12dp">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="vertical" android:background="@drawable/gps_panel" android:padding="12dp">
+        android:orientation="vertical" android:background="@drawable/gps_panel" android:padding="16dp">
+        <View android:layout_width="36dp" android:layout_height="4dp"
+            android:layout_gravity="center_horizontal" android:layout_marginBottom="8dp"
+            android:background="@drawable/gps_handle" android:importantForAccessibility="no"/>
         <LinearLayout style="@style/Row" android:gravity="center_vertical" android:layout_marginBottom="12dp">
             <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1"
-                android:paddingStart="8dp" android:textSize="21sp" android:textStyle="bold"
+                android:paddingStart="8dp" android:textSize="23sp" android:textStyle="bold"
                 android:letterSpacing="-0.02" android:accessibilityHeading="true" android:text="Map layers"/>
             <ImageButton android:id="@+id/gpsLayersDone" android:contentDescription="Close map layers"
                 android:layout_width="48dp" android:layout_height="48dp"
@@ -31,7 +34,7 @@
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="8dp" android:minHeight="56dp" android:gravity="center_vertical"
             android:drawableStart="@drawable/gps_ic_layers" android:drawablePadding="16dp"
-            android:background="@drawable/gps_button" android:foreground="?android:attr/selectableItemBackground"
+            android:background="@drawable/menu_row" android:foreground="?android:attr/selectableItemBackground"
             android:paddingHorizontal="16dp" android:textSize="16sp" android:fontFamily="sans-serif-medium"
             android:clickable="true" android:focusable="true" android:text="Download map from PC"/>
     </LinearLayout>

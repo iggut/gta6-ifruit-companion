@@ -171,7 +171,8 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         Window window = options.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        window.setDimAmount(.32f);
+        window.setDimAmount(.42f);
+        window.setWindowAnimations(R.style.FruitMotion);
         int width = Math.round(460 * context.getResources().getDisplayMetrics().density);
         window.setLayout(Math.min(width, anchor.getRootView().getWidth()), ViewGroup.LayoutParams.WRAP_CONTENT);
         own(options);
