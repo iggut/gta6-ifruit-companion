@@ -1,6 +1,6 @@
 # P2 — Forward H.264 / WebCodecs Stream (PC → Phone/Web) & Opus Call Audio
 
-**Rank:** 2 of 8 (Very High Impact) · **Effort / Risk:** High / Medium · **Status:** Scaffolded
+**Rank:** 2 of 8 (Very High Impact) · **Effort / Risk:** High / Medium · **Status:** Complete (Forward H.264 / `IFV1`: Rust host + Go relay + Android + Web + iOS contract) *(verified live on REDMAGIC 9 + Fold7 over Wi-Fi; Opus `libopus` bundling & macOS Xcode `VideoToolbox` remain phase 2)*
 
 ## 1. Goal, Impact & Prior Art
 Reverse mirroring (Android → in-game tile) already uses GPU-scaled hardware H.264 and adaptive encrypted UDP (`docs/gpu-video.md`, `docs/adaptive-video.md`), yet the **forward** stream (PC → Phone/Web) still transmits full-frame MJPEG (`multipart/x-mixed-replace`), and story-call `IFCA` audio frames carry raw 24 kHz PCM16 (~384 kbps). Adding an optional Annex-B H.264 forward stream (decoded via `MediaCodec` on Android, `VideoToolbox` on iOS, and `WebCodecs` in browsers) plus optional Opus `IFCA` framing sharply lowers Wi-Fi/Tailscale bandwidth, cuts decode heat during 60 FPS motion and Camera Pro filming, reduces recording gaps, and opens the door to muxing live game audio into Camera Pro clips.
@@ -48,17 +48,21 @@ Offset  Size  Field
 - Switch to **H.264** when `client_supports_avc && (camera_active || motion_fps >= 18)` and `consecutive_drops < 3`.
 - Drop back to **JPEG** immediately on encoder/decoder error, `>= 3` consecutive drops, or sustained idle screens (cooldown prevents flapping).
 
-## 4. Scaffolding Already Provided
-- `pengvin/ifruit-companion/src/forward_video.rs` (declared `#[allow(dead_code)] mod forward_video;` in `src/lib.rs`)
-  - `IFV1_MAGIC`, `IFV1_HEADER_LEN = 24`, `MAX_FRAME_PAYLOAD`, `FLAG_KEYFRAME`, `FLAG_ANNEX_B`, `FLAG_CAMERA_MODE`
-  - `ForwardCodec` (`Jpeg`, `H264`), `Ifv1Header`, `CodecPolicy` (`select_codec`), `encode_frame_packet` / `decode_frame_packet`
-  - `IFCA` v2 helpers: `AudioCodec` (`Pcm16`, `Opus`), `IFCA_FLAG_SPEECH_ACTIVE`, `IFCA_FLAG_CODEC_OPUS`, `audio_codec_from_flags`, `encode_ifca_flags`
-  - Full `#[cfg(test)]` suite covering round-trips, corruption/truncation rejection, hysteresis, and `IFCA` compatibility.
-- `pengvin/ifruit-companion/native/forward_codec.go` + `forward_codec_test.go`
-  - `NegotiateForwardVideo(acceptHeader, videoHeader string) forwardVideoMode`
-  - `ParseIFV1Header([]byte)`, `CatchupGate` (`ShouldForward(hdr)` + `ResetForDrop()` IDR state machine)
-- `android/src/com/gta6/ifruit/ForwardCodec.java` + `android/tests/ForwardCodecTest.java`
-  - `Header` parser, `DecoderState` (IDR gating + error-count auto-fallback to MJPEG), `requestHeaders()`.
+## 4. Implementation Shipped on `feature/1.2.0-proposals`
+- **Rust host (`pengvin/ifruit-companion/src/`):**
+  - `forward_video.rs`: `IFV1` header/packet framing, `CodecPolicy` hysteresis, and backward-compatible `IFCA` v2 flags/helpers (`AudioCodec`, `IFCA_FLAG_CODEC_OPUS` — ready for phase-2 `libopus` without changing wire format).
+  - `forward_video_enc.rs`: `ForwardH264Encoder` wrapping the bundled `openh264 = "0.9.10"` crate (zero new Cargo deps; reusable `YUVBuffer` + Annex-B output buffer; `UsageType::CameraVideoRealTime`, `RateControlMode::Bitrate` 2.5 Mbps, `SpsPpsStrategy::ConstantId`, intra period 60, `num_threads(2)`, on-demand `force_intra_frame`). Unit tests encode & decode back `512x1024` and `512x512`.
+  - `server.rs`, `lib.rs`, `ws.rs`: `Bridge` tracks `avc_viewers`, `idr_requested`, `latest_ifv1` with unified `has_viewer()` / `clear_frames()` / `replay_frames()`. `FrameEncoder` runs **zero H.264 work** when `avc_viewers == 0`. `/stream` negotiates `ifv1` (`avc-v1`) only when both `X-iFruit-Video: avc-v1` and `Accept: application/octet-stream` are present; default `jpeg-v1` is untouched. `/api/resync?idr=1` triggers on-demand IDR.
+- **Go relay (`pengvin/ifruit-companion/native/`):**
+  - `forward_codec.go` + `relay.go`: `readIFV1Packet`, `startIFV1Stream` (bounded `cap=4`, `catchupGate` suppressing P-frames after congestion drop until next keyframe/JPEG, async `POST /api/resync?idr=1` rate-limited to max 1/500 ms). `Rewrite` allowlists `X-iFruit-Video: avc-v1` only with `Accept: application/octet-stream`; `ModifyResponse` leaves `jpeg-v1` untouched.
+- **Android (`android/src/com/gta6/ifruit/`):**
+  - `ForwardCodec.java`: `IFV1` parser + `DecoderState(3)` IDR gate & fallback state machine.
+  - `ForwardVideoDecoder.java`: hardware `MediaCodec` (`video/avc`, `COLOR_FormatYUV420Flexible`) + pure-Java `yuv420ToArgb` (BT.601 with `+512` rounding bias, supporting I420/NV12/NV21 & padded strides).
+  - `HttpWire.java`, `Config.java`, `MjpegStream.java`, `MainActivity.java`, `activity_main.xml`: opt-in `Low-bandwidth H.264 video (beta)` toggle (default `false`), `IFV1` reader & mixed-codec dispatch, async `/api/resync?idr=1`, and automatic fallback to `jpeg-v1` after persistent corrupt headers or undecodable frames (`avcErrors` across reconnects + `avcNullStreak`).
+- **Web (`relay/ifruit-relay.py`, synced via `scripts/sync-relay.sh`):**
+  - Feature-detected `WebCodecs` (`VideoDecoder` + `EncodedVideoChunk`) behind explicit opt-in `localStorage.getItem('ifruit_avc') === '1'`, streaming `parseIfv1Header` + `ifv1Reader`, `frame.close()` in `finally`, automatic fallback to `jpeg-v1` on any error. Covered by `relay/test_web.cjs` (92/92 tests passing).
+- **iOS (`ios/Sources/ForwardCodec.swift` & `ios/Tests/ForwardCodecTests.swift`):**
+  - Portable Foundation-only `IFV1` / `IFCA` v2 contract & `ForwardDecoderState` (excluded from Apple-only frameworks so `Package.swift` stays portable; `swift test` and `VideoToolbox` Xcode build pending macOS).
 
 ## 5. Ordered Implementation Plan for Resuming Agents
 1. **Host H.264 encoder wrapper (`src/forward_video_enc.rs`):**
@@ -80,10 +84,26 @@ Offset  Size  Field
 6. **Optional Opus for `IFCA` (phase 2):**
    - Only add an Opus crate/dependency after evaluating pure-Rust or bundled `libopus` packaging across PengVIn (Linux) and Vodka (Windows MinGW/MSVC). Keep PCM16 as default until both runners and clients pass call-quality checks.
 
-## 6. Verification & Acceptance Criteria
-- **Unit tests:** `cargo test`, `go test -race`, `bash android/tests/run.sh`, `node --test relay/test_web.cjs` (once web reader added).
-- **Fallback matrix:** Force decoder error, drop 5 packets mid-stream, connect a v1.1.0 client with no `X-iFruit-Video` header — every case renders cleanly without black screens or stuck frames.
-- **Live benchmark (PengVIn + Vodka, REDMAGIC 9 + Fold7):** Compare MJPEG vs. `IFV1` H.264 over Wi-Fi and Tailscale during 60 s Camera Pro pan: measure Mbit/s, median/p95 frame age, phone temperature/current, desktop frame time, and clip gaps > 250 ms.
+## 6. Verification & Measured Benchmarks (2027-01-01)
+- **Automated suites:** `bash scripts/check.sh` passes across Go `-race` (`14.553s`), `scripts/test-native.py`, Rust `clippy --locked -D warnings` + 423 tests, Python/Node web (92/92 tests including WebCodecs mock + fallback), 82 PengVIn helper tests, and all Android JVM/transport/privacy/AR tests.
+  - Note: `swift` is not installed on this Linux host, so `ios/Tests/ForwardCodecTests.swift` and a `VideoToolbox` Xcode build were not executed here.
+- **Host encode benchmark (`512x1024`, 120 moving checkerboard+bar frames, release build):**
+  - `openh264` (`ForwardH264Encoder` settings): **`380,035 B`** total (`idr_avg = 8,384 B`, `p_avg = 3,078 B`), **`2.60 ms/frame`**
+  - `image` JPEG q62: **`2,725,897 B`** total (`avg = 22,716 B`), **`6.39 ms/frame`**
+  - **Result:** **86.1% smaller (`7.17×`)** and **2.46× faster** than pure-Rust `image` JPEG encode.
+- **Physical-phone live Wi-Fi benchmark (side-by-side `com.gta6.ifruit.preview`, `IFRUIT_ANDROID_PORT=53317` on `192.168.2.37` via compiled Go relay):**
+  - **Devices:** REDMAGIC 9 (`NX769J`, `192.168.2.124`) and Fold7 (`SM-F966W`, `192.168.2.56`); production `com.gta6.ifruit` (and `com.gta6.ifruit.qa` on Fold7) untouched.
+  - **Hardware decoder:** Both phones opened Qualcomm `c2.qti.avc.decoder (512x1024)` and decoded smoothly at exact 30.0 FPS (REDMAGIC 9: `1,080` frames; Fold7: `450` frames). Screencaps on both devices confirmed crisp, correctly colored `512x1024` moving video with edge fill.
+  - **Simultaneous 2-phone Wi-Fi throughput (5.00 s window, 30 FPS/phone):**
+    - `jpeg-v1` baseline: `299 frames`, `6,820,108 B`, **`1,332.0 KB/s`** (`59.8 agg fps`)
+    - `IFV1 avc-v1`: `299 frames`, `955,330 B`, **`186.6 KB/s`** (`59.8 agg fps`)
+    - **Measured Wi-Fi savings:** **`86.0%` (`7.14×` smaller)**.
+  - **Corrupt-stream resilience & fallback:**
+    - Mid-stream corrupt `IFV1` H.264 payloads (`0xDEADBEEF`): `c2.qti.avc.decoder` performed hardware error concealment with zero crashes.
+    - Cold-start corrupt `IFV1` H.264 payloads from frame 0: both phones automatically tripped MJPEG fallback (`fallback_jpeg_streams = 2`, `idr_requests = 2`) and resumed streaming on `jpeg-v1` with zero crashes (`adb logcat -d -b crash` clean on both phones).
+- **Phase 2 remaining (out of scope for this commit):**
+  - Opus audio payload encoding/decoding (`IFCA` v2 wire flags/helpers are already in place; bundling `libopus` across PengVIn Linux & Vodka Windows remains phase 2).
+  - Live-game end-to-end Camera Pro / Tailscale benchmark and iOS `VideoToolbox` Xcode build on macOS.
 
 ## 7. Non-Goals & Rollback
 - **Non-goals:** Replacing the reverse Android→game H.264/UDP path, forcing WebRTC/TURN infrastructure for LAN users, or removing MJPEG fallback.

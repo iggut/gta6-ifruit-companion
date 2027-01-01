@@ -36,6 +36,7 @@ public final class MjpegStream implements Runnable {
     private final int pacing;
     private final boolean preferAvc;
     private volatile boolean avcFailed;
+    private int avcErrors;
     private volatile boolean running = true;
     private volatile Socket activeSocket;
     private volatile Reader connection;
@@ -458,6 +459,7 @@ public final class MjpegStream implements Runnable {
         byte[] payload = new byte[64 * 1024];
         ForwardVideoDecoder avc = new ForwardVideoDecoder();
         int frameCount = 0;
+        int avcNullStreak = 0;
         long fpsWindowStart = System.nanoTime();
         long lastIdrMs = 0L;
         try {
@@ -466,7 +468,7 @@ public final class MjpegStream implements Runnable {
                 ForwardCodec.Header hdr = ForwardCodec.parseHeader(hdrBuf);
                 if (hdr == null) {
                     avc.state.onDecodeError();
-                    if (avc.isFellBackToJpeg()) return true;
+                    if (avc.isFellBackToJpeg() || ++avcErrors >= 3) return true;
                     throw new IOException("Invalid IFV1 header");
                 }
                 if (payload.length < hdr.payloadLen) {
@@ -496,12 +498,17 @@ public final class MjpegStream implements Runnable {
                         bmp = avc.decodeH264(payload, hdr.payloadLen, hdr.ptsUs,
                                 hdr.isKeyframe(), slots[slot]);
                         if (avc.isFellBackToJpeg()) return true;
+                        if (bmp != null) avcErrors = 0;
                     } else {
                         bmp = decode(payload, hdr.payloadLen, opts, slots[slot]);
                     }
                     if (!running) return false;
                     if (bmp == null) {
                         if (hdr.codec == ForwardCodec.CODEC_H264) {
+                            if (++avcNullStreak >= 10) {
+                                avc.state.onDecodeError();
+                                return true;
+                            }
                             long nowMs = System.nanoTime() / 1_000_000L;
                             if (nowMs - lastIdrMs >= 500L) {
                                 lastIdrMs = nowMs;
@@ -510,6 +517,7 @@ public final class MjpegStream implements Runnable {
                         }
                         continue;
                     }
+                    if (hdr.codec == ForwardCodec.CODEC_H264) avcNullStreak = 0;
                     slots[slot] = bmp;
                     frameCount++;
                     long now = System.nanoTime();

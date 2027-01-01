@@ -30,6 +30,7 @@ final class ForwardVideoDecoder implements Closeable {
     private byte[] yTmp = new byte[0];
     private byte[] uTmp = new byte[0];
     private byte[] vTmp = new byte[0];
+    private int decodedCount;
     private boolean sawOutput;
 
     private static int clampByte(int v) {
@@ -143,6 +144,7 @@ final class ForwardVideoDecoder implements Closeable {
                         width = nw;
                         height = nh;
                     }
+                    Log.i(TAG, "AVC output format: " + width + "x" + height);
                     continue;
                 }
                 if (outIdx < 0) {
@@ -158,7 +160,14 @@ final class ForwardVideoDecoder implements Closeable {
                             latest = bmp;
                             reusable = bmp;
                             sawOutput = true;
+                            decodedCount++;
+                            if (decodedCount == 1 || decodedCount % 30 == 0) {
+                                Log.i(TAG, "Decoded AVC frames=" + decodedCount
+                                        + " size=" + bmp.getWidth() + "x" + bmp.getHeight());
+                            }
                         }
+                    } else if (!sawOutput) {
+                        Log.w(TAG, "getOutputImage returned null for outIdx=" + outIdx);
                     }
                 } finally {
                     if (image != null) image.close();
