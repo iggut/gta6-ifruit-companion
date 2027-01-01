@@ -251,7 +251,7 @@ final class GpsPlaces {
         confirm.setText(remove ? "Clear pin" : "Set pin");
         confirm.setBackgroundResource(remove ? R.drawable.gps_danger : R.drawable.gps_voice_on);
         confirm.setTextColor(remove ? 0xffffadb4 : 0xff0d332e);
-        waypoint.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        HapticPlayer.feedback(waypoint, HapticFeedbackConstants.CONTEXT_CLICK);
         swapActions(true, true);
     }
 
@@ -352,7 +352,7 @@ final class GpsPlaces {
     private boolean select(View row, boolean longPress) {
         if (!expanded || !(row.getTag() instanceof Entry)) return false;
         if (!((Entry) row.getTag()).select(longPress)) return false;
-        if (longPress) row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        if (longPress) HapticPlayer.feedback(row, HapticFeedbackConstants.LONG_PRESS);
         dismiss();
         return true;
     }

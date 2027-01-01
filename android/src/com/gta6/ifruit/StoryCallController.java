@@ -216,6 +216,8 @@ final class StoryCallController implements StoryCallAudio.Listener {
             ticket = UUID.randomUUID().toString();
             speaker = Config.storyCallSpeakerDefault(appContext);
             failed = false;
+            if (next.ringing() && HandsetService.foreground)
+                HapticPlayer.get(appContext).play(HapticPattern.Cue.CALL_PULSE);
         }
         fetchPortraitIfNeeded(next.icon);
 

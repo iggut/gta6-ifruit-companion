@@ -40,7 +40,7 @@ final class CameraTools {
             prefs.edit().putInt("camera_guide", grid).apply();
             updateGuide(grid);
             screen.cameraView(true, grid, false);
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            HapticPlayer.feedback(v, android.view.HapticFeedbackConstants.CLOCK_TICK);
             v.announceForAccessibility(v.getContentDescription());
         });
         slop = ViewConfiguration.get(screen.getContext()).getScaledTouchSlop();

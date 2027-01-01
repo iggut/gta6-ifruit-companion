@@ -83,7 +83,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, audioHaptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
     private Button liveChipPermBtn;
     private boolean pendingOpenGps;
     private volatile boolean usingUsb;
@@ -283,7 +283,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         findViewById(R.id.shareHome).setOnClickListener(v -> moveTaskToBack(true));
         audio = new PhoneAudio(getWindow().getDecorView(), () ->
                 hapticsEnabled && liveScreen() && !editing && !sleeping && !cameraMode
-                        && screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK));
+                        && HapticPlayer.feedback(screen, HapticFeedbackConstants.CLOCK_TICK));
         standbyWallpaper = findViewById(R.id.standbyWallpaper);
         captureToast = findViewById(R.id.captureToast);
         Bitmap cachedWall = GalleryOverlay.loadCachedWallpaper(this);
@@ -323,6 +323,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         gestureHint = findViewById(R.id.gestureHint);
         natural = findViewById(R.id.chkNaturalScroll);
         haptics = findViewById(R.id.chkHaptics);
+        audioHaptics = findViewById(R.id.chkAudioHaptics);
+        haptics.setOnCheckedChangeListener((view, enabled) -> audioHaptics.setEnabled(enabled));
         sounds = findViewById(R.id.chkSounds);
         storyCallPhone = findViewById(R.id.chkStoryCallPhone);
         storyCallSpeaker = findViewById(R.id.chkStoryCallSpeaker);
@@ -397,7 +399,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (notices.hasCall()) return;
             if (session != null && session.useGamePhone(now())) return;
             if (sleeping || (session != null && now() - openedAt > 3500)) {
-                feedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                HapticPlayer.get(this).play(HapticPattern.Cue.UNLOCK_DETENT);
                 if (session != null) endSession(false);
                 beginViewing();
             }
@@ -1016,6 +1018,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pin.setText(Config.pin(this));
         natural.setChecked(Config.naturalScroll(this));
         haptics.setChecked(Config.hapticsEnabled(this));
+        audioHaptics.setEnabled(haptics.isChecked());
+        audioHaptics.setChecked(Config.audioHapticsEnabled(this));
         sounds.setChecked(Config.soundsEnabled(this));
         storyCallPhone.setChecked(Config.storyCallPhoneEnabled(this));
         storyCallSpeaker.setChecked(Config.storyCallSpeakerDefault(this));
@@ -1151,6 +1155,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                             .putBoolean("follow_game", followGame.isChecked())
                             .putBoolean("dashboard", dashboard.isChecked())
                             .putBoolean("gps_teleport", gpsTeleport.isChecked())
+                            .putBoolean(Config.AUDIO_HAPTICS, audioHaptics.isChecked())
                             .putBoolean("story_call_phone", storyCallPhone.isChecked())
                             .putBoolean("story_call_speaker_default", storyCallSpeaker.isChecked())
                             .putBoolean("handset", handset.isChecked()).apply();
@@ -1916,7 +1921,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (owner != wsClient || session != current || !hasWindowFocus()) return;
                     if (hapticsEnabled && screen != null) {
-                        screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        HapticPlayer.feedback(screen, HapticFeedbackConstants.LONG_PRESS);
                     }
                 });
             }
@@ -3403,8 +3408,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void cameraAction(String action) {
         if (!cameraMode || !hasWindowFocus() || !canTouch()) return;
-        feedback(HapticFeedbackConstants.CLOCK_TICK);
-        if ("take".equals(action)) showCaptureToast();
+        if ("take".equals(action)) {
+            HapticPlayer.get(this).play(HapticPattern.Cue.SHUTTER_CLICK);
+            showCaptureToast();
+        } else feedback(HapticFeedbackConstants.CLOCK_TICK);
         if (action.startsWith("zoom_") || "selfie".equals(action)) screen.photo.lens();
         PhoneSession current = session;
         long queuedAt = now(), route = cameraRoute, generation = gyroGeneration;
@@ -3976,7 +3983,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void feedback(int effect) {
-        if (hapticsEnabled) screen.performHapticFeedback(effect);
+        if (hapticsEnabled) HapticPlayer.feedback(screen, effect);
     }
 
     private String errorMessage(Exception error) {

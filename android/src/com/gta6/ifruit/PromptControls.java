@@ -128,7 +128,10 @@ final class PromptControls {
             clear();
             return;
         }
-        if (shown == null || shown.prompt != prompt || shown.socket != owner) {
+        Binding previous = shown;
+        if (previous == null || previous.prompt != prompt || previous.socket != owner) {
+            boolean fresh = previous == null || previous.socket != owner || previous.prompt.id != prompt.id
+                    || previous.prompt.isOffer() != prompt.isOffer();
             shown = new Binding(owner, prompt);
             resetCards();
             if (prompt.isOffer()) {
@@ -146,6 +149,12 @@ final class PromptControls {
                 callCard.setVisibility(View.VISIBLE);
             }
             changed.run();
+            if (fresh && root.hasWindowFocus()) {
+                if (prompt.isOffer() && offerCard.isShown())
+                    HapticPlayer.get(root.getContext()).play(HapticPattern.Cue.OFFER_URGENT);
+                else if (prompt.phase == PhonePrompt.Phase.RINGING && callCard.isShown())
+                    HapticPlayer.get(root.getContext()).play(HapticPattern.Cue.CALL_PULSE);
+            }
         }
         if (prompt.isOffer()) {
             String time = prompt.seconds() + "s left";

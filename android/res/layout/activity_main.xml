@@ -416,6 +416,7 @@
                     android:textSize="20sp" android:layout_marginTop="26dp" android:layout_marginBottom="6dp"/>
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
+                <CheckBox android:id="@+id/chkAudioHaptics" style="@style/Preference" android:text="Vibrate with story call audio"/>
                 <CheckBox android:id="@+id/chkSounds" style="@style/Preference" android:text="Phone sounds"/>
                 <CheckBox android:id="@+id/chkStoryCallPhone" style="@style/Preference" android:text="Story calls on phone (audio + answer)"/>
                 <CheckBox android:id="@+id/chkStoryCallSpeaker" style="@style/Preference" android:text="Start story calls on speakerphone"/>

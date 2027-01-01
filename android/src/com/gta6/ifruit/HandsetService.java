@@ -265,6 +265,11 @@ public final class HandsetService extends Service implements WsClient.Listener {
         long delay = Math.max(50L, Math.min(offerHeartbeatUntil, offerCountdownEndMs) - now());
         ui.postDelayed(expireOffer, delay + 50L);
         refreshLiveUpdate();
+        if (fresh && !foreground && key.isEmpty() && Config.liveUpdatesEnabled(this)) {
+            NotificationChannel channel = manager.getNotificationChannel(LiveUpdatePublisher.CHANNEL_LIVE);
+            if (channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE)
+                HapticPlayer.get(this).play(HapticPattern.Cue.OFFER_URGENT);
+        }
     }
 
     private PendingIntent offerAction(String cmd) {
@@ -556,9 +561,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
                             .setTimeoutAfter(history.timeout(c))
                             .build());
         }
-        if (vibrate && Config.hapticsEnabled(this) && audibleOrVibrate())
-            getSystemService(Vibrator.class)
-                    .vibrate(VibrationEffect.createOneShot(75, VibrationEffect.DEFAULT_AMPLITUDE));
+        if (vibrate) HapticPlayer.get(this).message();
         if (audible()) {
             MediaPlayer chime = MediaPlayer.create(this, R.raw.phone_message);
             if (chime != null) {
@@ -597,9 +600,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
         boolean incoming = prompt == null || prompt.phase == PhonePrompt.Phase.RINGING;
         if (changed)
             postCall();
-        if (fresh && incoming && !foreground && Config.hapticsEnabled(this) && audibleOrVibrate())
-            getSystemService(Vibrator.class)
-                    .vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE));
+        if (fresh && incoming && !foreground)
+            HapticPlayer.get(this).play(HapticPattern.Cue.CALL_PULSE);
         if (Handset.validIcon(icon) && icon.equals(portrait) && picture == null && attempts < 2
                 && now() >= retryAt) {
             attempts++;
@@ -818,9 +820,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
             key = "s" + sc.id;
             nonce = snap.ticket;
             acted = false;
-            if (sc.ringing() && !foreground && Config.hapticsEnabled(this) && audibleOrVibrate())
-                getSystemService(Vibrator.class)
-                        .vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE));
+            if (sc.ringing() && !foreground)
+                HapticPlayer.get(this).play(HapticPattern.Cue.CALL_PULSE);
         }
         expiry = snap.expiresAtMs;
         boolean incoming = sc.ringing() && (!snap.busy || snap.declining);

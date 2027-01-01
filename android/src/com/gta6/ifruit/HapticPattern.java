@@ -48,19 +48,41 @@ final class HapticPattern {
         private float lpState;
         private float envelope;
         private boolean gateOpen;
+        private long lastFrame = -1;
+        private long lastPulse = -1;
+
+        void reset() {
+            lpState = envelope = 0;
+            gateOpen = false;
+            lastFrame = lastPulse = -1;
+        }
+
+        float pulse(short[] samples, long timeMs) {
+            if (lastFrame >= 0 && (timeMs < lastFrame || timeMs - lastFrame > 120)) reset();
+            lastFrame = timeMs;
+            float level = processPcm16(samples);
+            if (!gateOpen || level < .025f || (lastPulse >= 0 && timeMs - lastPulse < 80)) return 0;
+            lastPulse = timeMs;
+            return level;
+        }
 
         float processPcm16(short[] samples) {
             if (samples == null || samples.length == 0) {
+                gateOpen = false;
+                lpState = 0;
                 envelope *= 0.6f;
                 return envelope < 0.01f ? 0f : envelope;
             }
             double sumSq = 0.0;
+            int signal = 0;
             for (short s : samples) {
+                signal |= s;
                 float x = s / 32768f;
                 lpState += 0.12f * (x - lpState);
                 sumSq += lpState * lpState;
             }
-            float rms = (float) Math.sqrt(sumSq / samples.length);
+            if (signal == 0) lpState = 0;
+            float rms = signal == 0 ? 0f : (float) Math.sqrt(sumSq / samples.length);
             if (!gateOpen && rms >= 0.045f) gateOpen = true;
             else if (gateOpen && rms < 0.025f) gateOpen = false;
             float target = gateOpen ? Math.min(1f, (rms - 0.02f) * 3.5f) : 0f;
@@ -75,6 +97,22 @@ final class HapticPattern {
 
     static boolean canPlay(boolean hapticsEnabled, boolean hasVibrator, boolean ringerAllows) {
         return hapticsEnabled && hasVibrator && ringerAllows;
+    }
+
+    static Cue forNavigation(GpsPlan.Cue cue) {
+        if (cue == null) return null;
+        switch (cue) {
+            case LEFT:
+            case LEFT_SOON:
+            case KEEP_LEFT:
+            case KEEP_LEFT_SOON: return Cue.TURN_LEFT;
+            case RIGHT:
+            case RIGHT_SOON:
+            case KEEP_RIGHT:
+            case KEEP_RIGHT_SOON: return Cue.TURN_RIGHT;
+            case ARRIVED: return Cue.ARRIVAL;
+            default: return null;
+        }
     }
 
     static Recipe recipe(Cue cue) {

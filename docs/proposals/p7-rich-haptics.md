@@ -1,6 +1,6 @@
 # P7 — Rich Haptics & Optional Audio-to-Haptics
 
-**Rank:** 7 of 8 (Medium Impact) · **Effort / Risk:** Low-Medium / Low · **Status:** Scaffolded
+**Rank:** 7 of 8 (Medium Impact) · **Effort / Risk:** Low-Medium / Low · **Status:** Implemented on Android
 
 ## 1. Goal, Impact & Prior Art
 Today Companion’s Android haptics rely mainly on generic `HapticFeedbackConstants.CLOCK_TICK` calls and simple system vibration for alerts. Upgrading to distinct tactile signatures (unlock-slider detent, mechanical camera shutter, left-vs-right turn-approaching taps, arrival confirmation, urgent offer pulse, call cadence) plus an **optional** band-filtered audio-to-haptics envelope driven from `IFCA` 24 kHz PCM16 frames makes the handset feel like a physical in-game device instead of a generic web wrapper.
@@ -16,7 +16,7 @@ Today Companion’s Android haptics rely mainly on generic `HapticFeedbackConsta
 ## 3. Architecture, Wire & API Contracts
 
 ### Semantic haptic cues (zero wire changes)
-| Cue | Physical Feel | API 30+ Primitive Intent | API 29 Fallback |
+| Cue | Physical Feel | API 31+ Primitive Intent | Waveform Fallback |
 | --- | --- | --- | --- |
 | `UNLOCK_DETENT` | Crisp mechanical latch release | `PRIMITIVE_TICK` (0.7) → 35 ms → `PRIMITIVE_CLICK` (1.0) | `[0, 12, 35, 22]` |
 | `SHUTTER_CLICK` | Two-stage camera shutter snap | `PRIMITIVE_CLICK` (0.9) → 28 ms → `PRIMITIVE_THUD` (0.45) | `[0, 18, 28, 12]` |
@@ -29,37 +29,22 @@ Today Companion’s Android haptics rely mainly on generic `HapticFeedbackConsta
 ### Optional Audio-to-Haptics Envelope (`AudioHapticEnvelope`)
 - Operates **locally** on 20 ms 24 kHz mono PCM16 frames (480 samples, identical to `IFCA` call audio).
 - 1-pole low-pass filter isolates bass/voice-body energy → RMS → noise-floor hysteresis gate → attack/release smoothing → normalized `[0.0f..1.0f]` amplitude.
-- Strict invariant: **always off by default** for continuous audio-to-haptics (separate opt-in toggle in Setup); completely silent when `Config.hapticsEnabled` is `false` or the handset is in system silent/do-not-disturb override.
+- Strict invariant: **always off by default** for continuous audio-to-haptics (separate opt-in toggle in Setup); silent when `Config.hapticsEnabled` is `false` or the handset is in system silent mode or Do Not Disturb.
 
-## 4. Scaffolding Already Provided
-- `android/src/com/gta6/ifruit/HapticPattern.java` + `android/tests/HapticPatternTest.java`
-  - `Cue` enum (all 7 semantic cues), `Segment` (`delayMs`, `primitiveId`, `scale`), `Recipe` (`segments`, `waveformTimings`, `waveformAmplitudes`)
-  - Pure primitive ID constants matching Android `VibrationEffect.Composition` (API 30) without breaking API 29 runtime compatibility
-  - `recipe(Cue)` and `canPlay(boolean hapticsEnabled, boolean hasVibrator, boolean ringerAllows)`
-  - `AudioHapticEnvelope` (1-pole low-pass + RMS + hysteresis + attack/release smoothing over 24 kHz PCM16 frames)
-  - Unit tests: every cue has valid API 29 & API 30+ recipes, mute gating, silence outputs `0f`, bass pulse triggers bounded non-zero amplitude, release decays smoothly.
+## 4. Android implementation
 
-## 5. Ordered Implementation Plan for Resuming Agents
-1. **Android player (`android/src/com/gta6/ifruit/HapticPlayer.java`):**
-   - Resolve `VibratorManager` on API 31+ or `Vibrator` on API 29–30.
-   - Cache `vibrator.areAllPrimitivesSupported(...)` once at startup; use `VibrationEffect.startComposition()` when `SDK_INT >= 30` and primitives are supported, otherwise fall back to `VibrationEffect.createWaveform(timings, amplitudes, -1)` (checking `hasAmplitudeControl()`).
-   - Wrap all vibrator calls with `try/catch (RuntimeException)` and respect `Config.hapticsEnabled(ctx)`.
-2. **Wire semantic cues (one-line call sites):**
-   - Unlock slider threshold completion → `Cue.UNLOCK_DETENT`
-   - `CameraShutter` / `CameraBar` capture → `Cue.SHUTTER_CLICK`
-   - `GpsVoice` turn-approaching callback → `Cue.TURN_LEFT` / `Cue.TURN_RIGHT` / `Cue.ARRIVAL`
-   - `StandbyNotices` timed offer arrival → `Cue.OFFER_URGENT`
-   - `HandsetService` incoming call → `Cue.CALL_PULSE` (respecting ring/vibrate mode)
-3. **Optional audio-to-haptics toggle:**
-   - Default `false` in `Config.java` (`"audio_haptics"`). When enabled during a connected story call, feed `StoryCallAudio` PCM16 chunks into `AudioHapticEnvelope` and emit short `ONE_SHOT` pulses only when amplitude crosses gate.
-4. **iOS Core Haptics port (phase 2):**
-   - Create `ios/Sources/HapticPlayer.swift` (excluded from `Package.swift`) mapping the same 7 semantic cues to `CHHapticPattern` / `UIImpactFeedbackGenerator`.
+- `HapticPlayer` caches compositions and checks hardware support per cue on Android 12 and later. Unsupported compositions and Android 10–11 use the waveform, with a timing-only fallback on vibrators that lack amplitude control. Android 11 reports general composition capability without checking individual primitives. [Android haptics API guidance](https://developer.android.com/develop/ui/views/haptics/haptics-apis#check-primitive-support)
+- The standby wake gesture and its accessible click use the unlock detent. Camera capture uses the shutter cue from the same guarded path for touch and volume keys. GPS uses the existing junction and arrival detector to play one tactile cue per turn or arrival, independently of spoken directions while the map is open.
+- Incoming calls and timed offers use a two-pulse pattern on first arrival. Repeated status updates of the same prompt do not repeat the cue.
+- **Vibrate with story call audio** is a separate option in Setup and defaults off. The envelope only sees PCM frames accepted for playback on the handset. It issues pulses of up to 24 ms at least 80 ms apart, drops queued pulses across route changes, and stops during silence or when disabled.
+- The iOS Core Haptics port is phase 2.
 
-## 6. Verification & Acceptance Criteria
-- **Unit tests:** `bash android/tests/run.sh`.
-- **Physical device feel test (REDMAGIC 9 + Fold7):** Confirm unlock detent, shutter click, left vs. right turn cues feel clearly distinguishable without looking at the screen, and turning **Haptic feedback** off silences all cues immediately.
-- **Battery/thermal check:** Verify continuous audio-to-haptics (when enabled) stays cool and drops cleanly to idle between spoken lines.
+## 5. Verification
 
-## 7. Non-Goals & Rollback
+- The repository suite and Android APK build passed.
+- REDMAGIC 9 and Fold7 recorded all seven distinct effects. The Setup option defaulted off on both. A short standby swipe stayed silent, a completed swipe played the detent, and the global haptics switch suppressed test cues.
+- During a 20-second local PCM replay, both phones recorded pulses in the three voiced windows, with none during silence or while audio haptics were disabled. Neither system thermal status changed. Live-game cue testing, tactile comparison by hand, and sustained battery measurements remain open.
+
+## 6. Non-Goals & Rollback
 - **Non-goals:** Continuous game-wide subwoofer mirroring on the PC (covered by SimHub via **P5** telemetry instead), forcing vibrations when user disables haptics or enables DND.
-- **Rollback:** Disable **Haptic feedback** (or **Audio haptics**) in Setup / Control Centre.
+- **Rollback:** Disable **Haptic feedback** (or **Vibrate with story call audio**) in Setup / Control Centre.

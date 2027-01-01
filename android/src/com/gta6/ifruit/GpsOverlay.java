@@ -128,6 +128,7 @@ final class GpsOverlay {
     private MapView map;
     private GpsRoads roads;
     private final GpsPlan.PinTracker pinTracker = new GpsPlan.PinTracker();
+    private final GpsPlan.Voice turnHaptics = new GpsPlan.Voice(true);
     private boolean pinResetPending;
     private volatile WsClient active;
     private volatile long editGeneration;
@@ -580,6 +581,7 @@ final class GpsOverlay {
 
     private void closeImmediate() {
         lot = null;
+        turnHaptics.clear();
         if (!open) return;
         if (morphAnim != null) {
             morphAnim.cancel();
@@ -652,7 +654,13 @@ final class GpsOverlay {
             guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
             return;
         }
-        if (voice != null) voice.update(map.pin ? current : null, !map.pin || pinResetPending);
+        boolean reset = !map.pin || pinResetPending;
+        if (voice != null) voice.update(map.pin ? current : null, reset);
+        if (reset) turnHaptics.clear();
+        if (map.pin && !closing && sheet.hasWindowFocus()) {
+            HapticPattern.Cue cue = HapticPattern.forNavigation(turnHaptics.next(current, PhoneSound.nowMs()));
+            if (cue != null) HapticPlayer.get(context).play(cue);
+        }
         pinResetPending = false;
         if (map.cardPin != null && map.browsed && !map.fullMap) {
             guidance(map.cardPinName, "Card location preview", R.drawable.gps_ic_pin, false, 0);
@@ -981,7 +989,7 @@ final class GpsOverlay {
             @Override public void run() {
                 if (!dragging && !pinching && teleportAllowed() && fresh()) {
                     longPressed = true;
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    HapticPlayer.feedback(MapView.this, HapticFeedbackConstants.LONG_PRESS);
                     invalidate();
                     selectForTeleport(pressX, pressY);
                 }

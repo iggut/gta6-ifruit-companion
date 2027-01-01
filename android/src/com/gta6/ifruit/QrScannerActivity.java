@@ -29,8 +29,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.util.Size;
 import android.view.Surface;
 import android.view.TextureView;
@@ -365,12 +363,7 @@ public final class QrScannerActivity extends Activity {
     }
 
     private void completeWithLink(String link) {
-        if (Config.hapticsEnabled(this)) {
-            Vibrator v = getSystemService(Vibrator.class);
-            if (v != null && v.hasVibrator()) {
-                v.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE));
-            }
-        }
+        HapticPlayer.get(this).scan();
         Intent data = new Intent().putExtra(EXTRA_QR_LINK, link);
         setResult(RESULT_OK, data);
         finish();
