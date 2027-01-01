@@ -155,6 +155,13 @@ Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 <p>Lets paired phones follow this PC if its local Wi-Fi IP changes. Never broadcasts tokens, PINs or pairing codes.</p>
 <p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="mdns-toggle" type="checkbox"> Advertise this PC on local Wi-Fi (<code>_ifruit._tcp.local.</code>)</label></p>
 <p id="mdns-result" role="status"></p>
+</details>
+<details id="usb-transport" style="margin-top:10px">
+<summary>USB cable mode (ADB)</summary>
+<p>Routes your Android phone over a pinned-TLS USB loopback tunnel (<code>adb reverse</code>) for zero-Wi-Fi Camera Pro &amp; screen sharing. TCP only.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="usb-toggle" type="checkbox"> Enable USB cable tunnel when plugged in</label></p>
+<p id="usb-serial-row" hidden><label for="usb-serial">Device: </label><select id="usb-serial" style="font:inherit;padding:4px 8px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff"></select></p>
+<p id="usb-result" role="status"></p>
 </details></section></main>
 <script>
 const qr=document.querySelector('#qr'),info=document.querySelector('#status');
@@ -303,7 +310,35 @@ fetch('/network').then(r=>r.ok?r.json():null).then(n=>{
  if(n.android)displayPort(n.android);
  if(n.web)displayWeb(n.web);
  if(n.mdns)displayMDNS(n.mdns);
+ if(n.usb)displayUSB(n.usb);
 }).catch(()=>{});
+const usbToggle=document.querySelector('#usb-toggle'),usbSerial=document.querySelector('#usb-serial'),usbSerialRow=document.querySelector('#usb-serial-row'),usbResult=document.querySelector('#usb-result');
+function displayUSB(state){
+ usbToggle.checked=!!state.enabled;
+ usbToggle.disabled=!!state.locked;
+ const ready=(state.devices||[]).filter(d=>d.State==='device');
+ usbSerialRow.hidden=ready.length<=1;
+ usbSerial.replaceChildren(...ready.map(d=>{const o=document.createElement('option');o.value=d.Serial;o.textContent=d.Serial;o.selected=d.Serial===state.serial;return o;}));
+ usbResult.className=state.active?'success':'';
+ const msgs={disabled:'Off. Phones connect over Wi-Fi / Tailscale.',adb_missing:'adb not found on this PC.',adb_error:'Could not query adb devices.',no_usb_device:'No authorized USB phone detected.',unauthorized:'Approve USB debugging on your phone.',multiple_devices:'Multiple phones attached — select one above.',reverse_failed:'adb reverse failed.',starting:'Checking USB devices…'};
+ usbResult.textContent=state.active?('Active on '+state.serial+' (tcp:'+state.remotePort+').'):(msgs[state.reason]||'Waiting for USB device.');
+}
+async function postUSB(){
+ usbToggle.disabled=true;
+ const params=new URLSearchParams({enabled:usbToggle.checked?'1':'0'});
+ if(usbSerial.value)params.set('serial',usbSerial.value);
+ try{
+  const r=await fetch('/usb?'+params.toString(),{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayUSB(await r.json());
+ }catch{
+  usbToggle.disabled=false;
+  usbResult.className='';
+  usbResult.textContent='Could not update USB setting.';
+ }
+}
+usbToggle.onchange=postUSB;
+usbSerial.onchange=postUSB;
 const mdnsToggle=document.querySelector('#mdns-toggle'),mdnsResult=document.querySelector('#mdns-result');
 function displayMDNS(state){
  mdnsToggle.checked=!!state.enabled;

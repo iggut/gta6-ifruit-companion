@@ -122,6 +122,7 @@ type relay struct {
 	cameraReports cameraReports
 	mobile        mobilePorts
 	mdns          mdnsState
+	usb           usbState
 	creds         credentials
 	configPath    string
 	public, local string
@@ -225,6 +226,10 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		s.changeMDNS(w, r)
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/usb" {
+		s.changeUSB(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk" {
 		serveAPK(w, r)
 		return
@@ -254,6 +259,7 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 			"address":  b.address,
 			"web":      s.webInfo(b),
 			"mdns":     s.mdnsInfo(),
+			"usb":      s.usbInfo(),
 			"scheme":   s.effScheme(),
 			"tlsMode":  mode,
 			"tsDomain": s.tsDomain,

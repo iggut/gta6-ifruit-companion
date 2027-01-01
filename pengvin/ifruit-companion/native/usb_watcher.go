@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const usbPollInterval = 5 * time.Second
+
+type usbOptions struct {
+	enabled bool
+	serial  string
+}
+
+type usbConfig struct {
+	Enabled bool   `json:"enabled"`
+	Serial  string `json:"serial,omitempty"`
+}
+
+type usbInfo struct {
+	Enabled      bool        `json:"enabled"`
+	Active       bool        `json:"active"`
+	Locked       bool        `json:"locked"`
+	ADBAvailable bool        `json:"adbAvailable"`
+	Serial       string      `json:"serial,omitempty"`
+	RemotePort   int         `json:"remotePort,omitempty"`
+	Reason       string      `json:"reason"`
+	Devices      []adbDevice `json:"devices,omitempty"`
+	TetherAddrs  []string    `json:"tetherAddrs,omitempty"`
+}
+
+type usbState struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	enabled bool
+	locked  bool
+	serial  string
+	watcher *usbWatcher
+}
+
+func usbConfigPath(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	return configPath + ".usb"
+}
+
+func loadUSBConfig(configPath string) usbConfig {
+	p := usbConfigPath(configPath)
+	if p == "" {
+		return usbConfig{}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return usbConfig{}
+	}
+	var cfg usbConfig
+	if json.Unmarshal(data, &cfg) != nil {
+		return usbConfig{}
+	}
+	if cfg.Serial != "" && !validSerial(cfg.Serial) {
+		cfg.Serial = ""
+	}
+	return cfg
+}
+
+func saveUSBConfig(configPath string, cfg usbConfig) error {
+	p := usbConfigPath(configPath)
+	if p == "" {
+		return nil
+	}
+	if cfg.Serial != "" && !validSerial(cfg.Serial) {
+		return errors.New("invalid adb serial")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".ifruit-usb-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, p)
+}
+
+func collectUSBTetherAddrs() []net.IP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.IP
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil && IsUsbTetherInterface(iface.Name, ip4) {
+				out = append(out, ip4)
+			}
+		}
+	}
+	return out
+}
+
+type usbTarget struct {
+	addr       string
+	remotePort int
+}
+
+type loopbackBridge struct {
+	ln     net.Listener
+	target string
+	done   chan struct{}
+}
+
+func startLoopbackBridge(target string) (*loopbackBridge, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	b := &loopbackBridge{ln: ln, target: target, done: make(chan struct{})}
+	go func() {
+		defer close(b.done)
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go spliceTCP(client, target)
+		}
+	}()
+	return b, nil
+}
+
+func spliceTCP(client net.Conn, target string) {
+	defer client.Close()
+	upstream, err := net.DialTimeout("tcp4", target, 2*time.Second)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	if tc, ok := client.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	if tu, ok := upstream.(*net.TCPConn); ok {
+		_ = tu.SetNoDelay(true)
+	}
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(upstream, client)
+		if tu, ok := upstream.(*net.TCPConn); ok {
+			_ = tu.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(client, upstream)
+		if tc, ok := client.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+}
+
+func (b *loopbackBridge) port() int {
+	if b == nil || b.ln == nil {
+		return 0
+	}
+	return b.ln.Addr().(*net.TCPAddr).Port
+}
+
+func (b *loopbackBridge) close() {
+	if b == nil {
+		return
+	}
+	_ = b.ln.Close()
+	<-b.done
+}
+
+type adbRunnerFunc func(ctx context.Context, args ...string) ([]byte, error)
+
+type usbWatcher struct {
+	targetFn        func() usbTarget
+	preferredSerial string
+	adbAvailable    bool
+	runADB          adbRunnerFunc
+	tetherFn        func() []net.IP
+	pollInterval    time.Duration
+
+	wake   chan struct{}
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
+
+	mu            sync.Mutex
+	bridge        *loopbackBridge
+	mappedSerial  string
+	mappedRemote  int
+	mappedLocal   int
+	status        usbInfo
+	hasActiveTerm bool
+}
+
+func newUSBWatcher(targetFn func() usbTarget, preferredSerial string, adbPath string, runADB adbRunnerFunc) *usbWatcher {
+	available := adbPath != "" || runADB != nil
+	if runADB == nil && adbPath != "" {
+		runADB = func(ctx context.Context, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, adbPath, args...).Output()
+		}
+	}
+	reason := "starting"
+	if !available {
+		reason = "adb_missing"
+	}
+	return &usbWatcher{
+		targetFn:        targetFn,
+		preferredSerial: preferredSerial,
+		adbAvailable:    available,
+		runADB:          runADB,
+		tetherFn:        collectUSBTetherAddrs,
+		pollInterval:    usbPollInterval,
+		wake:            make(chan struct{}, 1),
+		done:            make(chan struct{}),
+		status: usbInfo{
+			Enabled:      true,
+			ADBAvailable: available,
+			Reason:       reason,
+		},
+	}
+}
+
+func (w *usbWatcher) start(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	w.cancel = cancel
+	go w.loop(ctx)
+}
+
+func (w *usbWatcher) trigger() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *usbWatcher) snapshot() usbInfo {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cp := w.status
+	if len(w.status.Devices) > 0 {
+		cp.Devices = append([]adbDevice(nil), w.status.Devices...)
+	}
+	if len(w.status.TetherAddrs) > 0 {
+		cp.TetherAddrs = append([]string(nil), w.status.TetherAddrs...)
+	}
+	return cp
+}
+
+func (w *usbWatcher) loop(ctx context.Context) {
+	defer close(w.done)
+	w.reconcile(ctx)
+	interval := w.pollInterval
+	if interval <= 0 {
+		interval = usbPollInterval
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.wake:
+			w.reconcile(ctx)
+		case <-tick.C:
+			w.reconcile(ctx)
+		}
+	}
+}
+
+func (w *usbWatcher) removeMapping(ctx context.Context, serial string, remotePort int) {
+	if serial == "" || remotePort < 1 || w.runADB == nil {
+		return
+	}
+	args, err := AdbReverseRemoveArgs(serial, remotePort)
+	if err != nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _ = w.runADB(rctx, args...)
+}
+
+func (w *usbWatcher) reconcile(ctx context.Context) {
+	var tethers []net.IP
+	if w.tetherFn != nil {
+		tethers = w.tetherFn()
+	}
+	tetherStrs := make([]string, 0, len(tethers))
+	for _, ip := range tethers {
+		tetherStrs = append(tetherStrs, ip.String())
+	}
+	if !w.adbAvailable || w.runADB == nil {
+		w.clearMapping(ctx, nil, tetherStrs, "adb_missing")
+		return
+	}
+	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	out, err := w.runADB(dctx, "devices")
+	cancel()
+	if err != nil {
+		w.clearMapping(ctx, nil, tetherStrs, "adb_error")
+		return
+	}
+	devs := ParseAdbDevices(string(out))
+	plan := SelectUsbTransport(devs, w.preferredSerial, tethers)
+	if !plan.UseADB {
+		w.clearMapping(ctx, devs, tetherStrs, plan.Reason)
+		return
+	}
+	target := w.targetFn()
+	if target.addr == "" || target.remotePort < 1 || target.remotePort > 65535 {
+		w.clearMapping(ctx, devs, tetherStrs, "no_listener")
+		return
+	}
+
+	w.mu.Lock()
+	curBridge := w.bridge
+	oldSerial, oldRemote, oldLocal := w.mappedSerial, w.mappedRemote, w.mappedLocal
+	w.mu.Unlock()
+
+	if curBridge == nil || curBridge.target != target.addr {
+		newBridge, berr := startLoopbackBridge(target.addr)
+		if berr != nil {
+			w.clearMapping(ctx, devs, tetherStrs, "bridge_error")
+			return
+		}
+		if curBridge != nil {
+			curBridge.close()
+		}
+		curBridge = newBridge
+		w.mu.Lock()
+		w.bridge = curBridge
+		w.mu.Unlock()
+	}
+	localPort := curBridge.port()
+	if oldSerial == plan.Serial && oldRemote == target.remotePort && oldLocal == localPort {
+		w.mu.Lock()
+		w.status = usbInfo{
+			Enabled:      true,
+			Active:       true,
+			ADBAvailable: true,
+			Serial:       plan.Serial,
+			RemotePort:   target.remotePort,
+			Reason:       plan.Reason,
+			Devices:      devs,
+			TetherAddrs:  tetherStrs,
+		}
+		w.mu.Unlock()
+		return
+	}
+	if oldSerial != "" && oldRemote > 0 {
+		w.removeMapping(ctx, oldSerial, oldRemote)
+	}
+	args, err := AdbReverseArgs(plan.Serial, localPort, target.remotePort)
+	if err != nil {
+		w.clearMapping(ctx, devs, tetherStrs, "invalid_args")
+		return
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err = w.runADB(rctx, args...)
+	rcancel()
+	if err != nil {
+		w.clearMapping(ctx, devs, tetherStrs, "reverse_failed")
+		return
+	}
+	log.Printf("USB ADB tunnel active: %s tcp:%d -> %s (via 127.0.0.1:%d)", plan.Serial, target.remotePort, target.addr, localPort)
+	w.mu.Lock()
+	w.mappedSerial = plan.Serial
+	w.mappedRemote = target.remotePort
+	w.mappedLocal = localPort
+	w.hasActiveTerm = true
+	w.status = usbInfo{
+		Enabled:      true,
+		Active:       true,
+		ADBAvailable: true,
+		Serial:       plan.Serial,
+		RemotePort:   target.remotePort,
+		Reason:       plan.Reason,
+		Devices:      devs,
+		TetherAddrs:  tetherStrs,
+	}
+	w.mu.Unlock()
+}
+
+func (w *usbWatcher) clearMapping(ctx context.Context, devs []adbDevice, tetherStrs []string, reason string) {
+	w.mu.Lock()
+	oldSerial, oldRemote := w.mappedSerial, w.mappedRemote
+	oldBridge := w.bridge
+	w.mappedSerial = ""
+	w.mappedRemote = 0
+	w.mappedLocal = 0
+	w.bridge = nil
+	w.hasActiveTerm = false
+	w.status = usbInfo{
+		Enabled:      true,
+		Active:       false,
+		ADBAvailable: w.adbAvailable,
+		Reason:       reason,
+		Devices:      devs,
+		TetherAddrs:  tetherStrs,
+	}
+	w.mu.Unlock()
+	if oldSerial != "" && oldRemote > 0 {
+		w.removeMapping(ctx, oldSerial, oldRemote)
+	}
+	if oldBridge != nil {
+		oldBridge.close()
+	}
+}
+
+func (w *usbWatcher) close() {
+	if w == nil {
+		return
+	}
+	w.once.Do(func() {
+		if w.cancel != nil {
+			w.cancel()
+		}
+		<-w.done
+		w.mu.Lock()
+		oldSerial, oldRemote := w.mappedSerial, w.mappedRemote
+		oldBridge := w.bridge
+		w.mappedSerial = ""
+		w.mappedRemote = 0
+		w.mappedLocal = 0
+		w.bridge = nil
+		w.status.Active = false
+		w.mu.Unlock()
+		if oldSerial != "" && oldRemote > 0 {
+			w.removeMapping(context.Background(), oldSerial, oldRemote)
+		}
+		if oldBridge != nil {
+			oldBridge.close()
+		}
+	})
+}
+
+func (s *relay) usbTarget() usbTarget {
+	a, mobile := s.mobileSnapshot()
+	if a != nil && mobile.Address != "" && mobile.Port > 0 {
+		return usbTarget{addr: mobile.Address, remotePort: mobile.Port}
+	}
+	b := s.webBinding()
+	if b.host != "" && b.port > 0 && !b.unavailable {
+		return usbTarget{addr: b.host, remotePort: b.port}
+	}
+	return usbTarget{}
+}
+
+func (s *relay) initializeUSB(ctx context.Context, opts usbOptions) {
+	cfg := loadUSBConfig(s.configPath)
+	enabled := cfg.Enabled
+	serial := cfg.Serial
+	locked := false
+	if opts.enabled {
+		enabled = true
+	}
+	if opts.serial != "" && validSerial(opts.serial) {
+		serial = opts.serial
+	}
+
+	var w *usbWatcher
+	s.usb.mu.Lock()
+	s.usb.ctx = ctx
+	s.usb.enabled = enabled
+	s.usb.locked = locked
+	s.usb.serial = serial
+	if enabled {
+		adbPath, _ := exec.LookPath("adb")
+		w = newUSBWatcher(s.usbTarget, serial, adbPath, nil)
+		s.usb.watcher = w
+	}
+	s.usb.mu.Unlock()
+	if w != nil {
+		w.start(ctx)
+	}
+}
+
+func (s *relay) usbInfo() usbInfo {
+	s.usb.mu.Lock()
+	enabled := s.usb.enabled
+	locked := s.usb.locked
+	serial := s.usb.serial
+	w := s.usb.watcher
+	s.usb.mu.Unlock()
+	if w != nil {
+		info := w.snapshot()
+		info.Enabled = enabled
+		info.Locked = locked
+		if info.Serial == "" && serial != "" {
+			info.Serial = serial
+		}
+		return info
+	}
+	_, err := exec.LookPath("adb")
+	return usbInfo{
+		Enabled:      enabled,
+		Active:       false,
+		Locked:       locked,
+		ADBAvailable: err == nil,
+		Serial:       serial,
+		Reason:       "disabled",
+	}
+}
+
+func (s *relay) refreshUSB() {
+	s.usb.mu.Lock()
+	w := s.usb.watcher
+	s.usb.mu.Unlock()
+	if w != nil {
+		w.trigger()
+	}
+}
+
+func (s *relay) closeUSB() {
+	s.usb.mu.Lock()
+	w := s.usb.watcher
+	s.usb.watcher = nil
+	s.usb.mu.Unlock()
+	if w != nil {
+		w.close()
+	}
+}
+
+func (s *relay) changeUSB(w http.ResponseWriter, r *http.Request) {
+	if !s.pairingCurrent() {
+		http.Error(w, "pairing unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	q := r.URL.Query()
+	enabledRaw := strings.TrimSpace(q.Get("enabled"))
+	serialRaw := strings.TrimSpace(q.Get("serial"))
+	if serialRaw != "" && !validSerial(serialRaw) {
+		http.Error(w, "invalid serial", http.StatusBadRequest)
+		return
+	}
+
+	s.usb.mu.Lock()
+	if s.usb.locked {
+		s.usb.mu.Unlock()
+		http.Error(w, "USB mode locked", http.StatusConflict)
+		return
+	}
+	enabled := s.usb.enabled
+	if enabledRaw != "" {
+		enabled = enabledRaw == "1" || strings.EqualFold(enabledRaw, "true")
+	}
+	serial := s.usb.serial
+	if q.Has("serial") {
+		serial = serialRaw
+	}
+	cfg := usbConfig{Enabled: enabled, Serial: serial}
+	if err := saveUSBConfig(s.configPath, cfg); err != nil {
+		s.usb.mu.Unlock()
+		http.Error(w, "could not save USB setting", http.StatusServiceUnavailable)
+		return
+	}
+	old := s.usb.watcher
+	s.usb.watcher = nil
+	s.usb.enabled = enabled
+	s.usb.serial = serial
+	ctx := s.usb.ctx
+	var next *usbWatcher
+	if enabled && ctx != nil {
+		adbPath, _ := exec.LookPath("adb")
+		next = newUSBWatcher(s.usbTarget, serial, adbPath, nil)
+		s.usb.watcher = next
+	}
+	s.usb.mu.Unlock()
+
+	if old != nil {
+		old.close()
+	}
+	if next != nil {
+		next.start(ctx)
+		// Brief best-effort settle so immediate UI reply reflects connected state.
+		deadline := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if st := next.snapshot(); st.Reason != "starting" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(s.usbInfo())
+}

@@ -296,6 +296,8 @@ func main() {
 	port := flag.Int("port", defaultWebPort, "phone port")
 	local := flag.Int("desktop-port", 18767, "desktop loopback port")
 	noMDNS := flag.Bool("no-mdns", os.Getenv("IFRUIT_NO_MDNS") == "1", "disable LAN mDNS discovery responder")
+	usbFlag := flag.Bool("usb", os.Getenv("IFRUIT_USB") == "1", "enable opt-in ADB USB loopback tunnel")
+	usbSerial := flag.String("usb-serial", os.Getenv("IFRUIT_USB_SERIAL"), "preferred ADB serial for USB tunnel")
 	managed := flag.Bool("managed", false, "exit when the game closes stdin")
 	flag.Parse()
 	if *version {
@@ -311,7 +313,7 @@ func main() {
 			editable = false
 		}
 	})
-	if err := runRelayWithTLS(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS); err != nil {
+	if err := runRelayWithOptions(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS, usbOptions{enabled: *usbFlag, serial: *usbSerial}); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -329,6 +331,11 @@ func readCredentials(path string) (credentials, error) {
 }
 
 func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool, noMDNS ...bool) error {
+	disableMDNS := len(noMDNS) > 0 && noMDNS[0]
+	return runRelayWithOptions(ctx, path, socket, vodka, address, tlsFlag, port, local, editable, disableMDNS, usbOptions{})
+}
+
+func runRelayWithOptions(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool, disableMDNS bool, usbOpts usbOptions) error {
 	creds, err := readCredentials(path)
 	if err != nil {
 		return err
@@ -486,9 +493,10 @@ func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, addres
 	} else if vodka > 0 {
 		runner = "vodka"
 	}
-	disableMDNS := len(noMDNS) > 0 && noMDNS[0]
 	s.initializeMDNS(ctx, runner, disableMDNS)
 	defer s.closeMDNS()
+	s.initializeUSB(ctx, usbOpts)
+	defer s.closeUSB()
 	done := s.browser.done
 	go func() { done <- serve(admin, http.HandlerFunc(s.admin)) }()
 	if !initial.unavailable {

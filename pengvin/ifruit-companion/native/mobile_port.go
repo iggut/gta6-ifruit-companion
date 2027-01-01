@@ -254,6 +254,7 @@ func (s *relay) changeMobile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.refreshMDNS()
+		s.refreshUSB()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.mobileInfoLocked())

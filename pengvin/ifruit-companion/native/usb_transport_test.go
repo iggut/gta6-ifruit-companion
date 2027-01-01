@@ -2,9 +2,21 @@
 package main
 
 import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseAdbDevicesAndSelect(t *testing.T) {
@@ -59,5 +71,202 @@ func TestAdbReverseArgsAndTetherInterfaces(t *testing.T) {
 	}
 	if IsUsbTetherInterface("wlan0", net.ParseIP("192.168.1.5")) {
 		t.Fatal("expected wlan0 to be rejected")
+	}
+}
+
+func TestTLSCertIncludesLoopbackSAN(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := ensureSelfSignedTLS(dir, []string{"192.168.2.37"})
+	if err != nil {
+		t.Fatalf("ensureSelfSignedTLS: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	found := false
+	for _, ip := range leaf.IPAddresses {
+		if ip.Equal(net.ParseIP("127.0.0.1")) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 127.0.0.1 SAN in leaf cert, got %v", leaf.IPAddresses)
+	}
+}
+
+func TestUSBWatcherLifecycleAndPortChange(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	var mu sync.Mutex
+	adbOut := "List of devices attached\nSER1\tdevice\n"
+	var cmds []string
+	var lastLocalPort int
+	runner := func(_ context.Context, args ...string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		cmds = append(cmds, strings.Join(args, " "))
+		if len(args) == 1 && args[0] == "devices" {
+			return []byte(adbOut), nil
+		}
+		if len(args) == 5 && args[2] == "reverse" && strings.HasPrefix(args[4], "tcp:") {
+			p, _ := strconv.Atoi(strings.TrimPrefix(args[4], "tcp:"))
+			lastLocalPort = p
+		}
+		return nil, nil
+	}
+
+	var tmu sync.Mutex
+	curTarget := usbTarget{addr: ln.Addr().String(), remotePort: 53317}
+	w := newUSBWatcher(func() usbTarget {
+		tmu.Lock()
+		defer tmu.Unlock()
+		return curTarget
+	}, "", "adb", runner)
+	w.tetherFn = func() []net.IP { return nil }
+	w.pollInterval = 200 * time.Millisecond
+	w.start(context.Background())
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := w.snapshot(); st.Active && st.Serial == "SER1" && st.RemotePort == 53317 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	st := w.snapshot()
+	if !st.Active || st.Serial != "SER1" || st.RemotePort != 53317 {
+		t.Fatalf("expected active SER1:53317, got %+v", st)
+	}
+
+	// Verify real TCP traffic flows through the loopback splice.
+	mu.Lock()
+	lp := lastLocalPort
+	mu.Unlock()
+	conn, err := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(lp), time.Second)
+	if err != nil {
+		t.Fatalf("dial loopback bridge: %v", err)
+	}
+	_, _ = conn.Write([]byte("ping"))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ping" {
+		_ = conn.Close()
+		t.Fatalf("loopback echo failed: %q err=%v", buf, err)
+	}
+	_ = conn.Close()
+
+	// Port change should remove old reverse mapping and add new one.
+	tmu.Lock()
+	curTarget.remotePort = 54444
+	tmu.Unlock()
+	w.trigger()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := w.snapshot(); st.RemotePort == 54444 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if w.snapshot().RemotePort != 54444 {
+		t.Fatalf("expected port updated to 54444, got %+v", w.snapshot())
+	}
+
+	// Multiple devices without preferred serial must deactivate & remove mapping.
+	mu.Lock()
+	adbOut = "List of devices attached\nSER1\tdevice\nSER2\tdevice\n"
+	mu.Unlock()
+	w.trigger()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := w.snapshot(); !st.Active && st.Reason == "multiple_devices" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st := w.snapshot(); st.Active || st.Reason != "multiple_devices" {
+		t.Fatalf("expected multiple_devices refusal, got %+v", st)
+	}
+
+	// Close must never call kill-server.
+	w.close()
+	mu.Lock()
+	defer mu.Unlock()
+	sawAdd53317 := false
+	sawRm53317 := false
+	sawRm54444 := false
+	for _, c := range cmds {
+		if strings.Contains(c, "kill-server") {
+			t.Fatalf("must never invoke adb kill-server: %s", c)
+		}
+		if strings.Contains(c, "-s SER1 reverse tcp:53317 tcp:") {
+			sawAdd53317 = true
+		}
+		if c == "-s SER1 reverse --remove tcp:53317" {
+			sawRm53317 = true
+		}
+		if c == "-s SER1 reverse --remove tcp:54444" {
+			sawRm54444 = true
+		}
+	}
+	if !sawAdd53317 || !sawRm53317 || !sawRm54444 {
+		t.Fatalf("missing expected reverse lifecycle commands: %v", cmds)
+	}
+}
+
+func TestUSBAdminEndpointCSRFAndPersistence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "companion.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"token":"0123456789abcdef","pin":"123456"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &relay{configPath: cfgPath, local: "127.0.0.1:18767", creds: credentials{Token: "0123456789abcdef", PIN: "123456"}}
+	s.usb.ctx = context.Background()
+	defer s.closeUSB()
+
+	// Missing CSRF header rejected.
+	bad := httptest.NewRequest("POST", "http://127.0.0.1:18767/usb?enabled=1", nil)
+	bad.Host = s.local
+	bw := httptest.NewRecorder()
+	s.admin(bw, bad)
+	if bw.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without CSRF headers, got %d", bw.Code)
+	}
+
+	// Valid POST persists serial & enabled state.
+	req := httptest.NewRequest("POST", "http://127.0.0.1:18767/usb?enabled=1&serial=TEST123", nil)
+	req.Host = s.local
+	req.Header.Set("Origin", "http://"+s.local)
+	req.Header.Set("X-iFruit-Setup", "1")
+	rw := httptest.NewRecorder()
+	s.admin(rw, req)
+	if rw.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rw.Code, rw.Body.String())
+	}
+	var info usbInfo
+	if err := json.Unmarshal(rw.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if !info.Enabled || info.Serial != "TEST123" {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+	loaded := loadUSBConfig(cfgPath)
+	if !loaded.Enabled || loaded.Serial != "TEST123" {
+		t.Fatalf("expected persisted usb config, got %+v", loaded)
 	}
 }
