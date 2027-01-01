@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Put the in-game iFruit in your hand.</strong><br/>
-  Answer incoming calls, read live notifications, reply to timed mod requests, browse phone apps and aim the live camera viewfinder from your Android phone — or any browser.
+  Plan a route while the phone stays in your pocket. Slide to unlock, answer a call or frame a shot with your handset.
 </p>
 
 <p align="center">
@@ -13,36 +13,89 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-38bdf8?style=flat-square" alt="License: GPL-3.0-or-later" /></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/iggut/gta6-ifruit-companion/releases/latest"><b>Download latest release</b></a> ·
-  <a href="#features">Features</a> ·
-  <a href="#calls-notifications-and-timed-requests">Calls &amp; notifications</a> ·
-  <a href="#apps-camera-and-typing">Apps &amp; camera</a> ·
-  <a href="#phone-mods">Phone mods</a> ·
-  <a href="#get-started">Get started</a> ·
-  <a href="docs/guide.md">Setup guide</a>
-</p>
+[**Download latest release**](https://github.com/iggut/gta6-ifruit-companion/releases/latest) · [Get started](#get-started) · [GPS](#gps-and-driving) · [Camera Pro](#camera-pro-and-gallery) · [Calls](#calls-notifications-and-timed-requests) · [Apps](#apps-camera-and-typing) · [Screen sharing](#mirror-android-in-the-game) · [Phone mods](#phone-mods)
 
 ## Features
 
-Follow the [five development goals](docs/companion-goals.md) and [in-game checks](docs/live-110.md) for this branch. The [native iPhone client](docs/ios.md) and [ARCore preview](android/arcore/README.md) are experimental source builds.
+| Standby dock | Live iFruit | Control Centre |
+| :---: | :---: | :---: |
+| [![Twilight wallpaper with the unlock slider and GPS in the dock](docs/images/showcase/first-dock.webp)](docs/images/showcase/first-dock.webp) | [![In-game home screen with Reminders and touchable app icons](docs/images/showcase/finalhome.webp)](docs/images/showcase/finalhome.webp) | [![Quick toggles, brightness, theme colours and Game apps](docs/images/showcase/panel.webp)](docs/images/showcase/panel.webp) |
 
-| Feature | What you get |
-| --- | --- |
-| **[Interactive GPS](docs/interactive-gps.md)** | Open GPS on standby, search nearby places or tap a point, then confirm the waypoint in game. Follow the next two turns when available. Android [sketches nearby roads automatically](docs/interactive-gps.md#automatic-nearby-roads-on-android) and offers offline spoken directions. You can also [download a map screenshot](docs/interactive-gps.md#download-the-game-map-on-android). |
-| **[Saved PCs and paired devices](docs/device-management.md)** | Name separate games on Android and switch between them without scanning again. In desktop setup, identify and remove individual phones or browsers paired with a new code. |
-| **[Phone-kit apps](docs/phone-kit.md)** | Use standard phone-kit buttons, tabs, toggles and sliders with an optional local Chromium renderer on Linux. Supports PengVIn and Vodka through Proton with VISE. |
-| **Live iFruit display** | Native 512×1024 screen streamed up to 60 FPS over LAN or Tailscale with direct positional touch, low-latency WebSocket input, dynamic edge-colour fill on tall displays, and automatic landscape rotation for sideways apps. |
-| **[Story calls](docs/story-calls.md)** | Answer in the Android app or the experimental iPhone client. Listen through the earpiece, switch to speakerphone or return audio to the PC. Requires matching 1.1.0 development builds. |
-| **PhoneComms mod calls** | On Vodka, read the incoming PhoneComms banner and answer in game. On PengVIn, answer or decline incoming VISE PhoneComms calls. Cancel outgoing calls while dialing, follow the call timer and hang up connected calls in either direction on Android. Calls interrupting an open native iFruit pause video for call controls and automatically resume your open screen when the call ends. Native game ringtones also alert on standby. |
-| **Live notifications** | Read incoming mod messages on standby (even while the game loads) and in the margin above or beside the live iFruit display — or expanded from the controls handle — without moving touch targets. Texts still arrive and chime during calls. |
-| **Timed mod requests** | On PengVIn, reply to timed offers from supported mods (such as VICEHUSTLING's **TRAP**) right from standby with **Accept**, **Later**, or **Decline** and a live countdown. Calls take priority and return to any still-open request afterward. |
-| **Phone sounds and haptics** | Original local Android effects for navigation clicks, message chimes, incoming/outgoing ringtones, pickup, and hang-up. Separate playback channels let text chimes finish when a call ends, respecting silent/vibrate modes with independent sound and vibration toggles. Game dialogue stays on the PC. |
-| **Camera viewfinder and Gallery** | Opening Camera turns your phone into a live viewfinder with touch-drag or gyro aiming (adjustable sensitivity), pinch or `−`/`+` zoom, shutter, selfie, and light controls. Gallery lets you swipe through full-screen saved photos. |
-| **Android keyboard typing** | Tap a focused text field (or **Type**) in supported registered PengVIn apps like **PengTube** to draft on your Android keyboard, **Clear search**, **Insert**, check the text on screen, and **Confirm** or **Back** without sending global desktop keys. |
-| **Third-person desktop camera** | Keep the PC camera in crisp third person while using the companion so your character holds and looks at the phone in hand without forced first-person zoom or blur (built-in on Vodka; enabled via the [optional renderer helper](docs/guide.md#optional-renderer-helper) on PengVIn). |
-| **Touch-ready phone mods** | Direct touch, list scrolling, page swipes, and slider drags across popular VISE and PengVIn phone mods, with route-scoped input safety and **View only** protection for unsupported overlays. |
-| **QR setup and web client** | Install the signed Android app from your PC, then scan a separate encrypted pairing code. Choose **Use the web companion** to play in a browser without installing the app. |
+**On Android (v1.1.0, build 103)**, tap a dock shortcut without waking iFruit, or slide the lock to bring the game phone into your hand. Open **Control Centre** to change brightness, sounds, haptics, gyro smoothing, distance units and accent colour. Use a Gallery photo as your standby wallpaper.
+
+**On the web**, pair a browser to use the live screen, touch controls, map and driving dashboard without installing an app. The [native iPhone app](docs/ios.md) and [ARCore preview](android/arcore/README.md) are experimental source builds.
+
+## Android handset mode
+
+With iFruit stowed, standby listens for alerts without streaming video. Open the phone with your controller to bring the live picture back, or use the unlock slider. A short drag springs back. On tall displays, the edges take their colour from the live screen.
+
+Use **Setup** to choose [background alerts](docs/android-phone-alerts.md) and [driving directions](docs/driving.md). You can leave both off and still use the map while the app is open.
+
+## GPS and driving
+
+| Explore the region | Choose a destination | Place a pin |
+| :---: | :---: | :---: |
+| [![North-up PengVIn map with the mainland and islands visible](docs/images/showcase/full.webp)](docs/images/showcase/full.webp) | [![Garage location selected on the street map before confirmation](docs/images/showcase/lot.webp)](docs/images/showcase/lot.webp) | [![Active waypoint with a Clear pin button](docs/images/showcase/pin.webp)](docs/images/showcase/pin.webp) |
+
+Tap **Navigation** or **GPS** to expand the map. Search for nearby places or missions, or tap a street and confirm the pin. Save Home, Garage, Work and three more favourites for quick return trips. The waypoint appears in the game. GPS uses your character’s position and needs no handset location permission.
+
+On **PengVIn**, [cache the full region](docs/interactive-gps.md#full-map-on-pengvin) by zooming out on the in-game map and panning from north to south once. You can explore it without driving every road. Android can also [download a map screenshot](docs/interactive-gps.md#download-the-game-map-on-android).
+
+| Driving dashboard | Follow the next turn | Review the route |
+| :---: | :---: | :---: |
+| [![Standby guidance with speed and a compact route map](docs/images/showcase/android-standby-route.webp)](docs/images/showcase/android-standby-route.webp) | [![Heading-up navigation with an upcoming turn](docs/images/showcase/android-gps-route.webp)](docs/images/showcase/android-gps-route.webp) | [![Route overview from player to destination](docs/images/showcase/android-gps-overview.webp)](docs/images/showcase/android-gps-overview.webp) |
+
+The three screens above use a sample route. Close the map to keep directions on standby. Tap the speed to switch units or the mini-map to reopen guidance. Android can speak turns offline. When the game supplies no route, **Direct** points toward the destination.
+
+[Driving dashboard](docs/driving.md) · [Roads, coordinates and voice guidance](docs/interactive-gps.md) · [Optional long-press teleport](docs/interactive-gps.md#opt-in-long-press-teleport)
+
+## Camera Pro and Gallery
+
+| Photo | Video | Gallery editor |
+| :---: | :---: | :---: |
+| [![Camera Pro with framing controls, zoom and white shutter](docs/images/showcase/finalcam.webp)](docs/images/showcase/finalcam.webp) | [![Video mode with red record button](docs/images/showcase/finalvideo.webp)](docs/images/showcase/finalvideo.webp) | [![Monochrome photo with rotate, crop and save controls](docs/images/showcase/finaledit.webp)](docs/images/showcase/finaledit.webp) |
+
+**Frame a shot.** Drag or tilt to aim, adjust gyro sensitivity and stabilization, pinch to zoom, or toggle the grid, light and selfie camera. Use the shutter or a volume shortcut. The image comes from the game camera.
+
+**Record a clip.** Switch to **Video**, start recording and take stills while filming. Android saves silent 512 × 512 H.264 clips in `Movies/iFruit`. Keep Camera open until saving finishes. A stalled stream can leave gaps. Open **Last clip** to replay or [compare a PC copy](docs/camera-review.md) if enabled.
+
+**Edit a copy.** Browse game and local photos, mark favourites, rotate, crop or apply Mono. Save a copy, share it or set it as wallpaper. Reset the wallpaper to return to the included artwork.
+
+[Camera Pro guide](docs/camera-pro.md) · [Framing and stabilization](docs/camera-framing.md)
+
+## Calls, notifications and timed requests
+
+| Incoming call | Mid-call message | Timed offer |
+| :---: | :---: | :---: |
+| [![Harbor calling with answer and decline controls](docs/images/showcase/android-ring.webp)](docs/images/showcase/android-ring.webp) | [![Connected call with a separate text preview](docs/images/showcase/android-connected.webp)](docs/images/showcase/android-connected.webp) | [![TRAP request with countdown and three replies](docs/images/showcase/android-request.webp)](docs/images/showcase/android-request.webp) |
+
+- **Story calls.** With matching hosts and clients on the [supported game build](docs/story-calls.md), answer on Android or the experimental iPhone app. Listen through the earpiece or speaker, or send dialogue back to the PC. Other game sounds stay on the PC. No microphone is needed.
+- **PhoneComms.** On PengVIn, answer or decline, cancel outgoing calls and hang up. Calls pause live video and return you to the open app when they end. On Vodka, read the banner and answer in game.
+- **Timed requests.** On PengVIn, choose **Accept**, **Later** or **Decline** before the countdown ends. A call takes priority. An unexpired offer returns afterward.
+
+| Standby preview | While loading | While typing |
+| :---: | :---: | :---: |
+| [![Marina message above the unlock slider](docs/images/showcase/android-text.webp)](docs/images/showcase/android-text.webp) | [![Multi-line notification while waiting for the game](docs/images/showcase/android-standby-long-text.webp)](docs/images/showcase/android-standby-long-text.webp) | [![A text preview above a search draft](docs/images/showcase/android-catalog-message.webp)](docs/images/showcase/android-catalog-message.webp) |
+
+Tap a message to dismiss it. Tap the top pill to open Notification Centre and read up to 12 recent previews. The list clears when the app goes into the background. Enable [lock-screen alerts](android/README.md#android-handset-mode) to get calls and texts there too. Local ringtones, chimes and vibration respect the handset’s sound mode.
+
+[Phone sounds](docs/guide.md#phone-sounds) · [Message controls](docs/guide.md#reading-messages-while-playing) · [Timed requests](docs/guide.md#replying-to-timed-requests) · [VISE integration](pengvin/ifruit-companion/VISE.md#standby-previews)
+
+## Apps, camera and typing
+
+The live 512 × 1024 display streams at up to 60 FPS over LAN or Tailscale. Tap an icon, scroll a conversation, swipe through pages or drag a slider. Sideways apps rotate automatically. For [Camera Pro](#camera-pro-and-gallery), open Camera inside iFruit.
+
+| Game apps | Station guide | Wallet |
+| :---: | :---: | :---: |
+| [![Contractor totals and Real Garages VI parking listings](docs/images/showcase/apps.webp)](docs/images/showcase/apps.webp) | [![ViceDrive stations and genres below the garage list](docs/images/showcase/stations.webp)](docs/images/showcase/stations.webp) | [![Phone-kit Wallet with a withdrawal amount selected](docs/images/110/pg-fixed1.jpg)](docs/images/110/pg-fixed1.jpg) |
+
+**Control Centre → Game apps** reads supported mod data. Check Contractor earnings, preview a Real Garages VI parking bay in GPS or browse ViceDrive stations. A listed price doesn’t imply ownership. The optional [phone-kit renderer](docs/phone-kit.md) adds interactive buttons, tabs, toggles and sliders on Linux, including Vodka under Proton.
+
+**Type** opens the Android keyboard in supported editors such as PengTube. Draft, clear or insert text, check it on the game screen and confirm or back out. Input stays inside the supported app.
+
+Use **Android Back**, swipe right from the left edge, or tap with two fingers to go back. Tap the bottom handle for extra buttons (**Select**, **X**, **Y**, **LB/RB** or **Previous/Next**), stream FPS/quality presets, **Setup** and **Stow**.
+
+[All controls](docs/guide.md#controls) · [More screenshots](docs/guide.md#screenshots) · [Keep the desktop in third person](docs/guide.md#optional-renderer-helper)
 
 ## Mirror Android in the game
 
@@ -54,48 +107,7 @@ See [encrypted pairing and sharing](android/README.md#share-android-with-the-in-
 
 Read the [Android stream report](android/README.md#measure-a-sharing-session) and its [physical device checks](docs/stream-report.md).
 
-See the [1.1.0 in-game checks](docs/live-110.md) and the [release goals through 1.0.0](docs/roadmap.md).
-
-## Android handset mode
-
-On current PengVIn and Vodka VISE builds, the [driving dashboard](docs/driving.md) shows speed and guidance on standby in Android and the [web companion](docs/driving.md#browser-standby). Neither needs location or notification access.
-
-[Set up Android lock-screen alerts and driving directions](android/README.md#android-handset-mode) to receive calls and texts while the app is in the background. Camera gyro smoothing is enabled by default. Android [Camera Pro](docs/camera-pro.md) records silent game videos and has [stabilization and framing controls](docs/camera-framing.md). The [iFruit privacy tile](docs/share-privacy.md) stops Android screen sharing. With PC copies enabled, **Last clip** lets you [compare both recordings](docs/camera-review.md) and play either one. For supported incoming calls the desktop plugin can read the caller picture and ringtone directly from your installed game.
-
-## Calls, notifications and timed requests
-
-Leave the paired Android app open after you put iFruit away. Standby keeps a lightweight authenticated WebSocket open with no video stream so calls, messages and timed requests arrive in real time without keeping the screen awake.
-
-| Incoming call and text | Connected call | Timed request (TRAP) |
-| :---: | :---: | :---: |
-| [![Harbor Dispatch incoming call with Decline and Answer buttons and a Marina text underneath](docs/images/phone-call-incoming.png)](docs/images/phone-call-incoming.png) | [![Connected call with End call button and a Marina message below](docs/images/phone-call-connected.png)](docs/images/phone-call-connected.png) | [![TRAP timed offer from Carmen with 40s countdown and Decline, Later, Accept buttons](docs/images/phone-offer.png)](docs/images/phone-offer.png) |
-| Answer or decline PhoneComms calls on standby; texts still chime and stack underneath. | Tap **End call** to hang up. Calls over an open iFruit resume your screen afterward. | Reply **Accept**, **Later** or **Decline** to timed VICEHUSTLING deals with a live countdown. |
-
-| Standby text | Live notification banner | Expanded alert and controls |
-| :---: | :---: | :---: |
-| [![Marv Tolliver message from Real Garages VI on the standby screen](docs/images/phone-notification-standby.png)](docs/images/phone-notification-standby.png) | [![Marina message banner floating above the Kelly County Weather screen](docs/images/phone-notification.png)](docs/images/phone-notification.png) | [![Contractor notification expanded above the Android controls sheet](docs/images/phone-notification-expanded.png)](docs/images/phone-notification-expanded.png) |
-| Marv's texts in **Real Garages VI** arrive on standby — even while the game is loading. | Alerts float in the top margin over live screens without shifting any touch targets. | Tap the bottom handle to read a full **Contractor** alert above the controls sheet. |
-
-- **Calls on standby or mid-session:** On PengVIn, supported VISE PhoneComms mods offer **Answer**, **Decline** and **End call** without waking the in-game phone. For native game calls, the standby banner can replace **iFruit** with the caller’s name when the game identifies them. Dialogue stays on the PC. See [taking calls from standby](docs/guide.md#taking-calls-from-standby).
-- **Alerts without clutter:** Works out of the box with **The Contractor** job updates, **Real Garages VI** (Marv's messages) and any mod using PhoneComms or standby previews. Tap a preview to dismiss the banner. On Android, tap the top iFruit pill on standby to see up to 12 recent message previews or open navigation when available. Clear All removes the list. Previews stay in memory only and clear on backgrounding. Calls and timed controls cannot be replayed. See [reading messages while playing](docs/guide.md#reading-messages-while-playing) and [timed requests](docs/guide.md#replying-to-timed-requests).
-- **Local phone audio:** Built-in navigation clicks, text chimes and call tones respect silent/vibrate modes and have independent switches for sound and vibration in **Setup**. See [phone sounds](docs/guide.md#phone-sounds).
-- **For mod authors:** On Vodka, send visible PhoneComms messages or standby previews and handle calls in game. On PengVIn, any [VISE script](pengvin/ifruit-companion/VISE.md#standby-previews) or [native PengVIn mod](pengvin/ifruit-companion/sdk/README.md#standby-previews) can send standby previews, timed requests, incoming call controls and phone sound cues.
-
-## Apps, camera and typing
-
-| Home screen | Live camera viewfinder | Android keyboard typing |
-| :---: | :---: | :---: |
-| [![iFruit home screen on Android](docs/images/phone-home.png)](docs/images/phone-home.png) | [![Live iFruit camera viewfinder with Photo, Selfie, Light, zoom and gyro controls](docs/images/phone-camera.png)](docs/images/phone-camera.png) | [![Native Android keyboard inserting text into PengTube search](docs/images/phone-typing.png)](docs/images/phone-typing.png) |
-| Direct positional touch across native apps; swipe up for more rows. | Drag or tilt with gyro to aim, pinch to zoom, and switch between Photo, Selfie and Light. | Tap a focused editor in apps like **PengTube** to draft, **Insert** and **Confirm**. |
-
-| WhatUp | ViceGarage | The Contractor |
-| :---: | :---: | :---: |
-| [![WhatUp conversations on Android](docs/images/phone-messages.png)](docs/images/phone-messages.png) | [![The Y Parking Lot highlighted in ViceGarage](docs/images/phone-vicegarage.png)](docs/images/phone-vicegarage.png) | [![At Sea files in The Contractor](docs/images/phone-contractor.png)](docs/images/phone-contractor.png) |
-| Read chats, scroll threads and pick replies natively from your handset. | Tap lots, drag sliders and swipe between Garage, Boats and Pics. | Browse contract files, scroll lists and back out early while menus draw. |
-
-Use **Android Back**, swipe right from the left edge, or tap with two fingers to go back. Tap the bottom handle for extra buttons (**Select**, **X**, **Y**, **LB/RB** or **Previous/Next**), stream FPS/quality presets, **Setup** and **Stow**.
-
-[All controls](docs/guide.md#controls) · [More screenshots](docs/guide.md#screenshots) · [Keep the desktop in third person](docs/guide.md#optional-renderer-helper)
+Stop sharing with the [iFruit privacy tile](docs/share-privacy.md). For the opposite direction, [keep the PC camera in third person](docs/guide.md#optional-renderer-helper) while you use iFruit. Vodka includes this option. PengVIn uses the optional renderer helper.
 
 ## Phone mods
 
@@ -119,7 +131,7 @@ On PengVIn, open **Apps** to use supported VISE menus, or tap icons on the uprig
 
 ## Get started
 
-For preview builds, check the [runner matrix](docs/compatibility.md) before installing. The [VISE setup guide](vodka/asi/INSTALL.md) covers the optional checked installer, upgrades, rollback and removal.
+Check the [runner matrix](docs/compatibility.md) before installing. The [VISE setup guide](vodka/asi/INSTALL.md) covers the optional checked installer, upgrades, rollback and removal.
 
 Choose your PC build. Both packages embed the auto-managed relay and serve the signed Android app straight from your PC.
 
@@ -137,10 +149,12 @@ Choose your PC build. Both packages embed the auto-managed relay and serve the s
 
 [Pairing help](docs/guide.md#pairing) · [Direct Android APK](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/iFruitCompanion.apk) · [Troubleshooting](docs/guide.md#troubleshooting)
 
+[Save multiple PCs](docs/device-management.md) to switch games without rescanning. In desktop setup, name or revoke individual paired devices.
+
 ## Documentation and credits
 
 [Setup and controls guide](docs/guide.md) · [Developer guide](docs/development.md) · [VISE integration](pengvin/ifruit-companion/VISE.md) · [Registered phone apps](pengvin/ifruit-companion/sdk/REGISTERED.md) · [Native phone layers](pengvin/ifruit-companion/sdk/README.md) · [Release notes](https://github.com/iggut/gta6-ifruit-companion/releases) · [Credits and licenses](docs/development.md#credits-and-license)
 
-Screenshots captured live on a REDMAGIC 9 running PengVIn.
+The dock, home screen, region and street maps, camera, Gallery and apps were captured on a REDMAGIC 9 during v1.1.0 development with PengVIn. See the [in-game checks for both runners](docs/live-110.md). The driving examples, calls, messages and timed offer use the signed Android build 103 in an emulator with sample data. Select any screenshot to see it full size.
 
 The original companion code is licensed under [GPL-3.0-or-later](LICENSE). Positional phone touch on PengVIn adapts `jf-pc-native-controls` by `jfmmm` (GPL-3.0-or-later). The legacy Vodka capture bridge builds on [lethaltoast's FruitBowl](https://github.com/lethaltoast/FruitBowl), which has no published license for that bridge.
