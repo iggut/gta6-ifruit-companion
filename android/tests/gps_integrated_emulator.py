@@ -65,9 +65,9 @@ def exercise(f, port, code, local, apk):
                 self.server.bad_auth = True
                 self.send_error(401)
                 return
-            tile_hits.append(url.query)
             query = urllib.parse.parse_qs(url.query)
             tx, ty = int(query['x'][0]), int(query['y'][0])
+            tile_hits.append((int(query['z'][0]), tx, ty))
             if tx < 0 and ty >= 0:
                 self.send_error(404)
                 return
@@ -109,6 +109,9 @@ def exercise(f, port, code, local, apk):
 
     end = threading.Event()
     revision = [0]
+    map_setup = [True]
+    tile_rev = [10]
+    route = [None]
     teleports = []
     def inputs():
         return [command for path, command in f.events
@@ -128,14 +131,18 @@ def exercise(f, port, code, local, apk):
                             't': 'gps',
                             'ttl_ms': 1500,
                             'revision': revision[0],
-                            'map_rev': 1,
+                            # Icon changes must not refill the entire map.
+                            'map_rev': revision[0],
+                            'tile_rev': tile_rev[0],
+                            'map_bounds': [-14336, -11264, 7168, 13312],
+                            'map_setup': map_setup[0],
                             'has_tiles': True,
                             'world': [128.0, 128.0],
                             'origin': 'int-test',
                             'offset': [0, 0],
                             'heading': 0,
                             'route': [],
-                            'pin': None,
+                            'pin': route[0],
                             'places': [{
                                 'name': 'Food',
                                 'x': 120,
@@ -177,7 +184,7 @@ def exercise(f, port, code, local, apk):
         for y in [round(.35 * img.height), south]:
             pixel = img.getpixel((west, y))
             assert max(abs(a - b) for a, b in zip(pixel, (135, 154, 157))) < 16, pixel
-        missing = [q for q in tile_hits if 'x=-' in q and 'y=-' not in q]
+        missing = [q for q in tile_hits if q[1] < 0 <= q[2]]
         assert missing and len(set(missing)) == len(missing), f'Expected one request per empty tile: {missing}'
         # Check that the synthetic land tint (195,210,155) or ocean tint (48,175,200) is painted.
         small = img.resize((64, 64))
@@ -203,6 +210,56 @@ def exercise(f, port, code, local, apk):
         assert not any(c.get('t') == 'gps' and c.get('action') != 'map'
                        for path, c in f.events if path == '/api/ws')
         print('Long-press teleport blocked while default OFF', flush=True)
+
+        # Explore the nominal 21×24 game grid without issuing any game action.
+        tap(ui['gpsMap'])
+        wait_for(lambda: 'gpsFullMap' in views())
+        layers = views()
+        hint = 'Zoom out and pan across the in-game map once'
+        assert layers['gpsFullMapHint'].get('text') == hint
+        capture('gps-layers')
+        tap(layers['gpsFullMap'])
+        wait_for(lambda: 'gpsRecenter' in views() and '22.9 km' in views()['gpsScale'].get('text'))
+        assert views()['gpsInstruction'].get('text') == hint
+        # Every z4 tile intersecting the supplied world should be requested
+        # once, including the 404 quadrant. Parent requests are separate.
+        expected = {(4, x, y) for x in range(-4, 2) for y in range(-3, 4)}
+        try:
+            wait_for(lambda: expected.issubset(tile_hits), timeout=18)
+        except AssertionError:
+            capture('gps-coverage-timeout')
+            print('Unrequested world tiles:', sorted(expected.difference(tile_hits)),
+                  'Received:', tile_hits, flush=True)
+            raise
+        assert all(tile_hits.count(q) == 1 for q in expected)
+        assert any(q[0] == 5 for q in tile_hits)
+        capture('gps-full-map')
+        map_setup[0] = False
+        wait_for(lambda: views()['gpsInstruction'].get('text') != hint)
+        tile_rev[0] += 1
+        wait_for(lambda: tile_hits.count((4, -1, 0)) == 2, timeout=10)
+        tap(views()['gpsRecenter'])
+        wait_for(lambda: '1.2 km' in views()['gpsScale'].get('text'))
+        ui = views()
+        for _ in range(4):
+            tap(ui['gpsOut'])
+            time.sleep(.25)
+        wait_for(lambda: 'gpsRecenter' in views() and '22.9 km' in views()['gpsScale'].get('text'))
+        tap(views()['gpsIn'])
+        wait_for(lambda: '9.6 km' in views()['gpsScale'].get('text'))
+        route[0] = [120, 0]
+        wait_for(lambda: 'gpsFollow' in views())
+        tap(views()['gpsMap'])
+        wait_for(lambda: 'gpsFullMap' in views())
+        tap(views()['gpsFullMap'])
+        wait_for(lambda: 'gpsFollow' in views() and views()['gpsFollow'].get('content-desc') == 'Follow route')
+        tap(views()['gpsFollow'])
+        wait_for(lambda: '540 m' in views()['gpsScale'].get('text'))
+        route[0] = None
+        wait_for(lambda: 'gpsFollow' not in views())
+        assert not any(c.get('t') == 'gps' and c.get('action') != 'map'
+                       for path, c in f.events if path == '/api/ws')
+        print('Full map, icon and tile revisions, recenter and route return passed', flush=True)
 
         tap(views()['gpsDone'])
         wait_for(lambda: 'standbySetup' in views())
@@ -253,8 +310,11 @@ def exercise(f, port, code, local, apk):
         assert not inputs(), f'Opening liveNavPill leaked touch to phone: {inputs()}'
         tap(views()['gpsDone'])
         wait_for(lambda: 'liveNavPill' in views(), timeout=8)
-        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True, camera=True))
-        wait_for(lambda: 'cameraBar' in views() and 'liveNavPill' not in views(), timeout=8)
+        # The live phone polls HTTP as well as receiving status pushes.
+        # Keep both channels on the same route throughout the UI transition.
+        f.camera = True
+        push_json(f, dict(e.Fixture.status(f), t='status'))
+        wait_for(lambda: 'cameraBar' in (ui := views()) and 'liveNavPill' not in ui, timeout=8)
         assert not f.bad_auth and not inputs() and len(teleports) == 1
         print('Live top nav pill appeared, expanded with zero stray touches, and hid in Camera Pro', flush=True)
     finally:

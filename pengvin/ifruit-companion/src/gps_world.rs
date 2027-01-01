@@ -7,10 +7,11 @@
 //! is guarded and validated before use.
 use super::shapes::{Area, Read};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, File, OpenOptions},
     io::{Read as _, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// Global path-network table address (1.0.2.1).
@@ -21,6 +22,13 @@ const NODE: usize = 0x34;
 const LINK: usize = 0x20;
 const MAGIC: &[u8] = b"roads 1.0.2.1 1\n";
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_NODES: usize = 8192;
+const MAX_LINKS: usize = 32768;
+const HEADER_BYTES: usize = 0x18;
+
+fn valid_range(at: usize, len: usize) -> bool {
+    at > 0xffff && at.checked_add(len).is_some_and(|end| end < 1usize << 47)
+}
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -39,12 +47,17 @@ pub(super) struct Region {
 }
 
 impl Region {
+    fn valid_sizes(index: usize, nodes: usize, links: usize) -> bool {
+        index < REGIONS
+            && (NODE..=MAX_NODES * NODE).contains(&nodes)
+            && nodes.is_multiple_of(NODE)
+            && links <= MAX_LINKS * LINK
+            && links.is_multiple_of(LINK)
+    }
+
     fn new(index: usize, nodes: Vec<u8>, links: Vec<u8>) -> Option<Self> {
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        if nodes.is_empty()
-            || !nodes.len().is_multiple_of(NODE)
-            || !links.len().is_multiple_of(LINK)
-        {
+        if !Self::valid_sizes(index, nodes.len(), links.len()) {
             return None;
         }
         for n in nodes.as_chunks::<NODE>().0 {
@@ -92,9 +105,10 @@ pub(super) struct Road {
 
 #[derive(Default)]
 pub(super) struct World {
-    regions: HashMap<u16, Region>,
+    regions: HashMap<u16, Arc<Region>>,
+    table: usize,
     at: HashMap<u16, usize>,
-    queue: Vec<(u16, usize)>,
+    queue: VecDeque<(u16, usize)>,
     path: Option<PathBuf>,
     dirty: bool,
     pub revision: u64,
@@ -106,13 +120,29 @@ impl World {
             path: Some(path.to_path_buf()),
             ..Self::default()
         };
-        if let Ok(mut file) = File::open(path) {
-            let mut all = Vec::new();
-            if file.read_to_end(&mut all).is_ok() && all.len() <= MAX_CACHE_BYTES {
-                w.load(&all);
-            }
+        if let Ok(file) = File::open(path)
+            && file
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_CACHE_BYTES as u64)
+        {
+            // Limit the read itself in case the file grows after metadata().
+            w.load(file.take(MAX_CACHE_BYTES as u64));
         }
         w
+    }
+
+    /// Readers share immutable region buffers. Only the worker retains live
+    /// addresses, work in progress and the path to the persistent cache.
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            regions: self.regions.clone(),
+            revision: self.revision,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.regions.len()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -120,28 +150,37 @@ impl World {
     }
 
     pub(super) fn look(&mut self, read: Read<'_>, table: usize) -> usize {
-        if table <= 0xffff
-            || table
-                .checked_add(REGIONS * 8)
-                .is_none_or(|e| e >= (1usize << 47))
-        {
-            return 0;
+        if table != self.table {
+            self.table = table;
+            self.at.clear();
+            self.queue.clear();
         }
         let mut bytes = vec![0; REGIONS * 8];
-        if !read(table, &mut bytes) {
+        if !valid_range(table, bytes.len()) || !read(table, &mut bytes) {
+            self.queue.clear();
             return 0;
         }
+        // Preserve FIFO order across scans, even if a worker can only read a
+        // single region per pass. Discard queued slots that have been replaced.
+        let slots = bytes.as_chunks::<8>().0;
+        let mut queued = [false; REGIONS];
+        self.queue.retain(|&(i, at)| {
+            let i = usize::from(i);
+            queued[i] = u64::from_le_bytes(slots[i]) as usize == at;
+            queued[i]
+        });
         let mut there = 0;
-        for (i, b) in bytes.as_chunks::<8>().0.iter().enumerate() {
+        for (i, b) in slots.iter().enumerate() {
             let at = u64::from_le_bytes(*b) as usize;
             let i = i as u16;
-            if at <= 0xffff {
+            if !valid_range(at, HEADER_BYTES) {
                 self.at.remove(&i);
                 continue;
             }
             there += 1;
-            if self.at.insert(i, at) != Some(at) {
-                self.queue.push((i, at));
+            if self.at.get(&i) != Some(&at) && !queued[usize::from(i)] {
+                self.at.remove(&i);
+                self.queue.push_back((i, at));
             }
         }
         there
@@ -150,16 +189,21 @@ impl World {
     pub(super) fn read(&mut self, read: Read<'_>, most: usize) -> usize {
         let mut added = 0;
         for _ in 0..most {
-            let Some((i, at)) = self.queue.pop() else {
+            let Some((i, at)) = self.queue.pop_front() else {
                 break;
             };
-            if let Some(r) = region(read, i as usize, at)
-                && self
-                    .regions
-                    .get(&i)
-                    .is_none_or(|o| o.nodes != r.nodes || o.links != r.links)
+            let Some(r) = region(read, self.table, usize::from(i), at) else {
+                // No address recorded. A later scan can retry a region that
+                // was still streaming, without waiting for a new pointer.
+                continue;
+            };
+            self.at.insert(i, at);
+            if self
+                .regions
+                .get(&i)
+                .is_none_or(|o| o.nodes != r.nodes || o.links != r.links)
             {
-                self.regions.insert(i, r);
+                self.regions.insert(i, Arc::new(r));
                 self.revision = self.revision.wrapping_add(1).max(1);
                 self.dirty = true;
                 added += 1;
@@ -268,29 +312,27 @@ impl World {
         }
     }
 
-    fn load(&mut self, file: &[u8]) {
-        let Some(mut b) = file.strip_prefix(MAGIC) else {
+    fn load(&mut self, mut file: impl std::io::Read) {
+        let mut magic = [0; MAGIC.len()];
+        if file.read_exact(&mut magic).is_err() || magic != MAGIC {
             return;
-        };
-        while b.len() >= 12 {
-            let i = u32_at(b, 0) as usize;
-            let n = u32_at(b, 4) as usize;
-            let l = u32_at(b, 8) as usize;
-            let Some(n_end) = 12usize.checked_add(n) else {
-                return;
-            };
-            let Some(l_end) = n_end.checked_add(l) else {
-                return;
-            };
-            let (Some(nodes), Some(links)) = (b.get(12..n_end), b.get(n_end..l_end)) else {
-                return;
-            };
-            let Some(r) = Region::new(i, nodes.to_vec(), links.to_vec()).filter(|_| i < REGIONS)
-            else {
-                return;
-            };
-            self.regions.insert(i as u16, r);
-            b = &b[l_end..];
+        }
+        let mut b = [0; 12];
+        while file.read_exact(&mut b).is_ok() {
+            let i = u32_at(&b, 0) as usize;
+            let n = u32_at(&b, 4) as usize;
+            let l = u32_at(&b, 8) as usize;
+            if !Region::valid_sizes(i, n, l) || self.regions.contains_key(&(i as u16)) {
+                break;
+            }
+            let mut nodes = vec![0; n];
+            let mut links = vec![0; l];
+            if file.read_exact(&mut nodes).is_err() || file.read_exact(&mut links).is_err() {
+                break;
+            }
+            if let Some(r) = Region::new(i, nodes, links) {
+                self.regions.insert(i as u16, Arc::new(r));
+            }
         }
         if !self.regions.is_empty() {
             self.revision = self.revision.wrapping_add(1).max(1);
@@ -298,24 +340,25 @@ impl World {
     }
 }
 
-fn region(read: Read<'_>, index: usize, at: usize) -> Option<Region> {
-    if at <= 0xffff || at.checked_add(0x18).is_none_or(|e| e >= (1usize << 47)) {
+fn region(read: Read<'_>, table: usize, index: usize, at: usize) -> Option<Region> {
+    if index >= REGIONS || !valid_range(table, REGIONS * 8) || !valid_range(at, HEADER_BYTES) {
         return None;
     }
-    let mut head = [0; 0x18];
+    let still_loaded = || {
+        let mut slot = [0; 8];
+        read(table + index * 8, &mut slot) && u64::from_le_bytes(slot) as usize == at
+    };
+    still_loaded().then_some(())?;
+    let mut head = [0; HEADER_BYTES];
     read(at, &mut head).then_some(())?;
     let ptr = |o: usize| u64::from_le_bytes(head[o..o + 8].try_into().unwrap_or_default()) as usize;
     let node_count = u16_at(&head, 8) as usize;
-    if node_count == 0 || node_count > 8192 {
+    if node_count == 0 || node_count > MAX_NODES {
         return None;
     }
     let node_ptr = ptr(0);
     let node_len = node_count * NODE;
-    if node_ptr <= 0xffff
-        || node_ptr
-            .checked_add(node_len)
-            .is_none_or(|e| e >= (1usize << 47))
-    {
+    if !valid_range(node_ptr, node_len) {
         return None;
     }
     let mut nodes = vec![0; node_len];
@@ -324,20 +367,25 @@ fn region(read: Read<'_>, index: usize, at: usize) -> Option<Region> {
     for n in nodes.as_chunks::<NODE>().0 {
         count = count.max(links_of(n)?.end);
     }
-    if count > 32768 {
+    if count > MAX_LINKS {
         return None;
     }
     let mut links = vec![0; count * LINK];
     if count > 0 {
         let link_ptr = ptr(0x10);
-        if link_ptr <= 0xffff
-            || link_ptr
-                .checked_add(links.len())
-                .is_none_or(|e| e >= (1usize << 47))
-            || !read(link_ptr, &mut links)
-        {
+        if !valid_range(link_ptr, links.len()) || !read(link_ptr, &mut links) {
             return None;
         }
+    }
+    // Reload only the identity fields. Other bookkeeping can change while
+    // the immutable node/link arrays are being copied on a worker thread.
+    let mut after = [0; HEADER_BYTES];
+    if !read(at, &mut after)
+        || after[..10] != head[..10]
+        || after[16..] != head[16..]
+        || !still_loaded()
+    {
+        return None;
     }
     Region::new(index, nodes, links)
 }
@@ -356,10 +404,161 @@ fn half_float(v: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    const TABLE: usize = 0x10000;
+    const HEADER: usize = 0x20000;
+    const NODES: usize = 0x30000;
+    const LINKS: usize = 0x40000;
+
+    // The table and each header are deliberately read separately from the
+    // arrays: the game can unload a region between any two copies.
+    fn memory(regions: usize) -> Vec<u8> {
+        let mut data = vec![0; LINKS + regions * LINK];
+        for i in 0..regions {
+            let header = HEADER + i * 0x18;
+            let node = NODES + i * NODE;
+            let link = LINKS + i * LINK;
+            for (slot, pointer) in [(TABLE + i * 8, header), (header, node), (header + 16, link)] {
+                data[slot..slot + 8].copy_from_slice(&(pointer as u64).to_le_bytes());
+            }
+            data[header + 8] = 1;
+            data[node + 0x14..node + 0x16].copy_from_slice(&(i as u16).to_le_bytes());
+            data[node + 0x2c] = 1;
+        }
+        data
+    }
+
+    fn copy(data: &[u8], at: usize, out: &mut [u8]) -> bool {
+        let Some(bytes) = data.get(at..at.saturating_add(out.len())) else {
+            return false;
+        };
+        out.copy_from_slice(bytes);
+        true
+    }
+
+    #[test]
+    fn transient_regions_retry_without_starving_others_or_duplicating_work() {
+        let mut w = World::default();
+        let data = memory(4);
+        let blocked = Cell::new(true);
+        let read = |at, out: &mut [u8]| {
+            if at >= NODES && (blocked.get() || at == NODES) {
+                return false;
+            }
+            copy(&data, at, out)
+        };
+        assert_eq!(w.look(&read, TABLE), 4);
+        assert_eq!(w.read(&read, 8), 0);
+        blocked.set(false);
+        for _ in 0..4 {
+            assert_eq!(w.look(&read, TABLE), 4);
+            assert!(w.queue.len() <= 4);
+            w.read(&read, 1);
+        }
+        assert_eq!(w.regions.len(), 3);
+        let all = |at, out: &mut [u8]| copy(&data, at, out);
+        w.look(&all, TABLE);
+        assert_eq!(w.read(&all, 1), 1);
+        assert!(!w.waiting());
+        assert_eq!(w.look(&all, TABLE), 4);
+        assert!(!w.waiting());
+    }
+
+    #[test]
+    fn a_replaced_table_slot_or_region_buffer_is_not_published() {
+        let data = memory(1);
+        for changed in [TABLE, HEADER, HEADER + 8, HEADER + 16] {
+            let mut w = World::default();
+            let finished = Cell::new(false);
+            let read = |at, out: &mut [u8]| {
+                if !copy(&data, at, out) {
+                    return false;
+                }
+                if finished.get() && (at..at + out.len()).contains(&changed) {
+                    out[changed - at] ^= 8;
+                }
+                if at == LINKS {
+                    finished.set(true);
+                }
+                true
+            };
+            w.look(&read, TABLE);
+            assert_eq!(w.read(&read, 1), 0, "changed at {changed:#x}");
+            assert!(w.is_empty());
+            let stable = |at, out: &mut [u8]| copy(&data, at, out);
+            w.look(&stable, TABLE);
+            assert_eq!(w.read(&stable, 1), 1);
+        }
+    }
+
+    #[test]
+    fn snapshots_share_complete_regions_without_tracking_future_updates() {
+        let mut w = World::default();
+        let mut data = memory(2);
+        let read = |at, out: &mut [u8]| copy(&data, at, out);
+        assert_eq!(w.look(&read, TABLE), 2);
+        assert_eq!(w.read(&read, 1), 1);
+        let published = w.snapshot();
+        assert_eq!(published.count(), 1);
+        assert_eq!(published.revision, w.revision);
+        assert!(Arc::ptr_eq(&published.regions[&0], &w.regions[&0]));
+        assert!(!published.waiting() && !published.dirty && published.path.is_none());
+        assert!(published.at.is_empty() && published.table == 0);
+        assert_eq!(w.read(&read, 1), 1);
+        data[TABLE..TABLE + 8].fill(0);
+        w.look(&|at, out| copy(&data, at, out), TABLE);
+        data[TABLE..TABLE + 8].copy_from_slice(&(HEADER as u64).to_le_bytes());
+        data[NODES..NODES + 4].copy_from_slice(&23f32.to_le_bytes());
+        let reloaded = |at, out: &mut [u8]| copy(&data, at, out);
+        w.look(&reloaded, TABLE);
+        assert_eq!(w.read(&reloaded, 1), 1);
+        assert_eq!(w.regions[&0].bounds[0], 23.);
+        assert_eq!(published.regions[&0].bounds[0], 0.);
+        assert_eq!(published.count(), 1);
+        assert!(w.revision > published.revision);
+    }
+
+    #[test]
+    fn unloaded_or_out_of_range_slots_are_not_followed() {
+        let mut w = World::default();
+        let mut data = memory(1);
+        assert_eq!(w.look(&|at, out| copy(&data, at, out), TABLE), 1);
+        data[TABLE..TABLE + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        let read = |at, out: &mut [u8]| {
+            assert_eq!(at, TABLE);
+            copy(&data, at, out)
+        };
+        assert_eq!(w.read(&read, 1), 0);
+        assert_eq!(w.look(&read, TABLE), 0);
+        assert_eq!(w.look(&read, usize::MAX), 0);
+        assert!(!w.waiting());
+    }
+
+    #[test]
+    fn disk_regions_obey_the_same_size_limits_as_live_regions() {
+        assert!(Region::new(0, vec![0; 8193 * NODE], vec![]).is_none());
+        assert!(Region::new(0, vec![0; NODE], vec![0; 32769 * LINK]).is_none());
+        let mut data = vec![0; NODE];
+        data[0x14..0x16].copy_from_slice(&(REGIONS as u16).to_le_bytes());
+        assert!(Region::new(REGIONS, data, vec![]).is_none());
+        let mut bytes = MAGIC.to_vec();
+        for v in [0u32, NODE as u32, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        bytes.extend([0; NODE]);
+        for v in [1u32, u32::MAX, u32::MAX] {
+            bytes.extend(v.to_le_bytes());
+        }
+        let mut w = World::default();
+        w.load(bytes.as_slice());
+        assert_eq!(w.count(), 1);
+        assert_ne!(w.revision, 0);
+    }
 
     type NodeSpec = ([f32; 3], Vec<(u32, u8)>);
 
-    fn make(index: usize, list: &[NodeSpec]) -> Region {
+    fn make(index: usize, list: &[NodeSpec]) -> Arc<Region> {
         let (mut nodes, mut links) = (Vec::new(), Vec::new());
         for (at, to) in list {
             let mut n = [0; NODE];
@@ -378,7 +577,7 @@ mod tests {
                 links.extend(l);
             }
         }
-        Region::new(index, nodes, links).unwrap()
+        Arc::new(Region::new(index, nodes, links).unwrap())
     }
 
     #[test]
@@ -400,7 +599,7 @@ mod tests {
         let mut shapes = shapes::Shapes::default();
         let west = shapes::tests::flat([-512., -512., 512., 512.], 0., 0x2800);
         assert!(shapes.take(shapes::ROADS, 266, 0x10000, Some(vec![west])));
-        let mut cache = TileCache::default();
+        let cache = TileCache::default();
         assert!(cache.render(1, (2, 1, 0), &shapes, &world).is_some());
     }
 

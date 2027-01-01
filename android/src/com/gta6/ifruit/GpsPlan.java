@@ -138,6 +138,22 @@ final class GpsPlan {
             reserve(Math.min(x, xx) - pad, Math.min(y, yy) - pad,
                     Math.max(x, xx) + pad, Math.max(y, yy) + pad);
         }
+        private boolean available(float l, float t, float r, float b) {
+            if (l < -w || r > w || t < -h || b > h) return false;
+            for (int i = 0; i < used; i += 4) {
+                if (r >= bounds[i] && b >= bounds[i+1] && l <= bounds[i+2] && t <= bounds[i+3])
+                    return false;
+            }
+            return true;
+        }
+        // Leave space around each overview dot without shifting it from its
+        // in-game position. The original POI list still handles taps and search.
+        boolean landmark(float x, float y) {
+            float pad = 7 * unit;
+            if (!available(x - pad, y - pad, x + pad, y + pad)) return false;
+            dot(x, y, 7);
+            return true;
+        }
         float place(float x, float y, float width) { return place(x, y, width, 4); }
         float place(float x, float y, float width, float iconRadius) {
             float gap = (iconRadius + 7) * unit;
@@ -146,11 +162,7 @@ final class GpsPlan {
             for (int side = 0; side < 2; side++) {
                 float text = side == 0 ? x + gap : x - width - gap;
                 float l = text - 4 * unit, r = text + width + 4 * unit;
-                if (l < -w || r > w) continue;
-                int i = 0;
-                while (i < used && (r < bounds[i] || b < bounds[i+1]
-                        || l > bounds[i+2] || t > bounds[i+3])) i += 4;
-                if (i == used) {
+                if (available(l, t, r, b)) {
                     reserve(l, t, r, b);
                     return text;
                 }

@@ -85,7 +85,7 @@ final class GpsPreview extends View {
             return;
         }
         GpsMapProjection.World fix = GpsRoute.position(value);
-        tiles.update(value.optString("origin", ""), value.optLong("map_rev", 0),
+        tiles.update(value.optString("origin", ""), value.optLong("tile_rev", value.optLong("map_rev", 0)),
                 value.optBoolean("has_tiles", false));
         roads.update(value, fix);
         show(roads, fix, pin.optInt(0), pin.optInt(1), GpsRoute.path(value),
@@ -131,7 +131,7 @@ final class GpsPreview extends View {
         if (tiled) tiles.backdrop(c, world.east, world.north, radius, radius, scale);
         roads.draw(c, world, scale);
         if (tiled) {
-            tiles.draw(c, world.east, world.north, radius, radius, scale);
+            tiles.draw(c, world.east, world.north, radius, radius, scale, null);
         } else {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(density);

@@ -114,6 +114,16 @@ final class GpsTiles {
     static final class Window {
         int z, x0, y0, x1, y1, cx, cy;
 
+        /** Budget detail for the map itself, not the empty space above and
+         * below it on a tall handset. Vertices can extend 2048 m from a
+         * 1024 m square's centre, so retain the full 1536 m overhang. */
+        void overview(GpsMapProjection.Bounds bounds, float scale) {
+            float mpp = Math.min(16f, scale);
+            set(bounds.centerX(), bounds.centerY(),
+                    ((bounds.east - bounds.west) / 2f + 1536f) / mpp,
+                    ((bounds.north - bounds.south) / 2f + 1536f) / mpp, mpp);
+        }
+
         void set(double x, double y, float halfW, float halfH, float scale) {
             z = zoomForView(halfW, halfH, scale);
             for (;;) {
@@ -234,9 +244,15 @@ final class GpsTiles {
         for (; y <= halfH; y += step) canvas.drawLine(-halfW, y, halfW, y, grid);
     }
 
-    void draw(Canvas canvas, double centerX, double centerY, float halfW, float halfH, float scale) {
+    void draw(Canvas canvas, double centerX, double centerY, float halfW, float halfH, float scale,
+              GpsMapProjection.Bounds overview) {
         if (!hasTiles() || !(scale > 0f) || !Float.isFinite(scale)) return;
-        window.set(centerX, centerY, halfW, halfH, scale);
+        if (overview == null) window.set(centerX, centerY, halfW, halfH, scale);
+        else {
+            window.overview(overview, scale);
+            window.cx = worldToTile(centerX, window.z);
+            window.cy = worldToTile(centerY, window.z);
+        }
         requests.reset(inflight.size());
         int z = window.z;
         double span = tileSpan(z);
@@ -262,8 +278,9 @@ final class GpsTiles {
                     if (!covered) covered = drawChildren(canvas, z, tx, ty);
                     // A first coarse picture can cover up to 16 cells. Bring
                     // the centre into focus before requesting distant parents.
-                    if (!covered && z <= 2) {
-                        queue(z + 2, Math.floorDiv(tx, 4), Math.floorDiv(ty, 4), distance, now);
+                    if (!covered && (z <= 2 || overview != null && z < MAX_ZOOM)) {
+                        int up = Math.min(2, MAX_ZOOM - z);
+                        queue(z + up, Math.floorDiv(tx, 1 << up), Math.floorDiv(ty, 1 << up), distance, now);
                     }
                     int priority = distance == 0 ? 0 : (covered ? 100 : 50) + distance;
                     queue(z, tx, ty, priority, now);

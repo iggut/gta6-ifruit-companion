@@ -51,6 +51,20 @@ public final class GpsTileCoverageTest {
         check(next.count == 1 && next.x[0] == -3 && next.y[0] == -1, "failed to reprioritize pan");
     }
 
+    private static void overview() {
+        GpsMapProjection.Bounds bounds = GpsMapProjection.Bounds.of(-14336, -11264, 7168, 13312);
+        GpsTiles.Window window = new GpsTiles.Window();
+        for (int[] size : new int[][]{{1116,2480}, {2480,1116}, {1080,2520}, {1600,1600}}) {
+            float scale = bounds.fit(size[0], size[1], 3f) / Math.min(size[0], size[1]);
+            window.overview(bounds, scale);
+            check(window.z == 4, "full map unnecessarily downsampled");
+            check(window.cx == -1 && window.cy == 0, "focus follows player instead of world");
+            check((window.x1-window.x0+1)*(window.y1-window.y0+1) <= 64, "overview tile budget");
+            check(window.x0 == -4 && window.x1 == 2 && window.y0 == -4 && window.y1 == 3,
+                    "missing border geometry");
+        }
+    }
+
     public static void main(String[] args) {
         for (int metres : new int[]{150, 300, 540, 1200, 4800, 19200}) {
             // REDMAGIC maploaded, checkmap and cleared, including negative tile boundaries.
@@ -62,6 +76,7 @@ public final class GpsTileCoverageTest {
             viewport(1080, 2520, -22500, 22500, metres);
             viewport(1968, 2184, 20000, -21000, metres);
         }
+        overview();
         scheduling();
         System.out.println("GPS corner coverage and tile request priority passed");
     }

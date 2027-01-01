@@ -61,6 +61,21 @@ pub(super) fn place(square: usize) -> Area {
     [x, y - SQUARE, x + SQUARE, y]
 }
 
+// 1.0.2.1 streams a 21 × 24 ocean grid. Frame only the 13 × 18 cells
+// enclosing the 156 land dictionaries, even before they finish loading.
+pub(super) const OVERVIEW: [i32; 4] = [-10240, -8192, 3072, 10240];
+const LAND_CELLS: usize = 156;
+// A zoomed-out north/south sweep on 1.0.2.1 exposed 134 road dictionaries.
+// Only used to retire the setup hint. The reader keeps accepting detail.
+const ROAD_CELLS: usize = 134;
+
+#[cfg(test)]
+fn bounds() -> [i32; 4] {
+    let nw = place(0);
+    let se = place(SQUARES - 1);
+    [nw[0], se[1], se[2], nw[3]].map(|x| x as i32)
+}
+
 fn middle(square: usize) -> [f32; 2] {
     let a = place(square);
     [a[0] + SQUARE / 2., a[1] + SQUARE / 2.]
@@ -284,6 +299,7 @@ const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Shapes {
     squares: HashMap<Key, Arc<Square>>,
+    coverage: [usize; LAYERS.len()],
     tables: [Vec<usize>; 5],
     refused: HashMap<Key, (usize, u8)>,
     path: Option<PathBuf>,
@@ -297,9 +313,12 @@ impl Shapes {
             path: Some(path.to_path_buf()),
             ..Self::default()
         };
-        if let Ok(mut file) = File::open(path) {
+        if let Ok(file) = File::open(path) {
             let mut all = Vec::new();
-            if file.read_to_end(&mut all).is_ok()
+            if file
+                .take(MAX_CACHE_BYTES as u64 + 1)
+                .read_to_end(&mut all)
+                .is_ok()
                 && all.len() <= MAX_CACHE_BYTES
                 && let Some(rest) = all.strip_prefix(MAGIC)
             {
@@ -310,6 +329,26 @@ impl Shapes {
             }
         }
         s
+    }
+
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            squares: self.squares.clone(),
+            coverage: self.coverage,
+            revision: self.revision,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn counts(&self) -> [usize; LAYERS.len()] {
+        self.coverage
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        let counts = self.counts();
+        counts[WATER as usize] == SQUARES
+            && counts[LAND as usize] >= LAND_CELLS
+            && counts[ROADS as usize] >= ROAD_CELLS
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -346,7 +385,11 @@ impl Shapes {
                 if self.squares.contains_key(&key) {
                     continue;
                 }
-                let Some(there) = bytes(read, at + 0x30, 8).and_then(|b| ptr(&b, 0)) else {
+                let Some(there) = at
+                    .checked_add(0x30)
+                    .and_then(|a| bytes(read, a, 8))
+                    .and_then(|b| ptr(&b, 0))
+                else {
                     self.refused.remove(&key);
                     continue;
                 };
@@ -387,7 +430,9 @@ impl Shapes {
     }
 
     pub(super) fn table(&self, layer: u8, index: usize) -> Option<usize> {
-        self.tables[usize::from(layer)].get(index).map(|t| t + 0x30)
+        self.tables[usize::from(layer)]
+            .get(index)?
+            .checked_add(0x30)
     }
 
     pub(super) fn take(
@@ -473,9 +518,15 @@ impl Shapes {
             file.write_all(MAGIC)?;
             let mut keys: Vec<_> = self.squares.keys().copied().collect();
             keys.sort_unstable();
+            let mut remaining = MAX_CACHE_BYTES - MAGIC.len();
             for key in keys {
                 let sq = &self.squares[&key];
                 let packed = pack(&sq.shapes);
+                // Keep the last readable file if a future layout exceeds the
+                // same size limit enforced on reload.
+                remaining = remaining
+                    .checked_sub(8 + packed.len())
+                    .ok_or_else(|| std::io::Error::other("map geometry exceeds cache limit"))?;
                 file.write_all(&(u32::from(key.0) << 16 | u32::from(key.1)).to_le_bytes())?;
                 file.write_all(&(packed.len() as u32).to_le_bytes())?;
                 file.write_all(&packed)?;
@@ -526,7 +577,13 @@ impl Shapes {
         if x1 <= left || y1 <= bottom || x0 >= right || y0 >= top {
             return false;
         }
-        self.squares.insert((layer, index as u16), Arc::new(square));
+        if self
+            .squares
+            .insert((layer, index as u16), Arc::new(square))
+            .is_none()
+        {
+            self.coverage[usize::from(layer)] += 1;
+        }
         self.revision = self.revision.wrapping_add(1).max(1);
         true
     }
@@ -692,6 +749,40 @@ pub(super) mod tests {
         for cut in 0..p.len() {
             assert!(decode(&p[..cut], &f, &o, [0.; 2]).is_none());
         }
+    }
+
+    #[test]
+    fn overview_uses_the_coastline_frame_and_waits_for_distant_roads() {
+        let mut shapes = Shapes::default();
+        assert_eq!(OVERVIEW, [-10240, -8192, 3072, 10240]);
+        for (layer, n) in [(WATER, 504), (LAND, 156), (ROADS, 134)] {
+            assert!(!shapes.complete());
+            for i in 0..n {
+                assert!(shapes.take(
+                    layer,
+                    i,
+                    0x10000,
+                    Some(vec![flat([-20., -20., 20., 20.], 1., 0)])
+                ));
+            }
+        }
+        assert!(shapes.snapshot().complete());
+    }
+
+    #[test]
+    fn whole_map_snapshot_survives_a_change_of_view() {
+        let mut shapes = Shapes::default();
+        let patch = || Some(vec![flat([-20., -20., 20., 20.], 2., 0x2805)]);
+        assert!(shapes.take(LAND, 0, 0x10000, patch()));
+        let old = shapes.snapshot();
+        assert!(shapes.take(LAND, SQUARES - 1, 0x20000, patch()));
+        let current = shapes.snapshot();
+        assert_eq!(bounds(), [-14336, -11264, 7168, 13312]);
+        assert_eq!(old.counts()[LAND as usize], 1);
+        assert_eq!(current.counts()[LAND as usize], 2);
+        assert_eq!(current.within(bounds().map(|v| v as f32)).len(), 2);
+        assert!(current.revision > old.revision);
+        assert!(current.path.is_none() && !current.dirty);
     }
 
     #[test]

@@ -4,7 +4,38 @@ public final class GpsMapProjectionTest {
     private static void check(boolean value) {
         if (!value) throw new AssertionError();
     }
+
+    private static void fullMap() {
+        check(GpsMapProjection.Bounds.of(0, 0, 0, 0) == null);
+        check(GpsMapProjection.Bounds.of(150, -400, 100, 400) == null);
+        check(GpsMapProjection.Bounds.of(-300, 500, 300, 40) == null);
+        check(GpsMapProjection.Bounds.of(-300, -500, Double.NaN, 500) == null);
+        check(GpsMapProjection.Bounds.of(-300, -500, 300, Double.POSITIVE_INFINITY) == null);
+        check(GpsMapProjection.Bounds.of(-30000, -500, 300, 500) == null);
+        GpsMapProjection.Bounds b = GpsMapProjection.Bounds.of(-14336, -11264, 7168, 13312);
+        check(b.centerX() == -3584 && b.centerY() == 1024);
+        check(GpsMapProjection.pan(-30000, 8000, b.west, b.east) == b.west - 8000);
+        check(GpsMapProjection.pan(30000, -10500, b.west, b.east) == b.east + 10500);
+        check(GpsMapProjection.pan(30000, -9000, b.south, b.north) == b.north + 9000);
+        check(GpsMapProjection.pan(-30000, 10500, b.south, b.north) == b.south - 10500);
+        check(GpsMapProjection.pan(13000, 0, b.west, b.east) == 12000);
+        check(GpsMapProjection.pan(-123.5f, 20, b.west, b.east) == -123.5f);
+        check(b.fit(0, 0, 3f) == 19200f);
+        for (int[] size : new int[][]{{1116,2480}, {2480,1116}, {1080,2520}, {1600,1600}}) {
+            int w = size[0], h = size[1];
+            float scale = b.fit(w, h, 3f) / Math.min(w, h);
+            float left = w / 2f - (b.centerX() - b.west) / scale;
+            float top = h / 2f - (b.north - b.centerY()) / scale;
+            check(left >= .0299f * w);
+            check(top >= Math.min(288f, h * .18f) - .001f);
+            // Fit the limiting axis exactly, including on portrait REDMAGIC.
+            check(left <= .0301f * w || top <= Math.min(288f, h * .18f) + .001f);
+            if (h >= 2 * w) check(Math.abs((b.east - b.west) / scale - w * .94f) < .01f);
+        }
+    }
+
     public static void main(String[] args) {
+        fullMap();
         GpsMapProjection.Course camera = new GpsMapProjection.Course();
         // Turning east puts a point east of the player straight ahead.
         camera.set(90, 130);

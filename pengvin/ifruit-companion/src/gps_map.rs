@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A map is produced while requested by an authenticated companion viewer
+//! A live GPS fix is produced while requested by an authenticated companion viewer
 //! (standby or live iFruit when no camera/call/stow/reverse-share is active).
 //! Absolute game coordinates require an explicit request for a fresh fix.
 //! The title thread validates the exact scene, player, and pin before use.
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -212,15 +212,73 @@ impl TeleportJob {
 }
 
 #[derive(Default)]
+struct Geometry {
+    shapes: shapes::Shapes,
+    world: world::World,
+}
+
+impl Geometry {
+    fn open(dir: Option<&std::path::Path>) -> Self {
+        let Some(dir) = dir else {
+            return Self::default();
+        };
+        Self {
+            shapes: shapes::Shapes::open(&dir.join("shapes.bin")),
+            world: world::World::open(&dir.join("roads.bin")),
+        }
+    }
+
+    fn snapshot(&self) -> Arc<Self> {
+        Arc::new(Self {
+            shapes: self.shapes.snapshot(),
+            world: self.world.snapshot(),
+        })
+    }
+
+    fn revision(&self) -> u64 {
+        (2u64 << 32)
+            .wrapping_add(self.shapes.revision)
+            .wrapping_add(self.world.revision)
+    }
+
+    fn scan(
+        &mut self,
+        read: shapes::Read<'_>,
+        base: usize,
+        limit: usize,
+        center: Option<Point>,
+    ) -> bool {
+        let mut root = [0; 8];
+        let mut changed = self.shapes.scan(read, base, limit, center) > 0;
+        if let Some(addr) = base.checked_add(world::TABLE_ROOT)
+            && read(addr, &mut root)
+            && let ptr = u64::from_le_bytes(root) as usize
+            && ptr > 0xffff
+            && let Some(table) = ptr.checked_add(world::TABLE_OFFSET)
+        {
+            self.world.look(read, table);
+            if self.world.waiting() {
+                changed |= self.world.read(read, limit * 2) > 0;
+            }
+        }
+        changed
+    }
+
+    fn flush(&mut self) {
+        self.shapes.flush();
+        self.world.flush();
+    }
+}
+
+#[derive(Default)]
 struct MapCache {
     initialized: bool,
     dir: Option<PathBuf>,
-    shapes: shapes::Shapes,
-    world: world::World,
+    collecting: bool,
+    local: Option<Geometry>,
+    published: Arc<Geometry>,
     icons: icons::Icons,
-    tiles: tiles::TileCache,
     last_scan: Option<Instant>,
-    world_table: Option<usize>,
     last_sprites: Vec<u32>,
 }
 
@@ -230,23 +288,14 @@ impl MapCache {
             return;
         }
         self.initialized = true;
+        if !self.collecting {
+            let local = Geometry::open(self.dir.as_deref());
+            self.published = local.snapshot();
+            self.local = Some(local);
+        }
         if let Some(dir) = &self.dir {
-            self.shapes = shapes::Shapes::open(&dir.join("shapes.bin"));
-            self.world = world::World::open(&dir.join("roads.bin"));
             self.icons = icons::Icons::open(&dir.join("icons.bin"));
         }
-    }
-
-    fn revision(&self) -> u64 {
-        // Distinguish transparent tiles from the old opaque raster cache.
-        (1u64 << 32)
-            .wrapping_add(self.shapes.revision)
-            .wrapping_add(self.world.revision)
-            .wrapping_add(self.icons.revision)
-    }
-
-    fn has_tiles(&self) -> bool {
-        !self.shapes.is_empty() || !self.world.is_empty()
     }
 
     fn scan_step(
@@ -265,27 +314,12 @@ impl MapCache {
             return;
         }
         self.last_scan = Some(now);
-        // Bounded incremental work so desktop frame time stays flat while filling nearest tiles first.
-        let added_shapes = self.shapes.scan(read, base, 12, center);
-        if self.world_table.is_none()
-            && let Some(root_addr) = base.checked_add(world::TABLE_ROOT)
+        // Windows and thread creation failure keep the bounded tick reader.
+        if let Some(local) = &mut self.local
+            && local.scan(read, base, 12, center)
         {
-            let mut ptr_buf = [0u8; 8];
-            if read(root_addr, &mut ptr_buf) {
-                let root = u64::from_le_bytes(ptr_buf) as usize;
-                if root > 0xffff
-                    && let Some(table) = root.checked_add(world::TABLE_OFFSET)
-                {
-                    self.world_table = Some(table);
-                }
-            }
-        }
-        let mut added_world = 0;
-        if let Some(table) = self.world_table {
-            if !self.world.waiting() {
-                self.world.look(read, table);
-            }
-            added_world = self.world.read(read, 24);
+            self.published = local.snapshot();
+            local.flush();
         }
         let added_icons = if !self.last_sprites.is_empty() {
             let sprites = self.last_sprites.clone();
@@ -295,12 +329,6 @@ impl MapCache {
         } else {
             0
         };
-        if added_shapes > 0 {
-            self.shapes.flush();
-        }
-        if added_world > 0 {
-            self.world.flush();
-        }
         if added_icons > 0 || self.icons.is_dirty() {
             self.icons.flush();
         }
@@ -322,6 +350,8 @@ struct State {
     teleport: Option<TeleportJob>,
     tp_status: Option<(&'static str, Instant)>,
     map_rev: u64,
+    tile_rev: u64,
+    map_setup: Option<bool>,
     has_tiles: bool,
 }
 
@@ -346,7 +376,101 @@ impl State {
 #[derive(Default)]
 pub(crate) struct Map {
     state: Mutex<State>,
-    cache: Mutex<MapCache>,
+    cache: Arc<Mutex<MapCache>>,
+    tiles: tiles::TileCache,
+    #[cfg(unix)]
+    worker: Mutex<Option<AtlasWorker>>,
+}
+
+// The pause map can stream distant squares even with no viewer or player
+// tick. The worker only reads guarded geometry buffers. All player state,
+// icon readback, permissions and native calls remain on the title thread.
+#[cfg(unix)]
+struct AtlasWorker {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[cfg(unix)]
+impl Map {
+    pub(crate) fn start_atlas(&self, host: pengvin_mod::Host) {
+        if host.title_timestamp() != 0x6af783d4 || host.title_base() == 0 {
+            return;
+        }
+        let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let cache = Arc::clone(&self.cache);
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = c.dir.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::clone(&stop);
+        let base = host.title_base();
+        let worker = std::thread::Builder::new()
+            .name("ifruit-atlas".into())
+            .spawn(move || {
+                let read = |at: usize, buf: &mut [u8]| host.memory().read(at, buf);
+                let mut g = Geometry::open(dir.as_deref());
+                let trace = std::env::var_os("IFRUIT_GPS_TRACE").is_some_and(|v| v == "1");
+                let publish = |g: &Geometry| {
+                    let snapshot = g.snapshot();
+                    cache.lock().unwrap_or_else(|e| e.into_inner()).published = snapshot;
+                    if trace {
+                        host.log(
+                            pengvin_mod::LogLevel::Info,
+                            &format!(
+                                "iFruit atlas: layers {:?}, regions {}",
+                                g.shapes.counts(),
+                                g.world.count()
+                            ),
+                        );
+                    }
+                };
+                publish(&g);
+                // A pause-map sweep can expose hundreds of squares at once.
+                // Share each validated batch immediately, but coalesce disk writes.
+                let mut pending_since = None;
+                while !done.load(Ordering::Acquire) {
+                    let changed = g.scan(&read, base, 128, None);
+                    if changed {
+                        publish(&g);
+                        pending_since.get_or_insert_with(Instant::now);
+                    }
+                    if pending_since
+                        .is_some_and(|t| !changed || t.elapsed() >= Duration::from_secs(3))
+                    {
+                        g.flush();
+                        pending_since = None;
+                    }
+                    std::thread::park_timeout(if changed {
+                        Duration::from_millis(75)
+                    } else {
+                        SCAN_INTERVAL
+                    });
+                }
+                g.flush();
+            });
+        match worker {
+            Ok(thread) => {
+                c.collecting = true;
+                c.local = None;
+                *slot = Some(AtlasWorker { stop, thread });
+            }
+            Err(_) => host.log(
+                pengvin_mod::LogLevel::Warn,
+                "iFruit atlas: using tick fallback",
+            ),
+        }
+    }
+
+    pub(crate) fn stop_atlas(&self) {
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            worker.stop.store(true, Ordering::Release);
+            worker.thread.thread().unpark();
+            let _ = worker.thread.join();
+        }
+    }
 }
 
 impl Map {
@@ -364,14 +488,10 @@ impl Map {
         }
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         c.ensure_init();
-        let rev = c.revision();
-        let MapCache {
-            shapes,
-            world,
-            tiles,
-            ..
-        } = &mut *c;
-        tiles.render(rev, (z, x, y), shapes, world)
+        let g = Arc::clone(&c.published);
+        drop(c);
+        self.tiles
+            .render(g.revision(), (z, x, y), &g.shapes, &g.world)
     }
 
     pub(crate) fn render_icon(&self, sprite_hex: &str) -> Option<Vec<u8>> {
@@ -425,6 +545,13 @@ impl Map {
         }
         if world {
             value["world"] = json!(fix.position);
+            if s.tile_rev != 0 {
+                value["tile_rev"] = json!(s.tile_rev);
+            }
+            if let Some(setup) = s.map_setup {
+                value["map_bounds"] = json!(shapes::OVERVIEW);
+                value["map_setup"] = json!(setup);
+            }
             value["road_step"] = json!(roads::STEP);
             if let Some(key) = tile
                 && let Some(bits) = s.roads.request(key, fix.position, now)
@@ -675,8 +802,11 @@ impl Map {
                 #[cfg(not(windows))]
                 let readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>> = None;
                 cache.scan_step(now, &reader, base, center, readback);
-                s.map_rev = cache.revision();
-                s.has_tiles = cache.has_tiles();
+                let g = &cache.published;
+                s.tile_rev = g.revision();
+                s.map_rev = s.tile_rev.wrapping_add(cache.icons.revision);
+                s.has_tiles = !g.shapes.is_empty() || g.world.count() > 0;
+                s.map_setup = cache.collecting.then(|| !g.shapes.complete());
             }
         }
         // Sample immediately on both transitions. A read-only revision must

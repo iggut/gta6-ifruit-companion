@@ -3,6 +3,48 @@ package com.gta6.ifruit;
 /** Keep game-world positions separate from capture-relative offsets. */
 final class GpsMapProjection {
     static final int MIN = 150, MAX = 24000;
+    static final float LEGACY_ZOOM_OUT = 19200f;
+
+    // Preserve the original browsing distance, but also let a player at
+    // either edge of the world inspect the opposite coast at close zoom.
+    static float pan(float offset, double player, double low, double high) {
+        double min = Math.min(-12000, low - player);
+        double max = Math.max(12000, high - player);
+        return (float)Math.max(min, Math.min(max, offset));
+    }
+
+    /** Host-supplied map frame, independent of which squares have streamed in.
+     * Its centre stays fixed in the game world even while the player moves. */
+    static final class Bounds {
+        final float west, south, east, north;
+
+        private Bounds(float west, float south, float east, float north) {
+            this.west = west;
+            this.south = south;
+            this.east = east;
+            this.north = north;
+        }
+
+        static Bounds of(double west, double south, double east, double north) {
+            if (!(west >= -25000 && south >= -25000 && east <= 25000 && north <= 25000
+                    && east - west >= MIN && north - south >= MIN)) return null;
+            return new Bounds((float)west, (float)south, (float)east, (float)north);
+        }
+
+        float centerX() { return (west + east) / 2f; }
+        float centerY() { return (south + north) / 2f; }
+
+        // MapView uses metres along the shorter screen axis. Leave a small
+        // horizontal gutter and keep the poles clear of the navigation cards.
+        float fit(int width, int height, float density) {
+            if (width <= 0 || height <= 0) return LEGACY_ZOOM_OUT;
+            float insetY = Math.min(96 * density, height * .18f);
+            float scale = Math.max((east - west) / (.94f * width),
+                    (north - south) / (height - 2 * insetY));
+            return scale * Math.min(width, height);
+        }
+    }
+
     /** Screen-space transform shared by map drawing, hit testing and panning.
      * X is right and Y is down. The host heading is clockwise from north. */
     static final class Course {

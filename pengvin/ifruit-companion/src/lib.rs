@@ -1218,6 +1218,7 @@ impl NativeMod for Companion {
                 "iFruit Companion: phone touch hooks unavailable; companion app falls back to gesture input",
             );
         }
+        self.bridge.gps.start_atlas(self.host);
         if story_call_audio::install_pengvin(self.host) {
             story_call_audio::spawn_forwarder(Arc::clone(&self.bridge));
         }
@@ -1959,6 +1960,7 @@ impl NativeMod for Companion {
         self.bridge.update_phone_focus(false, false);
         self.bridge.camera_active.store(false, Ordering::Relaxed);
         self.bridge.camera.clear_pending();
+        self.bridge.gps.stop_atlas();
         phone_touch::disarm();
         self.bridge.stopping.store(true, Ordering::Relaxed);
         self.phone_view.update(self.host, &self.bridge);

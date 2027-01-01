@@ -243,6 +243,14 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: len(requests) > start + 1)
         assert requests[start + 1] == [-2, 3], requests[start:]
         print("Driving east prioritised the next eastern block over the closer northern block")
+        # A legacy host omits map_bounds. Keep the manual 19.2 km view and
+        # the direct map-download flow exercised above.
+        ui = views()
+        for _ in range(4):
+            tap(ui['gpsOut'])
+            time.sleep(.25)
+        wait_for(lambda: '19.2 km' in views()['gpsScale'].get('text'))
+        assert 'gpsRecenter' not in views()
     finally:
         end.set()
         thread.join(timeout=3)

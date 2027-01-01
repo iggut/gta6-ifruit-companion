@@ -9,6 +9,13 @@ import org.json.JSONObject;
 
 /** The same game coordinates, road path, direct gap and marker at both map sizes. */
 final class GpsRoute {
+    static GpsMapProjection.Bounds bounds(JSONObject value) {
+        JSONArray b = value.optJSONArray("map_bounds");
+        if (b == null || b.length() != 4) return null;
+        for (int i = 0; i < 4; i++) if (!(b.opt(i) instanceof Number)) return null;
+        return GpsMapProjection.Bounds.of(b.optDouble(0), b.optDouble(1), b.optDouble(2), b.optDouble(3));
+    }
+
     static GpsMapProjection.World position(JSONObject value) {
         JSONArray point = value.optJSONArray("world");
         return point != null && point.length() == 2 && point.opt(0) instanceof Number

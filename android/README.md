@@ -1,5 +1,7 @@
 # iFruit Companion — Android App (v1.1.0)
 
+Build 92 adds [Full map](../docs/interactive-gps.md#full-map-on-pengvin) under **Navigation → Map layers**. With the matching PengVIn host, open the game map once, zoom out and pan north to south. The PC keeps the terrain and roads for future sessions without driving through every area.
+
 Build 91 keeps the open map following the player when getting into or out of a vehicle, with or without a waypoint. When the game blocks phone input, the map remains read-only. If position updates stop, the map labels the last known position for up to six seconds and mutes guidance until the next fresh fix.
 
 At wide zoom, the map shows the available roads while terrain loads. Areas without terrain data use a light grid. Install the matching host for continuous navigation, transparent map tiles and [Camera Pro frame recovery](../docs/camera-pro.md).

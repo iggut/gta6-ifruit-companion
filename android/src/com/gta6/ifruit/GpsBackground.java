@@ -7,9 +7,14 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -22,6 +27,7 @@ import java.io.IOException;
 
 /** One explicit download, one in-memory map for this activity, pairing and game process. */
 final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeListener {
+    static final String MAP_SETUP = "Zoom out and pan across the in-game map once";
     interface Markers { void draw(Canvas canvas, float metresPerPixel); }
 
     private final View anchor;
@@ -140,7 +146,39 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         Toast.makeText(context, text, Toast.LENGTH_LONG).show();
     }
 
-    void show() {
+    void show(Runnable fullMap, boolean setup) {
+        // Older hosts provide only the original single-image workflow.
+        if (fullMap == null) {
+            imageOptions();
+            return;
+        }
+        Dialog options = new Dialog(context, android.R.style.Theme_Material_Dialog_NoActionBar);
+        options.setContentView(R.layout.gps_layers);
+        options.setCanceledOnTouchOutside(true);
+        options.findViewById(R.id.gpsLayersDone).setOnClickListener(v -> options.dismiss());
+        TextView hint = options.findViewById(R.id.gpsFullMapHint);
+        if (setup) hint.setText(MAP_SETUP);
+        options.findViewById(R.id.gpsFullMap).setOnClickListener(v -> {
+            options.dismiss();
+            fullMap.run();
+        });
+        TextView still = options.findViewById(R.id.gpsStillMap);
+        if (saved != null) still.setText("Saved map");
+        still.setOnClickListener(v -> {
+            options.dismiss();
+            imageOptions();
+        });
+        Window window = options.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        window.setDimAmount(.32f);
+        int width = Math.round(460 * context.getResources().getDisplayMetrics().density);
+        window.setLayout(Math.min(width, anchor.getRootView().getWidth()), ViewGroup.LayoutParams.WRAP_CONTENT);
+        own(options);
+        options.show();
+    }
+
+    private void imageOptions() {
         if (saved == null) {
             confirmDownload();
             return;

@@ -10,7 +10,7 @@ use super::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 pub(super) const SIDE: usize = 256;
@@ -110,7 +110,8 @@ pub(super) fn tile_area((z, x, y): TileKey) -> Area {
 }
 
 pub(super) fn valid_key(z: i32, x: i32, y: i32) -> bool {
-    (MIN_ZOOM..=MAX_ZOOM).contains(&z) && x.abs() <= MAX_TILE_COORD && y.abs() <= MAX_TILE_COORD
+    let coords = -MAX_TILE_COORD..=MAX_TILE_COORD;
+    (MIN_ZOOM..=MAX_ZOOM).contains(&z) && coords.contains(&x) && coords.contains(&y)
 }
 
 fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[(Road, Area)]) -> Vec<u8> {
@@ -279,27 +280,64 @@ fn missing_road_areas(area: Area, shapes: &Shapes) -> Vec<Area> {
     missing
 }
 
+struct CachedTile {
+    revision: u64,
+    key: TileKey,
+    png: OnceLock<Option<Vec<u8>>>,
+}
+
 #[derive(Default)]
 pub(super) struct TileCache {
-    entries: HashMap<(u64, TileKey), Vec<u8>>,
-    order: VecDeque<(u64, TileKey)>,
+    recent: Mutex<VecDeque<Arc<CachedTile>>>,
 }
 
 impl TileCache {
     pub(super) fn render(
-        &mut self,
+        &self,
         rev: u64,
         key: TileKey,
         shapes: &Shapes,
         world: &World,
     ) -> Option<Vec<u8>> {
+        self.get_or_render(rev, key, || Self::rasterize(key, shapes, world))
+    }
+
+    fn get_or_render(
+        &self,
+        rev: u64,
+        key: TileKey,
+        rasterize: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
         if !valid_key(key.0, key.1, key.2) {
             return None;
         }
-        let cache_key = (rev, key);
-        if let Some(png) = self.entries.get(&cache_key) {
-            return Some(png.clone());
-        }
+        // Reserve one slot per revision and tile. Only identical requests wait
+        // for each other during rasterization, PNG compression or copying.
+        let tile = {
+            let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+            let tile = recent
+                .iter()
+                .position(|t| t.revision == rev && t.key == key)
+                .and_then(|i| recent.remove(i))
+                .unwrap_or_else(|| {
+                    Arc::new(CachedTile {
+                        revision: rev,
+                        key,
+                        png: OnceLock::new(),
+                    })
+                });
+            if recent.len() >= LRU_LIMIT {
+                recent.pop_front();
+            }
+            recent.push_back(Arc::clone(&tile));
+            tile
+        };
+        tile.png
+            .get_or_init(|| rasterize().filter(|bytes| bytes.len() <= MAX_PNG_BYTES))
+            .clone()
+    }
+
+    fn rasterize(key: TileKey, shapes: &Shapes, world: &World) -> Option<Vec<u8>> {
         let area = tile_area(key);
         let sq = shapes.within(area);
         let mut fallback_roads = Vec::new();
@@ -328,24 +366,115 @@ impl TileCache {
         if !rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0) {
             return None;
         }
-        let png = encode_png(SIDE as u32, SIDE as u32, &rgba)?;
-        if png.len() > MAX_PNG_BYTES {
-            return None;
-        }
-        if self.order.len() >= LRU_LIMIT
-            && let Some(old) = self.order.pop_front()
-        {
-            self.entries.remove(&old);
-        }
-        self.order.push_back(cache_key);
-        self.entries.insert(cache_key, png.clone());
-        Some(png)
+        encode_png(SIDE as u32, SIDE as u32, &rgba)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_bounds_include_edges_and_reject_extreme_coordinates() {
+        assert!(valid_key(MIN_ZOOM, MAX_TILE_COORD, -MAX_TILE_COORD));
+        assert!(valid_key(MAX_ZOOM, -MAX_TILE_COORD, MAX_TILE_COORD));
+        assert!(!valid_key(0, i32::MIN, 0));
+        assert!(!valid_key(0, 0, i32::MIN));
+        assert!(!valid_key(0, i32::MAX, 0));
+        assert!(!valid_key(0, 0, i32::MAX));
+    }
+
+    #[test]
+    fn overlapping_requests_share_one_render_without_blocking_other_tiles_or_revisions() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let cache = TileCache::default();
+        let key = (0, 0, 0);
+        let (started, wait_started) = mpsc::channel();
+        let (resume, wait_resume) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cache.get_or_render(1, key, move || {
+                    started.send(()).unwrap();
+                    wait_resume.recv_timeout(timeout).unwrap();
+                    Some(vec![1])
+                })
+            });
+            wait_started.recv_timeout(timeout).unwrap();
+            let duplicate = scope.spawn(|| cache.get_or_render(1, key, || panic!("duplicate")));
+            assert_eq!(
+                cache.get_or_render(1, (0, 1, 0), || Some(vec![2])),
+                Some(vec![2])
+            );
+            assert_eq!(cache.get_or_render(2, key, || Some(vec![3])), Some(vec![3]));
+            resume.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), Some(vec![1]));
+            assert_eq!(duplicate.join().unwrap(), Some(vec![1]));
+        });
+        assert_eq!(
+            cache.get_or_render(2, key, || unreachable!()),
+            Some(vec![3])
+        );
+        assert_eq!(cache.recent.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn repeated_hits_keep_the_lru_bounded_without_evicting_other_tiles() {
+        let cache = TileCache::default();
+        let key = |x| (0, x, 0);
+        for x in 0..LRU_LIMIT as i32 {
+            cache.get_or_render(1, key(x), || Some(vec![x as u8]));
+        }
+        for _ in 0..LRU_LIMIT {
+            assert_eq!(
+                cache.get_or_render(1, key(0), || unreachable!()),
+                Some(vec![0])
+            );
+        }
+        assert_eq!(
+            cache.get_or_render(1, key(1), || unreachable!()),
+            Some(vec![1])
+        );
+        cache.get_or_render(1, key(-1), || Some(vec![99]));
+        assert_eq!(cache.recent.lock().unwrap().len(), LRU_LIMIT);
+        assert_eq!(
+            cache.get_or_render(1, key(2), || Some(vec![55])),
+            Some(vec![55])
+        );
+    }
+
+    #[test]
+    fn png_limit_is_enforced_before_caching() {
+        let cache = TileCache::default();
+        let key = (0, 0, 0);
+        assert_eq!(
+            cache.get_or_render(1, key, || Some(vec![0; MAX_PNG_BYTES + 1])),
+            None
+        );
+        assert_eq!(cache.get_or_render(1, key, || unreachable!()), None);
+        assert_eq!(
+            cache
+                .get_or_render(2, key, || Some(vec![0; MAX_PNG_BYTES]))
+                .unwrap()
+                .len(),
+            MAX_PNG_BYTES
+        );
+    }
+
+    #[test]
+    fn newer_geometry_replaces_the_previous_revision_of_a_tile() {
+        let key = (0, 0, 0);
+        let mut shapes = Shapes::default();
+        let world = World::default();
+        let cache = TileCache::default();
+        let square = |height| shapes::tests::flat([-512., -512., -256., -256.], height, 5);
+        assert!(shapes.take(shapes::LAND, 266, 0x20000, Some(vec![square(1.)])));
+        let land = cache.render(1, key, &shapes, &world).unwrap();
+        assert!(shapes.take(shapes::BUILDINGS, 266, 0x30000, Some(vec![square(8.)])));
+        let buildings = cache.render(2, key, &shapes, &world).unwrap();
+        assert_ne!(land, buildings);
+    }
 
     #[test]
     fn streamed_terrain_has_transparent_gaps_and_clean_road_edges() {
@@ -385,7 +514,7 @@ mod tests {
             shapes::tests::flat([350., 350., 500., 500.], 1., 5),
         ];
         assert!(shapes.take(shapes::LAND, 266, 0x20000, Some(islands)));
-        let mut cache = TileCache::default();
+        let cache = TileCache::default();
         assert!(
             cache
                 .render(1, (0, 1, 1), &shapes, &World::default())
@@ -426,7 +555,7 @@ mod tests {
         let world = World::default();
         let sq = shapes.within(tile_area((0, 5, 0)));
         assert!(!sq.is_empty());
-        let mut cache = TileCache::default();
+        let cache = TileCache::default();
         // Square 267 middle is around (1536, 512) -> tile (z=0, x=6, y=2) spans [1536,1792]x[512,768]
         let area = shapes::place(267);
         let cx = ((area[0] + area[2]) / 2. / 256.).floor() as i32;

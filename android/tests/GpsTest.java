@@ -65,6 +65,21 @@ public final class GpsTest {
         check(Float.isNaN(layout.place(0, 150, 50, 9))); // car sits below centre
         check(Float.isNaN(layout.place(0, -325, 50, 9))); // guidance card
 
+        // A crowded overview keeps the original coordinates, reserves only
+        // visible dots, and scales the separation with display density.
+        for (float unit : new float[]{1, 3}) {
+            layout.reset(200 * unit, 400 * unit, unit, -80 * unit, 25 * unit);
+            check(!layout.landmark(-70 * unit, 25 * unit)); // player
+            check(!layout.landmark(160 * unit, 20 * unit)); // zoom controls
+            check(!layout.landmark(0, -350 * unit)); // guidance card
+            check(layout.landmark(0, 0));
+            check(!layout.landmark(0, 0));
+            check(!layout.landmark(8 * unit, 0));
+            check(layout.landmark(16 * unit, 0));
+            layout.reset(200 * unit, 400 * unit, unit, -80 * unit, 25 * unit);
+            check(layout.landmark(8 * unit, 0)); // new view
+        }
+
         // Densest permitted scene still has space for six names next to large icons.
         layout.reset(400, 600, 1);
         layout.dot(220, 210, 10);
