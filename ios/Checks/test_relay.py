@@ -67,7 +67,7 @@ def main():
         folder = Path(temp)
         exe = folder / "ios-probe"
         subprocess.run(["swiftc", "-parse-as-library", IOS / "Sources/Protocol.swift",
-                        IOS / "Checks/RelayProbe.swift", "-o", exe], check=True)
+                        IOS / "Sources/StoryCallAudio.swift", IOS / "Checks/RelayProbe.swift", "-o", exe], check=True)
         config = folder / "fixture.json"
         config.write_text('{"token":"fixture-0123456789","pin":"0123"}')
         command = [SETUP["RELEASE"] / "ifruit-relay-linux-x86_64", "--managed", "--address",

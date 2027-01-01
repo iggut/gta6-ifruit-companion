@@ -16,7 +16,7 @@ cat >"$work/AndroidManifest.xml" <<'XML'
 XML
 "$tools/aapt2" link -o "$work/base.apk" -I "$platform" --manifest "$work/AndroidManifest.xml" \
     --min-sdk-version 36 --target-sdk-version 34
-javac --release 11 -cp "$platform" -d "$work/classes" CallOutputCheck.java ../StoryCallOutput.java
+javac --release 11 -cp "$platform" -d "$work/classes" CallOutputCheck.java ../../src/com/gta6/ifruit/StoryCallOutput.java
 jar cf "$work/test.jar" -C "$work/classes" .
 "$tools/d8" --lib "$platform" --min-api 36 --output "$work/dex" "$work/test.jar"
 (cd "$work/dex" && zip -q ../base.apk classes.dex)

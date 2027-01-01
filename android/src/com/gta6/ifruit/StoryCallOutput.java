@@ -6,16 +6,20 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.Build;
 import android.os.SystemClock;
+import java.lang.reflect.Method;
 import java.io.IOException;
 import java.util.List;
 
-/** One live call, owned by one playback worker. No capture or system volume changes. */
+/** One live story call audio output, owned by one playback worker. No capture or volume changes. */
 final class StoryCallOutput implements AutoCloseable {
     private final AudioManager manager;
     private final int rate;
     private AudioTrack track;
+    private Method routedDevices;
     private int outputId;
+    private int routedDeviceType;
 
     StoryCallOutput(Context context, int rate) {
         manager = context.getSystemService(AudioManager.class);
@@ -23,8 +27,11 @@ final class StoryCallOutput implements AutoCloseable {
         this.rate = rate;
     }
 
+    int routedDeviceType() { return routedDeviceType; }
+
     void select(boolean speaker) throws IOException {
         close();
+        if (manager == null) throw new IOException("No audio service");
         if (manager.getMode() != AudioManager.MODE_NORMAL) throw new IOException("Phone busy");
         int type = speaker ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
         for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
@@ -43,15 +50,22 @@ final class StoryCallOutput implements AutoCloseable {
                     .setTransferMode(AudioTrack.MODE_STREAM).build();
             boolean ready = false;
             try {
+                // The project builds against SDK 35. Android 16 can report
+                // simultaneous destinations. Refuse duplicated voice output.
+                if (Build.VERSION.SDK_INT >= 36) {
+                    try { routedDevices = AudioTrack.class.getMethod("getRoutedDevices"); }
+                    catch (NoSuchMethodException e) { throw new IOException("Cannot verify output", e); }
+                }
                 if (!track.setPreferredDevice(device)) throw new IOException("Route refused");
                 track.play();
                 // Prime silently. A preference alone does not establish the actual route.
                 short[] silence = new short[rate / 100];
                 long deadline = SystemClock.elapsedRealtime() + 1200;
-                while (SystemClock.elapsedRealtime() < deadline) {
+                while (!Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() < deadline) {
                     int n = track.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
                     if (n < 0) throw new IOException("Cannot prime output");
                     if (track.getPlaybackHeadPosition() > 0 && routed()) {
+                        routedDeviceType = type;
                         ready = true;
                         return;
                     }
@@ -66,9 +80,18 @@ final class StoryCallOutput implements AutoCloseable {
     }
 
     private boolean routed() {
-        if (track == null || manager.getMode() != AudioManager.MODE_NORMAL) return false;
-        List<AudioDeviceInfo> devices = track.getRoutedDevices();
-        return devices.size() == 1 && devices.get(0).getId() == outputId;
+        if (track == null || manager == null || manager.getMode() != AudioManager.MODE_NORMAL) return false;
+        if (routedDevices != null) {
+            try {
+                List<?> devices = (List<?>) routedDevices.invoke(track);
+                return devices != null && devices.size() == 1
+                        && ((AudioDeviceInfo) devices.get(0)).getId() == outputId;
+            } catch (ReflectiveOperationException e) {
+                return false;
+            }
+        }
+        AudioDeviceInfo device = track.getRoutedDevice();
+        return device != null && device.getId() == outputId;
     }
 
     void write(short[] pcm) throws IOException {
@@ -80,6 +103,7 @@ final class StoryCallOutput implements AutoCloseable {
     }
 
     @Override public void close() {
+        routedDeviceType = 0;
         if (track == null) return;
         AudioTrack old = track;
         track = null;

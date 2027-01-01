@@ -31,7 +31,7 @@ struct RootView: View {
     @State private var cameraZoom = CameraZoom()
     private var cameraGuide: CameraGuide { CameraGuide(rawValue: cameraGuideRaw) ?? .none }
     private var immersiveActive: Bool {
-        immersivePhone && model.phoneCall == nil && model.frame != nil && model.status?.phone_visible == true
+        immersivePhone && model.phoneCall == nil && model.storyCall == nil && model.frame != nil && model.status?.phone_visible == true
     }
     var body: some View {
         VStack(spacing:immersiveActive ? 0 : 12){
@@ -40,11 +40,13 @@ struct RootView: View {
                 Spacer();Circle().fill(model.ready ? .green : .orange).frame(width:8,height:8)
                 Button { setup=true } label:{Image(systemName:"gearshape").font(.title2).padding(10)}.accessibilityLabel("Settings")
             }.padding(.horizontal,18) }
-            if let notice=model.notice, model.phoneCall==nil { HStack{Image(systemName:notice.kind=="call" || notice.kind=="ring" ? "phone.fill":"message.fill");VStack(alignment:.leading){Text(notice.name).font(.headline);Text(notice.body ?? "Incoming call").font(.caption).lineLimit(2)};Spacer();Button {model.notice=nil} label:{Image(systemName:"xmark.circle.fill")}}.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal) }
+            if let notice=model.notice, model.phoneCall==nil, model.storyCall == nil { HStack{Image(systemName:notice.kind=="call" || notice.kind=="ring" ? "phone.fill":"message.fill");VStack(alignment:.leading){Text(notice.name).font(.headline);Text(notice.body ?? "Incoming call").font(.caption).lineLimit(2)};Spacer();Button {model.notice=nil} label:{Image(systemName:"xmark.circle.fill")}}.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal) }
             GeometryReader { geo in
                 ZStack {
                     RoundedRectangle(cornerRadius:immersiveActive ? 0 : 25).fill(Color(white:0.065))
-                    if let call=model.phoneCall {
+                    if let sc=model.storyCall, model.storyCallEnabled {
+                        StoryCallView(call: sc)
+                    } else if let call=model.phoneCall {
                         VStack(spacing:24) {
                             Image(systemName:call.phase == .ringing ? "phone.waveform.fill" : "phone.fill").font(.system(size:52)).foregroundStyle(.cyan)
                             Text(call.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
@@ -99,7 +101,7 @@ struct RootView: View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }.padding(.horizontal,immersiveActive ? 0 : 12)
-            if !immersiveActive { controlPanel }
+            if !immersiveActive && model.storyCall == nil { controlPanel }
         }
         .padding(.vertical,immersiveActive ? 0 : 8)
         .background(Color.black.ignoresSafeArea())
@@ -316,6 +318,9 @@ struct RootView: View {
                         }
                     }
                     Toggle("Sounds and ringtones", isOn: $model.soundEnabled)
+                    Toggle("Story calls on iPhone", isOn: $model.storyCallEnabled)
+                    Toggle("Start calls on speakerphone", isOn: $model.storyCallSpeakerDefault)
+                        .disabled(!model.storyCallEnabled)
                     Toggle("Vibration", isOn: $model.vibrationEnabled)
                     Text("Calls and notifications are active while iFruit is open. Pairing credentials stay in this iPhone’s Keychain.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -335,6 +340,93 @@ struct RootView: View {
             }
             .interactiveDismissDisabled(model.busy)
         }
+        .overlay {
+            if let call = model.storyCall, call.isRinging {
+                StoryCallView(call: call).background(Color.black.ignoresSafeArea())
+            }
+        }
+    }
+}
+
+private struct StoryCallView: View {
+    @EnvironmentObject var model: Companion
+    let call: StoryCall
+
+    private var route: String {
+        if call.onOtherPhone { return "On another phone" }
+        if model.storyCallOnPhone, let output = model.storyOutput { return output.rawValue }
+        return model.storyPending ? "Connecting…" : "Playing on PC"
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let compact = geo.size.height < 420
+            ScrollView {
+                VStack(spacing: compact ? 12 : 24) {
+                    Text(call.isRinging ? "Incoming story call" : "Story call")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.cyan)
+                    if !compact {
+                        Group {
+                            if let image = model.storyCallPortrait {
+                                Image(uiImage: image).resizable().scaledToFill()
+                            } else {
+                                Image(systemName: call.isRinging ? "phone.waveform.fill" : "phone.fill")
+                                    .font(.system(size: 52)).foregroundStyle(.cyan)
+                            }
+                        }
+                        .frame(width: 132, height: 132)
+                        .background(Color.cyan.opacity(0.18), in: Circle()).clipShape(Circle())
+                        .accessibilityHidden(true)
+                    }
+                    Text(call.name).font(.largeTitle.bold()).multilineTextAlignment(.center).lineLimit(2)
+                    if call.isConnected {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let seconds = model.storyCallElapsedSeconds()
+                            Text(String(format: "%02d:%02d · %@", seconds / 60, seconds % 60, route))
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(model.storyPending ? "Waiting for the game…" : "Answer on this iPhone")
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error = model.storyError {
+                        Text(error).font(.callout).multilineTextAlignment(.center).foregroundStyle(.orange)
+                    }
+                    HStack(spacing: 24) {
+                        if call.isRinging {
+                            control("Decline", "phone.down.fill", .red) { model.storyCallAction(.decline, for: call) }
+                                .disabled(!call.allows(.decline))
+                            control("Answer", "phone.fill", .green) { model.storyCallAction(.answer, for: call) }
+                                .disabled(!call.allows(.answer))
+                        } else if !call.onOtherPhone {
+                            if model.storyCallOnPhone {
+                                control("Speaker", "speaker.wave.3.fill", model.storyCallSpeaker ? .green : Color(white: 0.22)) {
+                                    model.toggleStoryCallSpeaker(for: call)
+                                }.accessibilityValue(model.storyCallSpeaker ? "On" : "Off")
+                            }
+                            control(model.storyCallOnPhone ? "PC audio" : "iPhone",
+                                    model.storyCallOnPhone ? "desktopcomputer" : "iphone", Color(white: 0.22)) {
+                                model.toggleStoryCallPcAudio(for: call)
+                            }
+                            control("End", "phone.down.fill", .red) { model.storyCallAction(.hangup, for: call) }
+                                .disabled(!call.allows(.hangup))
+                        }
+                    }.disabled(model.storyPending)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private func control(_ label: String, _ icon: String, _ color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.title2).frame(width: 64, height: 64)
+                    .background(color, in: Circle())
+                Text(label).font(.caption)
+            }.foregroundStyle(.white)
+        }.buttonStyle(.plain)
     }
 }
 

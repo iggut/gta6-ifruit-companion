@@ -28,7 +28,25 @@ import UIKit
     @Published var connected = false
     @Published var notice: Status.Notice?
     @Published private(set) var phoneCall: PhoneCall?
+    @Published private(set) var storyCall: StoryCall?
+    @Published private(set) var storyCallPortrait: UIImage?
+    @Published private(set) var storyOutput: StoryCallAudioPlayer.Output?
+    @Published private(set) var storyError: String?
+    @Published private var storyRequest: StoryCallRequest?
+    var storyPending: Bool { storyRequest != nil }
+    var storyCallOnPhone: Bool { storyOutput != nil && storyCall?.audio_owned == true }
+    var storyCallSpeaker: Bool { storyOutput == .speaker }
     @Published private(set) var callPending = false
+    @Published var storyCallEnabled = UserDefaults.standard.object(forKey:"storyCallEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(storyCallEnabled, forKey:"storyCallEnabled")
+            pushStoryCallReady()
+            if !storyCallEnabled { stopStoryCall() }
+        }
+    }
+    @Published var storyCallSpeakerDefault = UserDefaults.standard.object(forKey:"storyCallSpeakerDefault") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(storyCallSpeakerDefault, forKey:"storyCallSpeakerDefault") }
+    }
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"phoneSounds") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEnabled,forKey:"phoneSounds"); if !soundEnabled { phoneAudio.stop() } }
     }
@@ -41,6 +59,14 @@ import UIKit
     private var pendingCallID: Int?
     private var videoID = UUID()
     private let phoneAudio = PhoneAudio()
+    private var storyReady = false
+    private var storyPlayer: StoryCallAudioPlayer?
+    private var storyPlayerID = UUID()
+    private var storyLease: StoryAudioLease?
+    private var storyWatch: Task<Void, Never>?
+    private var storyPortraitTask: Task<Void, Never>?
+    private var storyExpires: TimeInterval = 0
+    private var storyCallConnectedAt: TimeInterval = 0
     private var api: API?
     private var socket: URLSessionWebSocketTask?
     private var socketSession: URLSession?
@@ -142,6 +168,8 @@ import UIKit
             if !fromSocket && foreground && vibrationEnabled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         } else if s.notice == nil { notice=nil }
         if fromSocket {
+            pushStoryCallReady()
+            handleStoryCallStatus(s.story_call)
             let previous=phoneCall
             tracker.update(foreground && s.game_hooked==true && s.standby_notices==true && s.viewer==false && s.ws==true ? prompt : nil,now:lastStatus)
             phoneCall=tracker.live(now:lastStatus)
@@ -153,7 +181,7 @@ import UIKit
         }
         // A standby WebSocket must not create an MJPEG viewer: the host only
         // exposes call prompts when nobody owns the live stream.
-        if s.phone_visible != true || s.stowing==true || s.call_handoff==true || phoneCall != nil || lifecycle.handoff.waiting {
+        if s.phone_visible != true || s.stowing==true || s.call_handoff==true || phoneCall != nil || storyCall != nil || lifecycle.handoff.waiting {
             stopVideo()
         } else if socketReady, foreground, video==nil, let p=pairing {
             openVideo(p,id:connectionID)
@@ -178,7 +206,7 @@ import UIKit
     }
     func callAction(_ action:PhoneCall.Action) {
         let now=ProcessInfo.processInfo.systemUptime
-        guard foreground,socketReady,video==nil,status?.viewer==false,
+        guard foreground,socketReady,storyCall==nil,video==nil,status?.viewer==false,
               let prompt=tracker.live(now:now),pendingCallID != prompt.id,
               let task=socket,let json=prompt.command(action) else{return}
         pendingCallID=prompt.id;callPending=true
@@ -186,7 +214,7 @@ import UIKit
         inputTask=Task { [weak self] in
             await previous?.value
             guard let self,!Task.isCancelled,self.connectionID==id,self.socket===task,self.socketReady,
-                  self.foreground,self.video==nil,self.status?.viewer==false,
+                  self.foreground,self.storyCall==nil,self.video==nil,self.status?.viewer==false,
                   let live=self.tracker.live(now:ProcessInfo.processInfo.systemUptime),
                   live.id==prompt.id,live.revision==prompt.revision,live.phase==prompt.phase else {
                 if let self,self.connectionID==id,self.pendingCallID==prompt.id { self.pendingCallID=nil;self.callPending=false };return
@@ -207,6 +235,13 @@ import UIKit
                     while !Task.isCancelled {
                         let m=try await task.receive()
                         guard let self,self.connectionID==id,self.socket===task else{return}
+                        if case .data(let raw) = m {
+                            if self.storyLease != nil, let pkt = StoryCallAudioPacket.parse(raw),
+                               self.storyLease?.accepts(pkt) == true {
+                                self.storyPlayer?.enqueue(pkt)
+                            }
+                            continue
+                        }
                         guard case .string(let value)=m,let data=value.data(using:.utf8),
                               let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{continue}
                         if json["t"] as? String == "status" {
@@ -218,12 +253,16 @@ import UIKit
                             self.socketReady=true
                             self.applyStatus(s,call:prompt,fromSocket:true)
                         } else if json["t"] as? String == "phone_sound" {
-                            if let sound=try? JSONDecoder().decode(PhoneSound.self,from:data) {
+                            if self.storyCall == nil, let sound=try? JSONDecoder().decode(PhoneSound.self,from:data) {
                                 self.phoneAudio.play(sound,active:self.foreground,standby:self.video==nil && self.phoneCall==nil && !self.lifecycle.handoff.waiting,audio:self.soundEnabled,haptics:self.vibrationEnabled)
                             }
                         } else if json["t"] as? String == "phone_ring_stop" {
                             if let ringID=json["id"] as? Int { self.phoneAudio.stopRing(ringID) }
                         } else if json["t"] as? String == "error" {
+                            if json["command"] as? String == "story_call" {
+                                self.storyCommandRejected(reason: json["error"] as? String)
+                                continue
+                            }
                             self.message="The game declined that input.";if json["command"] as? String == "phone_call" { self.callPending=false;self.pendingCallID=nil }
                             self.cancelContact()
                         }
@@ -237,6 +276,8 @@ import UIKit
     }
     private func closeSocket(){
         if gestureRoute != nil {gestureBlocked=true}; contact=nil;cameraDrag=nil;socketReady=false
+        storyReady = false
+        stopStoryCall()
         tracker=CallTracker();phoneCall=nil;callPending=false;pendingCallID=nil;phoneAudio.stop();stopVideo()
         socketReader?.cancel();socketReader=nil
         inputTask?.cancel();inputTask=nil
@@ -244,7 +285,7 @@ import UIKit
         socketSession?.invalidateAndCancel();socketSession=nil
     }
     var ready: Bool {
-        guard foreground,phoneCall==nil,socketReady,let s=status,let f=frame,s.ready,s.route==f.route else{return false}
+        guard foreground,storyCall==nil,phoneCall==nil,socketReady,let s=status,let f=frame,s.ready,s.route==f.route else{return false}
         let now=ProcessInfo.processInfo.systemUptime
         return now-lastStatus<2.0 && now-f.stamp<1.8
     }
@@ -263,6 +304,7 @@ import UIKit
             await previous?.value
             guard !Task.isCancelled,let self,self.foreground,self.connectionID==id,self.socket===task,self.socketReady else{return}
             if values["cancel"] != "1" {
+                guard self.storyCall == nil else { return }
                 guard ProcessInfo.processInfo.systemUptime-sentAt<0.7 else{self.closeSocket();return}
                 if let route, !self.ready || self.status?.route != route { self.closeSocket();return }
             }
@@ -271,7 +313,7 @@ import UIKit
     }
     var awaitingResume: Bool { lifecycle.handoff.waiting && status?.phone_visible == true }
     var canWake: Bool {
-        guard foreground, connected, socketReady, let s = status, s.game_hooked == true, phoneCall == nil,
+        guard foreground, connected, socketReady, let s = status, s.game_hooked == true, phoneCall == nil, storyCall == nil,
               ProcessInfo.processInfo.systemUptime - lastStatus < 2 else { return false }
         return !lifecycle.handoff.waiting || lifecycle.handoff.canResume(s)
     }
@@ -280,7 +322,7 @@ import UIKit
         lifecycle.handoff = CallHandoff()
         if s.phone_visible == true { applyStatus(s,call:nil,fromSocket:false) } else { call("/api/unlock",[:]) }
     }
-    func stow(){ guard phoneCall==nil else{return};cancelContact();call("/api/lock",[:]);stopVideo() }
+    func stow(){ guard storyCall==nil,phoneCall==nil else{return};cancelContact();call("/api/lock",[:]);stopVideo() }
     func disconnect(){
         lifecycle.disconnect()
         suspendTransport()
@@ -347,6 +389,231 @@ import UIKit
             Task{ try? await Task.sleep(nanoseconds:100_000_000);waitingInput=false }
         }
     }
+
+    private func pushStoryCallReady() {
+        let enabled = foreground && socketReady && storyCallEnabled && status?.story_call_audio_supported == true
+        guard enabled != storyReady else { return }
+        storyReady = enabled
+        // Wait for the host's advertised capability. Older hosts never see an unknown command.
+        sendStoryCallJSON(#"{"t":"story_call","action":"ready","enabled":\#(enabled)}"#)
+    }
+
+    private func sendStoryCallJSON(_ json: String?, scopedTo call: StoryCall? = nil, playerID: UUID? = nil) {
+        guard let json, let task = socket, socketReady else { return }
+        let previous = inputTask
+        let sentAt = ProcessInfo.processInfo.systemUptime
+        inputTask = Task { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled, self.socket === task, self.socketReady else { return }
+            if let playerID, self.storyPlayerID != playerID { return }
+            if let call {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard self.storyReady, self.storyCall?.id == call.id, self.storyCall?.phase == call.phase,
+                      now < self.storyExpires, now - sentAt < 0.7 else { return }
+            }
+            do { try await task.send(.string(json)) }
+            catch { if self.socket === task { self.closeSocket() } }
+        }
+    }
+
+    private func handleStoryCallStatus(_ next: StoryCall?) {
+        guard storyReady, let next, next.valid, next.audio_ready == true else {
+            if storyCall != nil { stopStoryCall() }
+            return
+        }
+        if storyCall?.id != next.id { stopStoryCall() }
+        let previous = storyCall
+        if let previous, next.revision < previous.revision || (previous.isConnected && next.isRinging) { return }
+        storyCall = next
+        storyExpires = lastStatus + Double(next.remaining_ms) / 1000
+        if previous == nil {
+            if next.isRinging { phoneAudio.startStoryRing(audio: soundEnabled, haptics: vibrationEnabled) }
+            storyWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.checkStoryCall(now: ProcessInfo.processInfo.systemUptime)
+                }
+            }
+        }
+        if next.validIcon != previous?.validIcon {
+            storyPortraitTask?.cancel()
+            storyCallPortrait = nil
+            if let key = next.validIcon, let api {
+                storyPortraitTask = Task { [weak self] in
+                    guard let image = try? await api.portrait(key: key), !Task.isCancelled,
+                          let self, self.storyCall?.id == next.id, self.storyCall?.validIcon == key else { return }
+                    self.storyCallPortrait = image
+                }
+            }
+        }
+        // A fresh ringing status can arrive after Answer. Keep the prewarmed player
+        // until the game confirms a connection, rejects it or the prompt expires.
+        guard next.isConnected else { return }
+        if previous?.isConnected != true {
+            phoneAudio.stopStoryRing()
+            storyCallConnectedAt = lastStatus - Double(next.elapsed_s ?? 0)
+            storyError = nil
+            if next.audio_owned == true || storyPlayer == nil {
+                storyRequest = nil
+            } else {
+                // The game can report the new phase one tick before the audio owner.
+                storyRequest = StoryCallRequest(.audio, call: next, now: lastStatus)
+            }
+        }
+        if next.onOtherPhone || (storyLease != nil && next.audio_owned != true) {
+            storyRequest = nil
+            stopStoryPlayback()
+        } else if storyLease == nil, let lease = StoryAudioLease(call: next, requested: storyOutput != nil, now: lastStatus) {
+            storyLease = lease
+            storyRequest = nil
+        }
+    }
+
+    private func checkStoryCall(now: TimeInterval) {
+        guard let call = storyCall else { return }
+        guard now < storyExpires else { closeSocket(); return }
+        switch storyRequest?.timeout(now: now) {
+        case .end:
+            retryStoryEnd()
+        case .audio:
+            if call.isConnected && call.audio_owned != true {
+                stopStoryPlayback()
+                storyRequest = nil
+            } else {
+                releaseStoryAudio()
+                failStoryAction("No response from the game. Try again.")
+            }
+        case nil: break
+        }
+        // Even a rejected or timed-out hangup must keep acknowledging playback.
+        if let action = storyLease?.tick(now: now) {
+            if action == .release {
+                releaseStoryAudio()
+                storyError = "Playback stopped. Audio returned to the PC."
+            } else {
+                sendStoryCallJSON(call.audioCommand(action), scopedTo: call, playerID: storyPlayerID)
+            }
+        }
+    }
+
+    func storyCallElapsedSeconds() -> Int {
+        max(0, Int(ProcessInfo.processInfo.systemUptime - storyCallConnectedAt))
+    }
+
+    func storyCallAction(_ action: StoryCall.Action, for expected: StoryCall) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !storyPending, storyReady, now < storyExpires, let call = storyCall,
+              call.matches(expected), let command = call.command(action) else { return }
+        storyError = nil
+        if action == .answer {
+            prepareStoryAudio(for: call)
+        } else {
+            storyRequest = StoryCallRequest(.end, call: call, now: now)
+            sendStoryCallJSON(command, scopedTo: call)
+        }
+    }
+
+    private func prepareStoryAudio(for requested: StoryCall) {
+        phoneAudio.stop()
+        storyRequest = StoryCallRequest(.audio, call: requested, now: ProcessInfo.processInfo.systemUptime)
+        let token = UUID()
+        storyPlayerID = token
+        let player = StoryCallAudioPlayer { [weak self] event in
+            guard let self, self.storyPlayerID == token, let call = self.storyCall,
+                  call.id == requested.id else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            switch event {
+            case .ready(let output):
+                let command = requested.isRinging ? call.command(.answer) : call.audioCommand(.claim)
+                guard now < self.storyExpires, self.storyRequest?.kind == .audio, let command else { self.stopStoryPlayback(); return }
+                self.updateStoryOutput(output)
+                self.sendStoryCallJSON(command, scopedTo: call, playerID: token)
+            case .route(let output):
+                self.updateStoryOutput(output)
+            case .played:
+                self.storyLease?.played(now: now)
+            case .failed:
+                self.releaseStoryAudio()
+                self.failStoryAction("iPhone audio unavailable. Try again.")
+            }
+        }
+        storyPlayer = player
+        player.start(speaker: storyCallSpeakerDefault)
+    }
+
+    private func updateStoryOutput(_ output: StoryCallAudioPlayer.Output) {
+        storyOutput = output
+        UIDevice.current.isProximityMonitoringEnabled = output == .receiver
+    }
+
+    func toggleStoryCallSpeaker(for expected: StoryCall) {
+        guard storyCallOnPhone, !storyPending, storyCall?.matches(expected) == true else { return }
+        storyPlayer?.setSpeaker(!storyCallSpeaker)
+    }
+
+    func toggleStoryCallPcAudio(for expected: StoryCall) {
+        guard let call = storyCall, call.matches(expected), call.isConnected, !call.onOtherPhone, !storyPending,
+              ProcessInfo.processInfo.systemUptime < storyExpires else { return }
+        storyError = nil
+        if storyCallOnPhone { releaseStoryAudio() }
+        else if call.audioCommand(.claim) != nil { prepareStoryAudio(for: call) }
+    }
+
+    private func releaseStoryAudio() {
+        if let call = storyCall, storyPlayer != nil {
+            sendStoryCallJSON(call.audioCommand(.release), scopedTo: call)
+        }
+        stopStoryPlayback()
+    }
+
+    private func retryStoryEnd() {
+        storyRequest = nil
+        storyError = "The game kept this call active. You can try again."
+    }
+
+    private func storyCommandRejected(reason: String?) {
+        if reason == "call_unavailable" {
+            if storyRequest?.kind == .end { retryStoryEnd(); return }
+            // A late negative reply to a command cannot revoke a confirmed route.
+            if storyRequest == nil || storyLease != nil { return }
+        }
+        failStoryAction("The game declined the request.")
+    }
+
+    private func failStoryAction(_ error: String) {
+        guard let call = storyCall else { return }
+        storyRequest = nil
+        storyError = error
+        stopStoryPlayback()
+        if call.isRinging { phoneAudio.startStoryRing(audio: soundEnabled, haptics: false) }
+    }
+
+    private func stopStoryPlayback() {
+        guard let player = storyPlayer else { return }
+        storyPlayerID = UUID()
+        storyPlayer = nil
+        storyOutput = nil
+        storyLease = nil
+        UIDevice.current.isProximityMonitoringEnabled = false
+        player.stop()
+    }
+
+    private func stopStoryCall() {
+        storyWatch?.cancel()
+        storyWatch = nil
+        storyPortraitTask?.cancel()
+        storyPortraitTask = nil
+        phoneAudio.stopStoryRing()
+        stopStoryPlayback()
+        storyCall = nil
+        storyCallPortrait = nil
+        storyError = nil
+        storyRequest = nil
+        storyExpires = 0
+        storyCallConnectedAt = 0
+    }
+
     private func cancelContact() {
         cameraDrag = nil
         if gestureRoute != nil { gestureBlocked = true }

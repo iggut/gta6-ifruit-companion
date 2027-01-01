@@ -17,6 +17,7 @@ mod phone_weapon;
 mod preview;
 mod provider;
 mod server;
+mod story_call_audio;
 use server::cues;
 mod vise;
 mod wake;
@@ -1217,6 +1218,9 @@ impl NativeMod for Companion {
                 "iFruit Companion: phone touch hooks unavailable; companion app falls back to gesture input",
             );
         }
+        if story_call_audio::install_pengvin(self.host) {
+            story_call_audio::spawn_forwarder(Arc::clone(&self.bridge));
+        }
         Ok(())
     }
 
@@ -1818,6 +1822,27 @@ impl NativeMod for Companion {
             self.bridge.phone_sound(cues::Cue::Move);
         }
         let backs = self.bridge.back_presses.load(Ordering::Relaxed);
+        let now = Instant::now();
+        let mobile = if focused && !private && !camera_mode {
+            phone_touch::observer::last_mobile_state()
+        } else {
+            -1
+        };
+        if let Some((key, down)) = self.bridge.story_call.poll_key_edge(
+            (focused && !private && !camera_mode)
+                .then(|| self.bridge.events.call_snapshot(now))
+                .flatten(),
+            mobile,
+            now,
+        ) {
+            let accepted = self.host.input_ext().inject_key(key, down);
+            if story_call_audio::trace_enabled() {
+                self.host.log(LogLevel::Info,&format!("iFruit call-audio input mobile={mobile} key={key} down={down} accepted={accepted}"));
+            }
+            if !accepted {
+                self.bridge.story_call.key_failed(key, down);
+            }
+        }
         input.tick(
             Instant::now(),
             |key, down| {
@@ -1917,6 +1942,8 @@ impl NativeMod for Companion {
             tile.remove();
         }
         self.audio.shutdown();
+        story_call_audio::remove_pengvin(self.host);
+        self.bridge.story_call.fail_open();
         provider::disconnect(&self.bridge);
         vise::shutdown(self.host);
         self.phone_weapon.remove(self.host);

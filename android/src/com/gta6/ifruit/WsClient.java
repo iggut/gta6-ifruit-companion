@@ -36,6 +36,18 @@ final class WsClient implements Runnable {
         void onState(WsClient owner, boolean open);
     }
 
+    // A live/standby handoff changes Listener without changing the audio connection.
+    interface StoryEvents {
+        void status(Object connection, CompanionClient.Status status);
+        void packet(Object connection, byte[] pcm);
+        void rejected(Object connection, String reason);
+        void closed(Object connection);
+    }
+    StoryEvents storyEvents;
+    private volatile Object storyConnection;
+    private volatile CompanionClient.StoryCall storyOffer;
+    private CompanionClient.StoryCall.Sequence storySequence = new CompanionClient.StoryCall.Sequence();
+
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_FRAME_LEN = 64 * 1024;
     private static final int DEFAULT_IDLE_TIMEOUT_MS = 15_000;
@@ -87,6 +99,7 @@ final class WsClient implements Runnable {
         if (frameAge < 0 || frameAge > 500) {
             status.endedCallId = 0;
             status.gameCall = null;
+            status.storyCall = null;
             status.gameMessages.clear();
             status.drive = null;
         }
@@ -94,6 +107,17 @@ final class WsClient implements Runnable {
         searchRoute = status.catalogSearch != null ? status.routeId : 0;
         editorRoute = status.textInput ? status.routeId : 0;
         status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
+        // A delayed frame is not an authoritative end. A regressive update
+        // must not arm old controls, retire a live ACK or extend the deadline.
+        if (frameAge < 0 || frameAge > 500) {
+            storyOffer = null;
+        } else if (!storySequence.accept(status.storyCall)) {
+            status.storyCall = null;
+            status.gameCall = null;
+        } else {
+            storyOffer = status.storyCall;
+            if (storyEvents != null && isOpen()) storyEvents.status(storyConnection, status);
+        }
         listener.onStatus(this, status);
     }
 
@@ -149,6 +173,27 @@ final class WsClient implements Runnable {
         Delivery result = sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
         if (result == Delivery.UNKNOWN) listener.onError(this, "delivery_unknown");
         return result;
+    }
+
+    // Check the reader's current offer under the write lock. A queued answer
+    // or ACK must never reach a replacement socket or a newer call.
+    boolean sendStoryCall(Object connection, CompanionClient.StoryCall call, String action,
+                          BooleanSupplier fresh) {
+        synchronized (writeLock) {
+            if (connection == null || storyConnection != connection || !isOpen() || !fresh.getAsBoolean()) return false;
+            String json;
+            if (call == null) {
+                if (!"ready".equals(action) && !"disabled".equals(action)) return false;
+                json = "{\"t\":\"story_call\",\"action\":\"ready\",\"enabled\":" + "ready".equals(action) + "}";
+            } else {
+                CompanionClient.StoryCall offer = storyOffer;
+                if (offer == null || offer.id != call.id) return false;
+                if (!"audio_release".equals(action) && (!offer.matches(call) || !offer.permits(action))) return false;
+                json = call.command(action);
+                if (json == null) return false;
+            }
+            return sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8)) == Delivery.SENT;
+        }
     }
 
     // Replace a single filter. Never forward IME keystrokes or retry on a new socket.
@@ -390,6 +435,7 @@ final class WsClient implements Runnable {
                 }
 
                 synchronized (writeLock) { activeOut = out; }
+                storyConnection = new Object();
                 alertReady = false;
                 alertConnection = endpoint.pinned() && hasToken ? new Object() : null;
                 editorRoute = searchRoute = 0;
@@ -461,6 +507,10 @@ final class WsClient implements Runnable {
                             && payload[0] == 'I' && payload[1] == 'F' && payload[2] == 'P'
                             && payload[3] == 'V' && payload[4] == '1') {
                         listener.onPreview(this, payload);
+                    } else if (opcode == 0x2 && storyEvents != null && payload.length >= 12
+                            && payload[0] == 'I' && payload[1] == 'F' && payload[2] == 'C'
+                            && payload[3] == 'A') {
+                        storyEvents.packet(storyConnection, payload);
                     } else if (opcode == 0x9) {
                         sendFrame(0xA, payload);
                     } else if (opcode == 0x8) {
@@ -476,6 +526,10 @@ final class WsClient implements Runnable {
                 open = false;
                 alertConnection = null;
                 prompts = new PhonePrompt.Stream();
+                storyOffer = null;
+                storySequence = new CompanionClient.StoryCall.Sequence();
+                if (storyEvents != null && announced) storyEvents.closed(storyConnection);
+                storyConnection = null;
                 synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;
                 if (announced && running) listener.onState(this, false);
@@ -515,7 +569,9 @@ final class WsClient implements Runnable {
                 String reason = obj.optString("error", "declined");
                 // A scroll can replace the page before the same finger lifts.
                 // Refresh the route without reporting the whole swipe as failed.
-                if ("stale_route".equals(reason) && "touch".equals(obj.opt("command")))
+                if (storyEvents != null && "story_call".equals(obj.opt("command")))
+                    storyEvents.rejected(storyConnection, reason);
+                else if ("stale_route".equals(reason) && "touch".equals(obj.opt("command")))
                     listener.onStaleTouch(this);
                 else listener.onError(this, reason);
             }

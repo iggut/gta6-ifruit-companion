@@ -21,10 +21,21 @@ mod tests {
             assert!(observe(now, Some(4), None)["story_call"].is_null());
             let id = observe(now, Some(15), Some(ring.clone()))["game_call"]["id"].clone();
             assert!(id.is_number());
+            let ringing_sc = observe(now, Some(15), Some(ring.clone()))["story_call"].clone();
+            assert_eq!(ringing_sc["id"], id);
+            assert_eq!(ringing_sc["phase"], "ringing");
+            assert_eq!(ringing_sc["name"], "Contact");
+            assert_eq!(ringing_sc["can_answer"], true);
+            assert_eq!(ringing_sc["can_decline"], true);
+            assert_eq!(ringing_sc["can_hangup"], false);
             for _ in 0..2 {
                 let v = observe(now, Some(4), None);
                 assert!(v["game_call"].is_null());
                 assert_eq!(v["story_call"]["id"], id);
+                assert_eq!(v["story_call"]["phase"], "connected");
+                assert_eq!(v["story_call"]["name"], "Contact");
+                assert_eq!(v["story_call"]["can_answer"], false);
+                assert_eq!(v["story_call"]["can_hangup"], true);
                 assert!(!h.permits("ring2", now));
             }
             let epoch = h.epoch();
@@ -304,14 +315,24 @@ fn ground_speed(last: Drive, current: Drive, interval: Duration) -> Option<f32> 
     (mps <= 120.).then_some(mps)
 }
 
+#[derive(Clone)]
+struct ConnectedCall {
+    id: u32,
+    revision: u32,
+    name: String,
+    icon: u64,
+    tone: u8,
+    started_at: Instant,
+}
 #[derive(Default)]
 struct State {
     last: Option<Instant>,
     call: Option<Call>,
-    connected: Option<u32>,
+    connected: Option<ConnectedCall>,
     drive: Drive,
     speed: Option<f32>,
     id: u32,
+    call_revision: u32,
     #[cfg(not(feature = "standalone"))]
     message_id: u32,
     messages: std::collections::VecDeque<(Instant, Value)>,
@@ -340,6 +361,20 @@ impl Handset {
         let s = self.data.lock().unwrap_or_else(|e| e.into_inner());
         s.call.is_some() || s.connected.is_some()
     }
+    #[cfg(not(feature = "standalone"))]
+    pub fn call_snapshot(&self, now: Instant) -> Option<(u32, u32, bool)> {
+        let s = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.last.is_some_and(|t| now.duration_since(t) < TTL) {
+            return None;
+        }
+        if let Some(c) = &s.connected {
+            Some((c.id, c.revision, true))
+        } else if s.call.is_some() {
+            Some((s.id, s.call_revision, false))
+        } else {
+            None
+        }
+    }
     #[cfg(test)]
     pub fn update(
         &self,
@@ -367,18 +402,38 @@ impl Handset {
             || drive.is_some()
             || !messages.is_empty();
         // State 4 alone can also be an outgoing call. Only follow a fresh ring.
-        s.connected = if mobile == Some(4)
-            && call.is_none()
-            && s.last.is_some_and(|t| now.duration_since(t) < TTL)
-        {
-            s.connected.or_else(|| s.call.as_ref().map(|_| s.id))
+        let fresh_prev = s.last.is_some_and(|t| now.duration_since(t) < TTL);
+        let prev_ring_object = s.call.as_ref().map(|c| c.object);
+        s.connected = if mobile == Some(4) && call.is_none() && fresh_prev {
+            if let Some(existing) = s.connected.take() {
+                Some(existing)
+            } else if let Some(prev) = s.call.clone() {
+                s.call_revision = s.call_revision.wrapping_add(1).max(1);
+                Some(ConnectedCall {
+                    id: s.id,
+                    revision: s.call_revision,
+                    name: prev.name,
+                    icon: prev.icon,
+                    tone: prev.tone,
+                    started_at: now,
+                })
+            } else {
+                None
+            }
         } else {
             None
         };
-        if call.as_ref().map(|c| c.object) != s.call.as_ref().map(|c| c.object)
+        if call.as_ref().map(|c| c.object) != prev_ring_object
             || s.last.is_some_and(|t| now.duration_since(t) > TTL)
         {
             s.id = (s.id % 0x7fffffff) + 1;
+            s.call_revision = s.call_revision.wrapping_add(1).max(1);
+        } else if let (Some(next_c), Some(prev_c)) = (&call, &s.call)
+            && (next_c.name != prev_c.name
+                || next_c.icon != prev_c.icon
+                || next_c.tone != prev_c.tone)
+        {
+            s.call_revision = s.call_revision.wrapping_add(1).max(1);
         }
         s.speed = s
             .last
@@ -413,11 +468,37 @@ impl Handset {
             return;
         };
         if let Some(c) = &s.call {
-            v["game_call"] = json!({"id":s.id,"remaining_ms":left.as_millis() as u64,"name":c.name,"icon":format!("{:016x}",c.icon),"tone":c.tone});
+            let icon = format!("{:016x}", c.icon);
+            v["game_call"] = json!({"id":s.id,"remaining_ms":left.as_millis() as u64,"name":c.name,"icon":icon,"tone":c.tone});
+            v["story_call"] = json!({
+                "id": s.id,
+                "revision": s.call_revision.max(1),
+                "phase": "ringing",
+                "name": c.name,
+                "icon": icon,
+                "tone": c.tone,
+                "elapsed_s": 0u64,
+                "remaining_ms": left.as_millis() as u64,
+                "can_answer": true,
+                "can_decline": true,
+                "can_hangup": false,
+            });
         }
-        if let Some(id) = s.connected {
-            v["story_call"] =
-                json!({"id":id,"phase":"connected","remaining_ms":left.as_millis() as u64});
+        if let Some(c) = &s.connected {
+            let icon = format!("{:016x}", c.icon);
+            v["story_call"] = json!({
+                "id": c.id,
+                "revision": c.revision.max(1),
+                "phase": "connected",
+                "name": c.name,
+                "icon": icon,
+                "tone": c.tone,
+                "elapsed_s": now.saturating_duration_since(c.started_at).as_secs(),
+                "remaining_ms": left.as_millis() as u64,
+                "can_answer": false,
+                "can_decline": false,
+                "can_hangup": true,
+            });
         }
         // The watch channel can coalesce snapshots. Preserve recent messages
         // across updates and keep the newest one for single-message clients.
@@ -464,11 +545,13 @@ impl Handset {
     pub fn permits(&self, key: &str, now: Instant) -> bool {
         let s = self.data.lock().unwrap_or_else(|e| e.into_inner());
         s.last.is_some_and(|t| now.duration_since(t) < TTL)
-            && s.call.as_ref().is_some_and(|c| {
+            && (s.call.as_ref().is_some_and(|c| {
                 (1..=10).contains(&c.tone) && key == format!("ring{}", c.tone)
                     || !matches!(c.icon, 0 | 0x54632661c87478b8)
                         && key == format!("{:016x}", c.icon)
-            })
+            }) || s.connected.as_ref().is_some_and(|c| {
+                !matches!(c.icon, 0 | 0x54632661c87478b8) && key == format!("{:016x}", c.icon)
+            }))
     }
 }
 #[cfg(not(feature = "standalone"))]

@@ -203,6 +203,8 @@ public final class CompanionClient {
         public int width;
         public int height;
         public int frames;
+        public StoryCall storyCall;
+        public boolean storyCallAudioSupported;
 
         long driveDeadline() {
             return drive == null ? 0 : receivedAt - deliveryDelay + drive.lifetime;
@@ -350,6 +352,133 @@ public final class CompanionClient {
         return body;
     }
 
+    /** Authoritative story phone call metadata for both ringing and connected phases. */
+    static final class StoryCall {
+        final int id;
+        final long revision;
+        final String phase;
+        final String name;
+        final String icon;
+        final int tone;
+        final long elapsedS;
+        final int remainingMs;
+        final boolean audioReady;
+        final boolean audioRouted;
+        final boolean audioOwned;
+        final boolean canAnswer;
+        final boolean canDecline;
+        final boolean canHangup;
+
+        private StoryCall(int id, long revision, String phase, String name, String icon,
+                          int tone, long elapsedS, int remainingMs, boolean audioReady,
+                          boolean audioRouted, boolean audioOwned, boolean canAnswer, boolean canDecline, boolean canHangup) {
+            this.id = id;
+            this.revision = revision;
+            this.phase = phase;
+            this.name = name;
+            this.icon = icon;
+            this.tone = tone;
+            this.elapsedS = elapsedS;
+            this.remainingMs = remainingMs;
+            this.audioReady = audioReady;
+            this.audioRouted = audioRouted;
+            this.audioOwned = audioOwned;
+            this.canAnswer = canAnswer;
+            this.canDecline = canDecline;
+            this.canHangup = canHangup;
+        }
+
+        boolean ringing() { return "ringing".equals(phase); }
+        boolean connected() { return "connected".equals(phase); }
+
+        static StoryCall parse(JSONObject o) {
+            if (o == null) return null;
+            return fromFields(o.opt("id"), o.opt("revision"), o.opt("phase"), o.opt("name"),
+                    o.opt("icon"), o.opt("tone"), o.opt("elapsed_s"), o.opt("remaining_ms"),
+                    o.opt("audio_ready"), o.opt("audio_routed"), o.opt("audio_owned"),
+                    o.opt("can_answer"), o.opt("can_decline"), o.opt("can_hangup"));
+        }
+
+        static StoryCall fromFields(Object idObj, Object revObj, Object phaseObj, Object nameObj,
+                                    Object iconObj, Object toneObj, Object elapsedObj, Object remObj,
+                                    Object readyObj, Object routedObj, Object ownedObj,
+                                    Object canAnswerObj, Object canDeclineObj, Object canHangupObj) {
+            long id = integer(idObj), rev = integer(revObj), rem = integer(remObj);
+            String phase = phaseObj instanceof String ? (String) phaseObj : "";
+            boolean ring = "ringing".equals(phase);
+            boolean routed = Boolean.TRUE.equals(routedObj);
+            boolean owned = routed && Boolean.TRUE.equals(ownedObj);
+            if (id < 1 || id > Integer.MAX_VALUE || rev < 1 || rev > 0xffff_ffffL
+                    || rem < 1 || rem > 3000 || (!ring && !"connected".equals(phase))) return null;
+            String rawName = Notice.plain(nameObj, 80);
+            String name = rawName.isEmpty() ? "iFruit" : rawName;
+            String icon = iconObj instanceof String ? (String) iconObj : "";
+            long tone = integer(toneObj);
+            long elapsed = Math.max(0, Math.min(86400, integer(elapsedObj)));
+            return new StoryCall((int) id, rev, phase, name, icon,
+                    tone >= 1 && tone <= 10 ? (int) tone : 0, elapsed, (int) rem,
+                    Boolean.TRUE.equals(readyObj), routed, owned,
+                    ring && Boolean.TRUE.equals(canAnswerObj), ring && Boolean.TRUE.equals(canDeclineObj),
+                    !ring && (!routed || owned) && Boolean.TRUE.equals(canHangupObj));
+        }
+
+        private static long integer(Object value) {
+            return value instanceof Integer || value instanceof Long ? ((Number) value).longValue() : -1;
+        }
+
+        boolean matches(StoryCall other) {
+            return other != null && id == other.id && revision == other.revision && phase.equals(other.phase);
+        }
+
+        // The title numbers calls monotonically per connection. A refresh may
+        // change the caller details, but a connected call cannot ring again.
+        static final class Sequence {
+            private int id;
+            private long revision;
+            private boolean connected, ended;
+
+            boolean accept(StoryCall next) {
+                if (next == null) {
+                    ended = true;
+                    return true;
+                }
+                if (next.id == id) {
+                    if (ended || next.revision < revision || connected && next.ringing()
+                            || !connected && next.connected() && next.revision == revision) return false;
+                } else if (id != 0 && ((long) next.id - id + Integer.MAX_VALUE) % Integer.MAX_VALUE
+                        > Integer.MAX_VALUE / 2) {
+                    return false;
+                }
+                id = next.id;
+                revision = next.revision;
+                connected = next.connected();
+                ended = false;
+                return true;
+            }
+        }
+
+        boolean permits(String action) {
+            switch (action) {
+                case "answer": return canAnswer && audioReady;
+                case "decline": return canDecline;
+                case "hangup": return canHangup;
+                case "audio_claim": return connected() && audioReady && !audioRouted;
+                case "audio_ack": return connected() && audioReady && audioOwned;
+                case "audio_release": return true;
+                case "pc_audio": return connected() && audioOwned;
+                default: return false;
+            }
+        }
+
+        String command(String action) {
+            if (!permits(action)) return null;
+            String extra = "answer".equals(action) ? ",\"claim_audio\":true"
+                    : "pc_audio".equals(action) ? ",\"route\":\"pc\"" : "";
+            return "{\"t\":\"story_call\",\"action\":\"" + action + "\",\"call_id\":" + id
+                    + ",\"revision\":" + revision + extra + "}";
+        }
+    }
+
     static Status parseStatus(JSONObject o) {
         Status s = new Status();
         s.receivedAt = android.os.SystemClock.elapsedRealtime();
@@ -360,6 +489,8 @@ public final class CompanionClient {
         s.viewer = o.optBoolean("viewer", true);
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
+        s.storyCallAudioSupported = Boolean.TRUE.equals(o.opt("story_call_audio_supported"));
+        s.storyCall = StoryCall.parse(o.optJSONObject("story_call"));
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
         JSONObject nativeCall = o.optJSONObject("game_call");
         if (nativeCall != null) {

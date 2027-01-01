@@ -81,6 +81,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
     private int tone;
     private MediaPlayer player;
     private boolean acted;
+    private StoryCallController.Snapshot postedStory;
+    private final StoryCallController.Listener storyListener = this::updateStoryCall;
     private final Runnable expire = () -> {
         if (now() >= expiry)
             endCall();
@@ -112,6 +114,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
         channel(MESSAGES, "Game messages", NotificationManager.IMPORTANCE_HIGH);
         channel(NAV, "Driving", NotificationManager.IMPORTANCE_LOW);
         getSharedPreferences("ifruit", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(unitsChanged);
+        StoryCallController.get().init(this);
+        StoryCallController.get().addListener(storyListener);
     }
 
     private void channel(String id, String title, int importance) {
@@ -150,6 +154,15 @@ public final class HandsetService extends Service implements WsClient.Listener {
         if ("stop".equals(cmd)) {
             getSharedPreferences("ifruit", MODE_PRIVATE).edit().putBoolean("handset", false).apply();
             stopSelf();
+        } else if (cmd != null && cmd.startsWith("STORY_")) {
+            String id = intent.getData() == null ? null : intent.getData().getLastPathSegment();
+            if (socket != null && postedStory != null && postedStory.matches(id)) {
+                StoryCallController controller = StoryCallController.get();
+                if ("STORY_DECLINE".equals(cmd)) controller.end(id, true);
+                else if ("STORY_HANGUP".equals(cmd)) controller.end(id, false);
+                else if ("STORY_SPEAKER".equals(cmd)) controller.toggleSpeaker(id);
+            }
+            if (socket == null) stopSelf();
         } else if (cmd != null) {
             if (intent.getData() != null && nonce.equals(intent.getData().getLastPathSegment()))
                 reply(cmd);
@@ -171,6 +184,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
             clearMessages();
             client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
             socket = new WsClient(client.base, client.token, client.pin, this);
+            StoryCallController.get().watch(socket, client, true);
             new Thread(socket, "ifruit-events").start();
         }
         return START_NOT_STICKY;
@@ -235,6 +249,10 @@ public final class HandsetService extends Service implements WsClient.Listener {
             long received = s.receivedAt - s.deliveryDelay;
             updateDrive(s.drive, received);
             messages(s, received);
+            if (postedStory != null) {
+                if (player != null && !audible()) stopTone();
+                return;
+            }
             PhonePrompt p = s.phonePrompt;
             CompanionClient.Notice n = s.gameCall != null ? s.gameCall : s.notice;
             if (manager.getNotificationChannel(CALLS).getImportance()
@@ -571,6 +589,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
             return;
         if (ringing == this)
             ringing = null;
+        postedStory = null;
         key = nonce = caller = portrait = "";
         tone = 0;
         target = null;
@@ -588,6 +607,89 @@ public final class HandsetService extends Service implements WsClient.Listener {
         }
         manager.cancel(CALL);
     }
+    private void updateStoryCall(StoryCallController.Snapshot snap) {
+        CompanionClient.StoryCall sc = snap.call;
+        if (sc == null || !snap.service || socket == null || manager.getNotificationChannel(CALLS)
+                .getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            if (postedStory != null) endCall();
+            return;
+        }
+        boolean fresh = postedStory == null || !snap.ticket.equals(nonce);
+        if (fresh) {
+            endCall();
+            key = "s" + sc.id;
+            nonce = snap.ticket;
+            acted = false;
+            if (sc.ringing() && !foreground && Config.hapticsEnabled(this) && audibleOrVibrate())
+                getSystemService(Vibrator.class)
+                        .vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE));
+        }
+        expiry = snap.expiresAtMs;
+        boolean incoming = sc.ringing() && (!snap.busy || snap.declining);
+        if (!incoming) {
+            acted = true;
+            stopTone();
+        } else if (fresh || acted || tone != sc.tone) {
+            acted = false;
+            tone = sc.tone;
+            if (audible() && (!foreground || tone > 0)) playTone(tone);
+        }
+        // Never rebuild CallStyle or relaunch the full-screen intent on a heartbeat.
+        StoryCallController.Snapshot old = postedStory;
+        postedStory = snap;
+        if (!fresh && old.call.matches(sc) && old.speaker == snap.speaker && old.onPhone == snap.onPhone
+                && old.portrait == snap.portrait && old.route.equals(snap.route) && old.busy == snap.busy
+                && old.mayAnswer() == snap.mayAnswer() && old.call.canHangup == sc.canHangup
+                && old.call.canDecline == sc.canDecline) return;
+        postStoryCall(snap);
+    }
+
+    private PendingIntent storyAction(String name) {
+        Intent intent = new Intent(this, HandsetService.class)
+                .setAction(name)
+                .setData(Uri.parse("ifruit-action://story/" + nonce));
+        return PendingIntent.getService(this, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void postStoryCall(StoryCallController.Snapshot snap) {
+        CompanionClient.StoryCall sc = snap.call;
+        Notification.Builder b = card(CALLS, sc.name, snap.route)
+                .setGroup(CALLS)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setOngoing(true);
+        if (snap.portrait != null) b.setLargeIcon(snap.portrait);
+        Intent openIntent = new Intent(this, IncomingCallActivity.class)
+                .setData(Uri.parse("ifruit-call://story/" + snap.ticket))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        PendingIntent openCall = PendingIntent.getActivity(this, 701, openIntent, PendingIntent.FLAG_IMMUTABLE);
+        b.setContentIntent(openCall);
+        // Open the private activity directly from the user's tap. Background
+        // services cannot reliably launch an activity on modern Android.
+        PendingIntent answer = PendingIntent.getActivity(this, 702,
+                new Intent(openIntent).setAction("STORY_ANSWER"), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent end = storyAction(sc.ringing() ? "STORY_DECLINE" : "STORY_HANGUP");
+        boolean canEnd = !snap.busy && (sc.ringing() ? sc.canDecline : sc.canHangup);
+        if (Build.VERSION.SDK_INT >= 31 && canEnd && (sc.connected() || snap.mayAnswer())) {
+            Person.Builder identity = new Person.Builder().setName(sc.name).setImportant(true);
+            if (snap.portrait != null) identity.setIcon(Icon.createWithBitmap(snap.portrait));
+            Person person = identity.build();
+            b.setStyle(sc.ringing() ? Notification.CallStyle.forIncomingCall(person, end, answer)
+                    : Notification.CallStyle.forOngoingCall(person, end));
+        } else {
+            if (canEnd) b.addAction(new Notification.Action.Builder((Icon) null,
+                    sc.ringing() ? "Decline" : "Hang up", end).build());
+            if (snap.mayAnswer()) b.addAction(new Notification.Action.Builder((Icon) null, "Answer", answer).build());
+        }
+        if (sc.connected() && snap.onPhone && !snap.busy)
+            b.addAction(new Notification.Action.Builder((Icon) null,
+                    snap.speaker ? "Earpiece" : "Speaker", storyAction("STORY_SPEAKER")).build());
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (sc.ringing() && !snap.busy && !foreground && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())
+                && manager.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_ALL)
+            b.setFullScreenIntent(openCall, true);
+        startForeground(CALL, b.build());
+    }
+
     private void clearMessages() {
         for (android.service.notification.StatusBarNotification posted : manager.getActiveNotifications())
             if (posted.getId() == MESSAGE)
@@ -596,9 +698,11 @@ public final class HandsetService extends Service implements WsClient.Listener {
 
     @Override
     public void onDestroy() {
+        StoryCallController.get().removeListener(storyListener);
         getSharedPreferences("ifruit", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(unitsChanged);
-        if (socket != null)
+        if (socket != null) {
             socket.stop();
+        }
         socket = null;
         endCall();
         driveUntil = 0;

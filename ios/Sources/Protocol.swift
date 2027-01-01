@@ -175,6 +175,8 @@ struct Status: Decodable {
     let swipe_pages, tap_select: Bool?
     let app_controls: Int?
     let standby_notices, ws, call_handoff, confirm_touch: Bool?
+    let story_call_audio_supported: Bool?
+    let story_call: StoryCall?
     let ended_call_id: Int?
     let route_id: UInt32?
     let notice: Notice?

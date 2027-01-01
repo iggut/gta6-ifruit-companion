@@ -203,6 +203,7 @@ final class StandbyNotices implements WsClient.Listener {
         }
         socket = new WsClient(connection.base, connection.token, connection.pin, this);
         audio.listen(socket, true);
+        StoryCallController.get().watch(socket, connection, false);
         new Thread(socket, "ifruit-standby").start();
     }
 

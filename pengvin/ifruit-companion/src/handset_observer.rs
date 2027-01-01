@@ -16,6 +16,11 @@ static TRACE: AtomicBool = AtomicBool::new(false);
 static REGISTRY: AtomicBool = AtomicBool::new(false);
 static LABELS: AtomicBool = AtomicBool::new(false);
 static HISTORY: std::sync::LazyLock<Mutex<Inbox>> = std::sync::LazyLock::new(Default::default);
+static LAST_MOBILE_STATE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub(crate) fn last_mobile_state() -> i32 {
+    LAST_MOBILE_STATE.load(Ordering::Acquire)
+}
 
 fn class(obj: u64) -> u32 {
     u32_at(u64_at(obj).wrapping_add(24))
@@ -132,6 +137,15 @@ impl Ring {
     fn live(&self, registered: u64, now: u64) -> Option<u8> {
         live_tone(self.packed, registered, now)
     }
+    // The first part of a story ring can play while the handset is
+    // still stowed. Only suppress that exact bank/cue for the short
+    // confirmation window. Never grant input or dialogue from this hint.
+    fn starting(&self, mobile: Option<i32>, now: u64) -> bool {
+        mobile == Some(-1)
+            && self.handle.is_some()
+            && !self.confirmed
+            && now.saturating_sub(self.packed >> 8) <= 2_000_000
+    }
     // The title can start its ring several seconds before UiCallScreen.
     // An early player state 15 confirms this particular sound. A preview
     // without that evidence still needs a timely screen registration.
@@ -164,6 +178,7 @@ pub(crate) fn sound_stopped(id: u32) {
     let mut ring = active_ring();
     if ring.handle == Some(id) {
         ring.stop(id);
+        crate::story_call_audio::set_ring_mute(false);
         drop(ring);
         if TRACE.load(Ordering::Relaxed) {
             log_msg("iFruit handset ringtone retired");
@@ -696,35 +711,83 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invo
         bridge.trap_route.clear();
     }
     bridge.gps.tick(bridge, playing, now, invoke);
-    if bridge.status_tx.receiver_count() == 0 || !bridge.events.due(now, ring_transition) {
+    let ring_id = active_ring().handle;
+    let tracking = bridge.events.tracking_call();
+    let observing = bridge.status_tx.receiver_count() != 0;
+    if !observing && !tracking {
         return;
     }
-    if playing {
-        #[cfg(unix)]
-        let delivery = bridge.trap_route.current(now);
-        #[cfg(windows)]
-        let delivery = None;
-        let mobile = if active_ring().handle.is_some() || bridge.events.tracking_call() {
-            mobile_state(invoke)
-        } else {
-            None
-        };
-        let vehicle = drive(invoke, delivery);
-        if vehicle.is_none_or(|v| v.waypoint.is_none()) {
-            gps::reset();
-        }
-        bridge.events.sample(
-            now,
-            call(mobile),
-            mobile,
-            messages(now).unwrap_or_default(),
-            vehicle,
-        );
+    // A ring can precede the title's Answer prompt by several seconds.
+    // Watch the screen registration as well as the ped, never pressing Up
+    // against an unrelated menu or a stale call screen.
+    let mobile = if playing && (tracking || ring_id.is_some() || ring_transition) {
+        mobile_state(invoke)
     } else {
-        gps::reset();
-        bridge.events.sample(now, None, None, vec![], None);
+        None
+    };
+    let screen_at = SCREEN_AT.load(Ordering::Acquire);
+    let input_state = match mobile {
+        Some(15)
+            if SCREEN.load(Ordering::Acquire) == 0
+                || screen_at.saturating_add(950_000) > now_us()
+                || screen_at.saturating_add(500_000) < (active_ring().packed >> 8) =>
+        {
+            -1
+        }
+        other => other.unwrap_or(-1),
+    };
+    let changed = LAST_MOBILE_STATE.swap(input_state, Ordering::AcqRel) != input_state;
+    let due = bridge.events.due(
+        now,
+        ring_transition || changed || (tracking && (!playing || !observing)),
+    );
+    if due {
+        if playing && observing {
+            #[cfg(unix)]
+            let delivery = bridge.trap_route.current(now);
+            #[cfg(windows)]
+            let delivery = None;
+            let vehicle = drive(invoke, delivery);
+            if vehicle.is_none_or(|v| v.waypoint.is_none()) {
+                gps::reset();
+            }
+            bridge.events.sample(
+                now,
+                call(mobile),
+                mobile,
+                messages(now).unwrap_or_default(),
+                vehicle,
+            );
+        } else {
+            gps::reset();
+            bridge.events.sample(now, None, None, vec![], None);
+        }
     }
-    bridge.notify_status();
+    // Read the voice assignments on every game tick while a call is active.
+    // The regular handset snapshot (inbox, GPS, contacts) stays at 450 ms.
+    if tracking || ring_id.is_some() || ring_transition {
+        let snap = bridge.events.call_snapshot(now);
+        let ringing = (snap.is_some_and(|(_, _, connected)| !connected) && mobile == Some(15))
+            || (snap.is_none() && active_ring().starting(mobile, now_us()));
+        let connected = snap.is_some_and(|(_, _, connected)| connected) && mobile == Some(4);
+        let cid = snap.map_or(0, |(id, _, _)| id);
+        bridge
+            .story_call
+            .refresh_gates(ringing, connected, cid, now);
+        if crate::story_call_audio::hook_ready() {
+            crate::story_call_audio::refresh_voices(
+                &|addr, out| host().is_some_and(|h| h.memory().read(addr, out)),
+                base_addr(),
+                ring_id,
+                mobile,
+                connected,
+                &|msg| log_msg(msg),
+            );
+        }
+    }
+    if due {
+        bridge.notify_status();
+    }
 }
 
 #[cfg(test)]
@@ -1045,9 +1108,14 @@ mod tests {
         // enters state 15, then the contact registers more than 2s later.
         let mut ring = Ring::default();
         ring.created(4, RINGS[1], 1, 1_000_000);
+        assert!(ring.starting(Some(-1), 1_400_000));
+        assert!(!ring.starting(Some(0), 1_400_000));
+        assert!(!ring.starting(None, 1_400_000));
+        assert!(!ring.starting(Some(-1), 3_400_000));
         assert_eq!(ring.incoming(None, 1_400_000, 5), None);
         let early = ring.incoming(None, 1_893_000, 15).unwrap();
         assert_eq!(early.1, 2);
+        assert!(!ring.starting(Some(-1), 1_900_000));
         let screen = Some(3_183_000);
         assert_eq!(ring.incoming(screen, 3_343_000, 15), Some(early));
         assert_eq!(ring.incoming(screen, 13_000_000, 15), Some(early));

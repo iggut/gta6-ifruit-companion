@@ -95,6 +95,13 @@ final class API {
         return try JSONDecoder().decode(Status.self, from: data)
     }
 
+    func portrait(key: String) async throws -> UIImage? {
+        let request = try pairing.request("/api/handset", query: [URLQueryItem(name: "key", value: key)])
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 1024 * 1024 else { return nil }
+        return UIImage(data: data)
+    }
+
     static func redeem(_ link: PairLink) async throws -> Pairing {
         let delegate = RelayDelegate(base: link.base, certificate: link.certificate)
         let session = URLSession(configuration: RelayDelegate.configuration(), delegate: delegate, delegateQueue: nil)

@@ -46,6 +46,12 @@ struct WsCommand {
     world: Option<bool>,
     #[cfg(not(feature = "standalone"))]
     roads: Option<[i16; 2]>,
+    #[cfg(not(feature = "standalone"))]
+    enabled: Option<bool>,
+    #[cfg(not(feature = "standalone"))]
+    claim_audio: Option<bool>,
+    #[cfg(not(feature = "standalone"))]
+    route: Option<String>,
     btn: Option<String>,
     route_id: Option<u32>,
     keys: Option<Vec<String>>,
@@ -301,8 +307,13 @@ async fn read_frame<'a, S: AsyncRead + Unpin>(
     }
 }
 
+#[cfg(test)]
 fn status_message(bridge: &Bridge) -> String {
-    let mut val = bridge.status_json();
+    socket_status_message(bridge, None)
+}
+
+fn socket_status_message(bridge: &Bridge, socket: Option<u64>) -> String {
+    let mut val = bridge.status_for_socket(socket);
     if let Value::Object(ref mut map) = val {
         map.insert("t".into(), json!("status"));
     }
@@ -313,10 +324,30 @@ fn rejection(command: &str, reason: &str) -> Option<String> {
     Some(json!({"t":"error", "command":command, "error":reason}).to_string())
 }
 
+#[cfg(test)]
 fn handle_command(
     bridge: &Arc<Bridge>,
     touch: &server::TouchSession<'_>,
     text: &str,
+) -> Option<String> {
+    #[cfg(not(feature = "standalone"))]
+    let (audio_tx, _) = tokio::sync::mpsc::channel(8);
+    handle_command_with_audio(
+        bridge,
+        touch,
+        text,
+        #[cfg(not(feature = "standalone"))]
+        &audio_tx,
+    )
+}
+
+fn handle_command_with_audio(
+    bridge: &Arc<Bridge>,
+    touch: &server::TouchSession<'_>,
+    text: &str,
+    #[cfg(not(feature = "standalone"))] audio_tx: &tokio::sync::mpsc::Sender<
+        server::StoryAudioFrame,
+    >,
 ) -> Option<String> {
     let Ok(cmd) = serde_json::from_str::<WsCommand>(text) else {
         return rejection("unknown", "invalid_command");
@@ -402,6 +433,64 @@ fn handle_command(
             cmd.revision.unwrap_or_default(),
             cmd.action.as_deref().unwrap_or_default(),
         ),
+        #[cfg(not(feature = "standalone"))]
+        "story_call" => {
+            let now = std::time::Instant::now();
+            let live = bridge.events.call_snapshot(now);
+            let cid = cmd.call_id.unwrap_or_default();
+            let calls = &bridge.story_call;
+            let action = cmd.action.as_deref().unwrap_or_default();
+            let result = match action {
+                "ready" => {
+                    let Some(enabled) = cmd.enabled else {
+                        return rejection("story_call", "invalid_action");
+                    };
+                    calls.set_ready(touch.id, enabled);
+                    true
+                }
+                "audio_claim" => calls.claim_audio(touch.id, cid, audio_tx.clone(), live, now),
+                "audio_release" => calls.release_audio(touch.id, cid),
+                "audio_ack" => {
+                    return if calls.ack_audio(touch.id, cid, live, now) {
+                        None
+                    } else {
+                        rejection("story_call", "audio_lease_lost")
+                    };
+                }
+                "pc_audio" => match cmd.route.as_deref() {
+                    Some("pc") => calls.release_audio(touch.id, cid),
+                    Some("phone") => calls.claim_audio(touch.id, cid, audio_tx.clone(), live, now),
+                    _ => return rejection("story_call", "invalid_action"),
+                },
+                "answer" | "decline" | "hangup" => {
+                    let act = match action {
+                        "answer" => server::StoryCallAction::Answer,
+                        "decline" => server::StoryCallAction::Decline,
+                        _ => server::StoryCallAction::Hangup,
+                    };
+                    calls.queue_action(
+                        touch.id,
+                        cid,
+                        cmd.revision.unwrap_or_default(),
+                        act,
+                        cmd.claim_audio.unwrap_or(false).then(|| audio_tx.clone()),
+                        live,
+                        now,
+                    )
+                }
+                _ => return rejection("story_call", "invalid_action"),
+            };
+            if result {
+                bridge.notify_status();
+                return None;
+            }
+            let reason = if matches!(action, "answer" | "decline" | "hangup") {
+                "call_unavailable"
+            } else {
+                "audio_unavailable"
+            };
+            return rejection("story_call", reason);
+        }
         "phone_call" => touch.phone_call(
             cmd.call_id.unwrap_or_default(),
             cmd.revision.unwrap_or_default(),
@@ -526,6 +615,8 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
     let mut auth_rx = bridge.auth_tx.subscribe();
     let mut sounds = bridge.sounds.subscribe();
     let mut cards = preview.then(|| bridge.preview_tx.subscribe());
+    #[cfg(not(feature = "standalone"))]
+    let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<server::StoryAudioFrame>(8);
     if let Some(rx) = cards.as_mut()
         && rx.borrow().len() > 5
     {
@@ -535,7 +626,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
     let mut weapon_hits = bridge.weapon_hits.subscribe();
     let mut frame_buf = FrameReader::default();
     // Push the current snapshot immediately on connect.
-    let initial = status_message(&bridge);
+    let initial = socket_status_message(&bridge, Some(touch.id));
     if send_frame(&mut stream, 0x1, initial.as_bytes())
         .await
         .is_err()
@@ -551,7 +642,13 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
             frame = read_frame(&mut stream, &mut frame_buf) => {
                 match frame {
                     Ok(WsFrame::Text(text)) => {
-                        if let Some(reply) = handle_command(&bridge, &touch, text)
+                        if let Some(reply) = handle_command_with_audio(
+                            &bridge,
+                            &touch,
+                            text,
+                            #[cfg(not(feature = "standalone"))]
+                            &audio_tx,
+                        )
                             && send_frame(&mut stream, 0x1, reply.as_bytes()).await.is_err()
                         {
                             break;
@@ -595,6 +692,15 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                 let Some(image) = image else { break };
                 if send_frame(&mut stream, 0x2, &image).await.is_err() { break; }
             }
+            #[cfg(not(feature = "standalone"))]
+            audio_pkt = audio_rx.recv() => {
+                let Some(pkt) = audio_pkt else { break };
+                let now = std::time::Instant::now();
+                if bridge.story_call.may_send(touch.id, &pkt, bridge.events.call_snapshot(now), now)
+                    && send_frame(&mut stream, 0x2, &pkt.bytes).await.is_err() {
+                    break;
+                }
+            }
             #[cfg(unix)]
             hit = weapon_hits.recv() => {
                 match hit {
@@ -624,7 +730,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                 if changed.is_err() {
                     break;
                 }
-                let msg = status_message(&bridge);
+                let msg = socket_status_message(&bridge, Some(touch.id));
                 if send_frame(&mut stream, 0x1, msg.as_bytes()).await.is_err() {
                     break;
                 }
@@ -739,6 +845,126 @@ pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Res
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn story_audio_ownership_is_socket_scoped_across_the_real_command_parser() {
+        let b = Arc::new(Bridge::new(server::Config::test_config()));
+        b.story_call.test_audio.store(true, Ordering::Relaxed);
+        let first = server::TouchSession::new(&b);
+        let other = server::TouchSession::new(&b);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let now = std::time::Instant::now();
+        b.events.sample(
+            now,
+            Some(server::handset::Call {
+                object: 77,
+                name: "Contact".to_string(),
+                icon: 0,
+                tone: 2,
+            }),
+            Some(15),
+            vec![],
+            None,
+        );
+        let (cid, revision, _) = b.events.call_snapshot(now).unwrap();
+        let request = |touch: &server::TouchSession<'_>, json: Value| {
+            handle_command_with_audio(&b, touch, &json.to_string(), &tx)
+        };
+        let answer = json!({"t":"story_call","action":"answer","call_id":cid,"revision":revision,"claim_audio":true});
+        assert!(request(&first, answer.clone()).is_some());
+        for session in [&first, &other] {
+            assert!(
+                request(
+                    session,
+                    json!({"t":"story_call","action":"ready","enabled":true})
+                )
+                .is_none()
+            );
+        }
+        assert!(request(&first, answer.clone()).is_none());
+        assert!(request(&other, answer).is_some());
+        assert_eq!(
+            b.status_for_socket(Some(first.id))["story_call"]["audio_owned"],
+            false
+        );
+        assert_eq!(
+            b.story_call
+                .poll_key_edge(b.events.call_snapshot(now), 15, now),
+            Some((0x26, true))
+        );
+        b.events.sample(now, None, Some(4), vec![], None);
+        b.story_call.refresh_gates(false, true, cid, now);
+        let status = |id| {
+            serde_json::from_str::<Value>(&socket_status_message(&b, Some(id))).unwrap()["story_call"].clone()
+        };
+        assert_eq!(status(first.id)["audio_owned"], true);
+        assert_eq!(status(other.id)["audio_owned"], false);
+        assert_eq!(status(other.id)["audio_routed"], true);
+        assert_eq!(b.status_json()["story_call"]["audio_owned"], false);
+        for action in ["audio_ack", "audio_claim", "audio_release", "pc_audio"] {
+            assert!(
+                request(
+                    &other,
+                    json!({"t":"story_call","action":action,"call_id":cid,"route":"pc"})
+                )
+                .is_some()
+            );
+            assert!(
+                request(
+                    &first,
+                    json!({"t":"story_call","action":action,"call_id":cid+1,"route":"pc"})
+                )
+                .is_some()
+            );
+            assert!(
+                request(
+                    &first,
+                    json!({"t":"story_call","action":action,"route":"pc"})
+                )
+                .is_some()
+            );
+        }
+        let mut pcm = [0u8; crate::story_call_audio::PACKET_LEN];
+        pcm[..4].copy_from_slice(b"IFCA");
+        pcm[4..8].copy_from_slice(&cid.to_le_bytes());
+        b.forward_story_call_audio(
+            Arc::from(pcm.as_slice()),
+            b.story_call.generation().unwrap(),
+        );
+        let frame = rx.try_recv().unwrap();
+        assert_eq!(frame.bytes.as_ref(), pcm.as_slice());
+        assert!(
+            request(
+                &first,
+                json!({"t":"story_call","action":"pc_audio","call_id":cid,"route":"pc"})
+            )
+            .is_none()
+        );
+        assert_eq!(status(first.id)["audio_routed"], false);
+        assert!(
+            !b.story_call
+                .may_send(first.id, &frame, b.events.call_snapshot(now), now)
+        );
+        assert!(
+            request(
+                &other,
+                json!({"t":"story_call","action":"audio_claim","call_id":cid})
+            )
+            .is_none()
+        );
+        assert_eq!(status(other.id)["audio_owned"], true);
+        drop(other);
+        assert_eq!(status(first.id)["audio_routed"], false);
+        b.events.sample(now, None, Some(5), vec![], None);
+        assert!(
+            request(
+                &first,
+                json!({"t":"story_call","action":"audio_claim","call_id":cid})
+            )
+            .is_some()
+        );
+    }
 
     async fn read_exact<S: AsyncRead + Unpin>(stream: &mut S, dst: &mut [u8]) -> io::Result<()> {
         let mut buf = FrameReader::default();

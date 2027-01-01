@@ -1471,6 +1471,92 @@ public final class TransportTest {
         }
     }
 
+    private static void storyCalls() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(4000);
+            CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(2);
+            CountDownLatch audio = new CountDownLatch(1), closed = new CountDownLatch(1);
+            WsClient ws = new WsClient("http://127.0.0.1:" + server.getLocalPort(), "tok", "", new WsClient.Listener() {
+                public void onStatus(WsClient o, CompanionClient.Status s) {}
+                public void onState(WsClient o, boolean open) {
+                    if (open) { first.countDown(); second.countDown(); }
+                }
+            });
+            byte[] frame = new byte[]{'I', 'F', 'C', 'A', 1, 0, 0, 0, 1, 0, 0, 0, 0, 0};
+            Object[] connection = new Object[1];
+            ws.storyEvents = new WsClient.StoryEvents() {
+                public void status(Object source, CompanionClient.Status s) { connection[0] = source; }
+                public void packet(Object source, byte[] bytes) {
+                    if (source == connection[0] && Arrays.equals(frame, bytes)) audio.countDown();
+                }
+                public void rejected(Object source, String reason) {}
+                public void closed(Object source) { if (source == connection[0]) closed.countDown(); }
+            };
+            Thread worker = new Thread(ws);
+            worker.start();
+            Object original;
+            CompanionClient.StoryCall ring = CompanionClient.StoryCall.fromFields(
+                    1, 2L, "ringing", "Caller", "", 1, 0L, 2500,
+                    true, false, false, true, true, false);
+            CompanionClient.Status offered = new CompanionClient.Status();
+            offered.storyCall = ring;
+            try {
+                try (Socket peer = server.accept()) {
+                    upgrade(peer);
+                    assert first.await(2, TimeUnit.SECONDS);
+                    ws.receiveStatus(offered, 0);
+                    original = connection[0];
+                    assert original != null;
+                    assert ws.sendStoryCall(original, null, "ready", () -> true);
+                    expectShortText(peer, "{\"t\":\"story_call\",\"action\":\"ready\",\"enabled\":true}");
+                    assert !ws.sendStoryCall(original, ring, "answer", () -> false);
+                    assert ws.sendStoryCall(original, ring, "answer", () -> true);
+                    expectShortText(peer, ring.command("answer"));
+                    peer.getOutputStream().write(new byte[]{(byte) 0x82, (byte) frame.length});
+                    peer.getOutputStream().write(frame);
+                    assert audio.await(2, TimeUnit.SECONDS) : "IFCA packet was not delivered";
+                    CompanionClient.StoryCall connected = CompanionClient.StoryCall.fromFields(
+                            1, 3L, "connected", "Caller", "", 1, 0L, 2500,
+                            true, true, true, false, false, true);
+                    CompanionClient.Status speaking = new CompanionClient.Status();
+                    speaking.storyCall = connected;
+                    assert !ws.sendStoryCall(original, ring, "decline", () -> {
+                        ws.receiveStatus(speaking, 0);
+                        return true;
+                    });
+                    assert ws.sendStoryCall(original, connected, "hangup", () -> true);
+                    expectShortText(peer, connected.command("hangup"));
+                    // Mandatory calls may keep going. A late ring must not
+                    // interrupt ACKs or restore the old Decline action.
+                    ws.receiveStatus(offered, 0);
+                    assert offered.storyCall == null && !ws.sendStoryCall(original, ring, "decline", () -> true);
+                    assert ws.sendStoryCall(original, connected, "audio_ack", () -> true);
+                    expectShortText(peer, connected.command("audio_ack"));
+                    ws.receiveStatus(speaking, 0);
+                    assert ws.sendStoryCall(original, connected, "hangup", () -> true);
+                    expectShortText(peer, connected.command("hangup"));
+                    ws.receiveStatus(new CompanionClient.Status(), 0);
+                    ws.receiveStatus(speaking, 0);
+                    assert speaking.storyCall == null : "ended call revived from stale status";
+                    assert !ws.sendStoryCall(original, connected, "audio_ack", () -> true);
+                }
+                assert closed.await(2, TimeUnit.SECONDS);
+                try (Socket peer = server.accept()) {
+                    upgrade(peer);
+                    assert second.await(2, TimeUnit.SECONDS);
+                    offered.storyCall = ring;
+                    ws.receiveStatus(offered, 0);
+                    assert connection[0] != original;
+                    assert !ws.sendStoryCall(original, ring, "answer", () -> true);
+                    assert ws.sendStoryCall(connection[0], ring, "decline", () -> true);
+                    expectShortText(peer, ring.command("decline"));
+                    ws.receiveStatus(offered, 501);
+                    assert offered.storyCall == null && !ws.sendStoryCall(connection[0], ring, "decline", () -> true);
+                }
+            } finally { ws.stop(); worker.join(2000); }
+        }
+    }
+
     private static void reconnectDuringTouch() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(2);
@@ -1956,6 +2042,7 @@ public final class TransportTest {
         callHeartbeat();
         drivingGap();
         webSocketTransport();
+        storyCalls();
         reconnectDuringTouch();
         standbyHandoff();
         uncertainDelivery(false);

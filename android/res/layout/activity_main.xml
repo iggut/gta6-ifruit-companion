@@ -430,6 +430,9 @@
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
                 <CheckBox android:id="@+id/chkSounds" style="@style/Preference" android:text="Phone sounds"/>
+                <CheckBox android:id="@+id/chkStoryCallPhone" style="@style/Preference" android:text="Story calls on phone (audio + answer)"/>
+                <CheckBox android:id="@+id/chkStoryCallSpeaker" style="@style/Preference" android:text="Start story calls on speakerphone"/>
+                <TextView style="@style/Hint" android:text="Answers story phone calls from this phone and routes only the call voices to earpiece or speakerphone. Automatically restores PC audio on disconnect or hangup."/>
                 <CheckBox android:id="@+id/chkFollow" style="@style/Preference" android:text="Follow the in-game phone from standby"/>
                 <CheckBox android:id="@+id/chkHandset" style="@style/Preference" android:text="Lock screen calls, texts and driving directions"/>
                 <TextView android:id="@+id/handsetHint" style="@style/Hint" android:accessibilityLiveRegion="polite"/>

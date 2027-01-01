@@ -27,6 +27,21 @@ import UIKit
         case .ringback: break
         }
     }
+    func startStoryRing(audio: Bool, haptics: Bool) {
+        stop()
+        if haptics { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+        guard audio, let url = Bundle.main.url(forResource: PhoneSound.Cue.ring.file, withExtension: "wav") else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            let ring = try AVAudioPlayer(contentsOf: url)
+            ring.numberOfLoops = -1
+            players["story"] = ring
+            ring.play()
+        } catch { /* Keep the visual call controls available. */ }
+    }
+    func stopStoryRing() { players.removeValue(forKey: "story")?.stop() }
+
     func stopRing(_ id: Int) {
         if gate.stopRing(id) { players["incoming"]?.stop(); players["incoming"] = nil }
     }

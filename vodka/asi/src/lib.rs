@@ -21,6 +21,8 @@ mod input_queue;
 mod phone_touch;
 #[path = "../../../pengvin/ifruit-companion/src/server.rs"]
 mod server;
+#[path = "../../../pengvin/ifruit-companion/src/story_call_audio.rs"]
+mod story_call_audio;
 #[path = "../../../pengvin/ifruit-companion/src/ws.rs"]
 mod ws;
 include!(concat!(env!("OUT_DIR"), "/runtime_mod.rs"));
@@ -256,6 +258,11 @@ extern "C" fn companion_start(base: usize, image_size: usize) -> bool {
     }
     match ifruit::start_for_verified_title(base) {
         Ok(Some(s)) => {
+            if story_call_audio::install_vodka(base) {
+                if let Some(bridge) = ifruit::INSTANCE.get() {
+                    story_call_audio::spawn_forwarder(std::sync::Arc::clone(bridge));
+                }
+            }
             *SESSION.lock().unwrap() = Some(s);
             #[cfg(all(windows, feature = "gallery"))]
             if gallery::configure_wallpaper() {
@@ -358,6 +365,10 @@ unsafe extern "C" fn companion_kit_message(out: *mut u8, cap: usize) -> usize {
 
 #[unsafe(no_mangle)]
 extern "C" fn companion_stop() {
+    story_call_audio::stop();
+    if let Some(bridge) = ifruit::INSTANCE.get() {
+        bridge.story_call.fail_open();
+    }
     android_tile::stop();
     SESSION.lock().unwrap().take();
     phone_companion::stop();
@@ -478,8 +489,27 @@ extern "C" fn companion_tick(menu: bool) -> State {
     if back || input.key != 0 {
         phone_companion::portrait_activity();
     }
+    let story_key = if focused && !private {
+        ifruit::INSTANCE.get().and_then(|bridge| {
+            let mobile = phone_touch::observer::last_mobile_state();
+            bridge.story_call.poll_key_level(
+                bridge.events.call_snapshot(Instant::now()),
+                mobile,
+                Instant::now(),
+            )
+        })
+    } else {
+        None
+    };
+    let final_key = if let Some(k) = story_key {
+        k
+    } else if back {
+        0x1b
+    } else {
+        input.key
+    };
     State {
-        key: if back { 0x1b } else { input.key.into() },
+        key: final_key.into(),
         x: input.aim[0],
         y: input.aim[1],
         phone_alert: u32::from(ifruit::INSTANCE.get().is_some_and(|bridge| {

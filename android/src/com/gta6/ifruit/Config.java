@@ -36,6 +36,8 @@ public final class Config {
     public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
     public static boolean phoneWeaponEnabled(Context c) { return prefs(c).getBoolean("phone_weapon", true); }
+    public static boolean storyCallPhoneEnabled(Context c) { return prefs(c).getBoolean("story_call_phone", true); }
+    public static boolean storyCallSpeakerDefault(Context c) { return prefs(c).getBoolean("story_call_speaker_default", false); }
     public static String wallpaperPhoto(Context c) { return prefs(c).getString("wallpaper_photo", ""); }
 
     public static void setWallpaperPhoto(Context c, String name) {

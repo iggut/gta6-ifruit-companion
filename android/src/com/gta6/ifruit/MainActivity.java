@@ -77,7 +77,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, hints, portrait, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, phoneWeaponChk, legacy;
+    private android.widget.LinearLayout storyCallBar;
+    private android.widget.TextView storyCallBarText;
+    private android.widget.Button storyCallBarA, storyCallBarB, storyCallBarC;
+    private final StoryCallController.Listener storyCallUiListener = this::renderStoryCallBar;
     private TextView gestureHint, viewOnlyLabel;
     private EditText phoneText;
     private EditText catalogText;
@@ -294,6 +298,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         natural = findViewById(R.id.chkNaturalScroll);
         haptics = findViewById(R.id.chkHaptics);
         sounds = findViewById(R.id.chkSounds);
+        storyCallPhone = findViewById(R.id.chkStoryCallPhone);
+        storyCallSpeaker = findViewById(R.id.chkStoryCallSpeaker);
+        StoryCallController.get().init(this);
+        initStoryCallBar();
         hints = findViewById(R.id.chkOverlay);
         portrait = findViewById(R.id.chkLockPortrait);
         followGame = findViewById(R.id.chkFollow);
@@ -683,6 +691,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         showDraftNotice();
         callAccess();
         HandsetService.foreground = true;
+        StoryCallController.get().addListener(storyCallUiListener);
         if (!requestingShare && !ShareService.sharing() && prefs.getBoolean("handset", false))
             HandsetService.connect(this);
         driveTick.run();
@@ -696,6 +705,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         resumed = false;
         notices.alerts.stop();
         HandsetService.foreground = false;
+        StoryCallController.get().removeListener(storyCallUiListener);
         main.removeCallbacks(driveTick);
         notices.interruptPromptTap();
         audio.release();
@@ -919,6 +929,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         natural.setChecked(Config.naturalScroll(this));
         haptics.setChecked(Config.hapticsEnabled(this));
         sounds.setChecked(Config.soundsEnabled(this));
+        storyCallPhone.setChecked(Config.storyCallPhoneEnabled(this));
+        storyCallSpeaker.setChecked(Config.storyCallSpeakerDefault(this));
         hints.setChecked(Config.showOverlay(this));
         portrait.setChecked(Config.lockPortrait(this));
         followGame.setChecked(prefs.getBoolean("follow_game", false));
@@ -1028,7 +1040,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                             .putBoolean("follow_game", followGame.isChecked())
                             .putBoolean("dashboard", dashboard.isChecked())
                             .putBoolean("gps_teleport", gpsTeleport.isChecked())
+                            .putBoolean("story_call_phone", storyCallPhone.isChecked())
+                            .putBoolean("story_call_speaker_default", storyCallSpeaker.isChecked())
                             .putBoolean("handset", handset.isChecked()).apply();
+                    StoryCallController.get().onPreferenceChanged();
                     stopService(new Intent(this, HandsetService.class));
                     if (handset.isChecked()) {
                         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
@@ -1208,6 +1223,105 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             android.widget.Toast.makeText(this, "Alerts off. Enable notifications in Android settings.",
                     android.widget.Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void initStoryCallBar() {
+        android.view.ViewGroup root = findViewById(android.R.id.content);
+        storyCallBar = new android.widget.LinearLayout(this);
+        storyCallBar.setOrientation(android.widget.LinearLayout.VERTICAL);
+        storyCallBar.setVisibility(View.GONE);
+        int pad = Math.round(14 * getResources().getDisplayMetrics().density);
+        storyCallBar.setPadding(pad, pad, pad, pad);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xe6141628);
+        bg.setCornerRadius(Math.round(20 * getResources().getDisplayMetrics().density));
+        bg.setStroke(Math.round(1 * getResources().getDisplayMetrics().density), 0x55a898ff);
+        storyCallBar.setBackground(bg);
+
+        storyCallBarText = new android.widget.TextView(this);
+        storyCallBarText.setTextColor(android.graphics.Color.WHITE);
+        storyCallBarText.setTextSize(15);
+        storyCallBarText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        storyCallBar.addView(storyCallBarText);
+
+        android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        row.setPadding(0, Math.round(8 * getResources().getDisplayMetrics().density), 0, 0);
+        storyCallBarA = new android.widget.Button(this);
+        storyCallBarB = new android.widget.Button(this);
+        storyCallBarC = new android.widget.Button(this);
+        for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC}) {
+            b.setAllCaps(false);
+            b.setTextColor(android.graphics.Color.WHITE);
+            b.setTextSize(13);
+            b.setFilterTouchesWhenObscured(true);
+            android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(
+                    0, Math.round(50 * getResources().getDisplayMetrics().density), 1f);
+            bp.setMargins(Math.round(3 * getResources().getDisplayMetrics().density), 0,
+                    Math.round(3 * getResources().getDisplayMetrics().density), 0);
+            row.addView(b, bp);
+        }
+        storyCallBar.addView(row);
+
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP);
+        int margin = Math.round(12 * getResources().getDisplayMetrics().density);
+        lp.setMargins(margin, Math.round(38 * getResources().getDisplayMetrics().density), margin, 0);
+        root.addView(storyCallBar, lp);
+    }
+
+    private void renderStoryCallBar(StoryCallController.Snapshot snap) {
+        if (storyCallBar == null) return;
+        CompanionClient.StoryCall sc = snap.call;
+        if (sc == null || editing || !Config.storyCallPhoneEnabled(this)) {
+            storyCallBar.setVisibility(View.GONE);
+            return;
+        }
+        StoryCallController controller = StoryCallController.get();
+        storyCallBar.setVisibility(View.VISIBLE);
+        storyCallBarText.setText(sc.name + "  ·  " + snap.route);
+        // Starting an activity pauses the viewer, which closes its own socket.
+        // Only open the separate call window when the service owns the call.
+        storyCallBarText.setOnClickListener(snap.service ? v -> openStoryCall(snap.ticket) : null);
+        storyCallBarA.setEnabled(sc.ringing() ? snap.mayAnswer() : !snap.busy && snap.onPhone);
+        storyCallBarB.setEnabled(sc.ringing() ? !snap.busy && sc.canDecline : snap.mayRoute());
+        storyCallBarC.setEnabled(!snap.busy && (sc.ringing() || sc.canHangup));
+        storyCallBarC.setOnClickListener(v -> {
+            if (sc.ringing()) controller.toggleSpeaker(snap.ticket);
+            else controller.end(snap.ticket, false);
+        });
+        if (sc.ringing()) {
+            storyCallBarA.setText("Answer");
+            storyCallBarA.setBackgroundColor(0xff087350);
+            storyCallBarA.setOnClickListener(v -> {
+                controller.answer(snap.ticket);
+                if (snap.service) openStoryCall(snap.ticket);
+            });
+            storyCallBarB.setText("Decline");
+            storyCallBarB.setBackgroundColor(0xffb22b40);
+            storyCallBarB.setOnClickListener(v -> controller.end(snap.ticket, true));
+            storyCallBarC.setText(snap.speaker ? "Earpiece" : "Speaker");
+            storyCallBarC.setBackgroundColor(0xff2f3250);
+        } else {
+            storyCallBarA.setText(snap.speaker ? "Earpiece" : "Speaker");
+            storyCallBarA.setBackgroundColor(snap.speaker ? 0xff087350 : 0xff2f3250);
+            storyCallBarA.setOnClickListener(v -> controller.toggleSpeaker(snap.ticket));
+            storyCallBarB.setText(snap.onPhone ? "PC audio" : "Phone");
+            storyCallBarB.setBackgroundColor(snap.onPhone ? 0xff2f3250 : 0xff6e56cf);
+            storyCallBarB.setOnClickListener(v -> controller.togglePcAudio(snap.ticket));
+            storyCallBarC.setText("End");
+            storyCallBarC.setBackgroundColor(0xffb22b40);
+        }
+        for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC})
+            b.setAlpha(b.isEnabled() ? 1f : .5f);
+    }
+
+    private void openStoryCall(String ticket) {
+        if (StoryCallController.get().snapshot().matches(ticket))
+            startActivity(new Intent(this, IncomingCallActivity.class)
+                    .setData(android.net.Uri.parse("ifruit-call://story/" + ticket)));
     }
 
     private void hideKeyboard() {
@@ -1458,7 +1572,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 current.client.pin, listener);
         audio.listen(wsClient, false);
         wsOpen = wsClient.isOpen();
-        if (live == null) new Thread(wsClient, "ifruit-ws").start();
+        if (live == null) {
+            StoryCallController.get().watch(wsClient, current.client, false);
+            new Thread(wsClient, "ifruit-ws").start();
+        }
     }
 
     private void stopWs() {

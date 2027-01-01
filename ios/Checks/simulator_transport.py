@@ -45,6 +45,49 @@ class Game(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def status(self, **extra):
+        data = json.dumps({**STATUS, **extra}).encode()
+        self.wfile.write(b"\x81\x7e" + len(data).to_bytes(2, "big") + data)
+
+    def expect_story_command(self, **fields):
+        # The fixture accepts only a small, masked, final text frame.
+        header = self.rfile.read(2)
+        if len(header) != 2 or header[0] != 0x81 or not (0x80 < header[1] < 0xfe):
+            return False
+        key = self.rfile.read(4)
+        length = header[1] & 0x7f
+        data = self.rfile.read(length)
+        if len(key) != 4 or len(data) != length:
+            return False
+        payload = bytes(b ^ key[i % 4] for i, b in enumerate(data))
+        try:
+            result = json.loads(payload)
+            expected = dict(t="story_call", **fields)
+            return result == expected and all(type(result[key]) is type(value) for key, value in expected.items())
+        except ValueError:
+            return False
+
+    def story(self):
+        self.connection.settimeout(8)
+        self.status(story_call_audio_supported=True, story_call=dict(
+            id=63, revision=5, name="Simulator", phase="ringing", remaining_ms=3000,
+            audio_ready=True, audio_owned=False, audio_routed=False,
+            can_answer=True, can_decline=True, can_hangup=False))
+        if not self.expect_story_command(action="ready", enabled=True):
+            return False
+        if not self.expect_story_command(action="decline", call_id=63, revision=5):
+            return False
+        # Required dialogue can refuse a decline while the original prompt remains live.
+        refusal = b'{"t":"error","command":"story_call","error":"call_unavailable"}'
+        self.wfile.write(bytes([0x81, len(refusal)]) + refusal)
+        if not self.expect_story_command(action="decline", call_id=63, revision=5):
+            return False
+        with self.server.lock:
+            self.server.story_phase = "done"
+        self.connection.settimeout(None)
+        self.status(story_call_audio_supported=True)
+        return True
+
     def do_GET(self):
         if self.headers.get("Authorization") != "Bearer {token}:{pin}".format(**GAME):
             return self.send_error(403)
@@ -61,8 +104,15 @@ class Game(BaseHTTPRequestHandler):
                 self.send_header("Connection", "Upgrade")
                 self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
                 self.end_headers()
-                data = json.dumps(STATUS).encode()
-                self.wfile.write(b"\x81\x7e" + len(data).to_bytes(2, "big") + data)
+                with self.server.lock:
+                    armed = self.server.story_phase == "armed"
+                    if armed:
+                        self.server.story_phase = "running"
+                if armed:
+                    if not self.story():
+                        return
+                else:
+                    self.status()
                 self.rfile.read(1)  # Keep the socket live until revocation.
             elif self.path == "/stream":
                 self.send_response(200)
@@ -88,6 +138,9 @@ class Game(BaseHTTPRequestHandler):
             elif self.path == "/peer" and self.server.completed == 1 and not self.server.primary:
                 [primary] = DESKTOP(self.server.desktop, "/devices")["devices"]
                 self.server.primary = primary["id"]
+            elif self.path == "/story" and self.server.completed == 1 and not self.server.story_phase:
+                self.server.story_phase = "armed"
+                return self.reply(b"armed")
             elif self.path == "/revoke":
                 port = self.server.desktop
                 entries = DESKTOP(port, "/devices")["devices"]
@@ -121,6 +174,7 @@ def fixture(exe, host):
         game.host = host
         game.completed = 0
         game.primary = None
+        game.story_phase = None
         with socket.socket() as probe:
             probe.bind((host, 0))
             game.mobile = probe.getsockname()[1]
@@ -178,6 +232,8 @@ def main():
                 json.dump(dict(control=game.server_port, mobile=game.mobile), f)
             try:
                 subprocess.run(["bash", IOS / "Checks/simulator.sh"], check=True)
+                if game.story_phase != "done":
+                    raise RuntimeError("Simulator did not register for and decline the story call")
                 if game.completed != 3:
                     raise RuntimeError("Simulator did not finish all three relay pairings")
             finally:

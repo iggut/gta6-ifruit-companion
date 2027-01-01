@@ -108,8 +108,26 @@ final class SimulatorTransportTests: XCTestCase {
         XCTAssertFalse(first.connected)
         XCTAssertNil(first.frame)
         XCTAssertNil(first.status)
+
+        // Only the primary's next WebSocket gets the story prompt. The
+        // fixture requires a ready and a scoped decline before restoring video.
+        _ = try await fixture.command("story")
         first.setForeground(true, settingsOpen: false)
-        try await waitFor { first.ready && other.ready }
+        try await waitFor { first.storyCall?.isRinging == true && other.ready }
+        let prompt = try XCTUnwrap(first.storyCall)
+        XCTAssertEqual(prompt.name, "Simulator")
+        XCTAssertFalse(first.ready)
+        XCTAssertNil(first.frame)
+        XCTAssertNil(other.storyCall)
+        first.storyCallAction(.decline, for: prompt)
+        XCTAssertTrue(first.storyPending)
+        first.storyCallAction(.decline, for: prompt)
+        try await waitFor { first.storyError != nil && !first.storyPending }
+        XCTAssertEqual(first.storyCall?.id, prompt.id)
+        XCTAssertFalse(first.ready)
+        first.storyCallAction(.decline, for: prompt)
+        try await waitFor { first.storyCall == nil && first.ready && other.ready }
+        XCTAssertFalse(first.storyPending)
 
         try await fixture.revoke(primary)
         try await waitFor { !first.connected }

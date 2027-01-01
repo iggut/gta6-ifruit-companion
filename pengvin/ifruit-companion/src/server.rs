@@ -521,6 +521,8 @@ impl PendingControls {
 pub struct StatusSnapshot {
     handset_epoch: u64,
     #[cfg(not(feature = "standalone"))]
+    story_audio: Option<u64>,
+    #[cfg(not(feature = "standalone"))]
     phone_alert: bool,
     pub visible: bool,
     pub camera: bool,
@@ -596,8 +598,536 @@ impl Pointer {
     }
 }
 
+#[cfg(not(feature = "standalone"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoryCallAction {
+    Answer,
+    Decline,
+    Hangup,
+}
+
+#[cfg(not(feature = "standalone"))]
+type StorySnapshot = (u32, u32, bool);
+
+#[cfg(not(feature = "standalone"))]
+#[derive(Clone, Copy)]
+struct PendingStoryAction {
+    socket: u64,
+    call_id: u32,
+    revision: u32,
+    action: StoryCallAction,
+    expires_at: Instant,
+}
+
+#[cfg(not(feature = "standalone"))]
+impl PendingStoryAction {
+    fn matches(&self, live: Option<StorySnapshot>) -> bool {
+        live.is_some_and(|(id, rev, connected)| {
+            self.call_id != 0
+                && id == self.call_id
+                && self.revision != 0
+                && self.revision <= rev
+                && connected == (self.action == StoryCallAction::Hangup)
+        })
+    }
+
+    fn key(&self) -> u8 {
+        match self.action {
+            StoryCallAction::Answer => 0x26,                            // VK_UP
+            StoryCallAction::Decline | StoryCallAction::Hangup => 0x1b, // VK_ESCAPE
+        }
+    }
+
+    fn mobile_state(&self) -> i32 {
+        match self.action {
+            StoryCallAction::Answer | StoryCallAction::Decline => 15,
+            StoryCallAction::Hangup => 4,
+        }
+    }
+}
+
+/// A socket can release and reclaim the same call between two writes. Carry
+/// the lease generation through its egress queue so already queued PCM expires.
+#[cfg(not(feature = "standalone"))]
+pub(crate) struct StoryAudioFrame {
+    pub(crate) bytes: Arc<[u8]>,
+    generation: u64,
+    queued: Instant,
+}
+
+#[cfg(not(feature = "standalone"))]
+type StorySender = tokio::sync::mpsc::Sender<StoryAudioFrame>;
+
+#[cfg(not(feature = "standalone"))]
+struct StoryLease {
+    socket: u64,
+    call_id: u32,
+    sender: StorySender,
+    until: Instant,
+    connected: bool,
+    generation: u64,
+}
+
+#[cfg(not(feature = "standalone"))]
+#[derive(Default)]
+struct StoryCallInner {
+    ready_sockets: std::collections::HashSet<u64>,
+    lease: Option<StoryLease>,
+    generation: u64,
+    pending: Option<PendingStoryAction>,
+    active: Option<(PendingStoryAction, Instant)>,
+    retry_release: Option<u8>,
+}
+
+#[cfg(not(feature = "standalone"))]
+impl StoryCallInner {
+    fn release(&mut self) {
+        if let Some(owner) = self.lease.take() {
+            if self.pending.is_some_and(|req| {
+                req.socket == owner.socket
+                    && req.call_id == owner.call_id
+                    && req.action == StoryCallAction::Answer
+            }) {
+                self.pending = None;
+            }
+            crate::story_call_audio::set_call_routing(false, 0, 0);
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|l| now >= l.until || l.sender.is_closed())
+        {
+            self.release();
+        }
+        if self.pending.is_some_and(|req| now >= req.expires_at) {
+            self.pending = None;
+        }
+    }
+
+    fn reserve(
+        &mut self,
+        socket: u64,
+        call_id: u32,
+        sender: StorySender,
+        connected: bool,
+        now: Instant,
+    ) -> Option<u64> {
+        self.expire(now);
+        if call_id == 0 || !self.ready_sockets.contains(&socket) || sender.is_closed() {
+            return None;
+        }
+        if let Some(l) = &self.lease {
+            // Repeated claims are idempotent, never renew a lease without an ACK.
+            return (connected && l.connected && l.socket == socket && l.call_id == call_id)
+                .then_some(l.generation);
+        }
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.lease = Some(StoryLease {
+            socket,
+            call_id,
+            sender,
+            connected,
+            generation: self.generation,
+            until: now
+                + if connected {
+                    StoryCallState::LEASE_TTL
+                } else {
+                    StoryCallState::RING_ACTION_TTL
+                },
+        });
+        Some(self.generation)
+    }
+
+    fn poll_key(
+        &mut self,
+        live: Option<StorySnapshot>,
+        mobile: i32,
+        now: Instant,
+        edge: bool,
+    ) -> Option<(u8, bool)> {
+        if let Some(key) = self.retry_release.take() {
+            return Some((key, false));
+        }
+        self.expire(now);
+        if let Some((press, until)) = self.active {
+            if now >= until
+                || !press.matches(live)
+                || press.mobile_state() != mobile
+                || !self.ready_sockets.contains(&press.socket)
+            {
+                self.active = None;
+                return Some((press.key(), false));
+            }
+            return (!edge).then_some((press.key(), true));
+        }
+        let req = self.pending?;
+        if req.matches(live) && mobile == -1 && req.action != StoryCallAction::Hangup {
+            // The native screen may not be actionable until several seconds after the ring.
+            return None;
+        }
+        self.pending = None;
+        if !req.matches(live)
+            || req.mobile_state() != mobile
+            || !self.ready_sockets.contains(&req.socket)
+        {
+            if req.action == StoryCallAction::Answer {
+                self.release();
+            }
+            return None;
+        }
+        // A late prompt can arrive just before the queue deadline. Give a
+        // dispatched Answer its own short window for the game to connect.
+        if req.action == StoryCallAction::Answer {
+            self.lease.as_mut()?.until = now + StoryCallState::LEASE_TTL;
+        }
+        // The on-screen End prompt is a hold. Stop as soon as the call,
+        // input focus or mobile state changes, even before the deadline.
+        let hold_ms = if req.action == StoryCallAction::Hangup {
+            1200
+        } else {
+            95
+        };
+        self.active = Some((req, now + Duration::from_millis(hold_ms)));
+        Some((req.key(), true))
+    }
+}
+
+/// Exclusive, fail-open story call audio lease and scoped action queue.
+#[cfg(not(feature = "standalone"))]
+#[derive(Default)]
+pub(crate) struct StoryCallState {
+    inner: Mutex<StoryCallInner>,
+    #[cfg(test)]
+    pub(crate) test_audio: AtomicBool,
+}
+
+#[cfg(not(feature = "standalone"))]
+impl StoryCallState {
+    const LEASE_TTL: Duration = Duration::from_millis(1500);
+    const RING_ACTION_TTL: Duration = Duration::from_secs(7);
+    const ACTION_TTL: Duration = Duration::from_millis(900);
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, StoryCallInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn supported(&self) -> bool {
+        #[cfg(test)]
+        if self.test_audio.load(Ordering::Relaxed) {
+            return true;
+        }
+        crate::story_call_audio::hook_ready()
+    }
+
+    pub(crate) fn set_ready(&self, socket: u64, enabled: bool) {
+        if enabled {
+            self.inner().ready_sockets.insert(socket);
+        } else {
+            self.disconnect(socket);
+        }
+    }
+
+    pub(crate) fn has_ready(&self) -> bool {
+        !self.inner().ready_sockets.is_empty()
+    }
+
+    pub(crate) fn generation(&self) -> Option<u64> {
+        self.inner()
+            .lease
+            .as_ref()
+            .filter(|l| l.connected)
+            .map(|l| l.generation)
+    }
+
+    fn owner(&self, call_id: u32, now: Instant) -> Option<u64> {
+        let s = self.inner();
+        let lease = s.lease.as_ref()?;
+        (lease.call_id == call_id
+            && lease.connected
+            && now < lease.until
+            && !lease.sender.is_closed()
+            && self.supported())
+        .then_some(lease.socket)
+    }
+
+    pub(crate) fn claim_audio(
+        &self,
+        socket: u64,
+        call_id: u32,
+        tx: StorySender,
+        live: Option<StorySnapshot>,
+        now: Instant,
+    ) -> bool {
+        if !self.supported() || !matches!(live, Some((id, _, true)) if id == call_id) {
+            return false;
+        }
+        let mut s = self.inner();
+        let Some(generation) = s.reserve(socket, call_id, tx, true, now) else {
+            return false;
+        };
+        crate::story_call_audio::set_call_routing(true, call_id, generation);
+        true
+    }
+
+    pub(crate) fn release_audio(&self, socket: u64, call_id: u32) -> bool {
+        let mut s = self.inner();
+        if !s
+            .lease
+            .as_ref()
+            .is_some_and(|l| l.socket == socket && l.call_id == call_id)
+        {
+            return false;
+        }
+        s.release();
+        true
+    }
+
+    pub(crate) fn ack_audio(
+        &self,
+        socket: u64,
+        call_id: u32,
+        live: Option<StorySnapshot>,
+        now: Instant,
+    ) -> bool {
+        let mut s = self.inner();
+        s.expire(now);
+        if let Some(lease) = &mut s.lease
+            && lease.socket == socket
+            && lease.call_id == call_id
+            && lease.connected
+            && matches!(live, Some((id, _, true)) if id == call_id)
+        {
+            lease.until = now + Self::LEASE_TTL;
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_action(
+        &self,
+        socket: u64,
+        call_id: u32,
+        revision: u32,
+        action: StoryCallAction,
+        audio: Option<StorySender>,
+        live: Option<StorySnapshot>,
+        now: Instant,
+    ) -> bool {
+        let answer = action == StoryCallAction::Answer;
+        let req = PendingStoryAction {
+            socket,
+            call_id,
+            revision,
+            action,
+            expires_at: now
+                + if action != StoryCallAction::Hangup {
+                    Self::RING_ACTION_TTL
+                } else {
+                    Self::ACTION_TTL
+                },
+        };
+        if !req.matches(live) {
+            return false;
+        }
+        let mut s = self.inner();
+        s.expire(now);
+        if !s.ready_sockets.contains(&socket)
+            || s.pending.is_some_and(|p| p.socket != socket)
+            || s.lease
+                .as_ref()
+                .is_some_and(|l| l.socket != socket || l.call_id != call_id)
+        {
+            return false;
+        }
+        if answer {
+            let Some(sender) = audio else {
+                return false;
+            };
+            if !self.supported() || s.reserve(socket, call_id, sender, false, now).is_none() {
+                return false;
+            }
+        } else if action == StoryCallAction::Decline {
+            // Cancel a queued answer. During a connected call the game decides
+            // when End takes effect, so keep routing until it confirms the end.
+            s.release();
+        }
+        s.pending = Some(req);
+        true
+    }
+
+    /// PengVIn injects one down and one up. Always retry a rejected release,
+    /// even when focus or the live call changed during the key press.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn poll_key_edge(
+        &self,
+        live: Option<StorySnapshot>,
+        mobile: i32,
+        now: Instant,
+    ) -> Option<(u8, bool)> {
+        self.inner().poll_key(live, mobile, now, true)
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn key_failed(&self, key: u8, down: bool) {
+        let mut s = self.inner();
+        if !down {
+            s.retry_release = Some(key);
+        } else if let Some((press, _)) = s.active.take()
+            && press.action == StoryCallAction::Answer
+            && s.lease
+                .as_ref()
+                .is_some_and(|l| l.socket == press.socket && l.call_id == press.call_id)
+        {
+            s.release();
+        }
+    }
+
+    /// Vodka polls a virtual gamepad on every script tick.
+    #[cfg_attr(unix, allow(dead_code))]
+    pub(crate) fn poll_key_level(
+        &self,
+        live: Option<StorySnapshot>,
+        mobile: i32,
+        now: Instant,
+    ) -> Option<u8> {
+        let (key, down) = self.inner().poll_key(live, mobile, now, false)?;
+        down.then_some(key)
+    }
+
+    pub(crate) fn refresh_gates(&self, ringing: bool, connected: bool, call_id: u32, now: Instant) {
+        let mut s = self.inner();
+        s.expire(now);
+        // Only a key actually dispatched for this ring may reserve audio across
+        // the transition. A PC answer while the phone command was waiting wins.
+        let waiting = s
+            .pending
+            .is_some_and(|p| p.action == StoryCallAction::Answer);
+        if s.lease.as_ref().is_some_and(|l| {
+            l.call_id != call_id
+                || !(ringing || connected)
+                || l.connected && !connected
+                || connected && waiting
+                || !self.supported()
+        }) {
+            s.release();
+        }
+        if s.pending.is_some_and(|p| {
+            p.call_id != call_id
+                || !(ringing || connected)
+                || connected != (p.action == StoryCallAction::Hangup)
+        }) {
+            s.pending = None;
+        }
+        if let Some(l) = &mut s.lease
+            && connected
+            && !l.connected
+        {
+            l.connected = true;
+            l.until = now + Self::LEASE_TTL;
+        }
+        if let Some(l) = &s.lease
+            && l.connected
+        {
+            crate::story_call_audio::set_call_routing(true, call_id, l.generation);
+        } else {
+            crate::story_call_audio::set_call_routing(false, 0, 0);
+        }
+        crate::story_call_audio::set_ring_mute(ringing && !s.ready_sockets.is_empty());
+    }
+
+    fn forward(
+        &self,
+        packet: Arc<[u8]>,
+        generation: u64,
+        live: Option<StorySnapshot>,
+        now: Instant,
+    ) {
+        if packet.len() != crate::story_call_audio::PACKET_LEN
+            || !packet.starts_with(crate::story_call_audio::PACKET_MAGIC)
+        {
+            return;
+        }
+        let cid = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+        let mut s = self.inner();
+        s.expire(now);
+        let Some(lease) = &s.lease else {
+            return;
+        };
+        if !lease.connected || lease.call_id != cid || lease.generation != generation {
+            return;
+        }
+        if !matches!(live, Some((id, _, true)) if id == cid)
+            || lease
+                .sender
+                .try_send(StoryAudioFrame {
+                    bytes: packet,
+                    generation,
+                    queued: now,
+                })
+                .is_err()
+        {
+            // A full queue already represents 160 ms of latency. Further
+            // muting would discard dialogue while the receiver catches up.
+            s.release();
+        }
+    }
+
+    pub(crate) fn may_send(
+        &self,
+        socket: u64,
+        frame: &StoryAudioFrame,
+        live: Option<StorySnapshot>,
+        now: Instant,
+    ) -> bool {
+        let mut s = self.inner();
+        s.expire(now);
+        let Some(lease) = &s.lease else {
+            return false;
+        };
+        if lease.socket != socket || lease.generation != frame.generation || !lease.connected {
+            return false;
+        }
+        if !matches!(live, Some((id, _, true)) if id == lease.call_id)
+            || now.saturating_duration_since(frame.queued) >= Duration::from_millis(200)
+        {
+            s.release();
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn disconnect(&self, socket: u64) {
+        let mut s = self.inner();
+        s.ready_sockets.remove(&socket);
+        if s.pending.is_some_and(|p| p.socket == socket) {
+            s.pending = None;
+        }
+        if s.lease.as_ref().is_some_and(|l| l.socket == socket) {
+            s.release();
+        }
+        if s.ready_sockets.is_empty() {
+            crate::story_call_audio::set_ring_mute(false);
+        }
+    }
+
+    pub(crate) fn fail_open(&self) {
+        let mut s = self.inner();
+        s.ready_sockets.clear();
+        s.pending = None;
+        s.release();
+        crate::story_call_audio::set_call_routing(false, 0, 0);
+        crate::story_call_audio::set_ring_mute(false);
+    }
+}
+
 pub struct Bridge {
     pub(crate) events: handset::Handset,
+    #[cfg(not(feature = "standalone"))]
+    pub(crate) story_call: StoryCallState,
     #[cfg(not(feature = "standalone"))]
     pub(crate) gps: crate::phone_touch::observer::gps_map::Map,
     #[cfg(not(feature = "standalone"))]
@@ -691,6 +1221,8 @@ impl Bridge {
         let initial_status = StatusSnapshot {
             handset_epoch: 0,
             #[cfg(not(feature = "standalone"))]
+            story_audio: None,
+            #[cfg(not(feature = "standalone"))]
             phone_alert: false,
             visible: false,
             camera: false,
@@ -733,6 +1265,8 @@ impl Bridge {
         let (status_tx, _) = watch::channel(initial_status);
         Self {
             events: Default::default(),
+            #[cfg(not(feature = "standalone"))]
+            story_call: Default::default(),
             #[cfg(not(feature = "standalone"))]
             gps: {
                 let map = crate::phone_touch::observer::gps_map::Map::default();
@@ -1024,6 +1558,8 @@ impl Bridge {
         StatusSnapshot {
             handset_epoch: self.events.epoch(),
             #[cfg(not(feature = "standalone"))]
+            story_audio: self.story_call.generation(),
+            #[cfg(not(feature = "standalone"))]
             phone_alert,
             visible,
             camera,
@@ -1220,6 +1756,8 @@ impl Bridge {
             let _ = fs::remove_file(PathBuf::from(paired_os));
         }
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = next;
+        #[cfg(not(feature = "standalone"))]
+        self.story_call.fail_open();
         let epoch = self.auth_epoch.fetch_add(1, Ordering::Release) + 1;
         let _ = self.auth_tx.send(epoch);
         self.latest.send_replace(None);
@@ -1227,6 +1765,10 @@ impl Bridge {
     }
 
     pub fn status_json(&self) -> Value {
+        self.status_for_socket(None)
+    }
+
+    pub(crate) fn status_for_socket(&self, _socket: Option<u64>) -> Value {
         let snap = self.status_snapshot();
         let frames = self.frames.load(Ordering::Relaxed);
         let mode = if !snap.visible {
@@ -1318,11 +1860,33 @@ impl Bridge {
             }
         }
         self.events.write(&mut status);
+        #[cfg(not(feature = "standalone"))]
+        {
+            let audio_ok = self.story_call.supported();
+            status["story_call_audio_supported"] = Value::Bool(audio_ok);
+            if let Some(obj) = status.get_mut("story_call").and_then(Value::as_object_mut) {
+                let cid = obj.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
+                obj.insert("audio_ready".into(), Value::Bool(audio_ok));
+                let owner = self.story_call.owner(cid, Instant::now());
+                obj.insert("audio_routed".into(), Value::Bool(owner.is_some()));
+                obj.insert(
+                    "audio_owned".into(),
+                    Value::Bool(owner.is_some() && owner == _socket),
+                );
+            }
+        }
         status["android_tile"] = json!(reverse::active());
         if reverse::active() {
             status["view_only"] = json!(true);
         }
         status
+    }
+
+    #[cfg(not(feature = "standalone"))]
+    pub(crate) fn forward_story_call_audio(&self, packet: Arc<[u8]>, generation: u64) {
+        let now = Instant::now();
+        self.story_call
+            .forward(packet, generation, self.events.call_snapshot(now), now);
     }
 
     pub fn should_suppress_third_person(&self, now_ms: u64) -> bool {
@@ -1335,7 +1899,12 @@ impl Bridge {
             return false;
         }
         let viewer_seen = self.viewer_last_ms.load(Ordering::Relaxed);
+        #[cfg(not(feature = "standalone"))]
+        let story_call_owned = self.story_call.has_ready() && self.events.tracking_call();
+        #[cfg(feature = "standalone")]
+        let story_call_owned = false;
         self.has_viewer()
+            || story_call_owned
             // A stream that is reconnecting drops its receiver for a moment; keep the
             // 3rd-person presentation across that gap instead of slipping into the title's
             // own phone close-up (state -1).
@@ -2974,6 +3543,8 @@ impl<'a> TouchSession<'a> {
 impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
         self.bridge.calls.disconnect(self.id);
+        #[cfg(not(feature = "standalone"))]
+        self.bridge.story_call.disconnect(self.id);
         #[cfg(not(feature = "standalone"))]
         self.bridge.gps.disconnect(self.id);
         #[cfg(not(feature = "standalone"))]
@@ -7439,5 +8010,216 @@ mod tests {
                 .quick_messages_until
                 .is_none()
         );
+    }
+
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn story_answer_waits_for_native_screen_and_releases_with_focus_loss() {
+        let sc = StoryCallState::default();
+        let now = Instant::now();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let ringing = Some((7, 2, false));
+        let updated = Some((7, 3, false));
+        let answer = |rev| {
+            sc.queue_action(
+                1,
+                7,
+                rev,
+                StoryCallAction::Answer,
+                Some(tx.clone()),
+                ringing,
+                now,
+            )
+        };
+        assert!(!answer(2), "no handset ready");
+        sc.set_ready(1, true);
+        assert!(!answer(2), "no audio hook");
+        sc.test_audio.store(true, Ordering::Relaxed);
+        assert!(!answer(0));
+        assert!(!answer(3));
+        assert!(!sc.queue_action(1, 7, 2, StoryCallAction::Hangup, None, ringing, now));
+        assert!(!sc.queue_action(1, 7, 2, StoryCallAction::Answer, None, ringing, now));
+        assert!(answer(1));
+        assert!(!answer(1), "do not inject a second press");
+        let t = now + Duration::from_secs(6);
+        sc.refresh_gates(true, false, 7, t);
+        assert_eq!(sc.poll_key_edge(ringing, -1, t), None);
+        assert_eq!(sc.owner(7, t), None, "not routed while ringing");
+        assert_eq!(sc.poll_key_edge(updated, 15, t), Some((0x26, true)));
+        assert_eq!(sc.poll_key_edge(updated, 15, t), None);
+        assert_eq!(sc.poll_key_edge(None, -1, t), Some((0x26, false)));
+        sc.key_failed(0x26, false);
+        assert_eq!(sc.poll_key_edge(None, -1, t), Some((0x26, false)));
+        assert_eq!(sc.poll_key_edge(None, -1, t), None);
+        sc.refresh_gates(false, true, 7, t);
+        assert_eq!(sc.owner(7, t + Duration::from_secs(1)), Some(1));
+        let connected = Some((7, 4, true));
+        assert!(sc.queue_action(1, 7, 4, StoryCallAction::Hangup, None, connected, t));
+        assert!(sc.poll_key_edge(connected, 4, t).is_some());
+        // A script can keep playing after the user tries to hang up.
+        let later = t + Duration::from_millis(250);
+        assert_eq!(sc.poll_key_edge(connected, 4, later), None);
+        assert_eq!(sc.poll_key_edge(None, -1, later), Some((0x1b, false)));
+        sc.refresh_gates(false, true, 7, later);
+        assert_eq!(sc.owner(7, later), Some(1));
+        assert_eq!(sc.owner(7, t + StoryCallState::LEASE_TTL), None);
+
+        // Rejected key-down cannot leave a live reservation or a spurious up.
+        sc.refresh_gates(false, false, 0, t);
+        assert!(answer(2));
+        assert_eq!(sc.poll_key_edge(ringing, 15, now), Some((0x26, true)));
+        sc.key_failed(0x26, true);
+        assert!(sc.inner().lease.is_none());
+        assert_eq!(sc.poll_key_edge(ringing, 15, now), None);
+    }
+
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn story_call_never_replays_stale_or_disconnected_actions() {
+        let sc = StoryCallState::default();
+        sc.test_audio.store(true, Ordering::Relaxed);
+        let now = Instant::now();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let ringing = Some((7, 2, false));
+        let answer = || {
+            sc.queue_action(
+                1,
+                7,
+                2,
+                StoryCallAction::Answer,
+                Some(tx.clone()),
+                ringing,
+                now,
+            )
+        };
+        sc.set_ready(1, true);
+        for (live, mobile, elapsed) in [
+            (Some((8, 2, false)), 15, Duration::ZERO),
+            (Some((7, 1, false)), 15, Duration::ZERO),
+            (ringing, 4, Duration::ZERO),
+            (ringing, 15, StoryCallState::RING_ACTION_TTL),
+        ] {
+            assert!(answer());
+            assert_eq!(sc.poll_key_level(live, mobile, now + elapsed), None);
+            assert_eq!(sc.poll_key_level(ringing, 15, now + elapsed), None);
+            assert!(sc.inner().lease.is_none());
+        }
+        assert!(answer());
+        sc.refresh_gates(false, true, 7, now);
+        assert!(sc.inner().lease.is_none(), "PC answered first");
+        assert!(answer());
+        assert!(sc.release_audio(1, 7));
+        assert_eq!(sc.poll_key_level(ringing, 15, now), None);
+        assert!(answer());
+        sc.set_ready(1, false);
+        assert_eq!(sc.poll_key_level(ringing, 15, now), None);
+        assert!(sc.inner().lease.is_none());
+
+        sc.set_ready(1, true);
+        assert!(answer());
+        assert_eq!(sc.poll_key_level(ringing, -1, now), None);
+        assert_eq!(sc.poll_key_level(ringing, 15, now), Some(0x26));
+        assert_eq!(
+            sc.poll_key_level(ringing, 15, now + Duration::from_millis(40)),
+            Some(0x26)
+        );
+        let connected = Some((7, 3, true));
+        assert_eq!(
+            sc.poll_key_level(connected, 4, now + Duration::from_millis(50)),
+            None
+        );
+        assert!(sc.queue_action(1, 7, 3, StoryCallAction::Hangup, None, connected, now));
+        assert_eq!(sc.poll_key_level(connected, 4, now), Some(0x1b));
+        assert_eq!(
+            sc.poll_key_level(connected, 4, now + Duration::from_millis(40)),
+            Some(0x1b)
+        );
+        assert_eq!(
+            sc.poll_key_level(connected, 4, now + Duration::from_millis(800)),
+            Some(0x1b)
+        );
+        assert_eq!(
+            sc.poll_key_level(connected, 4, now + Duration::from_millis(1200)),
+            None
+        );
+        assert!(sc.queue_action(1, 7, 2, StoryCallAction::Decline, None, ringing, now));
+        assert_eq!(sc.poll_key_level(ringing, -1, now), None);
+        sc.refresh_gates(false, true, 7, now);
+        assert_eq!(
+            sc.poll_key_level(connected, 4, now),
+            None,
+            "never turn Decline into Hangup"
+        );
+        assert!(sc.queue_action(1, 7, 2, StoryCallAction::Decline, None, ringing, now));
+        assert_eq!(sc.poll_key_level(ringing, -1, now), None);
+        let shown = now + Duration::from_secs(6);
+        assert_eq!(sc.poll_key_level(ringing, 15, shown), Some(0x1b));
+        sc.disconnect(1);
+        assert_eq!(sc.poll_key_level(ringing, 15, shown), None);
+    }
+
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn story_audio_drops_queued_pcm_after_transfer_expiry_or_backpressure() {
+        let sc = StoryCallState::default();
+        sc.test_audio.store(true, Ordering::Relaxed);
+        let now = Instant::now();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let connected = Some((7, 3, true));
+        let claim = || sc.claim_audio(1, 7, tx.clone(), connected, now);
+        let packet = |id: u32| {
+            let mut p = [0u8; crate::story_call_audio::PACKET_LEN];
+            p[..4].copy_from_slice(b"IFCA");
+            p[4..8].copy_from_slice(&id.to_le_bytes());
+            Arc::from(p.as_slice())
+        };
+        assert!(!claim());
+        sc.set_ready(1, true);
+        sc.set_ready(2, true);
+        assert!(!sc.claim_audio(1, 7, tx.clone(), Some((7, 2, false)), now));
+        assert!(claim());
+        assert!(!sc.claim_audio(2, 7, tx.clone(), connected, now));
+        assert!(!sc.ack_audio(2, 7, connected, now));
+        assert!(!sc.release_audio(2, 7));
+        assert!(!sc.release_audio(1, 8));
+        let first = sc.generation().unwrap();
+        sc.forward(packet(8), first, connected, now);
+        sc.forward(Arc::from(&b"IFCA"[..]), first, connected, now);
+        assert!(rx.try_recv().is_err());
+        sc.forward(packet(7), first, connected, now);
+        let frame = rx.try_recv().unwrap();
+        assert!(sc.may_send(1, &frame, connected, now));
+        assert!(!sc.may_send(2, &frame, connected, now));
+        assert!(sc.release_audio(1, 7));
+        assert!(claim());
+        assert!(
+            !sc.may_send(1, &frame, connected, now),
+            "same socket and call, older lease"
+        );
+        sc.forward(packet(7), first, connected, now);
+        assert!(
+            rx.try_recv().is_err(),
+            "the mixer's old generation is stale too"
+        );
+        let second = sc.generation().unwrap();
+        assert_ne!(second, first);
+        sc.forward(packet(7), second, connected, now);
+        sc.forward(packet(7), second, connected, now);
+        assert_eq!(sc.owner(7, now), None, "full queue restores PC audio");
+        assert!(!sc.may_send(1, &rx.try_recv().unwrap(), connected, now));
+        assert!(claim());
+        let ack = now + Duration::from_millis(300);
+        assert!(sc.ack_audio(1, 7, connected, ack));
+        assert_eq!(sc.owner(7, now + StoryCallState::LEASE_TTL), Some(1));
+        assert!(!sc.ack_audio(1, 7, connected, ack + StoryCallState::LEASE_TTL));
+        assert!(sc.inner().lease.is_none());
+        assert!(claim());
+        sc.forward(packet(7), sc.generation().unwrap(), connected, now);
+        assert!(!sc.may_send(1, &rx.try_recv().unwrap(), connected, ack));
+        assert_eq!(sc.owner(7, ack), None);
+        assert!(claim());
+        drop(rx);
+        sc.forward(packet(7), sc.generation().unwrap(), connected, now);
+        assert!(sc.inner().lease.is_none());
     }
 }

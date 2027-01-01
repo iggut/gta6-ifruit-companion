@@ -495,3 +495,63 @@ func TestBrowserVideoMediaType(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSocketPassesBinaryIFCAFrames(t *testing.T) {
+	ifca := make([]byte, 12+960)
+	copy(ifca[:4], "IFCA")
+	ifca[4] = 7
+	ifca[10] = 1
+	for i := 12; i < len(ifca); i++ {
+		ifca[i] = byte(i)
+	}
+	frame := make([]byte, 4+len(ifca))
+	frame[0] = 0x82 // FIN + binary opcode
+	frame[1] = 126
+	frame[2] = byte(len(ifca) >> 8)
+	frame[3] = byte(len(ifca))
+	copy(frame[4:], ifca)
+
+	game := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", 500)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		rw.Write(frame)
+		rw.Flush()
+	}))
+	defer game.Close()
+
+	s := new(relay)
+	proxy := httptest.NewUnstartedServer(s)
+	s.public = proxy.Listener.Addr().String()
+	s.connect("tcp4", game.Listener.Addr().String())
+	proxy.Start()
+	defer proxy.Close()
+
+	conn, err := net.DialTimeout("tcp", s.public, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	fmt.Fprintf(conn, "GET /api/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", s.public)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatalf("ws upgrade failed: %v %v", resp, err)
+	}
+	got := make([]byte, len(frame))
+	if _, err := io.ReadFull(br, got); err != nil {
+		t.Fatalf("read IFCA frame: %v", err)
+	}
+	if !bytes.Equal(got, frame) {
+		t.Fatalf("IFCA frame altered through relay: got %d bytes", len(got))
+	}
+}

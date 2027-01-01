@@ -2,48 +2,105 @@ package com.gta6.ifruit;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.*;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.*;
-import android.view.*;
-import android.widget.*;
+import android.media.AudioManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
-/** Private, transient game call. No access to the paired host or the rest of the UI. */
-public final class IncomingCallActivity extends Activity {
+/**
+ * Full-screen game phone call UI. Supports both legacy ringing-only previews and
+ * live interactive story phone calls (Answer/Decline -> in-place Connected view with
+ * live timer, Earpiece/Speakerphone toggle, PC Audio fail-open toggle, and Hang up).
+ */
+public final class IncomingCallActivity extends Activity implements StoryCallController.Listener {
     private String ticket;
-    private TextView name;
+    private boolean storyMode;
+    private TextView header, name, subtitle;
     private ImageView portrait;
     private LinearLayout actions;
+    private Button speakerBtn, pcBtn, answerBtn, endBtn;
     private Bitmap last;
+    private boolean renderedConnected;
     private final Handler ui = new Handler(Looper.getMainLooper());
+
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         bind(getIntent());
     }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         bind(intent);
     }
+
     private void bind(Intent intent) {
+        StoryCallController.get().removeListener(this);
+        renderedConnected = false;
+        speakerBtn = answerBtn = pcBtn = endBtn = null;
         ticket = intent.getData() == null ? null : intent.getData().getLastPathSegment();
+        storyMode = intent.getData() != null && "story".equals(intent.getData().getHost());
+        setShowWhenLocked(true);
+        setTurnScreenOn(true);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        if (storyMode) {
+            StoryCallController.get().init(this);
+            StoryCallController.Snapshot snap = StoryCallController.get().snapshot();
+            if (!snap.matches(ticket)) {
+                finish();
+                return;
+            }
+            buildShell(snap.call.name);
+            StoryCallController.get().addListener(this);
+            if ("STORY_ANSWER".equals(intent.getAction())) {
+                intent.setAction(null);
+                StoryCallController.get().answer(ticket);
+            }
+            return;
+        }
+
         HandsetService call = HandsetService.incoming(ticket);
         if (call == null) {
             finish();
             return;
         }
-        setShowWhenLocked(true);
-        setTurnScreenOn(true);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        buildShell(call.displayName());
+        header.setText("iFruit  ·  Incoming game call");
+        subtitle.setText(call.actionable() ? "iFruit Companion" : "Answer in the game");
+        actions.removeAllViews();
+        if (call.actionable()) {
+            legacyAction("Decline", "DECLINE", 0xffb22b40);
+            legacyAction("Answer", "ANSWER", 0xff087350);
+        } else {
+            legacyAction("Silence", "SILENCE", 0xff534888);
+        }
+    }
+
+    private void buildShell(String callerName) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setPadding(dp(18), dp(30), dp(18), dp(30));
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[] {0xff312d55, 0xff101222, 0xff080a12}));
-        text(root, "iFruit  ·  Incoming game call", 16, 0xffd0c8ff);
+
+        header = text(root, "iFruit  ·  Call", 16, 0xffd0c8ff);
         int size = Math.min(dp(150), getResources().getDisplayMetrics().heightPixels / 5);
         portrait = new ImageView(this);
         portrait.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -54,27 +111,127 @@ public final class IncomingCallActivity extends Activity {
         LinearLayout.LayoutParams image = new LinearLayout.LayoutParams(size, size);
         image.setMargins(0, dp(25), 0, dp(14));
         root.addView(portrait, image);
-        name = text(root, call.displayName(), 32, Color.WHITE);
+
+        name = text(root, callerName, 32, Color.WHITE);
         name.setMaxLines(2);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setEllipsize(TextUtils.TruncateAt.END);
         name.setTypeface(Typeface.DEFAULT_BOLD);
-        text(root, call.actionable() ? "iFruit Companion" : "Answer in the game", 16, 0xffc7c6dc);
+
+        subtitle = text(root, "", 16, 0xffc7c6dc);
         actions = new LinearLayout(this);
-        // Center horizontally only. Vertical centering adds the child's
-        // top margin twice and clips the bottom of the button row.
-        actions.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        root.addView(actions);
-        if (call.actionable()) {
-            action("Decline", "DECLINE", 0xffb22b40);
-            action("Answer", "ANSWER", 0xff087350);
-        } else {
-            action("Silence", "SILENCE", 0xff534888);
-        }
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams actParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        actParams.topMargin = dp(28);
+        root.addView(actions, actParams);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
     }
+
+    @Override public void onStoryCallChanged(StoryCallController.Snapshot snap) {
+        if (!storyMode) return;
+        if (!snap.matches(ticket)) {
+            finish();
+            return;
+        }
+        renderStory(snap);
+    }
+
+    private void renderStory(StoryCallController.Snapshot snap) {
+        CompanionClient.StoryCall c = snap.call;
+        if (c == null || name == null) return;
+        if (!name.getText().equals(c.name)) name.setText(c.name);
+        if (snap.portrait != last) {
+            last = snap.portrait;
+            if (last == null) portrait.setImageResource(R.drawable.ic_handset);
+            else portrait.setImageBitmap(last);
+        }
+        // Keep the same buttons throughout each phase. Replacing a view on
+        // each heartbeat can cancel a press between ACTION_DOWN and ACTION_UP.
+        if (speakerBtn == null || renderedConnected != c.connected()) {
+            renderedConnected = c.connected();
+            actions.removeAllViews();
+            String bound = snap.ticket;
+            StoryCallController controller = StoryCallController.get();
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER);
+            actions.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            speakerBtn = pillButton("Speaker", 0xff2f3250, () -> controller.toggleSpeaker(bound));
+            int green = 0xff087350;
+            if (c.connected()) {
+                header.setText("iFruit  ·  Story call");
+                pcBtn = pillButton("PC audio", 0xff2f3250, () -> controller.togglePcAudio(bound));
+                row.addView(speakerBtn, pillParams(dp(5)));
+                row.addView(pcBtn, pillParams(dp(5)));
+                endBtn = pillButton("End call", 0xffb22b40, () -> controller.end(bound, false));
+                actions.addView(endBtn, bottomButton());
+            } else {
+                header.setText("iFruit  ·  Incoming call");
+                endBtn = pillButton("Decline", 0xffb22b40, () -> controller.end(bound, true));
+                answerBtn = pillButton("Answer", green, () -> controller.answer(bound));
+                row.addView(endBtn, pillParams(dp(5)));
+                row.addView(answerBtn, pillParams(dp(5)));
+                actions.addView(speakerBtn, bottomButton());
+            }
+        }
+        setVolumeControlStream(c.connected() && snap.onPhone
+                ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE);
+        enabled(endBtn, !snap.busy && (c.ringing() ? c.canDecline : c.canHangup));
+        enabled(speakerBtn, !snap.busy && (c.ringing() || snap.onPhone));
+        speakerBtn.setText(snap.speaker ? "Use earpiece" : "Use speaker");
+        if (c.connected()) {
+            enabled(pcBtn, snap.mayRoute());
+            pcBtn.setText(snap.onPhone ? "Use PC" : "Use phone");
+            long secs = Math.max(0, (SystemClock.elapsedRealtime() - snap.connectedAtMs) / 1000L);
+            subtitle.setText(String.format(java.util.Locale.US, "%02d:%02d  ·  %s", secs / 60, secs % 60, snap.route));
+        } else {
+            enabled(answerBtn, snap.mayAnswer());
+            subtitle.setText(snap.route + "  ·  " + (snap.speaker ? "Speakerphone" : "Earpiece"));
+        }
+    }
+
+    private static void enabled(Button button, boolean enabled) {
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : 0.45f);
+    }
+
+    private LinearLayout.LayoutParams bottomButton() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(180), dp(58));
+        p.topMargin = dp(22);
+        return p;
+    }
+
+    private LinearLayout.LayoutParams pillParams(int marginH) {
+        int width = Math.min(dp(146), (getResources().getDisplayMetrics().widthPixels - dp(36)) / 2 - 2 * marginH);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(width, dp(58));
+        p.setMargins(marginH, 0, marginH, 0);
+        return p;
+    }
+
+    private Button pillButton(String label, int color, Runnable onClick) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(16);
+        button.setTextColor(Color.WHITE);
+        button.setBackground(roundRect(color, 29));
+        button.setFilterTouchesWhenObscured(true);
+        button.setOnClickListener(v -> onClick.run());
+        return button;
+    }
+
+    private GradientDrawable roundRect(int color, int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radiusDp));
+        return shape;
+    }
+
     private TextView text(LinearLayout parent, String label, int sp, int color) {
         TextView view = new TextView(this);
         view.setGravity(Gravity.CENTER);
@@ -84,37 +241,44 @@ public final class IncomingCallActivity extends Activity {
         parent.addView(view);
         return view;
     }
+
     private GradientDrawable oval(int color) {
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
         d.setColor(color);
         return d;
     }
-    private void action(String label, String command, int color) {
+
+    private void legacyAction(String label, String command, int color) {
         String bound = ticket;
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(17);
-        button.setTextColor(Color.WHITE);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(32));
-        button.setBackground(shape);
-        button.setFilterTouchesWhenObscured(true);
-        button.setOnClickListener(v -> {
+        LinearLayout row;
+        if (actions.getChildCount() == 0) {
+            row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER);
+            actions.addView(row);
+        } else {
+            row = (LinearLayout) actions.getChildAt(0);
+        }
+        Button button = pillButton(label, color, () -> {
             HandsetService call = HandsetService.incoming(bound);
             if (call != null) call.respond(bound, command);
             finish();
         });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(128), dp(60));
-        params.setMargins(dp(6), dp(32), dp(6), 0);
-        actions.addView(button, params);
+        row.addView(button, pillParams(dp(6)));
     }
-    // Match changing caller details and release the lock-screen window on
-    // disconnect, expiry, answer, replacement or service shutdown.
+
     private final Runnable refresh = new Runnable() {
         public void run() {
+            if (storyMode) {
+                StoryCallController.Snapshot snap = StoryCallController.get().snapshot();
+                if (!snap.matches(ticket)) {
+                    finish();
+                    return;
+                }
+                if (snap.call.connected()) renderStory(snap);
+                ui.postDelayed(this, 500);
+                return;
+            }
             HandsetService call = HandsetService.incoming(ticket);
             if (call == null || name == null) {
                 finish();
@@ -130,12 +294,19 @@ public final class IncomingCallActivity extends Activity {
             ui.postDelayed(this, 120);
         }
     };
+
     @Override protected void onStart() {
         super.onStart();
         if (!isFinishing()) refresh.run();
     }
+
     @Override protected void onStop() {
         ui.removeCallbacks(refresh);
         super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        StoryCallController.get().removeListener(this);
+        super.onDestroy();
     }
 }
