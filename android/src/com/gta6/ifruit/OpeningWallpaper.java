@@ -2,6 +2,14 @@ package com.gta6.ifruit;
 
 /** The cold home screen can contain fully drawn icons over a flat grey placeholder. */
 final class OpeningWallpaper {
+    static final int SETTLE_MS = 320;
+
+    static long waitMillis(long elapsed, int width, int height, Pixels pixels) {
+        if (elapsed < SETTLE_MS) return SETTLE_MS - elapsed;
+        if (elapsed >= 850 || !pending(width, height, pixels)) return 0;
+        return 850 - elapsed;
+    }
+
     interface Pixels { int at(int x, int y); }
 
     static boolean pending(int width, int height, Pixels pixels) {

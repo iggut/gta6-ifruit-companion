@@ -331,7 +331,6 @@ fn read_mixer_tick(base: usize) -> Option<u32> {
 /// Hook entry for `MIX_ALL_SENDS` (`base + 0x4dcc8f0`).
 /// Always passes unrelated audio through untouched and fails open immediately
 /// when routing flags are cleared.
-#[unsafe(no_mangle)]
 unsafe extern "win64" fn ifruit_mix_all_sends(voice: *mut u8, pcm256: *const f32, flag: u8) {
     let orig_addr = ORIGINAL.load(Ordering::Acquire);
     if orig_addr == 0 {

@@ -487,9 +487,7 @@ pub(super) fn vodka_readback_bc7(
         None
     };
 
-    let Some(t) = bytes::<0x50>(read, tex_ptr) else {
-        return None;
-    };
+    let t = bytes::<0x50>(read, tex_ptr)?;
     if u64_at(&t, 0x20) != 0 {
         return fail(format!(
             "GPS icon readback skipped: texture has resource object (tls_off=0x{tls_off:x} gctx=0x{gctx:x})"

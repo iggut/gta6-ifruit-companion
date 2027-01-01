@@ -1458,7 +1458,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void showStandby(String text) {
-        main.removeCallbacks(wallpaperTimeout);
+        cancelUnlockWait();
         liveNotice.clear();
         if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
         applyCameraMode(false);
@@ -1503,7 +1503,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (pending != null) pending.release();
             pending = null;
         }
-        main.removeCallbacks(wallpaperTimeout);
+        cancelUnlockWait();
         main.removeCallbacks(refreshFeedback);
         main.removeCallbacks(framePoll);
         openingSince = -1;
@@ -2005,24 +2005,44 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             else if (!saving && !recordable(clip.route)) finishClip();
         }
         if (standby.getVisibility() != View.VISIBLE) return;
-        if (!current.status.camera && !current.status.landscape
-                && OpeningWallpaper.pending(next.image.getWidth(), next.image.getHeight(), next.image::getPixel)) {
-            // Keep processing frames under standby. Never extend the deadline on a
-            // static grey wallpaper, even if no further frames arrive.
-            if (!main.hasCallbacks(wallpaperTimeout)) main.postDelayed(wallpaperTimeout, 550);
+        if (current.status.camera || current.status.landscape || !current.status.frameRoutes) {
+            finishUnlock();
             return;
         }
-        finishUnlock();
+        // The first frame can be a cached, fully coloured home screen, followed
+        // by the game's grey loading backdrop. Keep standby over both phases.
+        if (unlockStarted < 0) {
+            unlockStarted = now();
+            main.postDelayed(checkUnlock, OpeningWallpaper.SETTLE_MS);
+        } else if (now() - unlockStarted >= OpeningWallpaper.SETTLE_MS) {
+            checkUnlockFrame();
+        }
     }
 
-    private final Runnable wallpaperTimeout = () -> {
-        if (session != null && displayed != null && displayed.owner == stream
-                && session.status != null && session.status.phoneVisible && !session.status.stowing
-                && standby.getVisibility() == View.VISIBLE) finishUnlock();
-    };
+    private long unlockStarted = -1;
+    private final Runnable checkUnlock = this::checkUnlockFrame;
+
+    private void cancelUnlockWait() {
+        main.removeCallbacks(checkUnlock);
+        unlockStarted = -1;
+    }
+
+    private void checkUnlockFrame() {
+        if (unlockStarted < 0 || session == null || displayed == null || displayed.owner != stream
+                || session.status == null || !session.status.phoneVisible || session.status.stowing
+                || standby.getVisibility() != View.VISIBLE) {
+            cancelUnlockWait();
+            return;
+        }
+        Bitmap image = displayed.image;
+        long delay = OpeningWallpaper.waitMillis(now() - unlockStarted,
+                image.getWidth(), image.getHeight(), image::getPixel);
+        if (delay == 0) finishUnlock();
+        else if (!main.hasCallbacks(checkUnlock)) main.postDelayed(checkUnlock, delay);
+    }
 
     private void finishUnlock() {
-        main.removeCallbacks(wallpaperTimeout);
+        cancelUnlockWait();
         revealPhone();
         if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
         applyCameraMode(session.status.camera && canTouch());

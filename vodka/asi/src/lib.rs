@@ -258,10 +258,10 @@ extern "C" fn companion_start(base: usize, image_size: usize) -> bool {
     }
     match ifruit::start_for_verified_title(base) {
         Ok(Some(s)) => {
-            if story_call_audio::install_vodka(base) {
-                if let Some(bridge) = ifruit::INSTANCE.get() {
-                    story_call_audio::spawn_forwarder(std::sync::Arc::clone(bridge));
-                }
+            if story_call_audio::install_vodka(base)
+                && let Some(bridge) = ifruit::INSTANCE.get()
+            {
+                story_call_audio::spawn_forwarder(std::sync::Arc::clone(bridge));
             }
             *SESSION.lock().unwrap() = Some(s);
             #[cfg(all(windows, feature = "gallery"))]
