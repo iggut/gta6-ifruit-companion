@@ -166,6 +166,20 @@ public final class Config {
             return true;
         }
 
+        static boolean replaceInactive(SharedPreferences p, Pc target, String newName) {
+            java.util.List<Pc> pcs = list(p);
+            if (pcs.isEmpty() || !pcs.get(0).active()) return false;
+            Pc active = pcs.get(0);
+            String label = newName == null ? "" : newName.trim();
+            if (target != null) {
+                if (target.active()) return false;
+                if (label.isEmpty()) label = target.name;
+                if (!target.removeIfInactive(p)) return false;
+            }
+            if (!label.isEmpty()) active.rename(p, label);
+            return true;
+        }
+
         private static void put(SharedPreferences.Editor e, String prefix, String host, String token,
                                 String pin, boolean legacy, String cert, String spki, String hostId,
                                 String name, String reference) {
@@ -241,6 +255,7 @@ public final class Config {
 
     public static final class Parsed {
         String reference = "";
+        boolean fromQrScan;
         public String host = "";
         public String code = "";
         public String cert = "";

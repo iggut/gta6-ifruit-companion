@@ -66,6 +66,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private java.util.ArrayDeque<PermissionOnboarding.Step> onboardingQueue;
     private int onboardingTotal, onboardingIndex;
     private AlertDialog onboardingDialog;
+    private AlertDialog pairSaveDialog;
+    private boolean fromQrScan;
     private boolean requestingShare;
     private View sharePanel;
     private Wallpaper standbyWallpaper;
@@ -561,7 +563,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         Object retained = getLastNonConfigurationInstance();
-        if (retained instanceof Config.Parsed) showProposal((Config.Parsed) retained);
+        if (retained instanceof Config.Parsed) {
+            Config.Parsed draft = (Config.Parsed) retained;
+            showProposal(draft);
+            fromQrScan = draft.fromQrScan;
+        }
         else if (saved == null) {
             Intent launch = getIntent();
             applyExtras(launch);
@@ -597,6 +603,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         draft.cert = pairingCert;
         draft.token = token.getText().toString();
         draft.pin = pin.getText().toString();
+        draft.fromQrScan = fromQrScan;
         return draft;
     }
 
@@ -806,6 +813,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             onboardingDialog.dismiss();
             onboardingDialog = null;
         }
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
         nsdDiscovery.stop();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.dismiss();
@@ -910,10 +921,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pairingCode = code;
         pairingCert = "";
         boolean manual = code.isEmpty();
+        if (manual) fromQrScan = false;
         host.setEnabled(manual);
         int manualVisibility = manual ? View.VISIBLE : View.GONE;
         findViewById(R.id.manualHint).setVisibility(manualVisibility);
-        findViewById(R.id.scanQrBtn).setVisibility(manualVisibility);
+        findViewById(R.id.scanQrBtn).setVisibility(View.VISIBLE);
         findViewById(R.id.portHint).setVisibility(manualVisibility);
         findViewById(R.id.credentials).setVisibility(manualVisibility);
         legacy.setVisibility(manualVisibility);
@@ -1010,6 +1022,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void showSetup() {
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
         restoredTicket = false;
         setTicket("");
         pairingAttempt++;
@@ -1106,6 +1122,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         setupMsg.setVisibility(View.VISIBLE);
         String code = pc == null ? pairingCode : "";
         String cert = pc != null ? pc.cert : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        final boolean askSaveChoice = pc == null && fromQrScan;
         if (p.host.isEmpty() || (code.isEmpty() && (p.token.isEmpty() || p.pin.isEmpty()))) {
             setupMsg.setText("Enter a valid address, token and PIN.");
             return;
@@ -1173,7 +1190,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         else HandsetService.connect(this);
                     }
                     applyPreferences();
-                    beginViewing();
+                    fromQrScan = false;
+                    refreshPcs();
+                    if (askSaveChoice) {
+                        setTicket("");
+                        setupMsg.setVisibility(View.GONE);
+                        setupBusy(false);
+                        promptSavePairedSession(p.host, p.reference);
+                    } else {
+                        beginViewing();
+                    }
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -1193,6 +1219,105 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 HttpWire.endPair();
             }
         });
+    }
+
+    private void promptSavePairedSession(String pairedHost, String reference) {
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
+        List<Config.Pc> pcs = Config.Pc.list(prefs);
+        java.util.ArrayList<Config.Pc> others = new java.util.ArrayList<>();
+        for (Config.Pc entry : pcs) {
+            if (!entry.active()) others.add(entry);
+        }
+        int hPad = Math.round(20 * density);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(hPad, Math.round(10 * density), hPad, Math.round(4 * density));
+
+        EditText name = new EditText(this, null, 0, R.style.Field);
+        name.setSingleLine(true);
+        name.setHint(others.isEmpty() ? "Name this session (optional)" : "Session name (optional)");
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        name.setSaveEnabled(false);
+        body.addView(name, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        android.widget.RadioGroup choices = null;
+        if (!others.isEmpty()) {
+            TextView choiceTitle = new TextView(this, null, 0, R.style.FruitHeadline);
+            choiceTitle.setText("Save location");
+            choiceTitle.setTextSize(14);
+            choiceTitle.setPadding(0, Math.round(14 * density), 0, Math.round(4 * density));
+            body.addView(choiceTitle);
+
+            choices = new android.widget.RadioGroup(this);
+            android.widget.RadioButton addNew = new android.widget.RadioButton(this);
+            int addNewId = View.generateViewId();
+            addNew.setId(addNewId);
+            addNew.setText("Add as new session");
+            addNew.setTag(null);
+            choices.addView(addNew);
+            for (Config.Pc existing : others) {
+                android.widget.RadioButton opt = new android.widget.RadioButton(this);
+                opt.setId(View.generateViewId());
+                opt.setText("Replace " + existing.title()
+                        + (existing.name.isEmpty() ? "" : " (" + existing.host + ")"));
+                opt.setTag(existing);
+                choices.addView(opt);
+            }
+            choices.check(addNewId);
+            final String[] autoFilled = {""};
+            final android.widget.RadioGroup group = choices;
+            choices.setOnCheckedChangeListener((rg, checkedId) -> {
+                View selected = group.findViewById(checkedId);
+                Object tag = selected == null ? null : selected.getTag();
+                String current = name.getText().toString();
+                if (current.isEmpty() || current.equals(autoFilled[0])) {
+                    String next = tag instanceof Config.Pc ? ((Config.Pc) tag).name : "";
+                    name.setText(next);
+                    name.setSelection(next.length());
+                    autoFilled[0] = next;
+                }
+            });
+            body.addView(choices, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(body);
+        final android.widget.RadioGroup finalChoices = choices;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Save paired session")
+                .setMessage("Paired with " + pairedHost + (reference.isEmpty() ? "" : " · " + reference))
+                .setView(scroll)
+                .setPositiveButton("Save", (d, w) -> {
+                    pairSaveDialog = null;
+                    Config.Pc target = null;
+                    if (finalChoices != null) {
+                        View selected = finalChoices.findViewById(finalChoices.getCheckedRadioButtonId());
+                        if (selected != null && selected.getTag() instanceof Config.Pc) {
+                            target = (Config.Pc) selected.getTag();
+                        }
+                    }
+                    Config.Pc.replaceInactive(prefs, target, name.getText().toString());
+                    refreshPcs();
+                    beginViewing();
+                })
+                .setNegativeButton("Skip", (d, w) -> {
+                    pairSaveDialog = null;
+                    refreshPcs();
+                    beginViewing();
+                })
+                .setOnCancelListener(d -> {
+                    pairSaveDialog = null;
+                    refreshPcs();
+                    beginViewing();
+                })
+                .create();
+        pairSaveDialog = dialog;
+        dialog.show();
     }
 
     private void showStreamReport() {
@@ -1421,6 +1546,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 Config.Parsed proposal = Config.parseInput(link, "", "");
                 if (!proposal.host.isEmpty()) {
                     showProposal(proposal);
+                    fromQrScan = true;
                     setup.scrollTo(0, 0);
                 } else {
                     setupMessage("Invalid pairing QR. Scan a fresh code from your PC.");

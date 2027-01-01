@@ -62,6 +62,37 @@ public final class SavedPcTest {
         check(Config.Pc.list(prefs).get(1).removeIfInactive(prefs));
         check(Config.Pc.list(prefs).size() == 1 && prefs.getBoolean("handset",false));
         check(!prefs.getAll().containsValue("pengvin"));
+        // Test replaceInactive: add new named session, replace with custom name, replace inheriting old name, reject active/stale.
+        Config.Pc.activate(prefs, "https://192.168.2.9:9768", "desk", "1122", false, "cert-desk", "a1b2c3");
+        check(Config.Pc.list(prefs).size() == 2);
+        check(Config.Pc.replaceInactive(prefs, null, "  Living Room  "));
+        check(Config.Pc.list(prefs).size() == 2);
+        check(Config.Pc.list(prefs).get(0).name.equals("Living Room"));
+        // Activate a third session so we have two inactive entries.
+        Config.Pc.activate(prefs, "https://192.168.2.10:9768", "laptop", "3344", false, "cert-laptop", "d4e5f6");
+        check(Config.Pc.list(prefs).size() == 3);
+        Config.Pc activeNow = Config.Pc.list(prefs).get(0);
+        check(!Config.Pc.replaceInactive(prefs, activeNow, "Bad"));
+        check(Config.Pc.list(prefs).size() == 3 && Config.Pc.list(prefs).get(0).name.isEmpty());
+        Config.Pc livingRoom = null, vodkaOld = null;
+        for (Config.Pc item : Config.Pc.list(prefs)) {
+            if ("desk".equals(item.token)) livingRoom = item;
+            if ("vodka".equals(item.token)) vodkaOld = item;
+        }
+        check(livingRoom != null && vodkaOld != null);
+        // Replace vodkaOld with a custom name; livingRoom must remain.
+        check(Config.Pc.replaceInactive(prefs, vodkaOld, "New Desktop"));
+        check(Config.Pc.list(prefs).size() == 2);
+        check(Config.Pc.list(prefs).get(0).name.equals("New Desktop"));
+        check("desk".equals(Config.Pc.list(prefs).get(1).token));
+        // Stale reference to removed vodkaOld must fail closed.
+        check(!Config.Pc.replaceInactive(prefs, vodkaOld, "Stale"));
+        // Activate a fourth session and replace livingRoom with blank name -> inherits "Living Room".
+        Config.Pc.activate(prefs, "https://192.168.2.11:9768", "fourth", "5566", false, "cert-4", "778899");
+        check(Config.Pc.replaceInactive(prefs, livingRoom, "   "));
+        check(Config.Pc.list(prefs).size() == 2);
+        check(Config.Pc.list(prefs).get(0).name.equals("Living Room"));
+        check("laptop".equals(Config.Pc.list(prefs).get(1).token));
         check(CompanionClient.modelHeader("SM-F966B").equals("X-iFruit-Device: SM-F966B\r\n"));
         check(CompanionClient.modelHeader("Value\r\nBad: header").isEmpty());
         check(CompanionClient.modelHeader(null).isEmpty());
