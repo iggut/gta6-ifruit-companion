@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/banner.png" alt="iFruit Companion" width="100%" /></h1>
+<h1 align="center"><img src="docs/images/portwatch/ifruit-portwatch-v1.1.1.webp" alt="iFruit Companion with standby, live GPS and Camera Pro screens" width="100%" /></h1>
 
 <p align="center">
   <strong>Put the in-game iFruit in your hand.</strong><br/>
