@@ -221,3 +221,9 @@ adb shell am start -n com.gta6.ifruit/.MainActivity \
 ```
 
 Review the proposed address on the phone and tap **Save and connect**. Values supplied on the command line may appear in shell history.
+
+### Local navigation and photo controls in 1.1.0
+
+Tap a GPS destination and choose **Save** to assign Home, Garage, Work or one of three favourites on this handset. Saving does not move the game pin. Search for a saved name, a place or “mission” to find available game markers. Select a result and confirm **Set pin**. Following adapts to speed until you zoom manually. Recenter to resume. ETA uses road distance and current speed with a 12 m/s estimate below 3 m/s. It uses the handset clock and does not predict traffic.
+
+In Camera Pro, tap the picture to meter brightness and drag the gold slider. **± EV** freezes a local preview with exposure and Natural, Warm, Cool and Mono controls. **Save copy** writes the adjusted 512 × 512 frame to Pictures/iFruit. **Done** keeps the look in the viewfinder and **Reset** clears it. The game shutter and video recorder still receive the original image. Metering works on the displayed pixels and does not change game focus.

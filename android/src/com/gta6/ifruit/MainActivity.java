@@ -144,6 +144,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private View camGyro, camGyroGear;
     private boolean cameraMode, gyroOn = true, gyroListening, haveOrientation;
     private boolean camTouching, camPinching;
+    private boolean meterTap, adjustingExposure;
     private float camLastX, camLastY, camPinchSpan;
     private static final float CAM_TOUCH_PX = 1.6f;
     private static final float CAM_PINCH_STEP_DP = 28f;
@@ -494,6 +495,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         camGyroGear.setOnClickListener(v -> {
             feedback(HapticFeedbackConstants.CLOCK_TICK);
             showGyroGainDialog();
+        });
+        findViewById(R.id.camRatio).setOnClickListener(v -> {
+            if (recordable(cameraRoute) && clip == null) screen.editPhoto();
         });
         bindCameraButton(R.id.camPhoto, "take");
         bindCameraButton(R.id.camSelfie, "selfie");
@@ -2918,6 +2922,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!cameraMode || !hasWindowFocus() || !canTouch()) return;
         feedback(HapticFeedbackConstants.CLOCK_TICK);
         if ("take".equals(action)) showCaptureToast();
+        if (action.startsWith("zoom_") || "selfie".equals(action)) screen.photo.lens();
         PhoneSession current = session;
         long queuedAt = now(), route = cameraRoute, generation = gyroGeneration;
         commands.execute(() -> {
@@ -3074,6 +3079,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (action == MotionEvent.ACTION_UP) camTouching = camPinching = false;
             return;
         }
+        if (action == MotionEvent.ACTION_DOWN) {
+            adjustingExposure = screen.photo.slider(event.getX(), event.getY());
+            meterTap = !adjustingExposure;
+        }
+        if (adjustingExposure) {
+            if (action == MotionEvent.ACTION_MOVE) screen.photo.slide(event.getY());
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) adjustingExposure = false;
+            return;
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 camTouching = true;
@@ -3082,6 +3096,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 camLastY = event.getY();
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
+                meterTap = false;
                 if (event.getPointerCount() >= 2) {
                     camPinching = true;
                     camPinchSpan = (float) Math.hypot(
@@ -3101,6 +3116,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 }
                 if (camTouching) {
                     float x = event.getX(), y = event.getY();
+                    if (meterTap && Math.hypot(x-camLastX, y-camLastY) < 8*density) return;
+                    meterTap = false;
                     float scale = (CAM_TOUCH_PX / Math.max(1f, density)) * gyroGain;
                     float dx = (x - camLastX) * scale;
                     float dy = (y - camLastY) * scale;
@@ -3121,6 +3138,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 }
                 break;
             case MotionEvent.ACTION_UP:
+                if (camTouching && meterTap) screen.meter(event.getX(), event.getY());
+                camTouching = camPinching = false;
+                break;
             case MotionEvent.ACTION_CANCEL:
                 camTouching = camPinching = false;
                 break;

@@ -35,6 +35,9 @@ public final class PhoneScreen extends View {
             canvas.drawBitmap(image, null, margin, paint);
         }
     }
+    final PhotoControls photo = new PhotoControls(this);
+    void meter(float x, float y) { if (camera && viewport.cameraCrop) photo.meter(frame, bounds, x, y); }
+    void editPhoto() { if (camera && viewport.cameraCrop) photo.edit(frame, square); }
     private final CameraGuides guides = new CameraGuides(getResources().getDisplayMetrics().density);
     private final Rect square = new Rect(0, 0, 512, 512);
     private final RectF bounds = new RectF(), finder = new RectF();
@@ -78,6 +81,7 @@ public final class PhoneScreen extends View {
     void cameraView(boolean active, int grid, boolean clean) {
         boolean update = guides.change(grid);
         if (camera == active && cleanCamera == clean && !update) return;
+        if (!active) photo.reset();
         camera = active;
         cleanCamera = clean;
         measureFrame();
@@ -144,11 +148,13 @@ public final class PhoneScreen extends View {
             bottom.draw(canvas, frame.getHeight() - 1 - EDGE_INSET);
             canvas.restore();
         }
-        canvas.drawBitmap(frame, viewport.cameraCrop ? square : null, bounds, paint);
+        if (viewport.cameraCrop) photo.frame(canvas, frame, square, bounds, paint);
+        else canvas.drawBitmap(frame, null, bounds, paint);
         finder.set(bounds);
         if (!viewport.cameraCrop && frame.getWidth() == 512 && frame.getHeight() == 1024)
             finder.bottom = bounds.centerY();
         guides.draw(canvas, finder);
+        if (viewport.cameraCrop && !cleanCamera) photo.overlay(canvas, finder);
         if (viewport.turned) canvas.restore();
         if (fittedAt == Long.MAX_VALUE) fittedAt = SystemClock.uptimeMillis();
         if (afterDraw != null) {

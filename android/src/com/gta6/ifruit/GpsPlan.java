@@ -101,7 +101,21 @@ final class GpsPlan {
     }
 
     static boolean matches(String name, String query) {
-        return name.toLowerCase(java.util.Locale.ROOT).contains(query.trim().toLowerCase(java.util.Locale.ROOT));
+        String key = name.toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+        for (String word : query.trim().toLowerCase(java.util.Locale.ROOT).split("\\s+"))
+            if (!key.contains(word)) return false;
+        return true;
+    }
+
+    static int minutes(double metres, double speed) {
+        if (!(metres > 0 && metres <= 100000)) return 0;
+        // A stopped vehicle should not show infinite time. Use a city pace until moving.
+        double pace = speed >= 3 ? Math.min(speed, 38) : 12;
+        return Math.max(1, (int)Math.ceil(metres / (60 * pace)));
+    }
+
+    static float span(double speed) {
+        return speed < 0 ? 540 : (float)Math.min(1500, 420 + 28 * speed);
     }
 
     /** Reserve symbol, route and text bounds in screen pixels before labelling

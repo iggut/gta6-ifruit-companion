@@ -67,7 +67,7 @@ public final class CameraBar extends FrameLayout {
         if (silent == (video || timer.length() > 0)) return;
         silent = video || timer.length() > 0;
         ratio.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, silent ? R.drawable.cam_muted : 0, 0);
-        ratio.setContentDescription(silent ? "Square format, silent video" : "Square format");
+        ratio.setContentDescription(silent ? "Local photo settings, silent video" : "Local photo settings");
         ratio.setPaddingRelative(0, 0, silent ? Math.round(6 * getResources().getDisplayMetrics().density) : 0, 0);
     }
 
@@ -124,7 +124,7 @@ public final class CameraBar extends FrameLayout {
         float y = frame.top() + 24*dp;
         float offset = Math.max(0f, frame.longEdge() / 2f - 12*dp);
         float ratioWidth = silent ? 61 : 42;
-        placeAt(R.id.camRatio, x-offset+ratioWidth*dp/2, y, ratioWidth, 24);
+        placeAt(R.id.camRatio, x-offset+ratioWidth*dp/2, y, ratioWidth, 44);
         placeAt(R.id.camProfile, x+offset-55*dp, y, 110, 24);
         placeAt(R.id.camTimer, x, offset < 151*dp ? y+31*dp : y, 68, 24);
 

@@ -76,6 +76,48 @@ final class GpsOverlay {
     private AlertDialog alert;
     private final GpsPlaces places;
     private GpsPlan.Change pendingPoint;
+    private final String[] slots = {"Home", "Garage", "Work", "Favourite 1", "Favourite 2", "Favourite 3"};
+    private GpsMapProjection.World selectedWorld;
+    private final ArrayList<Place> destinations = new ArrayList<>();
+
+    private void savePoint() {
+        GpsMapProjection.World point = selectedWorld;
+        if (pendingPoint == null || point == null) return;
+        dismissPoint(true);
+        String[] labels = slots.clone();
+        for (int i = 0; i < slots.length; i++)
+            if (prefs.contains("gps_slot_" + i)) labels[i] += "  ·  Replace";
+        new AlertDialog.Builder(context).setTitle("Save destination")
+                .setItems(labels, (dialog, index) -> {
+                    prefs.edit().putString("gps_slot_" + index, point.east + "," + point.north).apply();
+                    message("Saved to " + slots[index]);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void updateDestinations(boolean editablePin) {
+        destinations.clear();
+        if (map.world != null) {
+            for (int i = 0; i < slots.length; i++) {
+                String stored = prefs.getString("gps_slot_" + i, "");
+                if (stored.isEmpty()) continue;
+                String[] pair = stored.split(",");
+                if (pair.length != 2) continue;
+                try {
+                    GpsMapProjection.World point = GpsMapProjection.World.at(
+                            Double.parseDouble(pair[0]), Double.parseDouble(pair[1]));
+                    if (point == null) continue;
+                    destinations.add(new Place("★ " + slots[i],
+                            (int)Math.round(point.east - map.world.east),
+                            (int)Math.round(point.north - map.world.north),
+                            "", 0xffffcf51, 0xff202020, GpsIcons.SHAPE_BARE, 0, 1, 0, 0));
+                } catch (NumberFormatException ignored) { /* Invalid local entry. */ }
+            }
+        }
+        for (Place place : map.items) if (place.mission()) destinations.add(place);
+        for (Place place : map.items) if (!place.mission()) destinations.add(place);
+        places.update(destinations, editablePin);
+    }
+
     private final Runnable expirePoint = () -> {
         if (dismissPoint(true)) stale(this.active);
     };
@@ -179,6 +221,7 @@ final class GpsOverlay {
             if (map != null && map.fresh() && map.pin) confirm(map.plan.clear(PhoneSound.nowMs()), "");
         });
         sheet.findViewById(R.id.gpsCancel).setOnClickListener(v -> dismissPoint(true));
+        sheet.findViewById(R.id.gpsSave).setOnClickListener(v -> savePoint());
         sheet.findViewById(R.id.gpsConfirm).setOnClickListener(v -> {
             GpsPlan.Change selection = pendingPoint;
             if (dismissPoint(true)) sendChange(selection, false);
@@ -595,6 +638,12 @@ final class GpsOverlay {
         String detail = d.detail;
         if (detail.startsWith("Then ") && current.road > 0)
             detail += " · " + Handset.Drive.range(current.road, miles) + " remaining";
+        int minutes = GpsPlan.minutes(current.road, current.speed);
+        if (!arrived && minutes > 0) {
+            String eta = android.text.format.DateFormat.getTimeFormat(context)
+                    .format(new java.util.Date(System.currentTimeMillis() + minutes * 60000L));
+            detail = "≈ " + minutes + " min · ETA " + eta + " · " + detail;
+        }
         guidance(arrived ? d.heading : d.heading + " · " + d.distance, detail, icon,
                 !bearing && d.bearing < 0, bearing ? (float) d.bearing : 0);
     }
@@ -635,7 +684,7 @@ final class GpsOverlay {
         if (map.pin && map.fresh() && canPreview())
             preview.show(roads, map.world, map.pinX, map.pinY, map.route, map.heading, sample);
         else preview.clear();
-        places.update(map.items, map.pin && !sample.readOnly);
+        updateDestinations(map.pin && !sample.readOnly);
         link.removeCallbacks(expire);
         link.postDelayed(expire, sample.nextTransition(now));
         showDirections(reading);
@@ -719,11 +768,18 @@ final class GpsOverlay {
     }
 
     private void confirm(GpsPlan.Change change, String title) {
+        confirm(change, title, map == null ? null : map.world);
+    }
+
+    private void confirm(GpsPlan.Change change, String title, GpsMapProjection.World fix) {
         if (change == null || map == null || !map.fresh()) { stale(active); return; }
         String distance = Handset.Drive.range(Math.hypot(change.x, change.y), miles);
         String bearing = Handset.direction(Math.toDegrees(Math.atan2(change.x, change.y)));
         String detail = distance + " " + bearing + (map.pin ? " · Replace waypoint" : " · Game waypoint");
         pendingPoint = change;
+        selectedWorld = change.clear || fix == null ? null : GpsMapProjection.World.at(
+                fix.east + change.x, fix.north + change.y);
+        sheet.findViewById(R.id.gpsSave).setVisibility(selectedWorld == null ? View.GONE : View.VISIBLE);
         link.removeCallbacks(expirePoint);
         link.postDelayed(expirePoint, change.remaining(PhoneSound.nowMs()));
         places.showWaypoint(change.clear ? "Remove waypoint?" : title,
@@ -765,6 +821,7 @@ final class GpsOverlay {
     }
 
     private final class Place implements GpsPlaces.Entry {
+        private final GpsMapProjection.World fix = map.world;
         final GpsPlan origin;
         final String title, sprite;
         final int x, y, plateColor, glyphColor, shape, layer;
@@ -786,7 +843,13 @@ final class GpsOverlay {
             this.hiddenBelow = hiddenBelow;
         }
 
-        @Override public String name() { return title; }
+        boolean mission() {
+            return title.equalsIgnoreCase("Mission") || sprite.contains("mission") || sprite.contains("objective");
+        }
+        @Override public String name() { return mission() ? "◆ " + title : title; }
+        @Override public String keywords() {
+            return title + " " + sprite + (mission() ? " mission objective" : title.startsWith("★") ? " saved favourite" : "");
+        }
 
         @Override public boolean sameRow(GpsPlaces.Entry other) {
             if (!(other instanceof Place)) return false;
@@ -811,7 +874,7 @@ final class GpsOverlay {
                 if (!teleportAllowed()) return false;
                 confirmTeleport(origin, x, y, title);
             } else {
-                confirm(origin.select(x, y, PhoneSound.nowMs()), title);
+                confirm(origin.select(x, y, PhoneSound.nowMs()), title, fix);
             }
             return true;
         }
@@ -940,14 +1003,20 @@ final class GpsOverlay {
             steering.start();
         }
 
+        private boolean manualZoom;
+        private float followWidth() {
+            return GpsPlan.span(reading == null ? -1 : reading.speed);
+        }
+
         void recenter() {
+            manualZoom = false;
             float localWidth = fullMap ? background.fit(1200) : widthMetres;
             leaveFullMap();
             browsed = false;
             following = pin;
             followControls();
             steer();
-            animateTo(following ? 540f : localWidth, 0, 0);
+            animateTo(following ? followWidth() : localWidth, 0, 0);
         }
 
         void toggleFollow() {
@@ -1017,6 +1086,7 @@ final class GpsOverlay {
         }
 
         void zoomStep(float by) {
+            manualZoom = true;
             float target = zoomTarget * by;
             if (bounds != null && by > 1f && target >= Math.min(widest(), GpsMapProjection.LEGACY_ZOOM_OUT)) {
                 showFullMap();
@@ -1047,6 +1117,7 @@ final class GpsOverlay {
         }
 
         void zoom(float by) {
+            manualZoom = true;
             float target = widthMetres * by;
             if (bounds != null && by >= 1f && (fullMap || target >= widest())) {
                 showFullMap();
@@ -1231,6 +1302,9 @@ final class GpsOverlay {
             background.update(value, plan);
             // Wait for the title's waypoint. An unconfirmed tap cannot start guidance.
             if (pin && (!hadPin || replaced)) recenter();
+            else if (following && pin && !manualZoom && !browsed && reading != null
+                    && reading.speed >= 0 && Math.abs(zoomTarget - followWidth()) > 100
+                    && (motion == null || !motion.isRunning())) animateTo(followWidth(), 0, 0);
             else if (hadPin && !pin && !fullMap) {
                 browsed = following = false;
                 animateTo(background.fit(1200), 0, 0);

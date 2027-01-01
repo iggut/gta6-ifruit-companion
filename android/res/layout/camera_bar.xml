@@ -13,8 +13,8 @@
         android:src="@drawable/cam_guide" android:contentDescription="Framing guides"/>
     <ImageButton android:id="@+id/camGyroGear" style="@style/FinderButton"
         android:src="@drawable/cam_gear" android:contentDescription="Camera Pro settings"/>
-    <TextView android:id="@+id/camRatio" style="@style/FinderInfo" android:text="1:1"
-        android:contentDescription="Square format"/>
+    <TextView android:id="@+id/camRatio" style="@style/FinderInfo" android:text="± EV"
+        android:contentDescription="Local photo settings"/>
     <TextView android:id="@+id/camProfile" style="@style/FinderInfo"/>
     <TextView android:id="@+id/camTimer" style="@style/FinderInfo"
         android:backgroundTint="#E32926" android:importantForAccessibility="no"/>

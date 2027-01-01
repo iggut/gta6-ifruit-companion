@@ -30,6 +30,7 @@ import java.util.List;
 final class GpsPlaces {
     interface Entry {
         String name();
+        default String keywords() { return name(); }
         String subtitle();
         Drawable icon(int pixels);
         boolean select(boolean longPress);
@@ -321,7 +322,7 @@ final class GpsPlaces {
         String query = search.getText().toString();
         int count = 0;
         for (Entry entry : entries) {
-            if (!GpsPlan.matches(entry.name(), query)) continue;
+            if (!GpsPlan.matches(entry.keywords(), query)) continue;
             if (count == displayed.size()) {
                 displayed.add(entry);
                 redraw = true;
