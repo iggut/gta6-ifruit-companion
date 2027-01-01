@@ -9,6 +9,7 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2404,11 +2405,33 @@ def check_emulator_ports():
             raise SystemExit(f'Port {port} unavailable. Set IFRUIT_EMULATOR_PORT to another free even port.') from error
 
 
+def _avd_scratch():
+    # Writable emulator images can consume hundreds of MB on RAM-backed /tmp.
+    def memory_backed(path):
+        kind = subprocess.check_output(['stat', '-f', '-c', '%T', '--', path],
+                                       text=True, stderr=subprocess.DEVNULL)
+        return kind.strip() in ('tmpfs', 'ramfs')
+
+    if sys.platform != 'linux' or any(os.getenv(key) for key in ('TMPDIR', 'TEMP', 'TMP')):
+        return tempfile.TemporaryDirectory()
+    try:
+        if memory_backed(tempfile.gettempdir()):
+            cache = Path(os.getenv('XDG_CACHE_HOME', ''))
+            if not cache.is_absolute():
+                cache = Path.home() / '.cache'
+            cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not memory_backed(cache):
+                return tempfile.TemporaryDirectory(prefix='ifruit-avd-', dir=cache)
+    except (OSError, subprocess.CalledProcessError, RuntimeError):
+        pass  # An unavailable probe or cache should never prevent the test.
+    return tempfile.TemporaryDirectory()
+
+
 @contextmanager
 def disposable_avd(profile='pixel_6'):
     """Yield private scratch storage while a verified, temporary AVD is running."""
     check_emulator_ports()
-    with tempfile.TemporaryDirectory() as avds:
+    with _avd_scratch() as avds:
         env = dict(os.environ, ANDROID_HOME=str(SDK), ANDROID_AVD_HOME=avds)
         subprocess.run([SDK / 'cmdline-tools/latest/bin/avdmanager', 'create', 'avd', '-n', NAME,
                         '-k', 'system-images;android-36;default;x86_64', '-d', profile],

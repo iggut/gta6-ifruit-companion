@@ -1,8 +1,10 @@
 """Local checks for Camera Pro's device test assertions. No ADB calls."""
 import hashlib
 import io
+import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -30,6 +32,67 @@ class DisposableEmulator(unittest.TestCase):
                     with emulator.disposable_avd():
                         self.fail('occupied emulator accepted')
                 process.assert_not_called()
+
+
+class AvdScratch(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.tmp = self.root / 'tmp'
+        self.tmp.mkdir()
+        self.cache = self.root / 'cache'
+        env = {'HOME': str(self.root), 'XDG_CACHE_HOME': str(self.cache), 'ANDROID_AVD_HOME': 'user-avds'}
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
+        stack.enter_context(patch('sys.platform', 'linux'))
+        stack.enter_context(patch('tempfile.tempdir', str(self.tmp)))
+        stack.enter_context(patch('emulator.check_emulator_ports'))
+        stack.enter_context(patch('emulator.subprocess.Popen', side_effect=AssertionError('unexpected launch')))
+        self.stat = stack.enter_context(patch('emulator.subprocess.check_output'))
+        self.stat.side_effect = lambda args, **kw: 'tmpfs\n' if Path(args[-1]) == self.tmp else 'ext4\n'
+
+    def scratch_parent(self):
+        def fail_creation(command, *, env, **kw):
+            self.scratch = Path(env['ANDROID_AVD_HOME'])
+            self.assertEqual(self.scratch.stat().st_mode & 0o077, 0)
+            (self.scratch / 'test.avd').mkdir()
+            raise RuntimeError('creation failed')
+
+        with patch('emulator.subprocess.run', side_effect=fail_creation):
+            with self.assertRaisesRegex(RuntimeError, 'creation failed'), emulator.disposable_avd():
+                self.fail('AVD creation should have failed')
+        self.assertFalse(self.scratch.exists())
+        self.assertEqual(os.environ['ANDROID_AVD_HOME'], 'user-avds')
+        return self.scratch.parent
+
+    def test_tmpfs_uses_private_disk_cache_and_cleans_up_after_failed_creation(self):
+        self.assertEqual(self.scratch_parent(), self.cache)
+
+    def test_default_user_cache(self):
+        del os.environ['XDG_CACHE_HOME']
+        self.assertEqual(self.scratch_parent(), self.root / '.cache')
+
+    def test_explicit_temp_paths_and_non_linux_defaults_are_respected(self):
+        for name in ('TMPDIR', 'TEMP', 'TMP'):
+            with self.subTest(name=name), patch.dict(os.environ, {name: str(self.tmp)}):
+                self.assertEqual(self.scratch_parent(), self.tmp)
+        with patch('sys.platform', 'darwin'):
+            self.assertEqual(self.scratch_parent(), self.tmp)
+        self.stat.assert_not_called()
+
+    def test_disk_default_or_failed_probe_keeps_normal_scratch(self):
+        self.stat.side_effect = ['ext4\n', FileNotFoundError()]
+        self.assertEqual(self.scratch_parent(), self.tmp)
+        self.assertEqual(self.scratch_parent(), self.tmp)
+        self.assertFalse(self.cache.exists())
+
+    def test_memory_backed_or_unusable_cache_falls_back(self):
+        self.stat.side_effect = ['tmpfs\n', 'tmpfs\n']
+        self.assertEqual(self.scratch_parent(), self.tmp)
+        self.stat.side_effect = ['tmpfs\n']
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.root / 'file')}):
+            (self.root / 'file').touch()
+            self.assertEqual(self.scratch_parent(), self.tmp)
 
 
 class PairingTarget(unittest.TestCase):

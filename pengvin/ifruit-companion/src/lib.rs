@@ -521,6 +521,7 @@ struct Companion {
     input: Mutex<InputQueue>,
     local_input: AtomicBool,
     direction: navigation::Direction,
+    pause_flags: Option<u64>,
     phone_display: Option<PhoneDisplay>,
     phone_weapon: phone_weapon::PhoneWeapon,
     phone_active: u64,
@@ -880,14 +881,14 @@ impl NativeMod for Companion {
     const HAS_MOUSE_LISTENER: bool = true;
     const HAS_GAMEPAD_LISTENER: bool = true;
 
-    fn on_key(&self, key: u8, down: bool, _: u16, _: u8) -> bool {
+    fn on_key(&self, key: u8, down: bool, repeats: u16, modifiers: u8) -> bool {
         if navigation::arrow(key) {
             self.direction.key(down, mono_ms());
         }
         if down {
             self.local_input.store(true, Ordering::Release);
         }
-        false
+        down && repeats == 0 && modifiers == 0 && self.bridge.gps.confirm_exit(self.host, key)
     }
 
     fn on_mouse(&self, buttons: u8, _: i32, _: i32, wheel: i32) -> bool {
@@ -998,6 +999,9 @@ impl NativeMod for Companion {
             input: Mutex::new(InputQueue::new(Instant::now())),
             local_input: AtomicBool::new(false),
             direction: navigation::Direction::default(),
+            pause_flags: (host.title_timestamp() == 0x6af783d4)
+                .then(|| natives.resolve("MISC::_GET_PAUSE_STATE_FLAGS"))
+                .flatten(),
             phone_display: PhoneDisplay::resolve(&natives),
             phone_weapon: phone_weapon::PhoneWeapon::resolve(&natives),
             phone_active,
@@ -1218,6 +1222,9 @@ impl NativeMod for Companion {
                 "iFruit Companion: phone touch hooks unavailable; companion app falls back to gesture input",
             );
         }
+        if self.pause_flags.is_some() {
+            self.host.input_ext().set_pad_keys(true);
+        }
         self.bridge.gps.start_atlas(self.host);
         if story_call_audio::install_pengvin(self.host) {
             story_call_audio::spawn_forwarder(Arc::clone(&self.bridge));
@@ -1226,6 +1233,9 @@ impl NativeMod for Companion {
     }
 
     fn tick(&self, _: u32, _: f64, player_ready: bool) {
+        if player_ready {
+            self.bridge.gps.pressure_notice(self.host, self.pause_flags);
+        }
         vise::phone_kit_tick(self.host);
         if self.bridge.has_viewer() {
             self.bridge
@@ -1960,6 +1970,9 @@ impl NativeMod for Companion {
         self.bridge.update_phone_focus(false, false);
         self.bridge.camera_active.store(false, Ordering::Relaxed);
         self.bridge.camera.clear_pending();
+        if self.pause_flags.is_some() {
+            self.host.input_ext().set_pad_keys(false);
+        }
         self.bridge.gps.stop_atlas();
         phone_touch::disarm();
         self.bridge.stopping.store(true, Ordering::Relaxed);

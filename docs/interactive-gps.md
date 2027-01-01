@@ -10,11 +10,19 @@ Use the **×** button, Android Back or a rightward swipe from the left edge to r
 
 ## Full map on PengVIn
 
-With Android build 92 and its matching PengVIn host, tap **Navigation → Map layers → Full map** or zoom all the way out. North stays up while the player moves. Pinch to inspect streets, tap a destination and confirm the waypoint. **Recenter** returns to the player. **Follow route** resumes guidance. At regional scale, spaced dots keep the road network visible. Zoom in for individual icons and labels.
+With Android build 92 or later and its matching PengVIn host, tap **Navigation → Map layers → Full map** or zoom all the way out. North stays up while the player moves. Pinch to inspect streets, tap a destination and confirm the waypoint. **Recenter** returns to the player. **Follow route** resumes guidance. At regional scale, spaced dots keep the road network visible. Zoom in for individual icons and labels.
 
 The first time on a PC, open the game's map with **M**, zoom out fully, and pan from the northern mainland through the city to the southern islands. Pause briefly over each region while it loads. Return to play and open the companion map. This works with the character standing still and the companion disconnected. The host remembers the map across restarts and app upgrades. Deleting the host's `gps-cache` resets it.
 
 The overview uses the running game's own map. Distant terrain loads when the pause map opens. Streets load as the zoomed-out view passes over them. Buildings and finer local details fill in when streamed at closer zoom. The collector never moves the character, opens the game menu or changes exploration progress. It cannot make the game supply a route where none is available.
+
+### If the game stays dark after leaving the map
+
+On Linux, PengVIn may reduce how much scenery the game can load when the PC runs low on memory. The frame counter can keep moving while the view stays dark. Close an unused memory-heavy app or stop a test emulator and leave the game running while the scene reloads. Keep the GPS cache.
+
+Build 93 keeps the cached map available and pauses new map collection when available PC memory runs low. Collection resumes after two seconds of sustained headroom.
+
+If memory reaches the critical range, the first **Esc**, **M**, controller **B** or **Menu** press in the pause menu displays a warning and leaves the menu visible. Close unused apps, then exit normally. A second press within six seconds overrides the warning and can leave the game waiting for memory. This also applies on other pause-menu tabs. The companion never forces a fade or changes PengVIn’s memory limits.
 
 ## In-game vector map tiles and BC7 blip icons
 

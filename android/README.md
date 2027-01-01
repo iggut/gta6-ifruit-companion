@@ -1,5 +1,7 @@
 # iFruit Companion — Android App (v1.1.0)
 
+Build 93 pauses background map collection on PengVIn when the PC runs low on memory. If you see a [low-memory warning](../docs/interactive-gps.md#if-the-game-stays-dark-after-leaving-the-map), close unused PC apps before leaving the game map. A second press within six seconds exits anyway.
+
 Build 92 adds [Full map](../docs/interactive-gps.md#full-map-on-pengvin) under **Navigation → Map layers**. With the matching PengVIn host, open the game map once, zoom out and pan north to south. The PC keeps the terrain and roads for future sessions without driving through every area.
 
 Build 91 keeps the open map following the player when getting into or out of a vehicle, with or without a waypoint. When the game blocks phone input, the map remains read-only. If position updates stop, the map labels the last known position for up to six seconds and mutes guidance until the next fresh fix.
@@ -183,6 +185,8 @@ Run `python3 android/tests/share_emulator.py` from the repository root to check 
 Run `./android/tests/run.sh` for JVM tests including battery calculations, phone sound validation and the local-socket transport tests. Run `python3 android/phone_sounds.py --check` to verify the bundled effects against their generator.
 
 For a display regression check, switch between a dark home screen and a light page while streaming. At 1080×2520 the picture should occupy rows 180 through 2339. Each margin should blend into the adjacent image and update with the page. Tap the center and check for normalized coordinates (0.5, 0.5). Drag from the picture into the top margin and verify one release. A new drag starting there should send no input. At 1080×2160 neither margin should appear.
+
+On PCs with limited free RAM, run disposable emulator tests separately from gameplay. On Linux, the test harness prefers disk-backed user cache storage for temporary emulator images when the system temporary directory uses RAM. Explicit temporary directory settings take precedence.
 
 For the full automated checks with an isolated Android 16 emulator, run from the repository root.
 

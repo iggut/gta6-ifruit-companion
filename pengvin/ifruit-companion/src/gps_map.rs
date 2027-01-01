@@ -17,6 +17,9 @@ use std::{
 
 #[path = "gps_icons.rs"]
 mod icons;
+#[cfg(unix)]
+#[path = "map_pressure.rs"]
+mod map_pressure;
 #[path = "gps_roads.rs"]
 mod roads;
 #[path = "gps_shapes.rs"]
@@ -380,6 +383,8 @@ pub(crate) struct Map {
     tiles: tiles::TileCache,
     #[cfg(unix)]
     worker: Mutex<Option<AtlasWorker>>,
+    #[cfg(unix)]
+    pressure: Arc<map_pressure::Pressure>,
 }
 
 // The pause map can stream distant squares even with no viewer or player
@@ -393,6 +398,14 @@ struct AtlasWorker {
 
 #[cfg(unix)]
 impl Map {
+    pub(crate) fn confirm_exit(&self, host: pengvin_mod::Host, key: u8) -> bool {
+        self.pressure.confirm(host, key)
+    }
+
+    pub(crate) fn pressure_notice(&self, host: pengvin_mod::Host, pause: Option<u64>) {
+        self.pressure.advise(host, pause);
+    }
+
     pub(crate) fn start_atlas(&self, host: pengvin_mod::Host) {
         if host.title_timestamp() != 0x6af783d4 || host.title_base() == 0 {
             return;
@@ -406,6 +419,7 @@ impl Map {
         let dir = c.dir.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done = Arc::clone(&stop);
+        let pressure = Arc::clone(&self.pressure);
         let base = host.title_base();
         let worker = std::thread::Builder::new()
             .name("ifruit-atlas".into())
@@ -431,7 +445,23 @@ impl Map {
                 // A pause-map sweep can expose hundreds of squares at once.
                 // Share each validated batch immediately, but coalesce disk writes.
                 let mut pending_since = None;
+                let mut gate = map_pressure::Gate::default();
                 while !done.load(Ordering::Acquire) {
+                    let low = gate.check();
+                    if pressure.set(low, gate.pinched) {
+                        host.log(
+                            pengvin_mod::LogLevel::Info,
+                            if low {
+                                "iFruit atlas: low PC memory, pausing collection"
+                            } else {
+                                "iFruit atlas: memory available, resuming collection"
+                            },
+                        );
+                    }
+                    if low {
+                        std::thread::park_timeout(Duration::from_millis(500));
+                        continue;
+                    }
                     let changed = g.scan(&read, base, 128, None);
                     if changed {
                         publish(&g);
@@ -801,7 +831,13 @@ impl Map {
                 let readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>> = Some(&rb);
                 #[cfg(not(windows))]
                 let readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>> = None;
-                cache.scan_step(now, &reader, base, center, readback);
+                #[cfg(unix)]
+                let scan = !self.pressure.active();
+                #[cfg(not(unix))]
+                let scan = true;
+                if scan {
+                    cache.scan_step(now, &reader, base, center, readback);
+                }
                 let g = &cache.published;
                 s.tile_rev = g.revision();
                 s.map_rev = s.tile_rev.wrapping_add(cache.icons.revision);
