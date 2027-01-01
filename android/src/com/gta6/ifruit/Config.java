@@ -90,7 +90,7 @@ public final class Config {
     public static boolean naturalScroll(Context c) { return prefs(c).getBoolean("natural_scroll", false); }
     public static boolean hapticsEnabled(Context c) { return prefs(c).getBoolean("haptics", true); }
     static final String AUDIO_HAPTICS = "audio_haptics";
-    static boolean audioHapticsEnabled(Context c) { return prefs(c).getBoolean(AUDIO_HAPTICS, false); }
+    static boolean audioHapticsEnabled(Context c) { return prefs(c).getBoolean(AUDIO_HAPTICS, true); }
     public static boolean soundsEnabled(Context c) { return prefs(c).getBoolean("phone_sounds", true); }
     public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
