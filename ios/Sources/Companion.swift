@@ -44,8 +44,14 @@ import UIKit
             if !storyCallEnabled { stopStoryCall() }
         }
     }
-    @Published var storyCallSpeakerDefault = UserDefaults.standard.object(forKey:"storyCallSpeakerDefault") as? Bool ?? false {
+    @Published var storyCallSpeakerDefault = UserDefaults.standard.object(forKey:"storyCallSpeakerDefault") as? Bool ?? true {
         didSet { UserDefaults.standard.set(storyCallSpeakerDefault, forKey:"storyCallSpeakerDefault") }
+    }
+    @Published var lockScreenAlertsEnabled = UserDefaults.standard.object(forKey:"lockScreenAlertsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(lockScreenAlertsEnabled, forKey:"lockScreenAlertsEnabled")
+            if !lockScreenAlertsEnabled { liveActivity.endAll() }
+        }
     }
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"phoneSounds") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEnabled,forKey:"phoneSounds"); if !soundEnabled { phoneAudio.stop() } }
@@ -245,7 +251,7 @@ import UIKit
         publishLiveActivity()
     }
     private func publishLiveActivity() {
-        guard liveActivityEnabled else {
+        guard lockScreenAlertsEnabled && liveActivityEnabled else {
             liveActivity.endAll()
             return
         }
@@ -597,14 +603,22 @@ import UIKit
               call.matches(expected), let command = call.command(action) else { return }
         storyError = nil
         if action == .answer {
-            prepareStoryAudio(for: call)
+            prepareStoryAudio(for: call, speaker: storyCallSpeakerDefault)
         } else {
             storyRequest = StoryCallRequest(.end, call: call, now: now)
             sendStoryCallJSON(command, scopedTo: call)
         }
     }
 
-    private func prepareStoryAudio(for requested: StoryCall) {
+    func answerStoryCall(for expected: StoryCall, speaker: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !storyPending, storyReady, now < storyExpires, let call = storyCall,
+              call.matches(expected), call.command(.answer) != nil else { return }
+        storyError = nil
+        prepareStoryAudio(for: call, speaker: speaker)
+    }
+
+    private func prepareStoryAudio(for requested: StoryCall, speaker: Bool? = nil) {
         phoneAudio.stop()
         storyRequest = StoryCallRequest(.audio, call: requested, now: ProcessInfo.processInfo.systemUptime)
         let token = UUID()
@@ -629,7 +643,7 @@ import UIKit
             }
         }
         storyPlayer = player
-        player.start(speaker: storyCallSpeakerDefault)
+        player.start(speaker: speaker ?? storyCallSpeakerDefault)
     }
 
     private func updateStoryOutput(_ output: StoryCallAudioPlayer.Output) {

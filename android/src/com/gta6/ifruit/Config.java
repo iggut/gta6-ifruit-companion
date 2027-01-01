@@ -32,7 +32,7 @@ public final class Config {
     public static void setLanDiscoveryEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("lan_discovery", enabled).apply();
     }
-    public static boolean forwardAvcEnabled(Context c) { return prefs(c).getBoolean("forward_avc", false); }
+    public static boolean forwardAvcEnabled(Context c) { return prefs(c).getBoolean("forward_avc", true); }
     public static void setForwardAvcEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("forward_avc", enabled).apply();
     }
@@ -43,6 +43,14 @@ public final class Config {
     public static boolean usbTransportEnabled(Context c) { return prefs(c).getBoolean("usb_transport", true); }
     public static void setUsbTransportEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("usb_transport", enabled).apply();
+    }
+    public static boolean handsetEnabled(Context c) { return prefs(c).getBoolean("handset", true); }
+    public static void setHandsetEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("handset", enabled).apply();
+    }
+    public static boolean onboardingComplete(Context c) { return prefs(c).getBoolean("onboarding_done", false); }
+    public static void setOnboardingComplete(Context c, boolean done) {
+        prefs(c).edit().putBoolean("onboarding_done", done).apply();
     }
 
     static void recordVerifiedSpki(Context c, String origin, String spki) {
@@ -86,7 +94,7 @@ public final class Config {
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
     public static boolean phoneWeaponEnabled(Context c) { return prefs(c).getBoolean("phone_weapon", true); }
     public static boolean storyCallPhoneEnabled(Context c) { return prefs(c).getBoolean("story_call_phone", true); }
-    public static boolean storyCallSpeakerDefault(Context c) { return prefs(c).getBoolean("story_call_speaker_default", false); }
+    public static boolean storyCallSpeakerDefault(Context c) { return prefs(c).getBoolean("story_call_speaker_default", true); }
     public static String wallpaperPhoto(Context c) { return prefs(c).getString("wallpaper_photo", ""); }
 
     public static void setWallpaperPhoto(Context c, String name) {
@@ -191,7 +199,7 @@ public final class Config {
     public static void clearCredentials(Context c) {
         HttpWire.paired("", "", "");
         prefs(c).edit().remove("token").remove("pin").remove("cert").remove("spki").remove("host_id")
-                .remove("host").remove("pc_name").remove("pc_ref").remove("legacy_query").putBoolean("handset", false).apply();
+                .remove("host").remove("pc_name").remove("pc_ref").remove("legacy_query").remove("handset").apply();
     }
 
     public static boolean configured(Context c) {

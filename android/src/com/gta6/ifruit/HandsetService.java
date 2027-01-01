@@ -30,6 +30,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
 
     static void connect(Activity activity) {
         if (!Config.configured(activity) || Config.legacyQuery(activity)
+                || !Config.handsetEnabled(activity)
                 || !activity.getSystemService(NotificationManager.class).areNotificationsEnabled())
             return;
         try {
@@ -200,7 +201,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
                                             .build())
                             .build());
             if (!Config.configured(this) || Config.legacyQuery(this) || !manager.areNotificationsEnabled()
-                    || !getSharedPreferences("ifruit", MODE_PRIVATE).getBoolean("handset", false)) {
+                    || !Config.handsetEnabled(this)) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -862,8 +863,13 @@ public final class HandsetService extends Service implements WsClient.Listener {
         b.setContentIntent(openCall);
         // Open the private activity directly from the user's tap. Background
         // services cannot reliably launch an activity on modern Android.
+        boolean defaultSpeaker = Config.storyCallSpeakerDefault(this);
         PendingIntent answer = PendingIntent.getActivity(this, 702,
-                new Intent(openIntent).setAction("STORY_ANSWER"), PendingIntent.FLAG_IMMUTABLE);
+                new Intent(openIntent).setAction("STORY_ANSWER").putExtra("speaker", defaultSpeaker),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent answerAlt = PendingIntent.getActivity(this, 703,
+                new Intent(openIntent).setAction("STORY_ANSWER").putExtra("speaker", !defaultSpeaker),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent end = storyAction(sc.ringing() ? "STORY_DECLINE" : "STORY_HANGUP");
         boolean canEnd = !snap.busy && (sc.ringing() ? sc.canDecline : sc.canHangup);
         if (Build.VERSION.SDK_INT >= 31 && canEnd && (sc.connected() || snap.mayAnswer())) {
@@ -875,8 +881,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
         } else {
             if (canEnd) b.addAction(new Notification.Action.Builder((Icon) null,
                     sc.ringing() ? "Decline" : "Hang up", end).build());
-            if (snap.mayAnswer()) b.addAction(new Notification.Action.Builder((Icon) null, "Answer", answer).build());
+            if (snap.mayAnswer()) b.addAction(new Notification.Action.Builder((Icon) null,
+                    defaultSpeaker ? "Speaker" : "Earpiece", answer).build());
         }
+        if (sc.ringing() && snap.mayAnswer())
+            b.addAction(new Notification.Action.Builder((Icon) null,
+                    defaultSpeaker ? "Earpiece" : "Speaker", answerAlt).build());
         if (sc.connected() && snap.onPhone && !snap.busy)
             b.addAction(new Notification.Action.Builder((Icon) null,
                     snap.speaker ? "Earpiece" : "Speaker", storyAction("STORY_SPEAKER")).build());

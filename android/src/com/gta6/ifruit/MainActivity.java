@@ -62,6 +62,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet, captureToast;
     private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810, SCAN_QR = 911, CAMERA_PERMISSION = 912;
+    private static final int ONBOARD_NOTIF = 921, ONBOARD_FULLSCREEN = 922, ONBOARD_PROMOTED = 923, ONBOARD_CAMERA = 924;
+    private java.util.ArrayDeque<PermissionOnboarding.Step> onboardingQueue;
+    private int onboardingTotal, onboardingIndex;
+    private AlertDialog onboardingDialog;
     private boolean requestingShare;
     private View sharePanel;
     private Wallpaper standbyWallpaper;
@@ -412,6 +416,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             hideToast();
             send("B");
         });
+        findViewById(R.id.btnPermissions).setOnClickListener(v -> startPermissionOnboarding(true));
         findViewById(R.id.btnResetWallpaper).setOnClickListener(v -> {
             GalleryOverlay.clearCachedWallpaper(this);
             if (standbyWallpaper != null) standbyWallpaper.setPhoto(null);
@@ -743,13 +748,17 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         callAccess();
         HandsetService.foreground = true;
         StoryCallController.get().addListener(storyCallUiListener);
-        if (!requestingShare && !ShareService.sharing() && prefs.getBoolean("handset", false))
+        if (!requestingShare && !ShareService.sharing() && Config.handsetEnabled(this))
             HandsetService.connect(this);
         driveTick.run();
         applyPreferences();
         if (!editing && !sleeping) beginViewing();
         else if (!editing) listenOnStandby(null);
         immersive();
+        if (!Config.onboardingComplete(this) && editing && pairingCode.isEmpty()
+                && onboardingQueue == null && onboardingDialog == null) {
+            startPermissionOnboarding(false);
+        }
     }
 
     @Override protected void onPause() {
@@ -791,6 +800,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onDestroy() {
+        if (onboardingDialog != null) {
+            onboardingDialog.dismiss();
+            onboardingDialog = null;
+        }
         nsdDiscovery.stop();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.dismiss();
@@ -1011,7 +1024,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         followGame.setChecked(prefs.getBoolean("follow_game", false));
         dashboard.setChecked(prefs.getBoolean("dashboard", true));
         gpsTeleport.setChecked(prefs.getBoolean("gps_teleport", false));
-        handset.setChecked(prefs.getBoolean("handset", false));
+        handset.setChecked(Config.handsetEnabled(this));
         smooth.setChecked(prefs.getBoolean("smooth_camera", true));
         volumeShutter.setChecked(prefs.getBoolean("volume_shutter", false));
         volumeRecord.setChecked(prefs.getBoolean("volume_record", false));
@@ -1267,6 +1280,106 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
     }
 
+    private PermissionOnboarding.Status currentPermissionStatus() {
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        boolean notifOk = android.os.Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean fsOk = android.os.Build.VERSION.SDK_INT < 34 || (nm != null && nm.canUseFullScreenIntent());
+        boolean liveOk = !LiveActivityState.supportsNativeLiveUpdates(android.os.Build.VERSION.SDK_INT)
+                || LiveUpdatePublisher.canPostPromoted(this);
+        boolean hasCam = getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY);
+        boolean camOk = !hasCam || checkSelfPermission(android.Manifest.permission.CAMERA)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        return new PermissionOnboarding.Status(
+                android.os.Build.VERSION.SDK_INT, notifOk, fsOk, liveOk, hasCam, camOk);
+    }
+
+    private void startPermissionOnboarding(boolean manual) {
+        if (onboardingDialog != null && onboardingDialog.isShowing()) return;
+        java.util.List<PermissionOnboarding.Step> steps =
+                PermissionOnboarding.pendingSteps(currentPermissionStatus());
+        if (steps.isEmpty()) {
+            Config.setOnboardingComplete(this, true);
+            if (manual) {
+                Toast.makeText(this, "All iFruit permissions are already enabled.", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        onboardingQueue = new java.util.ArrayDeque<>(steps);
+        onboardingTotal = steps.size();
+        onboardingIndex = 0;
+        showNextOnboardingStep();
+    }
+
+    private void showNextOnboardingStep() {
+        if (onboardingDialog != null) {
+            onboardingDialog.dismiss();
+            onboardingDialog = null;
+        }
+        if (onboardingQueue == null || onboardingQueue.isEmpty()) {
+            onboardingQueue = null;
+            Config.setOnboardingComplete(this, true);
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            return;
+        }
+        PermissionOnboarding.Step step = onboardingQueue.poll();
+        onboardingIndex++;
+        PermissionOnboarding.Copy copy = PermissionOnboarding.copyFor(step, onboardingIndex, onboardingTotal);
+        onboardingDialog = new AlertDialog.Builder(this)
+                .setTitle(copy.title)
+                .setMessage(copy.message)
+                .setCancelable(false)
+                .setPositiveButton(copy.positiveLabel, (d, w) -> {
+                    onboardingDialog = null;
+                    triggerOnboardingStep(step);
+                })
+                .setNegativeButton(copy.negativeLabel, (d, w) -> {
+                    onboardingDialog = null;
+                    showNextOnboardingStep();
+                })
+                .setNeutralButton("Skip all", (d, w) -> {
+                    onboardingDialog = null;
+                    onboardingQueue = null;
+                    Config.setOnboardingComplete(this, true);
+                    callAccess();
+                    updateLiveChipButton(liveUpdatesChk.isChecked());
+                })
+                .show();
+    }
+
+    private void triggerOnboardingStep(PermissionOnboarding.Step step) {
+        try {
+            switch (step) {
+                case NOTIFICATIONS:
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ONBOARD_NOTIF);
+                        return;
+                    }
+                    break;
+                case FULL_SCREEN_CALLS:
+                    if (android.os.Build.VERSION.SDK_INT >= 34) {
+                        startActivityForResult(new Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                android.net.Uri.parse("package:" + getPackageName())), ONBOARD_FULLSCREEN);
+                        return;
+                    }
+                    break;
+                case LIVE_UPDATES:
+                    startActivityForResult(LiveUpdatePublisher.promotionSettingsIntent(this), ONBOARD_PROMOTED);
+                    return;
+                case CAMERA:
+                    requestPermissions(new String[]{android.Manifest.permission.CAMERA}, ONBOARD_CAMERA);
+                    return;
+            }
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(this, "Could not open that setting right now. You can enable it later in Setup.",
+                    Toast.LENGTH_SHORT).show();
+        }
+        showNextOnboardingStep();
+    }
+
     private void startQrScan() {
         if (unpairing) return;
         if (!getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
@@ -1300,6 +1413,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
             return;
         }
+        if (request == ONBOARD_FULLSCREEN || request == ONBOARD_PROMOTED) {
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            showNextOnboardingStep();
+            return;
+        }
         if (request != SHARE_DISPLAY || !requestingShare) return;
         requestingShare = false;
         if (result == RESULT_OK && data != null && ShareLink.ready(this)) {
@@ -1323,7 +1442,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             sharePanel.setVisibility(View.GONE);
             if (gpsOverlay != null) gpsOverlay.setUiState(controls.getVisibility() == View.VISIBLE, false);
-            if (wasActive && resumed && prefs.getBoolean("handset", false)) HandsetService.connect(this);
+            if (wasActive && resumed && Config.handsetEnabled(this)) HandsetService.connect(this);
         }
     }
 
@@ -1333,13 +1452,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (ShareService.sharing() != (sharePanel.getVisibility() == View.VISIBLE)) refreshSharePanel();
             updateStats(); // Expire old HTTP timings even when only WebSocket status is active.
             if (sleeping && !editing && prefs.getBoolean("dashboard", true))
-                notices.serviceDashboard(prefs.getBoolean("handset", false) ? HandsetService.directions() : null);
+                notices.serviceDashboard(Config.handsetEnabled(MainActivity.this) ? HandsetService.directions() : null);
             main.postDelayed(this, 500);
         }
     };
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ONBOARD_NOTIF || request == ONBOARD_CAMERA) {
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            showNextOnboardingStep();
+            return;
+        }
         if (request == CAMERA_PERMISSION) {
             if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 startQrScan();
@@ -1354,7 +1479,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         if (request != 808) return;
         if (getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
-            if (resumed && prefs.getBoolean("handset",false)) HandsetService.connect(this);
+            if (resumed && Config.handsetEnabled(this)) HandsetService.connect(this);
         } else {
             prefs.edit().putBoolean("handset", false).apply();
             android.widget.Toast.makeText(this, "Alerts off. Enable notifications in Android settings.",
@@ -1423,24 +1548,26 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Only open the separate call window when the service owns the call.
         storyCallBarText.setOnClickListener(snap.service ? v -> openStoryCall(snap.ticket) : null);
         storyCallBarA.setEnabled(sc.ringing() ? snap.mayAnswer() : !snap.busy && snap.onPhone);
-        storyCallBarB.setEnabled(sc.ringing() ? !snap.busy && sc.canDecline : snap.mayRoute());
+        storyCallBarB.setEnabled(sc.ringing() ? snap.mayAnswer() : snap.mayRoute());
         storyCallBarC.setEnabled(!snap.busy && (sc.ringing() || sc.canHangup));
         storyCallBarC.setOnClickListener(v -> {
-            if (sc.ringing()) controller.toggleSpeaker(snap.ticket);
-            else controller.end(snap.ticket, false);
+            controller.end(snap.ticket, sc.ringing());
         });
         if (sc.ringing()) {
-            storyCallBarA.setText("Answer");
+            storyCallBarA.setText("Speaker");
             storyCallBarA.setBackgroundColor(0xff087350);
             storyCallBarA.setOnClickListener(v -> {
-                controller.answer(snap.ticket);
+                controller.answer(snap.ticket, true);
                 if (snap.service) openStoryCall(snap.ticket);
             });
-            storyCallBarB.setText("Decline");
-            storyCallBarB.setBackgroundColor(0xffb22b40);
-            storyCallBarB.setOnClickListener(v -> controller.end(snap.ticket, true));
-            storyCallBarC.setText(snap.speaker ? "Earpiece" : "Speaker");
-            storyCallBarC.setBackgroundColor(0xff2f3250);
+            storyCallBarB.setText("Earpiece");
+            storyCallBarB.setBackgroundColor(0xff1c6ea4);
+            storyCallBarB.setOnClickListener(v -> {
+                controller.answer(snap.ticket, false);
+                if (snap.service) openStoryCall(snap.ticket);
+            });
+            storyCallBarC.setText("Decline");
+            storyCallBarC.setBackgroundColor(0xffb22b40);
         } else {
             storyCallBarA.setText(snap.speaker ? "Earpiece" : "Speaker");
             storyCallBarA.setBackgroundColor(snap.speaker ? 0xff087350 : 0xff2f3250);

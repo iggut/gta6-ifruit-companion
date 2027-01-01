@@ -272,7 +272,13 @@ final class StoryCallController implements StoryCallAudio.Listener {
     }
 
     void answer(String expected) {
-        if (allowed(expected, "answer")) prepare("answer");
+        answer(expected, speaker);
+    }
+
+    void answer(String expected, boolean useSpeaker) {
+        if (!allowed(expected, "answer")) return;
+        speaker = useSpeaker;
+        prepare("answer");
     }
 
     void end(String expected, boolean ringing) {
