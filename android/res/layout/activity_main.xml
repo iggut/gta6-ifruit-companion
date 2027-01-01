@@ -11,10 +11,10 @@
         <com.gta6.ifruit.Wallpaper android:id="@+id/standbyWallpaper" style="@style/Full"/>
         <LinearLayout android:id="@+id/standbyColumn" style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
             android:paddingHorizontal="26dp" android:paddingVertical="24dp">
-            <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit"
-                android:drawableStart="@drawable/standby_fruit" android:drawablePadding="4dp"
-                android:gravity="center_vertical" android:textSize="16sp" android:letterSpacing="-0.025"
-                android:fontFamily="sans-serif-medium" android:importantForAccessibility="no"/>
+            <TextView android:id="@+id/standbyBrand" style="@style/FruitHeadline" android:text="iFruit"
+                android:background="@drawable/standby_glass" android:minHeight="@dimen/touchHeight"
+                android:paddingHorizontal="20dp" android:drawablePadding="9dp" android:maxLines="1"
+                android:ellipsize="end" android:gravity="center" android:focusable="true" android:saveEnabled="false"/>
             <Space android:id="@+id/standbySpacer" android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.55"/>
             <TextClock android:id="@+id/standbyDate" style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
                 android:textSize="19sp" android:maxLines="1" android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"/>
@@ -60,10 +60,10 @@
                         android:layout_height="42dp" android:importantForAccessibility="no"/>
                     <LinearLayout android:layout_width="0dp" android:layout_weight="1"
                         android:layout_height="wrap_content" android:layout_marginStart="12dp" android:orientation="vertical">
-                        <TextView android:id="@+id/noticeName" style="@style/Label" android:textSize="16sp"
+                        <TextView android:id="@+id/noticeName" style="@style/FruitHeadline"
                             android:fontFamily="sans-serif-medium" android:ellipsize="end" android:maxLines="1"
                             android:saveEnabled="false"/>
-                        <TextView android:id="@+id/noticeBody" style="@style/Label" android:textColor="#F1EEFA"
+                        <TextView android:id="@+id/noticeBody" style="@style/Label" android:textColor="@color/fruitSecondary"
                             android:layout_marginTop="2dp" android:maxLines="2" android:ellipsize="end"
                             android:saveEnabled="false"/>
                     </LinearLayout>

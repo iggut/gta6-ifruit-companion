@@ -704,6 +704,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onPause() {
+        notices.background();
         resumed = false;
         notices.alerts.stop();
         HandsetService.foreground = false;

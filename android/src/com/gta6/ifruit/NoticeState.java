@@ -4,6 +4,7 @@ package com.gta6.ifruit;
 final class NoticeState {
     enum Change { HIDE, SHOW, RESTORE, KEEP, IGNORE }
 
+    final NoticeInbox inbox = new NoticeInbox();
     private int id, ringingCall;
     private long until, lastReceipt;
     private boolean dismissed, disconnected, transferring;
@@ -55,6 +56,7 @@ final class NoticeState {
         }
         lastReceipt = status.receipt;
         Change change = update(status.notice, status.receivedAt, now);
+        if (change == Change.SHOW) inbox.add(status.notice);
         if (change != Change.HIDE && ringingCall == 0 && freshContact(status, now))
             ringingCall = status.gameCall.id;
         return change;

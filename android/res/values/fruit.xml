@@ -1,0 +1,17 @@
+<resources>
+    <color name="fruitAccent">#73BEFF</color>
+    <color name="fruitInk">#FAFAFF</color>
+    <color name="fruitSecondary">#C9CAD4</color>
+    <color name="fruitEdge">#32FFFFFF</color>
+    <color name="fruitHighlight">#28FFFFFF</color>
+    <color name="fruitSurface">#32323B</color>
+    <dimen name="controlRadius">16dp</dimen>
+    <dimen name="cardRadius">23dp</dimen>
+    <dimen name="sheetRadius">29dp</dimen>
+    <dimen name="touchHeight">48dp</dimen>
+    <style name="FruitHeadline" parent="Label">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:letterSpacing">-0.02</item>
+    </style>
+</resources>

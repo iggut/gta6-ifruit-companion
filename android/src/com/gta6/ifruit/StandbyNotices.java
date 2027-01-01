@@ -25,6 +25,7 @@ final class StandbyNotices implements WsClient.Listener {
     private WsClient socket;
     private boolean haptics, waking, preview, previewIsCall;
     private final NoticeState state;
+    private final ActivityIsland island;
     private final PhonePrompt.ReturnToVideo returnToVideo = new PhonePrompt.ReturnToVideo();
     private final PhoneSession.Follow follow = new PhoneSession.Follow();
     private boolean followEnabled, dashboardEnabled;
@@ -36,6 +37,7 @@ final class StandbyNotices implements WsClient.Listener {
                    GpsOverlay gps, Consumer<PhoneSession.Origin> resumeVideo) {
         this.resumeVideo = resumeVideo;
         this.state = state;
+        island = new ActivityIsland(standby, state.inbox);
         this.audio = audio;
         this.gps = gps;
         prompts = new PromptControls(standby, this, sender, () -> {
@@ -108,6 +110,7 @@ final class StandbyNotices implements WsClient.Listener {
 
     private void dashboard(Handset.Drive reading) {
         if (dashboard.update(reading)) resize();
+        island.update(dashboard.present(), preview && previewIsCall);
     }
 
     void resize() {
@@ -194,6 +197,7 @@ final class StandbyNotices implements WsClient.Listener {
     // Keep receiving alerts during the stow queue and initial status
     // request. The standby card must stay hidden during the transition.
     void waking(boolean alreadyOpen, boolean dashboardEnabled) {
+        island.close();
         this.dashboardEnabled = dashboardEnabled;
         returnToVideo.clear();
         waking = true;
@@ -215,6 +219,8 @@ final class StandbyNotices implements WsClient.Listener {
         returnOrigin = previous == PhoneSession.Origin.GAME ? previous : PhoneSession.Origin.CALL_RETURN;
         returnToVideo.start(SystemClock.elapsedRealtime());
     }
+
+    void background() { island.reset(); }
 
     void interruptPromptTap() {
         returnToVideo.clear();
@@ -240,6 +246,8 @@ final class StandbyNotices implements WsClient.Listener {
     void stop() { stop(false); }
 
     void stop(boolean toStandby) {
+        island.close();
+        if (!toStandby) island.reset();
         alerts.stop();
         if (!toStandby) gps.stop();
         waking = false;
@@ -260,6 +268,7 @@ final class StandbyNotices implements WsClient.Listener {
 
     private void clear() {
         preview = false;
+        island.update(dashboard.present(), false);
         card.removeCallbacks(expire);
         card.setVisibility(View.GONE);
         name.setText("");
@@ -289,6 +298,7 @@ final class StandbyNotices implements WsClient.Listener {
             audio.silence();
             follow.clear();
             state.disconnected();
+            island.reset();
             clear();
             prompts.clear();
         });
@@ -316,6 +326,8 @@ final class StandbyNotices implements WsClient.Listener {
         refreshDrive(status, now);
         gps.status(owner, status);
         prompts.update(owner, status.phonePrompt, now);
+        if (prompts.visible() || change == NoticeState.Change.SHOW) island.close();
+        island.update(dashboard.present(), status.notice != null && status.notice.call);
         render(status, now, change, haptics);
         boolean afterCall = returnToVideo.update(status, now);
         boolean available = !prompts.visible() && card.hasWindowFocus();
