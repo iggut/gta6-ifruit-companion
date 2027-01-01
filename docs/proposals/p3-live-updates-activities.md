@@ -1,6 +1,6 @@
 # P3 — Android 16 Live Updates, iOS Live Activities & Wear OS Glanceables
 
-**Rank:** 3 of 8 (High Impact) · **Effort / Risk:** Medium / Low · **Status:** Scaffolded
+**Rank:** 3 of 8 (High Impact) · **Effort / Risk:** Medium / Low · **Status:** Complete (Android 16/17 Live Updates + iOS Live Activities/WidgetKit contract) *(verified live on Android 17 / API 37 REDMAGIC 9 + Fold7; macOS Xcode WidgetKit build pending)*
 
 ## 1. Goal, Impact & Prior Art
 Companion already maintains live driving telemetry/ETA, timed TRAP mod offers with countdowns, and active story/PhoneComms calls — the exact three ongoing, time-sensitive states that **Android 16 Live Updates** (`Notification.ProgressStyle` status-bar chips + lock-screen cards, automatically bridged to **Wear OS**), and **iOS ActivityKit / Dynamic Island** were built to display. Players get glanceable route, offer, and call state even when the phone is locked or another app is in front, without waking the game phone.
@@ -34,14 +34,16 @@ Companion already maintains live driving telemetry/ETA, timed TRAP mod offers wi
 - Never include general chat/message body spam in Live Updates (Google prohibits non-urgent chat in Android 16 Live Updates).
 - Respect user lock-screen alert opt-in and Android `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS` permission checks.
 
-## 4. Scaffolding Already Provided
-- `android/src/com/gta6/ifruit/LiveActivityState.java` + `android/tests/LiveActivityStateTest.java`
-  - `Kind` (`NONE`, `CALL`, `OFFER`, `DRIVE`), `CallInput`, `OfferInput`, `DriveInput`, immutable `Snapshot`
-  - `reduce(CallInput, OfferInput, DriveInput, long nowMs)` with priority preemption, expiry filtering, progress clamping `[0f..1f]`, action allowlist, and `wearSummary` / `chipText` (`<= 24` chars)
-  - `supportsNativeLiveUpdates(int sdkInt)` (`sdkInt >= 36`)
-  - Unit tests: preemption + resume after call ends, expired offer/call suppression, progress clamping, chip truncation.
-- `ios/Sources/LiveActivityState.swift` + `ios/Tests/LiveActivityStateTests.swift`
-  - Matching portable Foundation-only `Codable, Equatable` `LiveActivityContentState` & `LiveActivityReducer.reduce(...)`.
+## 4. Implementation Shipped on `feature/1.2.0-proposals`
+- **Android (`android/`):**
+  - `LiveActivityState.java` + `LiveActivityStateTest.java`: priority reducer (`CALL > OFFER > DRIVE > NONE`), `progressMilli`, `fromHandsetDrive`, and `Throttle` (1 Hz / 25 m distance guard, instant maneuver/preemption/clear, no duplicate `NONE`).
+  - `LiveUpdatePublisher.java`: API 36/37 reflection adapter for `Notification.ProgressStyle` + `Segment` (violet drive bar, amber offer bar), `setShortCriticalText`, `android.requestPromotedOngoing=true`, `NotificationManager.canPostPromotedNotifications()`, `Notification.hasPromotableCharacteristics()`, `Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`, `WearableExtender` actions, and silent `IMPORTANCE_DEFAULT` channel `handset.live` (`LIVE_ID = 805`). Falls back cleanly to standard progress/chronometer notifications on API 29–35.
+  - `HandsetService.java`: feeds live call, `PhonePrompt` offer (with `OFFER_ACCEPT` / `OFFER_LATER` nonce-checked actions), and `Handset.Drive` into `LiveActivityState.reduce(...)`, decorates `CALL = 802` (`postCall`/`postStoryCall`) with promoted extras, suppresses duplicate `804` `DRIVE` cards when Live Updates are enabled, and clears `805` on `CALL`, `NONE`, disconnect, and `onDestroy()`.
+  - `AndroidManifest.xml`, `Config.java`, `activity_main.xml`, `MainActivity.java`: adds `POST_PROMOTED_NOTIFICATIONS`, opt-out preference `live_updates` (default `true`), Setup toggle `Live updates on lock screen & watch`, conditional `Allow status-bar Live Update chips` settings shortcut on API 36+, and `open_gps` intent deep link.
+- **iOS (`ios/`):**
+  - `Sources/LiveActivityState.swift` + `Tests/LiveActivityStateTests.swift`: portable Foundation-only `LiveActivityContentState`, `LiveActivityReducer`, and matching `LiveActivityThrottle` (including `Codable` JSON round-trip tests).
+  - `Sources/LiveActivityManager.swift` (`#if canImport(ActivityKit)`, excluded from `Package.swift`) wired into `Sources/Companion.swift` (`liveActivityEnabled` default `true`, `endAll()` on disconnect/unpair).
+  - `LiveActivity/iFruitLiveActivityWidget.swift` (Dynamic Island compact/minimal/expanded + Lock Screen banner) and `project.yml` (`NSSupportsLiveActivities: true` + `iFruitLiveActivity` widget extension target).
 
 ## 5. Ordered Implementation Plan for Resuming Agents
 1. **Android adapter (`android/src/com/gta6/ifruit/LiveUpdatePublisher.java`):**
@@ -61,10 +63,17 @@ Companion already maintains live driving telemetry/ETA, timed TRAP mod offers wi
    - Android: Android 16 promoted updates mirror to Wear OS automatically; only add a dedicated Wear OS app if interactive map tiles or wrist haptics are desired.
    - iOS: `ActivityKit` syncs to watchOS Smart Stack automatically on iOS 18+ / watchOS 11+.
 
-## 6. Verification & Acceptance Criteria
-- **Unit tests:** `bash android/tests/run.sh`, `swift test` (macOS).
-- **Emulator (Android 36 image):** Trigger `DRIVE` → verify status-bar chip + lock-screen card; inject `OFFER` → chip switches to countdown; inject `CALL` → call preempts; end `CALL` → unexpired `OFFER` returns; expire `OFFER` → `DRIVE` returns; clear route → card dismissed cleanly.
-- **Physical device check:** Verify on Fold7/REDMAGIC 9 (and Wear OS watch if paired) that battery drain is negligible and updates never re-buzz on every ETA tick.
+## 6. Verification & Physical-Phone Results (2027-01-01)
+- **Automated suites:** `bash scripts/check.sh` and `./android/build.sh` pass cleanly (`android-35/android.jar`, `javac --release 11`). `swift` is not installed on this Linux host, so `ios/Tests/LiveActivityStateTests.swift` and the `iFruitLiveActivity` Xcode build require macOS.
+- **Physical-phone Android 17 (API 37) live Wi-Fi verification (side-by-side `com.gta6.ifruit.preview`, `IFRUIT_ANDROID_PORT=53317`):**
+  - **Devices:** REDMAGIC 9 (`NX769J`, Android 17 / API 37) and Fold7 (`SM-F966W`, Android 17 / API 37); production `com.gta6.ifruit` (and `com.gta6.ifruit.qa` on Fold7) left untouched.
+  - **Native promotion verified:** Both phones logged `nativeStyle=true promotable=true canPostPromoted=true` on `handset.live` (`id=805`) with `android.requestPromotedOngoing=true`, `Notification.ProgressStyle`, and `shortCriticalText`.
+  - **Full state machine & preemption:**
+    - Stage 1 (`DRIVE`): `Turn right`, `640m · 1 min`, violet `ProgressStyle` bar + `Open GPS` action; 10 rapid sub-second ticks (`639..630m`) coalesced to `1` update per phone.
+    - Stage 2 (`OFFER`): `TRAP · Harbor Deal`, amber `ProgressStyle` bar + `Accept` / `Later` actions preempted `DRIVE` immediately.
+    - Stage 3 (`CALL`): `805` cleared cleanly and `802` `CallStyle` posted with `requestPromotedOngoing=true`.
+    - Stage 4: Call ended → unexpired `OFFER` resumed → offer ended → `DRIVE` (`Turn left`, `420m`) resumed → idle cleared `805` cleanly.
+  - **Visual & crash check:** Shade screenshots on both phones confirmed clean native Android 17 `ProgressStyle` rendering; `adb logcat -d -b crash` clean on both devices.
 
 ## 7. Non-Goals & Rollback
 - **Non-goals:** Using Live Updates for chat/text message bodies, ads, or persistent idle connection chips; requiring Wear OS / Apple Watch apps for core functionality.
