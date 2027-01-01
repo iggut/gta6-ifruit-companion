@@ -61,7 +61,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhoneScreen screen;
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet, captureToast;
-    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810;
+    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810, SCAN_QR = 911, CAMERA_PERMISSION = 912;
     private boolean requestingShare;
     private View sharePanel;
     private Wallpaper standbyWallpaper;
@@ -496,6 +496,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             public void afterTextChanged(android.text.Editable s) { updatePairAction(); }
         });
         connect.setOnClickListener(v -> pair());
+        findViewById(R.id.scanQrBtn).setOnClickListener(v -> startQrScan());
         findViewById(R.id.manualSetup).setOnClickListener(v -> showSetup());
         pin.setOnEditorActionListener((v, action, ev) -> {
             if (connect.isEnabled()) pair();
@@ -897,6 +898,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         host.setEnabled(manual);
         int manualVisibility = manual ? View.VISIBLE : View.GONE;
         findViewById(R.id.manualHint).setVisibility(manualVisibility);
+        findViewById(R.id.scanQrBtn).setVisibility(manualVisibility);
         findViewById(R.id.portHint).setVisibility(manualVisibility);
         findViewById(R.id.credentials).setVisibility(manualVisibility);
         legacy.setVisibility(manualVisibility);
@@ -1045,6 +1047,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void setupBusy(boolean busy) {
         connect.setEnabled(!busy);
+        findViewById(R.id.scanQrBtn).setEnabled(!busy);
         findViewById(R.id.savedPcs).setEnabled(!busy);
         cameraPacing.setEnabled(!busy);
         findViewById(R.id.btnUnpair).setEnabled(!busy);
@@ -1264,8 +1267,39 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
     }
 
+    private void startQrScan() {
+        if (unpairing) return;
+        if (!getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
+            setupMessage("No camera detected. Paste the pairing link below instead.");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, CAMERA_PERMISSION);
+            return;
+        }
+        try {
+            startActivityForResult(new Intent(this, QrScannerActivity.class), SCAN_QR);
+        } catch (RuntimeException blocked) {
+            setupMessage("Could not open camera scanner. Paste the pairing link below instead.");
+        }
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_QR) {
+            if (result == RESULT_OK && data != null) {
+                String link = data.getStringExtra(QrScannerActivity.EXTRA_QR_LINK);
+                Config.Parsed proposal = Config.parseInput(link, "", "");
+                if (!proposal.host.isEmpty()) {
+                    showProposal(proposal);
+                    setup.scrollTo(0, 0);
+                } else {
+                    setupMessage("Invalid pairing QR. Scan a fresh code from your PC.");
+                }
+            }
+            return;
+        }
         if (request != SHARE_DISPLAY || !requestingShare) return;
         requestingShare = false;
         if (result == RESULT_OK && data != null && ShareLink.ready(this)) {
@@ -1306,6 +1340,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == CAMERA_PERMISSION) {
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                startQrScan();
+            } else {
+                setupMessage("Camera permission denied. You can still paste the pairing link below.");
+            }
+            return;
+        }
         if (request == SHARE_NOTIFICATIONS) {
             chooseDisplay();
             return;

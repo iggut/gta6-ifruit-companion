@@ -386,8 +386,11 @@
                     <LinearLayout android:id="@+id/nearbyPcsList" android:layout_width="match_parent"
                         android:layout_height="wrap_content" android:orientation="vertical"/>
                 </LinearLayout>
+                <Button android:id="@+id/scanQrBtn" style="@style/Primary"
+                    android:layout_width="match_parent" android:layout_weight="0"
+                    android:layout_marginTop="10dp" android:text="Scan QR code" android:textSize="16sp"/>
                 <TextView android:id="@+id/manualHint" style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
-                    android:text="On your PC choose Pair Android securely. Scan the code or paste its link below. Check the PC address before pairing."/>
+                    android:text="On your PC choose Pair Android securely, then tap Scan QR code or paste its link below. Check the PC address before pairing."/>
                 <EditText android:id="@+id/hostInput" style="@style/Field" android:saveEnabled="false" android:hint="PC address or pairing link"
                     android:inputType="textUri|textNoSuggestions" android:imeOptions="actionNext"/>
                 <LinearLayout android:id="@+id/credentials" style="@style/Row">
