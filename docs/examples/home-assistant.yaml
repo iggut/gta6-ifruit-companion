@@ -1,0 +1,51 @@
+# iFruit Companion v1.2.0 — Home Assistant REST Sensor Example (P5)
+# Requires the Go relay to be started with --telemetry (or enabled in desktop setup).
+# By default the feed binds strictly to 127.0.0.1:8771 and redacts message bodies.
+# If Home Assistant runs on another host, pass:
+#   --telemetry-addr <lan-ip>:8771 --telemetry-token <long-random-secret>
+# and uncomment the Authorization header below.
+
+rest:
+  - resource: http://127.0.0.1:8771/telemetry/v1/home-assistant
+    scan_interval: 2
+    timeout: 2
+    # headers:
+    #   Authorization: "Bearer YOUR_TELEMETRY_TOKEN"
+    sensor:
+      - name: "iFruit Companion State"
+        value_template: "{{ value_json.state }}"
+        json_attributes_path: "$.attributes"
+        json_attributes:
+          - runner
+          - speed_kph
+          - heading_deg
+          - eta_m
+          - maneuver
+          - call_phase
+          - station
+
+automation:
+  - alias: "iFruit — Flash desk lamp on incoming call"
+    trigger:
+      - platform: state
+        entity_id: sensor.ifruit_companion_state
+        to: "in_call"
+    action:
+      - service: light.turn_on
+        target:
+          entity_id: light.desk_lamp
+        data:
+          rgb_color: [119, 233, 219]
+          flash: short
+
+  - alias: "iFruit — Ambient tint while driving"
+    trigger:
+      - platform: state
+        entity_id: sensor.ifruit_companion_state
+        to: "driving"
+    action:
+      - service: light.turn_on
+        target:
+          entity_id: light.desk_lamp
+        data:
+          rgb_color: [255, 160, 96]

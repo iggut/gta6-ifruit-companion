@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>iFruit Companion — OBS Telemetry Overlay</title>
+  <!--
+    Drop into OBS as a Browser Source (transparent background).
+    Tip: You can also point OBS directly at the relay's built-in same-origin URL:
+      http://127.0.0.1:8771/telemetry/v1/overlay
+    when telemetry is enabled (--telemetry or desktop setup toggle).
+  -->
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: transparent;
+      color: #f4f7ff;
+      font: 600 16px/1.35 system-ui, -apple-system, sans-serif;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.78);
+    }
+    .hud {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 260px;
+      padding: 16px 20px;
+      border-radius: 18px;
+      background: rgba(12, 16, 28, 0.78);
+      border: 1px solid rgba(119, 233, 219, 0.35);
+      backdrop-filter: blur(8px);
+    }
+    .row { display: flex; align-items: baseline; gap: 12px; }
+    .speed { font-size: 44px; line-height: 1; font-variant-numeric: tabular-nums; color: #77e9db; }
+    .unit { font-size: 14px; color: #b6c4d6; }
+    .eta { margin-left: auto; font-size: 15px; color: #cee3f7; font-variant-numeric: tabular-nums; }
+    .meta { font-size: 14px; color: #e5f1ff; }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(38, 55, 75, 0.92);
+      color: #ffcaab;
+      font-size: 13px;
+    }
+    .pill[hidden] { display: none; }
+    .status { font-size: 11px; color: #8b9bb4; letter-spacing: 0.04em; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="row">
+      <span class="speed" id="speed">--</span>
+      <span class="unit">km/h</span>
+      <span class="eta" id="eta"></span>
+    </div>
+    <div class="meta" id="maneuver">Standby</div>
+    <div class="pill" id="call" hidden></div>
+    <div class="pill" id="offer" hidden></div>
+    <div class="pill" id="notice" hidden></div>
+    <div class="meta" id="radio" hidden></div>
+    <div class="status" id="conn">Connecting…</div>
+  </div>
+  <script>
+    const STREAM_URL = 'http://127.0.0.1:8771/telemetry/v1/stream';
+    const el = id => document.getElementById(id);
+    const MANEUVERS = {
+      turn_left: 'Turn left',
+      turn_right: 'Turn right',
+      keep_left: 'Keep left',
+      keep_right: 'Keep right',
+      u_turn: 'U-turn'
+    };
+
+    function render(d) {
+      const dr = d.driving || {};
+      el('speed').textContent = dr.active ? Math.round(dr.speed_kph || 0) : '--';
+      el('eta').textContent = dr.active && dr.eta_m > 0
+        ? (dr.eta_m >= 1000 ? (dr.eta_m / 1000).toFixed(1) + ' km' : dr.eta_m + ' m')
+        : '';
+      el('maneuver').textContent = dr.active ? (MANEUVERS[dr.maneuver] || 'Driving') : 'Standby';
+
+      const c = d.call || {};
+      el('call').hidden = !c.active;
+      el('call').textContent = c.active ? ((c.phase || 'Call') + (c.caller ? ' · ' + c.caller : '')) : '';
+
+      const o = d.offer || {};
+      el('offer').hidden = !o.active;
+      el('offer').textContent = o.active ? ('Offer · ' + (o.title || 'Active')) : '';
+
+      const n = d.notice || {};
+      el('notice').hidden = !n.active;
+      el('notice').textContent = n.active ? ((n.source || 'Notice') + (n.body ? ' · ' + n.body : '')) : '';
+
+      const r = d.radio || {};
+      el('radio').hidden = !r.station;
+      el('radio').textContent = r.station ? ('♪ ' + r.station + (r.genre ? ' · ' + r.genre : '')) : '';
+    }
+
+    const es = new EventSource(STREAM_URL);
+    es.onopen = () => { el('conn').textContent = 'Live · iFruit Telemetry'; };
+    es.onerror = () => { el('conn').textContent = 'Waiting for relay (127.0.0.1:8771)…'; };
+    es.addEventListener('telemetry', ev => {
+      try { render(JSON.parse(ev.data)); } catch (_) {}
+    });
+  </script>
+</body>
+</html>

@@ -123,6 +123,7 @@ type relay struct {
 	mobile        mobilePorts
 	mdns          mdnsState
 	usb           usbState
+	telemetry     telemetryState
 	creds         credentials
 	configPath    string
 	public, local string
@@ -230,6 +231,10 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		s.changeUSB(w, r)
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/telemetry" {
+		s.changeTelemetry(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk" {
 		serveAPK(w, r)
 		return
@@ -254,16 +259,17 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 			mode = tlsModeHTTP
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"ips":      s.ips,
-			"android":  mobile,
-			"address":  b.address,
-			"web":      s.webInfo(b),
-			"mdns":     s.mdnsInfo(),
-			"usb":      s.usbInfo(),
-			"scheme":   s.effScheme(),
-			"tlsMode":  mode,
-			"tsDomain": s.tsDomain,
-			"origin":   origin,
+			"ips":       s.ips,
+			"android":   mobile,
+			"address":   b.address,
+			"web":       s.webInfo(b),
+			"mdns":      s.mdnsInfo(),
+			"usb":       s.usbInfo(),
+			"telemetry": s.telemetryInfo(),
+			"scheme":    s.effScheme(),
+			"tlsMode":   mode,
+			"tsDomain":  s.tsDomain,
+			"origin":    origin,
 		})
 	case r.Method == "POST" && r.URL.Path == "/tls" && s.chooseTLS != nil:
 		if s.chooseTLS(r.URL.Query().Get("mode")) != nil {

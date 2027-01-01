@@ -162,6 +162,14 @@ Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 <p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="usb-toggle" type="checkbox"> Enable USB cable tunnel when plugged in</label></p>
 <p id="usb-serial-row" hidden><label for="usb-serial">Device: </label><select id="usb-serial" style="font:inherit;padding:4px 8px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff"></select></p>
 <p id="usb-result" role="status"></p>
+</details>
+<details id="telemetry-feed" style="margin-top:10px">
+<summary>Local telemetry feed (SSE / OBS / Home Assistant)</summary>
+<p>Opt-in, read-only local feed (<code>127.0.0.1:8771</code>) for OBS overlays, Home Assistant, and dashboards. Never exposes controls or credentials.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="telemetry-toggle" type="checkbox"> Enable local read-only telemetry feed</label></p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="telemetry-bodies" type="checkbox"> Include message bodies (redacted by default)</label></p>
+<p id="telemetry-result" role="status"></p>
+<p id="telemetry-urls" hidden style="font-size:13px;overflow-wrap:anywhere"></p>
 </details></section></main>
 <script>
 const qr=document.querySelector('#qr'),info=document.querySelector('#status');
@@ -311,7 +319,47 @@ fetch('/network').then(r=>r.ok?r.json():null).then(n=>{
  if(n.web)displayWeb(n.web);
  if(n.mdns)displayMDNS(n.mdns);
  if(n.usb)displayUSB(n.usb);
+ if(n.telemetry)displayTelemetry(n.telemetry);
 }).catch(()=>{});
+const telToggle=document.querySelector('#telemetry-toggle'),telBodies=document.querySelector('#telemetry-bodies'),telResult=document.querySelector('#telemetry-result'),telUrls=document.querySelector('#telemetry-urls');
+function displayTelemetry(state){
+ telToggle.checked=!!state.enabled;
+ telBodies.checked=!state.redactBodies;
+ telToggle.disabled=!!state.locked;
+ telBodies.disabled=!!state.locked;
+ telResult.className=state.active?'success':'';
+ const msgs={disabled:'Off. No telemetry listener is open.',token_required_for_non_loopback:'Refused non-loopback bind without --telemetry-token.',invalid_bind_addr:'Invalid telemetry bind address.',bind_failed:'Could not bind telemetry port.'};
+ telResult.textContent=state.active?('Active on '+state.bindAddr+' ('+state.subscribers+' subscriber'+(state.subscribers===1?'':'s')+').'):(msgs[state.reason]||state.reason||'Off.');
+ if(state.active&&state.streamUrl){
+  telUrls.hidden=false;
+  const rows=[['SSE: ',state.streamUrl],['JSON: ',state.snapshotUrl],['Home Assistant: ',state.haUrl],['OBS Overlay: ',state.overlayUrl]];
+  const nodes=[];
+  rows.forEach(([label,url],i)=>{
+   if(i>0)nodes.push(document.createElement('br'));
+   nodes.push(document.createTextNode(label));
+   const c=document.createElement('code');c.textContent=url;nodes.push(c);
+  });
+  telUrls.replaceChildren(...nodes);
+ }else{
+  telUrls.hidden=true;
+  telUrls.textContent='';
+ }
+}
+async function postTelemetry(){
+ telToggle.disabled=telBodies.disabled=true;
+ const params=new URLSearchParams({enabled:telToggle.checked?'1':'0',redact:telBodies.checked?'0':'1'});
+ try{
+  const r=await fetch('/telemetry?'+params.toString(),{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayTelemetry(await r.json());
+ }catch{
+  telToggle.disabled=telBodies.disabled=false;
+  telResult.className='';
+  telResult.textContent='Could not update telemetry setting.';
+ }
+}
+telToggle.onchange=postTelemetry;
+telBodies.onchange=postTelemetry;
 const usbToggle=document.querySelector('#usb-toggle'),usbSerial=document.querySelector('#usb-serial'),usbSerialRow=document.querySelector('#usb-serial-row'),usbResult=document.querySelector('#usb-result');
 function displayUSB(state){
  usbToggle.checked=!!state.enabled;

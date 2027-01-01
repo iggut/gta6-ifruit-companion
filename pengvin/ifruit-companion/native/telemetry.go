@@ -211,6 +211,30 @@ func (h *telemetryHub) Unsubscribe(ch <-chan telemetryEnvelope) {
 	}
 }
 
+func (h *telemetryHub) Latest() telemetryEnvelope {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.latest
+}
+
+func (h *telemetryHub) SubscriberCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
+}
+
+func (h *telemetryHub) SetRedactBodies(redact bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cfg.RedactMessageBodies = redact
+}
+
+func (h *telemetryHub) LastPublishTime() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastPub
+}
+
 // Publish is non-blocking and enforces rate-limiting plus slow-consumer drop-oldest.
 func (h *telemetryHub) Publish(env telemetryEnvelope, now time.Time) bool {
 	h.mu.Lock()
