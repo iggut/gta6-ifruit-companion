@@ -81,6 +81,7 @@ PYTHON
 (
     cd pengvin/ifruit-companion/native
     (cd assets && sha256sum -c apk.sha256)
+    (cd "$repo" && "$python" -c 'from scripts.release import validate_apk, NATIVE, APK; validate_apk(NATIVE / "assets" / APK)')
     test -z "$(gofmt -l .)"
     go vet ./...
     go test -race -timeout 45s ./...

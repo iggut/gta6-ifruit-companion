@@ -8,7 +8,7 @@ Build 91 keeps the open map following the player when getting into or out of a v
 
 At wide zoom, the map shows the available roads while terrain loads. Areas without terrain data use a light grid. Install the matching host for continuous navigation, transparent map tiles and [Camera Pro frame recovery](../docs/camera-pro.md).
 
-[Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. The GPS shortcut stays in the dock even while disconnected. Slide to unlock or tap the wallpaper to wake iFruit. The lock screen lifts when the first frame arrives, respecting disabled Android animations.
+[Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. The GPS shortcut stays in the dock even while disconnected. Slide to unlock or tap the wallpaper to wake iFruit. The lock screen waits up to 550 ms for a temporary grey background to clear before lifting. It respects the Android animation setting.
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
@@ -173,6 +173,7 @@ JAVA_HOME=/path/to/jdk17 ANDROID_HOME=/path/to/android-sdk ./android/build.sh
 ```
 
 Override signing keystore with `KEYSTORE=/path/to/debug.keystore ./android/build.sh` if updating an existing local install with a different debug cert.
+For the bundled APK, use the existing project keystore via `KEYSTORE`. A fresh worktree can generate a different debug certificate. Run `scripts/check.sh` to verify the bundled signer, version and alignment.
 
 ## Tests
 

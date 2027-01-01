@@ -1458,6 +1458,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void showStandby(String text) {
+        main.removeCallbacks(wallpaperTimeout);
         liveNotice.clear();
         if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
         applyCameraMode(false);
@@ -1502,6 +1503,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (pending != null) pending.release();
             pending = null;
         }
+        main.removeCallbacks(wallpaperTimeout);
         main.removeCallbacks(refreshFeedback);
         main.removeCallbacks(framePoll);
         openingSince = -1;
@@ -2002,13 +2004,30 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (saving && displayed.route != clip.route) clip.cancelCopy();
             else if (!saving && !recordable(clip.route)) finishClip();
         }
-        if (standby.getVisibility() == View.VISIBLE) {
-            revealPhone();
-            if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
-            applyCameraMode(current.status.camera && canTouch());
-            if (!cameraMode) handle.setVisibility(View.VISIBLE);
-            refreshLiveNotice();
+        if (standby.getVisibility() != View.VISIBLE) return;
+        if (!current.status.camera && !current.status.landscape
+                && OpeningWallpaper.pending(next.image.getWidth(), next.image.getHeight(), next.image::getPixel)) {
+            // Keep processing frames under standby. Never extend the deadline on a
+            // static grey wallpaper, even if no further frames arrive.
+            if (!main.hasCallbacks(wallpaperTimeout)) main.postDelayed(wallpaperTimeout, 550);
+            return;
         }
+        finishUnlock();
+    }
+
+    private final Runnable wallpaperTimeout = () -> {
+        if (session != null && displayed != null && displayed.owner == stream
+                && session.status != null && session.status.phoneVisible && !session.status.stowing
+                && standby.getVisibility() == View.VISIBLE) finishUnlock();
+    };
+
+    private void finishUnlock() {
+        main.removeCallbacks(wallpaperTimeout);
+        revealPhone();
+        if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
+        applyCameraMode(session.status.camera && canTouch());
+        if (!cameraMode) handle.setVisibility(View.VISIBLE);
+        refreshLiveNotice();
     }
 
     @Override public void onState(MjpegStream owner, String message, boolean live) {
