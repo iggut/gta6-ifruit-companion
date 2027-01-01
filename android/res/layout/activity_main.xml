@@ -431,6 +431,10 @@
                 <TextView style="@style/Hint" android:text="See speed and turns while iFruit is open. No notification or location access needed."/>
                 <CheckBox android:id="@+id/chkGpsTeleport" style="@style/Preference" android:text="Allow GPS long-press teleport"/>
                 <TextView style="@style/Hint" android:text="Long-press a point or place on the GPS map to open a teleport confirmation popup. Off by default."/>
+                <CheckBox android:id="@+id/chkCockpitSplit" style="@style/Preference" android:text="Driving cockpit split on wide screens"/>
+                <TextView style="@style/Hint" android:text="Shows GPS beside speed, active calls and radio stations in landscape or on unfolded displays. Portrait phones stay unchanged."/>
+                <CheckBox android:id="@+id/chkVoiceCommands" style="@style/Preference" android:text="Hands-free voice commands (push-to-talk)"/>
+                <TextView style="@style/Hint" android:text="Push-to-talk only — never listens in the background. Uses on-device speech recognition for allowlisted navigation, call and radio commands."/>
                 <CheckBox android:id="@+id/chkSmooth" style="@style/Preference" android:text="Stabilize gyro camera"/>
                 <CheckBox android:id="@+id/chkVolumeShutter" style="@style/Preference" android:text="Use volume buttons for photos"/>
                 <CheckBox android:id="@+id/chkVolumeRecord" style="@style/Preference" android:text="Use volume down for video instead"/>

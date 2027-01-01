@@ -1,9 +1,9 @@
 # P8 — CarPlay / Android Auto-Style Driving Split & Hands-Free Voice Commands
 
-**Rank:** 8 of 8 (Medium-Low Impact) · **Effort / Risk:** Medium / Low · **Status:** Scaffolded
+**Rank:** 8 of 8 (Medium-Low Impact) · **Effort / Risk:** Medium / Low · **Status:** Implemented (Android)
 
 ## 1. Goal, Impact & Prior Art
-Companion already renders a full interactive GPS map with offline turn-by-turn voice directions (`DriveDashboard`, `GpsOverlay`, `GpsVoice`) and reads `ViceDrive` radio stations in Control Centre. On wider screens (landscape phones, tablets, and the **Fold7 inner display**), combining GPS + speed/maneuver + inline radio controls + active call/offer card into a single CarPlay/Android Auto-style cockpit — paired with **strictly allowlisted** local voice commands (*"navigate to garage"*, *"answer call"*, *"clear pin"*, *"next station"*) — makes driving completely hands-off while keeping both hands on the controller.
+Companion already renders a full interactive GPS map with offline turn-by-turn voice directions (`DriveDashboard`, `GpsOverlay`, `GpsVoice`) and reads `ViceDrive` radio stations in Control Centre. On wider screens (landscape phones, tablets, and the **Fold7 inner display**), combining GPS + speed/maneuver + inline radio controls + active call/offer card into a single CarPlay/Android Auto-style cockpit — paired with **strictly allowlisted** local voice commands (*"navigate to garage"*, *"answer call"*, *"clear pin"*, *"next station"*) — keeps driving information in view and reduces the need to touch the companion.
 
 - **Prior art:** **`EDCD/EDDI`** (voice-driven co-pilot + TTS callouts), **MSFS Mobile Companion** (landscape tablet cockpit panels), **Home Assistant / Android Auto** glanceable split layouts.
 - **Why ranked #8:** Nice flagship polish for Fold7/tablet users, but serves a narrower slice of sessions than P1–P7 and benefits from P6's reusable station/mod card model.
@@ -18,8 +18,8 @@ Companion already renders a full interactive GPS map with offline turn-by-turn v
 | Mode | Condition | Layout |
 | --- | --- | --- |
 | `SINGLE_PANE` | Portrait or `widthDp < 600` | Existing stacked map / standby pill (v1.1.0 behavior) |
-| `LANDSCAPE_SPLIT` | Landscape & `600 <= widthDp < 840` | Left: GPS map (`0.58`), Right: stacked telemetry + media/alert (`0.42`) |
-| `WIDE_COCKPIT` | Unfolded Fold7 / tablet & `widthDp >= 840` | Left: GPS map (`0.55`), Right: telemetry + station strip + call/offer card (`0.45`), preserving minimum `48 dp` touch targets and `DriveDashboard` center-clear gutter |
+| `LANDSCAPE_SPLIT` | Landscape & `widthDp >= 600` with no wide cockpit | Left: GPS map (`0.58`), Right: stacked telemetry + media/alert (`0.42`) |
+| `WIDE_COCKPIT` | Unfolded Fold7 / tablet with at least `720 dp` width, `600 dp` on the shorter side, and an aspect ratio below 2:1 | Left: GPS map (`0.50`), Right: telemetry + station strip + call/offer card (`0.50`), preserving minimum `48 dp` touch targets and `DriveDashboard` center-clear gutter |
 
 ### Allowlisted Voice Command Parser (`VoiceCommand`)
 Strict closed enum — **never** forwards raw transcripts or arbitrary keys to the game:
@@ -32,8 +32,8 @@ Strict closed enum — **never** forwards raw transcripts or arbitrary keys to t
 
 ### Privacy & platform invariants
 - **Push-to-talk only** (explicit tap or headset media button) — zero always-on hotword listening or background mic capture.
-- Prefer on-device Android `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE = true`); never upload audio to Companion servers or third-party relays.
-- Voice commands affecting calls only execute when a matching active call/phase is confirmed by the host (same safety guard as touch buttons).
+- Require Android’s on-device speech recognizer (API 31+) and its English (US) model for the English command grammar. When unavailable, show an explanation and leave touch controls available.
+- Voice commands affecting calls only execute when a the host still confirms the same active call and phase captured at the start of recognition (same safety guard as touch buttons).
 
 ## 4. Scaffolding Already Provided
 - `android/src/com/gta6/ifruit/VoiceCommand.java` + `android/tests/VoiceCommandTest.java`
@@ -44,23 +44,25 @@ Strict closed enum — **never** forwards raw transcripts or arbitrary keys to t
   - `compute(int widthDp, int heightDp, boolean unfoldedOrTablet, boolean hasAlert, boolean hasStations)`
   - Unit tests: portrait phone, landscape phone, Fold7 unfolded inner screen, tablet, and minimum touch target enforcement.
 
-## 5. Ordered Implementation Plan for Resuming Agents
-1. **Android cockpit container (`android/src/com/gta6/ifruit/CockpitView.java`):**
-   - Observe window width/height changes (reusing existing foldable posture handling) and query `CockpitLayout.compute(...)`.
-   - Reuse existing `GpsOverlay` map view, `DriveDashboard`, `NoticeState` / active call/offer card, and `ViceDrive` station strip (sourced from `mod_cards.rs` or P6 manifest).
-   - Keep `SINGLE_PANE` completely identical to v1.1.0 so portrait phones see zero regressions.
-2. **Push-to-talk voice controller (`android/src/com/gta6/ifruit/VoiceCommandController.java`):**
-   - Add an opt-in mic icon in the cockpit / driving bar (never auto-request `RECORD_AUDIO` on install or app start).
-   - Invoke Android `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE = true`, pass top transcript to `VoiceCommand.parse(...)`, and dispatch only allowlisted handlers:
-     - `NAVIGATE_FAVOURITE` → `GpsPlaces` saved pin
-     - `NAVIGATE_NEAREST` → local search query
-     - `CLEAR_PIN` → existing clear-waypoint call
-     - `CALL_*` → existing phase-checked call action
-     - `STATION_*` → optional `ViceDrive` bridge once exposed (otherwise speak *"Station controls unavailable"*)
-3. **Manifest permission:**
-   - Only add `<uses-permission android:name="android.permission.RECORD_AUDIO" />` when wiring `VoiceCommandController` (and explain clearly in Setup that it is push-to-talk only).
-4. **Station control bridge (optional):**
-   - Coordinate with `ViceDrive` / **P6** manifest actions so `STATION_NEXT` / `STATION_PREV` act cleanly without global desktop key injection.
+## 5. Implementation Summary (Android)
+1. **Pure-JVM layout & command helpers:**
+   - `android/src/com/gta6/ifruit/CockpitLayout.java`: Added `isUnfoldedOrTablet(widthDp, heightDp)` and `compute(boolean enabled, ...)` so disabling the Setup toggle cleanly forces `SINGLE_PANE`.
+   - `android/src/com/gta6/ifruit/VoiceCommand.java`: Added `parseBest(List<String>)`, `favouriteSlotIndex(String)`, `matchesNearestCategory(...)`, `findNearestIndex(...)`, and safe synonyms (`"go to"`, `"gas station"`, `"safehouse"`, `"store"`, `"hangup"`).
+   - Expanded `CockpitLayoutTest.java` and `VoiceCommandTest.java`.
+2. **Android cockpit container (`android/src/com/gta6/ifruit/CockpitView.java` + `android/res/layout/gps.xml`):**
+   - Wrapped `gpsRoot` inside a horizontal `gpsContainer` alongside an optional 16dp center gutter (`cockpitGutter`) and `CockpitView` (`cockpitPane`).
+   - `SINGLE_PANE` keeps v1.1.0 GPS layout unchanged; `LANDSCAPE_SPLIT` (0.58/0.42) and `WIDE_COCKPIT` (0.50/0.50 with a centered gutter) render Fruit-styled cards with minimum `48dp` touch targets:
+     - Telemetry card (speed, `km/h`/`mph` toggle, maneuver icon/heading/ETA)
+     - Active call / offer card (mirrors `StoryCallController` first, then `PromptControls`, hiding the floating `storyCallBar` when docked)
+     - `ViceDrive` radio station strip (populated from `CompanionClient.modCards()`, local preview with graceful unavailable notice until remote station switching exists)
+     - Push-to-talk Voice card (`Push to talk` pill + status hint)
+   - Added a `48dp` push-to-talk mic button (`gpsMic`) in `gps.xml` for `SINGLE_PANE` GPS mode when voice commands are enabled.
+3. **Push-to-talk voice controller (`android/src/com/gta6/ifruit/VoiceCommandController.java`):**
+   - Uses Android’s on-device recognizer with a separate session per push-to-talk attempt. Explicit cancellation, leaving GPS, or loss of focus invalidates pending callbacks. Optional `KEYCODE_HEADSETHOOK` support is available when Android delivers the key to the foreground activity.
+   - Dispatches only allowlisted commands (`NAVIGATE_FAVOURITE`, `NAVIGATE_NEAREST`, `CLEAR_PIN`, phase-checked `CALL_ANSWER`/`CALL_DECLINE`/`CALL_HANGUP`, `STATION_NEXT`/`STATION_PREV`). Rejects an unrecognized first transcript or conflicting allowlisted alternatives and asks for a fresh attempt. Never forwards raw transcripts or arbitrary keys.
+4. **Manifest permission & Setup toggles:**
+   - Added `android.permission.RECORD_AUDIO` and `<queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>` to `android/AndroidManifest.xml` (never auto-requested on install/onboarding).
+   - Added **Driving cockpit split on wide screens** (`cockpit_split`, default `true`) and **Hands-free voice commands (push-to-talk)** (`voice_commands`, default `false`) in Setup under *Touch, sound and display*.
 
 ## 6. Verification & Acceptance Criteria
 - **Unit tests:** `bash android/tests/run.sh`.

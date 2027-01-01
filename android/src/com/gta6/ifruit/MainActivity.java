@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** An immersive viewer. Only the active session may publish frames or receive touches. */
 public final class MainActivity extends Activity implements MjpegStream.Listener, TouchController.Callbacks {
@@ -61,7 +63,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhoneScreen screen;
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet, captureToast;
-    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810, SCAN_QR = 911, CAMERA_PERMISSION = 912;
+    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810, SCAN_QR = 911, CAMERA_PERMISSION = 912, VOICE_PERMISSION = 913;
     private static final int ONBOARD_NOTIF = 921, ONBOARD_FULLSCREEN = 922, ONBOARD_PROMOTED = 923, ONBOARD_CAMERA = 924;
     private java.util.ArrayDeque<PermissionOnboarding.Step> onboardingQueue;
     private int onboardingTotal, onboardingIndex;
@@ -199,7 +201,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     };
     private CameraTools cameraTools;
     private long lastSensor;
-    private CheckBox handset, dashboard, gpsTeleport, smooth;
+    private CheckBox handset, dashboard, gpsTeleport, cockpitSplitChk, voiceCommandsChk, smooth;
+    private VoiceCommandController voiceCommands;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
     private final Object gyroLock = new Object();
@@ -299,6 +302,44 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         notices = new StandbyNotices(standby, audio, promptSender, noticeState, gpsOverlay, origin -> {
             if (sleeping && !editing && hasWindowFocus() && !galleryOverlay.isOpen()) beginViewing(origin);
         });
+        voiceCommands = new VoiceCommandController(this, new VoiceCommandController.Listener() {
+            @Override public void onListeningChanged(boolean listening) {
+                if (gpsOverlay != null) gpsOverlay.setVoiceListening(listening);
+                if (listening) feedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+            @Override public Consumer<VoiceCommand.Result> captureCommandTarget() {
+                StoryCallController.Snapshot story = StoryCallController.get().snapshot();
+                boolean hasStory = Config.storyCallPhoneEnabled(MainActivity.this)
+                        && story.call != null && story.matches(story.ticket);
+                Predicate<VoiceCommand.Kind> prompt =
+                        hasStory ? kind -> false : notices.captureVoiceCall();
+                return command -> {
+                    if (!voiceContextEligible()) return;
+                    String msg = dispatchVoiceCommand(command, hasStory ? story : null, prompt);
+                    feedback(command.kind == VoiceCommand.Kind.UNKNOWN
+                            ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.CONTEXT_CLICK);
+                    gpsOverlay.setVoiceStatus(msg);
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                };
+            }
+            @Override public void onFeedback(String message) {
+                if (gpsOverlay != null) gpsOverlay.setVoiceStatus(message);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onPermissionRequired() {
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, VOICE_PERMISSION);
+            }
+        });
+        gpsOverlay.setCockpitCallbacks(
+                () -> { if (voiceContextEligible()) voiceCommands.toggle(); },
+                () -> voiceCommands.stop(),
+                action -> { if (notices != null) notices.triggerPromptAction(action); },
+                () -> renderStoryCallBar(StoryCallController.get().snapshot()));
+        notices.setOnPromptChanged(() -> {
+            if (gpsOverlay != null) {
+                gpsOverlay.updateAlerts(StoryCallController.get().snapshot(), notices.activePrompt());
+            }
+        });
         centre = new ControlCentre(this, standby, notices, prefs,
                 () -> resumed && !editing && standby.isShown() && !notices.prompting()
                         && !galleryOverlay.isOpen() && !gpsOverlay.isOpen(),
@@ -337,6 +378,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         followGame = findViewById(R.id.chkFollow);
         dashboard = findViewById(R.id.chkDashboard);
         gpsTeleport = findViewById(R.id.chkGpsTeleport);
+        cockpitSplitChk = findViewById(R.id.chkCockpitSplit);
+        voiceCommandsChk = findViewById(R.id.chkVoiceCommands);
         handset = findViewById(R.id.chkHandset);
         handset.setOnCheckedChangeListener((button, checked) -> callAccess());
         findViewById(R.id.btnCallScreen).setOnClickListener(v -> {
@@ -624,6 +667,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         noteAppDisplay(config.orientation, true);
         cancelGesture();
         sizePanels();
+        if (gpsOverlay != null) gpsOverlay.applyCockpitLayout();
         immersive();
     }
 
@@ -782,6 +826,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.removeCallbacks(driveTick);
         notices.interruptPromptTap();
         audio.release();
+        if (voiceCommands != null) voiceCommands.stop();
         stopGyro();
         stopWeaponSensors();
         pairingAttempt++;
@@ -824,6 +869,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         polls.shutdownNow();
         promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
+        if (voiceCommands != null) voiceCommands.stop();
         if (gpsOverlay != null) gpsOverlay.shutdown();
         lookExecutor.shutdownNow();
         commands.shutdown();
@@ -881,6 +927,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             liveNotice.clear();
             notices.waiting(null, false);
             notices.interruptPromptTap();
+            if (voiceCommands != null) voiceCommands.stop();
             audio.silence();
             cancelGesture();
             finishClip();
@@ -914,6 +961,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         audio.enable(Config.soundsEnabled(this));
         setRequestedOrientation(Config.lockPortrait(this) ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (!Config.voiceCommandsEnabled(this) && voiceCommands != null) {
+            voiceCommands.stop();
+        }
+        if (gpsOverlay != null) gpsOverlay.applyCockpitLayout();
         updateWeaponSensors();
     }
 
@@ -1049,6 +1100,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         followGame.setChecked(prefs.getBoolean("follow_game", false));
         dashboard.setChecked(prefs.getBoolean("dashboard", true));
         gpsTeleport.setChecked(prefs.getBoolean("gps_teleport", false));
+        cockpitSplitChk.setChecked(Config.cockpitSplitEnabled(this));
+        voiceCommandsChk.setChecked(Config.voiceCommandsEnabled(this));
         handset.setChecked(Config.handsetEnabled(this));
         smooth.setChecked(prefs.getBoolean("smooth_camera", true));
         volumeShutter.setChecked(prefs.getBoolean("volume_shutter", false));
@@ -1166,6 +1219,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     Config.setUsbTransportEnabled(this, usbTransportChk.isChecked());
                     Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
                     Config.setLiveUpdatesEnabled(this, liveUpdatesChk.isChecked());
+                    Config.setCockpitSplitEnabled(this, cockpitSplitChk.isChecked());
+                    Config.setVoiceCommandsEnabled(this, voiceCommandsChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
@@ -1614,6 +1669,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
             return;
         }
+        if (request == VOICE_PERMISSION) {
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Press push-to-talk to start listening.", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this,
+                        "Microphone permission is needed only for push-to-talk voice commands.",
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (request == SHARE_NOTIFICATIONS) {
             chooseDisplay();
             return;
@@ -1674,10 +1739,81 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(colorRes)));
     }
 
+    private boolean voiceContextEligible() {
+        return Config.voiceCommandsEnabled(this) && resumed && hasWindowFocus() && !editing && !cameraMode
+                && (sleeping || gpsOverlay != null && gpsOverlay.isOpen());
+    }
+
+    private String dispatchVoiceCommand(VoiceCommand.Result command, StoryCallController.Snapshot story,
+            Predicate<VoiceCommand.Kind> prompt) {
+        if (command == null || command.kind == VoiceCommand.Kind.UNKNOWN) {
+            return "Command unclear. Try again.";
+        }
+        switch (command.kind) {
+            case NAVIGATE_FAVOURITE:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceNavigateFavourite(command.target)
+                        : "Open GPS while connected to the game";
+            case NAVIGATE_NEAREST:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceNavigateNearest(command.target)
+                        : "Open GPS while connected to the game";
+            case CLEAR_PIN:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceClearPin()
+                        : "Open GPS while connected to the game";
+            case CALL_ANSWER:
+            case CALL_DECLINE:
+            case CALL_HANGUP:
+                return dispatchVoiceCall(command.kind, story, prompt);
+            case STATION_NEXT:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceStationStep(1)
+                        : "Station controls unavailable";
+            case STATION_PREV:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceStationStep(-1)
+                        : "Station controls unavailable";
+            default:
+                return "Command not recognized";
+        }
+    }
+
+    private String dispatchVoiceCall(VoiceCommand.Kind kind, StoryCallController.Snapshot started,
+            Predicate<VoiceCommand.Kind> prompt) {
+        StoryCallController controller = StoryCallController.get();
+        StoryCallController.Snapshot current = controller.snapshot();
+        if (started == null) {
+            if ((Config.storyCallPhoneEnabled(this) && current.call != null)
+                    || !prompt.test(kind)) return "No matching active call";
+            return kind == VoiceCommand.Kind.CALL_ANSWER ? "Answering call"
+                    : kind == VoiceCommand.Kind.CALL_DECLINE ? "Declining call" : "Ending call";
+        }
+        if (!Config.storyCallPhoneEnabled(this) || !current.matches(started.ticket)
+                || !current.call.phase.equals(started.call.phase) || current.busy) {
+            return "Call changed. Try again.";
+        }
+        switch (kind) {
+            case CALL_ANSWER:
+                if (!current.mayAnswer()) return "Call cannot be answered";
+                controller.answer(current.ticket, Config.storyCallSpeakerDefault(this));
+                return "Answering " + current.call.name;
+            case CALL_DECLINE:
+                if (!current.call.ringing()) return "Call is no longer ringing";
+                controller.end(current.ticket, true);
+                return "Declining " + current.call.name;
+            case CALL_HANGUP:
+                if (!current.call.connected() || !current.call.canHangup) return "Call cannot be ended";
+                controller.end(current.ticket, false);
+                return "Ending call";
+            default:
+                return "Command unclear. Try again.";
+        }
+    }
+
     private void renderStoryCallBar(StoryCallController.Snapshot snap) {
+        if (gpsOverlay != null) {
+            gpsOverlay.updateAlerts(snap, notices != null ? notices.activePrompt() : null);
+        }
         if (storyCallBar == null) return;
         CompanionClient.StoryCall sc = snap.call;
-        if (sc == null || editing || !Config.storyCallPhoneEnabled(this)) {
+        if (sc == null || editing || !Config.storyCallPhoneEnabled(this)
+                || (gpsOverlay != null && gpsOverlay.showsCockpitAlert())) {
             storyCallBar.setVisibility(View.GONE);
             return;
         }
@@ -1992,6 +2128,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cameraMode = false;
         if (cameraTools != null) cameraTools.route(false);
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
+        if (voiceCommands != null) voiceCommands.stop();
         stopGyro();
         stopWeaponSensors();
         main.removeCallbacks(pollRunnable);
@@ -2971,6 +3108,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_HEADSETHOOK
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && voiceContextEligible()) {
+            if (voiceCommands != null) voiceCommands.toggle();
+            return true;
+        }
         if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)
             return super.dispatchKeyEvent(event);
         boolean video = code == KeyEvent.KEYCODE_VOLUME_DOWN && volumeRecordEnabled;

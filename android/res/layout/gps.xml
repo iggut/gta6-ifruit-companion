@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/gpsRoot" style="@style/Full" android:background="#111925"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/gpsContainer" style="@style/Full"
+    android:orientation="horizontal" android:background="#111925">
+
+<FrameLayout
+    android:id="@+id/gpsRoot"
+    android:layout_width="0dp" android:layout_weight="1"
+    android:layout_height="match_parent" android:background="#111925"
     android:focusableInTouchMode="true">
 
     <FrameLayout android:id="@+id/gpsCanvas" style="@style/Full" android:importantForAccessibility="yes"/>
@@ -119,6 +125,10 @@
                 android:background="@drawable/gps_voice_button"
                 android:foreground="@drawable/gps_voice_icon" android:foregroundGravity="center"
                 android:button="@null" android:saveEnabled="false" android:visibility="visible"/>
+            <ImageButton android:id="@+id/gpsMic" android:contentDescription="Voice command"
+                android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp"
+                android:background="@drawable/gps_button" android:src="@drawable/gps_ic_mic"
+                android:visibility="gone"/>
             <Button android:id="@+id/gpsClear" android:layout_width="wrap_content" android:layout_height="48dp"
                 android:layout_marginStart="8dp" android:background="@drawable/gps_danger"
                 android:paddingHorizontal="14dp" android:text="Clear pin" android:textAllCaps="false"
@@ -169,3 +179,13 @@
         </FrameLayout>
     </LinearLayout>
 </FrameLayout>
+
+<View android:id="@+id/cockpitGutter"
+    android:layout_width="16dp" android:layout_height="match_parent"
+    android:background="#111925" android:visibility="gone"/>
+
+<com.gta6.ifruit.CockpitView android:id="@+id/cockpitPane"
+    android:layout_width="0dp" android:layout_weight="0"
+    android:layout_height="match_parent" android:visibility="gone"/>
+
+</LinearLayout>

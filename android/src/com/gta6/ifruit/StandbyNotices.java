@@ -8,6 +8,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Foreground-only alerts and scoped prompts. No video session or gameplay keys. */
 final class StandbyNotices implements WsClient.Listener {
@@ -29,6 +30,7 @@ final class StandbyNotices implements WsClient.Listener {
     private final PhonePrompt.ReturnToVideo returnToVideo = new PhonePrompt.ReturnToVideo();
     private final PhoneSession.Follow follow = new PhoneSession.Follow();
     private boolean followEnabled, dashboardEnabled;
+    private Runnable onPromptChanged;
     private final Runnable expireDrive = () -> dashboard(null);
     private PhoneSession.Origin returnOrigin;
     private final Consumer<PhoneSession.Origin> resumeVideo;
@@ -43,6 +45,7 @@ final class StandbyNotices implements WsClient.Listener {
         prompts = new PromptControls(standby, this, sender, () -> {
             resize();
             showPreview();
+            if (onPromptChanged != null) onPromptChanged.run();
         });
         dashboard = standby.findViewById(R.id.driveInfo);
         alerts = new PhoneAlerts(standby.findViewById(R.id.standbyAlerts), this, sender);
@@ -217,6 +220,10 @@ final class StandbyNotices implements WsClient.Listener {
     boolean linked() { return socket != null && socket.isOpen(); }
     boolean prompting() { return prompts.visible(); }
     void setFeedback(boolean enabled) { haptics = enabled; }
+    void setOnPromptChanged(Runnable callback) { onPromptChanged = callback; }
+    PhonePrompt activePrompt() { return prompts.activePrompt(); }
+    boolean triggerPromptAction(PhonePrompt.Action action) { return prompts.triggerAction(action); }
+    Predicate<VoiceCommand.Kind> captureVoiceCall() { return prompts.captureVoiceCall(); }
 
     void yieldedVideo(PhoneSession.Origin previous) {
         returnOrigin = previous == PhoneSession.Origin.GAME ? previous : PhoneSession.Origin.CALL_RETURN;
@@ -329,6 +336,7 @@ final class StandbyNotices implements WsClient.Listener {
         refreshDrive(status, now);
         gps.status(owner, status);
         prompts.update(owner, status.phonePrompt, now);
+        if (onPromptChanged != null) onPromptChanged.run();
         if (prompts.visible() || change == NoticeState.Change.SHOW) island.close();
         island.update(dashboard.present(), status.notice != null && status.notice.call);
         render(status, now, change, haptics);

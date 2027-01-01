@@ -29,11 +29,25 @@ final class CockpitLayout {
 
     private CockpitLayout() {}
 
+    static boolean isUnfoldedOrTablet(int widthDp, int heightDp) {
+        int shorter = Math.min(widthDp, heightDp);
+        int longer = Math.max(widthDp, heightDp);
+        return shorter >= 600 && longer < shorter * 2L;
+    }
+
+    static Plan compute(boolean enabled, int widthDp, int heightDp, boolean unfoldedOrTablet,
+            boolean hasAlert, boolean hasStations) {
+        if (!enabled) {
+            return new Plan(Mode.SINGLE_PANE, 1.0f, 0.0f, false, hasAlert, false, MIN_TOUCH_DP);
+        }
+        return compute(widthDp, heightDp, unfoldedOrTablet, hasAlert, hasStations);
+    }
+
     static Plan compute(int widthDp, int heightDp, boolean unfoldedOrTablet,
             boolean hasAlert, boolean hasStations) {
         boolean landscape = widthDp > heightDp;
-        if (unfoldedOrTablet && widthDp >= 840) {
-            return new Plan(Mode.WIDE_COCKPIT, 0.55f, 0.45f, hasStations, hasAlert, true, MIN_TOUCH_DP);
+        if (unfoldedOrTablet && widthDp >= 720) {
+            return new Plan(Mode.WIDE_COCKPIT, 0.5f, 0.5f, hasStations, hasAlert, true, MIN_TOUCH_DP);
         }
         if (landscape && widthDp >= 600) {
             return new Plan(Mode.LANDSCAPE_SPLIT, 0.58f, 0.42f, hasStations, hasAlert, false, MIN_TOUCH_DP);

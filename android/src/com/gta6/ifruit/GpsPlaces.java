@@ -37,7 +37,7 @@ final class GpsPlaces {
         boolean sameRow(Entry other);
     }
 
-    private final View root, body, backdrop, handle, voice, clear, close, guidance, rail, recenter;
+    private final View root, body, backdrop, handle, voice, mic, clear, close, guidance, rail, recenter;
     private final View dock, actions, waypoint, readout, follow;
     private final TextView open, empty, confirm, pointName, pointDetail;
     private final EditText search;
@@ -50,7 +50,7 @@ final class GpsPlaces {
     private List<? extends Entry> entries = Collections.emptyList();
     private ValueAnimator transition;
     private float downY;
-    private boolean expanded, touchingList, confirming;
+    private boolean expanded, touchingList, confirming, micVisible;
     private static final PathInterpolator EASE = new PathInterpolator(.22f, 1f, .36f, 1f);
 
     GpsPlaces(View sheet) {
@@ -74,6 +74,7 @@ final class GpsPlaces {
         backdrop = root.findViewById(R.id.gpsBackdrop);
         handle = root.findViewById(R.id.gpsGrab);
         voice = root.findViewById(R.id.gpsVoice);
+        mic = root.findViewById(R.id.gpsMic);
         clear = root.findViewById(R.id.gpsClear);
         open = root.findViewById(R.id.gpsPlaces);
         close = root.findViewById(R.id.gpsCollapsePlaces);
@@ -201,6 +202,11 @@ final class GpsPlaces {
         transition.start();
     }
 
+    void setMicVisible(boolean visible) {
+        micVisible = visible;
+        if (mic != null) mic.setVisibility(visible && !expanded ? View.VISIBLE : View.GONE);
+    }
+
     private void controls() {
         int resting = expanded ? View.GONE : View.VISIBLE;
         int searching = expanded ? View.VISIBLE : View.GONE;
@@ -208,6 +214,7 @@ final class GpsPlaces {
         close.setVisibility(searching);
         open.setVisibility(resting);
         voice.setVisibility(resting);
+        if (mic != null) mic.setVisibility(micVisible && !expanded ? View.VISIBLE : View.GONE);
         clear.setVisibility(clear.isEnabled() ? resting : View.GONE);
         handle.setContentDescription(expanded ? "Collapse places" : "Browse nearby places");
         int importance = expanded ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS

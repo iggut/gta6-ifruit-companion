@@ -48,6 +48,14 @@ public final class Config {
     public static void setHandsetEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("handset", enabled).apply();
     }
+    public static boolean cockpitSplitEnabled(Context c) { return prefs(c).getBoolean("cockpit_split", true); }
+    public static void setCockpitSplitEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("cockpit_split", enabled).apply();
+    }
+    public static boolean voiceCommandsEnabled(Context c) { return prefs(c).getBoolean("voice_commands", false); }
+    public static void setVoiceCommandsEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("voice_commands", enabled).apply();
+    }
     public static boolean onboardingComplete(Context c) { return prefs(c).getBoolean("onboarding_done", false); }
     public static void setOnboardingComplete(Context c, boolean done) {
         prefs(c).edit().putBoolean("onboarding_done", done).apply();
