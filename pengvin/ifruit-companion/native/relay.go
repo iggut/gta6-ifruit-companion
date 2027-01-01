@@ -121,6 +121,7 @@ type relay struct {
 	cameraPool    viewerPool
 	cameraReports cameraReports
 	mobile        mobilePorts
+	mdns          mdnsState
 	creds         credentials
 	configPath    string
 	public, local string
@@ -220,6 +221,10 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		s.changeMobile(w, r)
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/mdns" {
+		s.changeMDNS(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk" {
 		serveAPK(w, r)
 		return
@@ -248,6 +253,7 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 			"android":  mobile,
 			"address":  b.address,
 			"web":      s.webInfo(b),
+			"mdns":     s.mdnsInfo(),
 			"scheme":   s.effScheme(),
 			"tlsMode":  mode,
 			"tsDomain": s.tsDomain,

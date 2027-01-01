@@ -7,15 +7,17 @@ public struct DiscoveredHost: Codable, Equatable, Sendable {
     public let tlsPort: Int
     public let httpPort: Int
     public let certFingerprintSHA256: String
+    public let pubFingerprintSHA256: String
     public let hostID: String
 
     public init(hostIP: String, runner: String, tlsPort: Int, httpPort: Int,
-                certFingerprintSHA256: String, hostID: String) {
+                certFingerprintSHA256: String, pubFingerprintSHA256: String = "", hostID: String) {
         self.hostIP = hostIP
         self.runner = runner
         self.tlsPort = tlsPort
         self.httpPort = httpPort
         self.certFingerprintSHA256 = certFingerprintSHA256
+        self.pubFingerprintSHA256 = pubFingerprintSHA256
         self.hostID = hostID
     }
 }
@@ -23,13 +25,24 @@ public struct DiscoveredHost: Codable, Equatable, Sendable {
 public struct SavedEndpointIdentity: Codable, Equatable, Sendable {
     public let isHTTPS: Bool
     public let certFingerprintSHA256: String
+    public let spkiFingerprintSHA256: String
     public let hostID: String
 
-    public init(isHTTPS: Bool, certFingerprintSHA256: String, hostID: String) {
+    public init(isHTTPS: Bool, certFingerprintSHA256: String,
+                spkiFingerprintSHA256: String = "", hostID: String) {
         self.isHTTPS = isHTTPS
         self.certFingerprintSHA256 = certFingerprintSHA256
+        self.spkiFingerprintSHA256 = spkiFingerprintSHA256
         self.hostID = hostID
     }
+}
+
+public struct LanDiscoveryResolution: Equatable, Sendable {
+    public let url: URL
+    public let leafCertFingerprint: String
+    public let spkiFingerprint: String
+    public let hostID: String
+    public let requiresCertRotation: Bool
 }
 
 public enum LanDiscovery {
@@ -53,6 +66,15 @@ public enum LanDiscovery {
         if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
         if octets[0] == 192 && octets[1] == 168 { return true }
         return octets[0] == 169 && octets[1] == 254
+    }
+
+    public static func isLanAutoDiscoverable(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host, isPrivateLANIPv4(host),
+              let port = url.port, (1...65535).contains(port) else {
+            return false
+        }
+        return true
     }
 
     public static func isValidSHA256Hex(_ value: String) -> Bool {
@@ -93,6 +115,8 @@ public enum LanDiscovery {
         let fp = (txt["cert_fp"] ?? "").trimmingCharacters(in: .whitespaces)
         if tlsPort > 0 && !isValidSHA256Hex(fp) { return nil }
         if !fp.isEmpty && !isValidSHA256Hex(fp) { return nil }
+        let pubFP = (txt["pub_fp"] ?? "").trimmingCharacters(in: .whitespaces)
+        if !pubFP.isEmpty && !isValidSHA256Hex(pubFP) { return nil }
         guard let hostID = txt["host_id"], !hostID.isEmpty, hostID.count <= 32 else {
             return nil
         }
@@ -102,29 +126,71 @@ public enum LanDiscovery {
             tlsPort: tlsPort,
             httpPort: httpPort,
             certFingerprintSHA256: fp,
+            pubFingerprintSHA256: pubFP,
             hostID: hostID
         )
     }
 
+    public static func resolve(saved: SavedEndpointIdentity, candidates: [DiscoveredHost]) -> LanDiscoveryResolution? {
+        guard saved.isHTTPS else { return nil }
+        let hasLeaf = isValidSHA256Hex(saved.certFingerprintSHA256)
+        let hasSPKI = isValidSHA256Hex(saved.spkiFingerprintSHA256)
+        guard hasLeaf || hasSPKI else { return nil }
+
+        // First pass: exact leaf certificate fingerprint match.
+        if hasLeaf {
+            var fallback: DiscoveredHost?
+            for host in candidates {
+                guard isPrivateLANIPv4(host.hostIP), host.tlsPort > 0,
+                      isValidSHA256Hex(host.certFingerprintSHA256) else { continue }
+                if constantTimeEqual(saved.certFingerprintSHA256, host.certFingerprintSHA256) {
+                    let spki = isValidSHA256Hex(host.pubFingerprintSHA256)
+                        ? host.pubFingerprintSHA256 : saved.spkiFingerprintSHA256
+                    if !saved.hostID.isEmpty && saved.hostID == host.hostID,
+                       let url = URL(string: "https://\(host.hostIP):\(host.tlsPort)") {
+                        return LanDiscoveryResolution(url: url, leafCertFingerprint: host.certFingerprintSHA256,
+                                                      spkiFingerprint: spki, hostID: host.hostID,
+                                                      requiresCertRotation: false)
+                    }
+                    if fallback == nil { fallback = host }
+                }
+            }
+            if let chosen = fallback, let url = URL(string: "https://\(chosen.hostIP):\(chosen.tlsPort)") {
+                let spki = isValidSHA256Hex(chosen.pubFingerprintSHA256)
+                    ? chosen.pubFingerprintSHA256 : saved.spkiFingerprintSHA256
+                return LanDiscoveryResolution(url: url, leafCertFingerprint: chosen.certFingerprintSHA256,
+                                              spkiFingerprint: spki, hostID: chosen.hostID,
+                                              requiresCertRotation: false)
+            }
+        }
+
+        // Second pass: SPKI key continuity across DHCP-triggered leaf re-signing.
+        if hasSPKI {
+            var fallback: DiscoveredHost?
+            for host in candidates {
+                guard isPrivateLANIPv4(host.hostIP), host.tlsPort > 0,
+                      isValidSHA256Hex(host.certFingerprintSHA256),
+                      isValidSHA256Hex(host.pubFingerprintSHA256) else { continue }
+                if constantTimeEqual(saved.spkiFingerprintSHA256, host.pubFingerprintSHA256) {
+                    if !saved.hostID.isEmpty && saved.hostID == host.hostID,
+                       let url = URL(string: "https://\(host.hostIP):\(host.tlsPort)") {
+                        return LanDiscoveryResolution(url: url, leafCertFingerprint: host.certFingerprintSHA256,
+                                                      spkiFingerprint: saved.spkiFingerprintSHA256, hostID: host.hostID,
+                                                      requiresCertRotation: true)
+                    }
+                    if fallback == nil { fallback = host }
+                }
+            }
+            if let chosen = fallback, let url = URL(string: "https://\(chosen.hostIP):\(chosen.tlsPort)") {
+                return LanDiscoveryResolution(url: url, leafCertFingerprint: chosen.certFingerprintSHA256,
+                                              spkiFingerprint: saved.spkiFingerprintSHA256, hostID: chosen.hostID,
+                                              requiresCertRotation: true)
+            }
+        }
+        return nil
+    }
+
     public static func match(saved: SavedEndpointIdentity, candidates: [DiscoveredHost]) -> URL? {
-        guard saved.isHTTPS, isValidSHA256Hex(saved.certFingerprintSHA256) else {
-            return nil
-        }
-        var fallback: DiscoveredHost?
-        for host in candidates {
-            guard isPrivateLANIPv4(host.hostIP), host.tlsPort > 0, isValidSHA256Hex(host.certFingerprintSHA256) else {
-                continue
-            }
-            if constantTimeEqual(saved.certFingerprintSHA256, host.certFingerprintSHA256) {
-                if !saved.hostID.isEmpty && saved.hostID == host.hostID {
-                    return URL(string: "https://\(host.hostIP):\(host.tlsPort)")
-                }
-                if fallback == nil {
-                    fallback = host
-                }
-            }
-        }
-        guard let chosen = fallback else { return nil }
-        return URL(string: "https://\(chosen.hostIP):\(chosen.tlsPort)")
+        resolve(saved: saved, candidates: candidates)?.url
     }
 }

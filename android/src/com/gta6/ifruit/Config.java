@@ -19,12 +19,49 @@ public final class Config {
     public static String host(Context c) {
         SharedPreferences pref = prefs(c);
         String host = pref.getString("host", "");
-        HttpWire.paired(host, pref.getString("cert", ""));
+        HttpWire.paired(host, pref.getString("cert", ""), pref.getString("spki", ""));
         return host;
     }
 
     static String certificate(Context c, String origin) {
         return origin.equals(host(c)) ? prefs(c).getString("cert", "") : "";
+    }
+    static String spki(Context c) { return prefs(c).getString("spki", ""); }
+    static String hostId(Context c) { return prefs(c).getString("host_id", ""); }
+    public static boolean lanDiscoveryEnabled(Context c) { return prefs(c).getBoolean("lan_discovery", true); }
+    public static void setLanDiscoveryEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("lan_discovery", enabled).apply();
+    }
+
+    static void recordVerifiedSpki(Context c, String origin, String spki) {
+        if (!LanDiscovery.isValidSha256Hex(spki)) return;
+        SharedPreferences p = prefs(c);
+        if (!origin.equals(p.getString("host", ""))) return;
+        String cert = p.getString("cert", "");
+        if (!LanDiscovery.isValidSha256Hex(cert)) return;
+        if (spki.equals(p.getString("spki", ""))) return;
+        p.edit().putString("spki", spki).apply();
+        HttpWire.paired(origin, cert, spki);
+    }
+
+    static synchronized boolean updateRecoveredHost(Context c, String expectedOldHost, String expectedToken,
+            String newHost, String newCert, String spki, String hostId) {
+        if (!LanDiscovery.isLanAutoDiscoverable(newHost) || !LanDiscovery.isValidSha256Hex(newCert)) {
+            return false;
+        }
+        SharedPreferences p = prefs(c);
+        if (!expectedOldHost.equals(p.getString("host", ""))
+                || !expectedToken.equals(p.getString("token", ""))) {
+            return false;
+        }
+        SharedPreferences.Editor e = p.edit()
+                .putString("host", newHost)
+                .putString("cert", newCert);
+        if (LanDiscovery.isValidSha256Hex(spki)) e.putString("spki", spki);
+        if (hostId != null && !hostId.isEmpty() && hostId.length() <= 32) e.putString("host_id", hostId);
+        e.apply();
+        HttpWire.paired(newHost, newCert, p.getString("spki", spki == null ? "" : spki));
+        return true;
     }
     public static String token(Context c) { return prefs(c).getString("token", ""); }
     public static String pin(Context c) { return prefs(c).getString("pin", ""); }
@@ -48,7 +85,7 @@ public final class Config {
     // services see the same account. Only a verified connection swaps slots.
     static final class Pc {
         private final String prefix;
-        final String host, token, pin, cert, name, reference;
+        final String host, token, pin, cert, spki, hostId, name, reference;
         final boolean legacy;
 
         private Pc(SharedPreferences p, String prefix) {
@@ -57,6 +94,8 @@ public final class Config {
             token = p.getString(prefix + "token", "");
             pin = p.getString(prefix + "pin", "");
             cert = p.getString(prefix + "cert", "");
+            spki = p.getString(prefix + "spki", "");
+            hostId = p.getString(prefix + "host_id", "");
             name = p.getString(prefix + "pc_name", "");
             reference = p.getString(prefix + "pc_ref", "");
             legacy = p.getBoolean(prefix + "legacy_query", false);
@@ -93,7 +132,7 @@ public final class Config {
         }
 
         private void remove(SharedPreferences.Editor e) {
-            for (String key : new String[]{"host", "token", "pin", "cert", "legacy_query", "pc_name", "pc_ref"})
+            for (String key : new String[]{"host", "token", "pin", "cert", "spki", "host_id", "legacy_query", "pc_name", "pc_ref"})
                 e.remove(prefix + key);
         }
 
@@ -106,37 +145,41 @@ public final class Config {
         }
 
         private static void put(SharedPreferences.Editor e, String prefix, String host, String token,
-                                String pin, boolean legacy, String cert, String name, String reference) {
+                                String pin, boolean legacy, String cert, String spki, String hostId,
+                                String name, String reference) {
             e.putString(prefix + "host", host).putString(prefix + "token", token)
                     .putString(prefix + "pin", pin).putBoolean(prefix + "legacy_query", legacy)
-                    .putString(prefix + "cert", cert).putString(prefix + "pc_name", name)
-                    .putString(prefix + "pc_ref", reference);
+                    .putString(prefix + "cert", cert).putString(prefix + "spki", spki == null ? "" : spki)
+                    .putString(prefix + "host_id", hostId == null ? "" : hostId)
+                    .putString(prefix + "pc_name", name).putString(prefix + "pc_ref", reference);
         }
 
         static void activate(SharedPreferences p, String host, String token, String pin,
                              boolean legacy, String cert, String reference) {
             SharedPreferences.Editor e = p.edit();
-            String name = "";
+            String name = "", spki = "", hostId = "";
             for (Pc pc : list(p)) {
                 // Two runners can share the exact same host and port.
                 if (pc.same(host, token, pin, cert)) {
                     name = pc.name;
+                    spki = pc.spki;
+                    hostId = pc.hostId;
                     if (reference.isEmpty()) reference = pc.reference;
                     if (!pc.active()) pc.remove(e);
                 } else if (pc.active()) {
                     put(e, "pc." + java.util.UUID.randomUUID() + ".", pc.host, pc.token,
-                            pc.pin, pc.legacy, pc.cert, pc.name, pc.reference);
+                            pc.pin, pc.legacy, pc.cert, pc.spki, pc.hostId, pc.name, pc.reference);
                 }
             }
-            put(e, "", host, token, pin, legacy, cert, name, reference);
+            put(e, "", host, token, pin, legacy, cert, spki, hostId, name, reference);
             e.apply();
         }
     }
 
     public static void clearCredentials(Context c) {
-        HttpWire.paired("", "");
-        prefs(c).edit().remove("token").remove("pin").remove("cert").remove("host")
-                .remove("pc_name").remove("pc_ref").remove("legacy_query").putBoolean("handset", false).apply();
+        HttpWire.paired("", "", "");
+        prefs(c).edit().remove("token").remove("pin").remove("cert").remove("spki").remove("host_id")
+                .remove("host").remove("pc_name").remove("pc_ref").remove("legacy_query").putBoolean("handset", false).apply();
     }
 
     public static boolean configured(Context c) {

@@ -4,7 +4,7 @@ import Foundation
 struct SavedPC: Codable, Identifiable {
     let id: UUID
     var name: String
-    let pairing: Pairing
+    var pairing: Pairing
 }
 
 // Keep selection and credentials together in one device-only Keychain item.
@@ -46,6 +46,29 @@ struct SavedPCs: Codable {
     mutating func forget(_ id: UUID) {
         entries.removeAll { $0.id == id }
         if selected == id { selected = nil }
+    }
+
+    mutating func recordSPKI(_ id: UUID, spki: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              LanDiscovery.isValidSHA256Hex(spki),
+              entries[index].pairing.spkiFingerprint != spki else { return }
+        entries[index].pairing.spkiFingerprint = spki
+    }
+
+    mutating func updateRecoveredHost(_ id: UUID, newBase: URL, newCertificate: String,
+                                      spki: String, hostID: String) throws {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              LanDiscovery.isLanAutoDiscoverable(newBase),
+              LanDiscovery.isValidSHA256Hex(newCertificate) else {
+            throw ProtocolError(message: "Invalid recovered PC endpoint.")
+        }
+        var updated = entries[index].pairing
+        updated.base = newBase
+        updated.certificate = newCertificate
+        if LanDiscovery.isValidSHA256Hex(spki) { updated.spkiFingerprint = spki }
+        if !hostID.isEmpty && hostID.count <= 32 { updated.hostID = hostID }
+        try updated.validate()
+        entries[index].pairing = updated
     }
 
     static func read(_ data: Data) throws -> Self {

@@ -188,7 +188,8 @@ func (s *relay) activateMobile(port int, persist bool) error {
 	}()
 	cfg := m.tlsConfig
 	if cfg == nil {
-		cfg, err = ensureSelfSignedTLS(certDirForConfig(s.configPath), []string{m.ip})
+		certIPs := append(append([]string(nil), s.ips...), m.ip)
+		cfg, err = ensureSelfSignedTLS(certDirForConfig(s.configPath), certIPs)
 		if err != nil {
 			return err
 		}
@@ -252,6 +253,7 @@ func (s *relay) changeMobile(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		s.refreshMDNS()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.mobileInfoLocked())

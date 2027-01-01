@@ -29,6 +29,7 @@ targets:
       properties:
         CFBundleDisplayName: iFruit
         NSLocalNetworkUsageDescription: Connect to your game's phone on your local PC.
+        NSBonjourServices: [_ifruit._tcp]
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:

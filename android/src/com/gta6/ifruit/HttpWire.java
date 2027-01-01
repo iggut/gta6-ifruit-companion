@@ -33,17 +33,44 @@ final class HttpWire {
     // A pending QR applies only to its redemption thread. A cancelled or failed
     // proposal must never replace the current pairing, even for the same IP.
     private static final class Pin {
-        final String origin, digest;
-        Pin(String origin, String digest) { this.origin = origin; this.digest = digest; }
+        final String origin, digest, spki;
+        Pin(String origin, String digest, String spki) {
+            this.origin = origin;
+            this.digest = digest;
+            this.spki = spki == null ? "" : spki;
+        }
     }
     private static final ThreadLocal<Pin> proposal = new ThreadLocal<>();
-    private static volatile Pin saved = new Pin("", "");
+    private static volatile Pin saved = new Pin("", "", "");
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> VERIFIED_SPKI =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
-    static void paired(String origin, String digest) { saved = new Pin(origin, digest); }
-    static void beginPair(String origin, String digest) { proposal.set(new Pin(origin, digest)); }
+    static void paired(String origin, String digest) { paired(origin, digest, ""); }
+    static void paired(String origin, String digest, String spki) { saved = new Pin(origin, digest, spki); }
+    static void beginPair(String origin, String digest) { beginPair(origin, digest, ""); }
+    static void beginPair(String origin, String digest, String spki) { proposal.set(new Pin(origin, digest, spki)); }
     static void endPair() { proposal.remove(); }
+    static void beginRecovery(String origin, String newLeafDigest, String pinnedSpki) {
+        proposal.set(new Pin(origin, newLeafDigest, pinnedSpki));
+    }
+    static void endRecovery() { proposal.remove(); }
+    static String lastVerifiedSpki(String origin) {
+        return origin == null ? "" : VERIFIED_SPKI.getOrDefault(origin, "");
+    }
 
-    private static SSLSocketFactory pinned(String host, String digest) throws IOException {
+    static String sha256Hex(byte[] data) throws java.security.NoSuchAlgorithmException {
+        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : bytes) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return hex.toString();
+    }
+
+    static String spkiDigest(X509Certificate leaf) throws java.security.NoSuchAlgorithmException {
+        byte[] encoded = leaf.getPublicKey().getEncoded();
+        return encoded == null ? "" : sha256Hex(encoded);
+    }
+
+    private static SSLSocketFactory pinned(String originKey, String host, String digest, String spki) throws IOException {
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[]{new X509TrustManager() {
@@ -55,16 +82,28 @@ final class HttpWire {
                     if (chain == null || chain.length == 0) throw new CertificateException("Missing certificate");
                     X509Certificate leaf = chain[0];
                     leaf.checkValidity();
+                    String actualSpki;
                     try {
-                        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(leaf.getEncoded());
-                        StringBuilder hex = new StringBuilder();
-                        for (byte b : bytes) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
-                        if (!digest.equals(hex.toString())) throw new CertificateException("New pairing required");
+                        String actualLeaf = sha256Hex(leaf.getEncoded());
+                        if (!MessageDigest.isEqual(
+                                digest.getBytes(StandardCharsets.US_ASCII),
+                                actualLeaf.getBytes(StandardCharsets.US_ASCII))) {
+                            throw new CertificateException("New pairing required");
+                        }
+                        actualSpki = spkiDigest(leaf);
+                        if (!spki.isEmpty() && !MessageDigest.isEqual(
+                                spki.getBytes(StandardCharsets.US_ASCII),
+                                actualSpki.getBytes(StandardCharsets.US_ASCII))) {
+                            throw new CertificateException("Key mismatch");
+                        }
                     } catch (java.security.NoSuchAlgorithmException e) { throw new CertificateException(e); }
                     // Custom trust managers on Android can skip normal hostname checks.
                     if (leaf.getSubjectAlternativeNames() != null)
                         for (java.util.List<?> san : leaf.getSubjectAlternativeNames())
-                            if (Integer.valueOf(7).equals(san.get(0)) && host.equals(san.get(1))) return;
+                            if (Integer.valueOf(7).equals(san.get(0)) && host.equals(san.get(1))) {
+                                if (!actualSpki.isEmpty()) VERIFIED_SPKI.put(originKey, actualSpki);
+                                return;
+                            }
                     throw new CertificateException("Unexpected relay address");
                 }
             }}, null);
@@ -85,7 +124,7 @@ final class HttpWire {
 
     static final class Endpoint {
         final String key, authority, path, poolKey;
-        private final String digest;
+        private final String digest, spki;
         private final String host;
         private final boolean tls;
         private final int port;
@@ -112,6 +151,7 @@ final class HttpWire {
             Pin pin = proposal.get();
             if (pin == null) pin = saved;
             digest = tls && key.equals(pin.origin) ? pin.digest : "";
+            spki = tls && key.equals(pin.origin) ? pin.spki : "";
             poolKey = key + "#" + digest;
             path = (uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
                     + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
@@ -130,7 +170,7 @@ final class HttpWire {
             }
             if (!tls) return raw;
             SSLSocketFactory factory = digest.isEmpty() ? (SSLSocketFactory) SSLSocketFactory.getDefault()
-                    : HttpWire.pinned(host, digest);
+                    : HttpWire.pinned(key, host, digest, spki);
             SSLSocket socket = (SSLSocket) factory.createSocket(raw, host, port, true);
             socket.setSoTimeout(3500);
             SSLParameters parameters = socket.getSSLParameters();

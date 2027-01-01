@@ -188,6 +188,7 @@ func (s *relay) changeWeb(w http.ResponseWriter, r *http.Request) {
 		b.close()
 		b = next
 		log.Printf("Web and installation listening on %s", b.address)
+		s.refreshMDNS()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.webInfo(b))

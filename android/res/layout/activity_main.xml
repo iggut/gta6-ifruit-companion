@@ -378,6 +378,14 @@
                 <Button android:id="@+id/savedPcs" style="@style/Action"
                     android:layout_width="match_parent" android:layout_weight="0"
                     android:visibility="gone" android:saveEnabled="false" android:text="Saved PCs"/>
+                <LinearLayout android:id="@+id/nearbyPcsBox" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical"
+                    android:layout_marginTop="10dp" android:visibility="gone">
+                    <TextView style="@style/Hint" android:text="Nearby PCs on LAN"
+                        android:layout_marginBottom="4dp"/>
+                    <LinearLayout android:id="@+id/nearbyPcsList" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:orientation="vertical"/>
+                </LinearLayout>
                 <TextView android:id="@+id/manualHint" style="@style/Hint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
                     android:text="On your PC choose Pair Android securely. Scan the code or paste its link below. Check the PC address before pairing."/>
                 <EditText android:id="@+id/hostInput" style="@style/Field" android:saveEnabled="false" android:hint="PC address or pairing link"
@@ -434,6 +442,7 @@
                 <TextView style="@style/Hint" android:layout_width="match_parent" android:text="Secure pairing required. The PC keeps camera frames in memory for up to 35 seconds, or 65 when extended. Tap Stop within 30 seconds (60 when extended) and stay in the camera while copying. Large clips may save fewer frames."/>
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
+                <CheckBox android:id="@+id/chkLanDiscovery" style="@style/Preference" android:text="Auto-find PC on LAN (mDNS)"/>
                 <CheckBox android:id="@+id/chkPhoneWeapon" style="@style/Preference" android:text="Phone weapon gyro/swing"/>
                 <Button android:id="@+id/btnResetWallpaper" style="@style/Action" android:layout_width="match_parent"
                     android:layout_weight="0" android:layout_marginTop="10dp" android:text="Reset standby wallpaper"/>

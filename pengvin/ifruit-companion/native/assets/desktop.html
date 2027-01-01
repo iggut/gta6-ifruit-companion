@@ -149,7 +149,13 @@ Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 </select></p>
 <p id="custom-ip-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="custom-ip" type="text" placeholder="Custom private IPv4" aria-label="Custom private IPv4" style="font:inherit;padding:6px 10px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff;width:190px"><button id="use-ip" type="button" style="background:#1c293d;color:#f4f7ff;padding:6px 14px">Use IP</button></p>
 </details>
-<button id="unpair" type="button" style="background:#3d1d24;color:#ffb4a8">Unpair all devices</button></section></main>
+<button id="unpair" type="button" style="background:#3d1d24;color:#ffb4a8">Unpair all devices</button>
+<details id="lan-discovery" style="margin-top:14px">
+<summary>LAN auto-discovery (mDNS)</summary>
+<p>Lets paired phones follow this PC if its local Wi-Fi IP changes. Never broadcasts tokens, PINs or pairing codes.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="mdns-toggle" type="checkbox"> Advertise this PC on local Wi-Fi (<code>_ifruit._tcp.local.</code>)</label></p>
+<p id="mdns-result" role="status"></p>
+</details></section></main>
 <script>
 const qr=document.querySelector('#qr'),info=document.querySelector('#status');
 let active=false,secure=false,generation=0;
@@ -296,7 +302,29 @@ fetch('/network').then(r=>r.ok?r.json():null).then(n=>{
  if(n.tlsMode)tlsSel.value=n.tlsMode;
  if(n.android)displayPort(n.android);
  if(n.web)displayWeb(n.web);
+ if(n.mdns)displayMDNS(n.mdns);
 }).catch(()=>{});
+const mdnsToggle=document.querySelector('#mdns-toggle'),mdnsResult=document.querySelector('#mdns-result');
+function displayMDNS(state){
+ mdnsToggle.checked=!!state.enabled;
+ mdnsToggle.disabled=!!state.locked;
+ mdnsResult.className=state.active?'success':'';
+ mdnsResult.textContent=state.locked?'Disabled by launcher (--no-mdns).':state.enabled?(state.active?'Advertising on local Wi-Fi.':'Enabled (multicast unavailable on this host).'):'Off. Paired phones use only their saved address.';
+}
+mdnsToggle.onchange=async()=>{
+ const want=mdnsToggle.checked?'1':'0';
+ mdnsToggle.disabled=true;
+ try{
+  const r=await fetch('/mdns?enabled='+want,{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayMDNS(await r.json());
+ }catch{
+  mdnsToggle.checked=!mdnsToggle.checked;
+  mdnsToggle.disabled=false;
+  mdnsResult.className='';
+  mdnsResult.textContent='Could not update LAN discovery setting.';
+ }
+};
 async function switchAddr(ip){
  if(!ip)return;
  invalidate();network.disabled=true;

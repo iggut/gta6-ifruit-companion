@@ -246,6 +246,45 @@ public final class TransportTest {
             HttpWire.paired("", "");
             CompanionClient.closeAll();
         }
+        // Verify SPKI recovery pinning on a real TLS socket.
+        java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) keys.getCertificate("test");
+        String spki = HttpWire.spkiDigest(cert);
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 2, InetAddress.getByName("127.0.0.2"))) {
+            server.setSoTimeout(4000);
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try (Socket wrongSpki = server.accept()) {
+                    try { request(wrongSpki); throw new AssertionError("wrong SPKI accepted"); }
+                    catch (IOException expected) {}
+                }
+                try (Socket rightSpki = server.accept()) {
+                    request(rightSpki);
+                    rightSpki.getOutputStream().write(OK.getBytes(US_ASCII));
+                }
+                return null;
+            });
+            new Thread(task).start();
+            String host = "https://127.0.0.2:" + server.getLocalPort();
+            HttpWire.beginRecovery(host, pin.toString(), "f".repeat(64));
+            try {
+                new CompanionClient(host, "token", "", false).input("A", 55);
+                throw new AssertionError("mismatched SPKI accepted");
+            } catch (SSLHandshakeException expected) {
+            } finally {
+                HttpWire.endRecovery();
+            }
+            HttpWire.beginRecovery(host, pin.toString(), spki);
+            try {
+                assert new CompanionClient(host, "token", "", false).input("A", 55).equals("{}");
+                assert spki.equals(HttpWire.lastVerifiedSpki(host));
+            } finally {
+                HttpWire.endRecovery();
+            }
+            task.get(4, TimeUnit.SECONDS);
+        } finally {
+            HttpWire.paired("", "");
+            CompanionClient.closeAll();
+        }
     }
 
     private static void oneShotMap() throws Exception {

@@ -15,6 +15,7 @@ func sampleMDNS() mdnsAdvertisement {
 		TLSPort:               9768,
 		HTTPPort:              0,
 		CertFingerprintSHA256: strings.Repeat("a1", 32),
+		PubFingerprintSHA256:  strings.Repeat("c3", 32),
 		HostID:                "host_0123abcd",
 		Addrs:                 []net.IP{net.ParseIP("192.168.1.42")},
 	}
@@ -46,7 +47,7 @@ func TestMDNSRoundTrip(t *testing.T) {
 			gotIP = rec.IPv4
 		}
 	}
-	if parsed.Runner != "pengvin" || parsed.TLSPort != 9768 || parsed.CertFingerprintSHA256 != adv.CertFingerprintSHA256 {
+	if parsed.Runner != "pengvin" || parsed.TLSPort != 9768 || parsed.CertFingerprintSHA256 != adv.CertFingerprintSHA256 || parsed.PubFingerprintSHA256 != adv.PubFingerprintSHA256 {
 		t.Fatalf("unexpected parsed TXT: %+v", parsed)
 	}
 	if gotIP == nil || !gotIP.Equal(net.ParseIP("192.168.1.42")) {
@@ -83,5 +84,38 @@ func TestMDNSRejectsMalformedTXT(t *testing.T) {
 	}
 	if _, err := ParseTXTRecords([]string{"missingequals"}); err == nil {
 		t.Fatal("expected malformed entry to fail")
+	}
+	if _, err := ParseTXTRecords([]string{"v=1", "runner=pengvin", "http_port=8768", "host_id=pc1", "pub_fp=bad"}); err == nil {
+		t.Fatal("expected invalid pub_fp to fail")
+	}
+}
+
+func TestMDNSQuestionDecoderAndMatcher(t *testing.T) {
+	adv := sampleMDNS()
+	// Header: ID=0, Flags=0, QDCOUNT=1
+	pkt := make([]byte, 12)
+	pkt[5] = 1
+	pkt, err := appendDNSName(pkt, mdnsServiceType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt = append(pkt, 0, byte(dnsTypePTR), 0, byte(dnsClassIN))
+	qs, err := DecodeDNSQuestions(pkt)
+	if err != nil {
+		t.Fatalf("decode questions failed: %v", err)
+	}
+	if len(qs) != 1 || !matchesMDNSQuery(qs[0], adv) {
+		t.Fatalf("expected PTR query to match, got %+v", qs)
+	}
+	if matchesMDNSQuery(dnsQuestion{Name: "_http._tcp.local.", Type: dnsTypePTR, Class: dnsClassIN}, adv) {
+		t.Fatal("unrelated service must not match")
+	}
+	// Response packets (QR=1) yield no questions.
+	ann, err := adv.EncodeDNSAnnouncement(120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rqs, err := DecodeDNSQuestions(ann); err != nil || len(rqs) != 0 {
+		t.Fatalf("expected empty questions for response, got %v err=%v", rqs, err)
 	}
 }

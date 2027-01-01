@@ -75,6 +75,8 @@ import UIKit
     private var video: VideoStream?
     private var poll: Task<Void,Never>?
     private var connectionID = UUID()
+    private var lastLanRecovery: TimeInterval = 0
+    private var consecutivePollFailures = 0
     private var lastStatus: TimeInterval=0
     private var lastNotice = 0
     private var gestureRoute: UInt32?
@@ -132,12 +134,23 @@ import UIKit
         guard foreground, let p = pairing else { return }
         lifecycle.requestConnection()
         suspendTransport()
-        let a=API(p);api=a;connected=true;message="Connecting…"
+        let selectedID = saved.selected
+        let a = API(p) { [weak self] spki in
+            Task { @MainActor in
+                guard let self, let selectedID, self.saved.selected == selectedID else { return }
+                if self.saved.entries.first(where: { $0.id == selectedID })?.pairing.spkiFingerprint != spki {
+                    self.saved.recordSPKI(selectedID, spki: spki)
+                    try? self.vault.save(self.saved)
+                }
+            }
+        }
+        api=a;connected=true;message="Connecting…";consecutivePollFailures=0
         let id=connectionID
         poll=Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     let s=try await a.status();guard let self,self.connectionID==id else{return}
+                    self.consecutivePollFailures = 0
                     let now=ProcessInfo.processInfo.systemUptime
                     if !self.socketReady { self.applyStatus(s, call:nil, fromSocket:false) }
                     else if now-self.lastStatus > 1 {
@@ -152,7 +165,43 @@ import UIKit
                     self.disconnect()
                     self.message = "Pairing rejected. Get a fresh code on the PC."
                     return
-                } catch { guard let self,self.connectionID==id else{return};self.status=nil;self.stopVideo();self.closeSocket();self.message="Connection lost. Retrying…" }
+                } catch {
+                    guard let self,self.connectionID==id else{return}
+                    self.consecutivePollFailures += 1
+                    self.status=nil;self.stopVideo();self.closeSocket();self.message="Connection lost. Retrying…"
+                    if self.consecutivePollFailures >= 2,
+                       let activeID = self.saved.selected,
+                       LanDiscovery.isLanAutoDiscoverable(p.base),
+                       ProcessInfo.processInfo.systemUptime - self.lastLanRecovery >= 8 {
+                        self.lastLanRecovery = ProcessInfo.processInfo.systemUptime
+                        let identity = SavedEndpointIdentity(
+                            isHTTPS: true,
+                            certFingerprintSHA256: p.certificate ?? "",
+                            spkiFingerprintSHA256: p.spkiFingerprint ?? "",
+                            hostID: p.hostID ?? ""
+                        )
+                        let candidates = await LanBrowser.discoverOnce()
+                        if let resolved = LanDiscovery.resolve(saved: identity, candidates: candidates),
+                           (resolved.url != p.base || resolved.requiresCertRotation) {
+                            var candidate = p
+                            candidate.base = resolved.url
+                            candidate.certificate = resolved.leafCertFingerprint
+                            if !resolved.spkiFingerprint.isEmpty { candidate.spkiFingerprint = resolved.spkiFingerprint }
+                            if !resolved.hostID.isEmpty { candidate.hostID = resolved.hostID }
+                            if (try? await API(candidate).status()) != nil,
+                               self.connectionID == id, self.saved.selected == activeID {
+                                try? self.saved.updateRecoveredHost(
+                                    activeID, newBase: resolved.url,
+                                    newCertificate: resolved.leafCertFingerprint,
+                                    spki: resolved.spkiFingerprint, hostID: resolved.hostID
+                                )
+                                try? self.vault.save(self.saved)
+                                self.connect()
+                                return
+                            }
+                        }
+                    }
+                }
                 try? await Task.sleep(nanoseconds:500_000_000)
             }
         }

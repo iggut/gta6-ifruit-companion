@@ -42,4 +42,22 @@ final class SavedPCsTests: XCTestCase {
         ])
         XCTAssertThrowsError(try SavedPCs.read(orphan))
     }
+
+    func testRecoveredHostUpdatesSelectedPairing() throws {
+        let leaf1 = String(repeating: "a", count: 64)
+        let leaf2 = String(repeating: "b", count: 64)
+        let spki = String(repeating: "c", count: 64)
+        let p = Pairing(base: try Pairing.endpoint("https://192.168.1.20:9768"),
+                        token: String(repeating: "t", count: 32), pin: "1234", certificate: leaf1)
+        var saved = SavedPCs()
+        try saved.select(p)
+        let id = try XCTUnwrap(saved.selected)
+        saved.recordSPKI(id, spki: spki)
+        try saved.updateRecoveredHost(id, newBase: URL(string: "https://192.168.1.88:9768")!,
+                                      newCertificate: leaf2, spki: spki, hostID: "pc-one")
+        XCTAssertEqual(saved.current?.base.absoluteString, "https://192.168.1.88:9768")
+        XCTAssertEqual(saved.current?.certificate, leaf2)
+        XCTAssertEqual(saved.current?.spkiFingerprint, spki)
+        XCTAssertEqual(saved.current?.hostID, "pc-one")
+    }
 }

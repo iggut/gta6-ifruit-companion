@@ -1,6 +1,6 @@
 # P1 — Zero-Config LAN Discovery (mDNS / DNS-SD) & Automatic IP Recovery
 
-**Rank:** 1 of 8 (Highest Impact) · **Effort / Risk:** Low / Low · **Status:** Scaffolded
+**Rank:** 1 of 8 (Highest Impact) · **Effort / Risk:** Low / Low · **Status:** Implemented *(local checks complete; physical Wi-Fi DHCP test & macOS Xcode build pending)*
 
 ## 1. Goal, Impact & Prior Art
 When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Companion clients lose their saved endpoint and require manually checking the desktop setup window or re-scanning a QR code. Adding zero-config LAN discovery lets **already-paired devices silently follow IP changes** (preserving pinned TLS cert identity and token/PIN authentication) and gives first-time setup a local PC picker alongside the existing QR flow.
@@ -25,7 +25,8 @@ When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Compan
   | `runner` | `"pengvin"` \| `"vodka"` \| `"unknown"` | Human-friendly label in PC picker |
   | `tls_port` | `1..65535` (or `"0"` if HTTP-only) | Preferred HTTPS listener port |
   | `http_port` | `1..65535` (or `"0"` if disabled) | Optional plain HTTP listener port |
-  | `cert_fp` | 64 lowercase hex chars (SHA-256 of leaf DER cert) | Mandatory identity anchor for silent IP recovery |
+  | `cert_fp` | 64 lowercase hex chars (SHA-256 of leaf DER cert) | Primary identity anchor for exact-cert IP recovery |
+  | `pub_fp` | 64 lowercase hex chars (SHA-256 of leaf SPKI DER) | Key-continuity anchor when DHCP IP change re-signs the leaf cert using the preserved ECDSA P-256 key |
   | `host_id` | `[A-Za-z0-9_-]{1,32}` | Stable opaque PC instance identifier |
 
 ### Security & privacy invariants
@@ -35,19 +36,26 @@ When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Compan
 4. **Never downgrade TLS:** If a saved pairing uses HTTPS, ignore discoveries with `tls_port == 0`.
 5. **Backward compatibility:** Existing QR pairing and manual URL entry continue to work unchanged. HTTP-only pairings still require explicit user confirmation before updating IP (since no cert fingerprint anchors them).
 
-## 4. Scaffolding Already Provided
-- `pengvin/ifruit-companion/native/mdns.go` + `mdns_test.go`
-  - `mdnsServiceType = "_ifruit._tcp.local."`, `mdnsProtocolVersion = 1`
-  - `mdnsAdvertisement` with `Validate()`, `BuildTXTRecords()`, `ParseTXTRecords([]string)`
-  - Pure-Go minimal RFC 6762/6763 packet codec: `EncodeDNSAnnouncement(ttl uint32) ([]byte, error)` and `DecodeDNSRecords([]byte) ([]dnsRecord, error)` (PTR/SRV/TXT/A)
-  - Tests: round-trip encode/decode, forbidden secret-key rejection, malformed TXT rejection, public-IP rejection, fingerprint validation.
-- `android/src/com/gta6/ifruit/LanDiscovery.java` + `android/tests/LanDiscoveryTest.java`
-  - `DiscoveredHost`, `SavedEndpoint`, `parseTxt(Map<String, String>)`, `isPrivateLanIp(String)`
-  - `resolveUpdatedHost(SavedEndpoint saved, List<DiscoveredHost> seen)` using constant-time `MessageDigest.isEqual`
-  - Tests: DHCP IP recovery, cert mismatch rejection, public IP rejection, TLS downgrade rejection, multi-PC disambiguation.
-- `ios/Sources/LanDiscovery.swift` + `ios/Tests/LanDiscoveryTests.swift`
-  - Foundation-only `DiscoveredHost`, `SavedEndpointIdentity`, `LanDiscovery.parseTxt(_:)`, `LanDiscovery.match(saved:candidates:)`
-  - Portable across macOS and Linux SwiftPM CI (no `Network.framework` import yet).
+## 4. Implementation Shipped on `feature/1.2.0-proposals`
+- **Go relay (`pengvin/ifruit-companion/native/`):**
+  - `tls.go`: reuses existing `ifruit_key.pem` (P-256) and carries forward up to 16 prior private IPv4 SANs on IP changes so derived Android credentials and `pub_fp` stay identical across DHCP leases; atomic writes; `certSPKIFingerprint` / `tlsCertFingerprints`.
+  - `mdns.go`: `_ifruit._tcp.local.` TXT/DNS-SD encoder & decoder (`v`, `runner`, `tls_port`, `http_port`, `cert_fp`, `pub_fp`, `host_id` — zero secrets), `DecodeDNSQuestions`, `matchesMDNSQuery`.
+  - `mdns_broadcaster.go`: pure-Go fail-open UDP multicast responder (`224.0.0.251:5353`, `250 ms` reply cooldown, 15 s change check, TTL=0 goodbye on shutdown, persisted `.hostid` & `.mdns` toggle).
+  - `main.go`, `relay.go`, `mobile_port.go`, `web_port.go`, `android.go`: `--no-mdns` / `IFRUIT_NO_MDNS=1`, `GET /network` `mdns` field, CSRF-protected `POST /mdns?enabled=0|1`, live refresh on web/Android port changes.
+  - `assets/desktop.html`: bottom `<details id="lan-discovery">` toggle preserving existing Tab order.
+  - Tests: `TestTLSKeyContinuityOnIPChange`, `TestMDNSQuestionDecoderAndMatcher`, `TestMDNSBroadcasterLoopbackLifecycle`, `TestMDNSHostIDPersistenceAndAdminToggle`.
+- **Android (`android/src/com/gta6/ifruit/`):**
+  - `LanDiscovery.java` + `LanDiscoveryTest.java`: two-pass constant-time resolution (`cert_fp` first, `pub_fp` continuity second), `isLanAutoDiscoverable` excluding HTTP/loopback/Tailscale.
+  - `HttpWire.java` + `TransportTest.java`: `spkiDigest`, `beginRecovery`/`endRecovery` thread-local SPKI+leaf pinning, `lastVerifiedSpki` cache (verified against real TLS loopback sockets).
+  - `Config.java`: persists `spki`, `host_id`, and `lan_discovery` (default `true`); `recordVerifiedSpki` auto-upgrades v1.1.0 pairings; atomic `updateRecoveredHost`.
+  - `LanRecovery.java` + `LanRecoveryTest.java`: single-flight, 8 s cooldown coordinator requiring verified `/api/status` probe before persisting a new host.
+  - `NsdDiscovery.java`: API 29–35+ safe `NsdManager` browser (`registerServiceInfoCallback` on API 34+, `resolveService` on API 29–33).
+  - `MainActivity.java`, `HandsetService.java`, `activity_main.xml`: **Nearby PCs on LAN** picker in Setup, **Auto-find PC on LAN (mDNS)** checkbox, automatic foreground & background IP recovery on repeated failures.
+- **iOS (`ios/`):**
+  - `LanDiscovery.swift` + `LanDiscoveryTests.swift`: matching two-pass resolver + `isLanAutoDiscoverable`.
+  - `Protocol.swift`, `SavedPCs.swift` + `SavedPCsTests.swift`: optional `spkiFingerprint` / `hostID` fields + `recordSPKI` / `updateRecoveredHost`.
+  - `Transport.swift`: P-256 SPKI SHA-256 extraction & recovery pin verification.
+  - `LanBrowser.swift` (excluded from portable `Package.swift`), `Companion.swift` reconnect wiring, `project.yml` `NSBonjourServices: [_ifruit._tcp]`.
 
 ## 5. Ordered Implementation Plan for Resuming Agents
 1. **Go relay broadcaster (`native/mdns_broadcaster.go` + `relay.go`):**

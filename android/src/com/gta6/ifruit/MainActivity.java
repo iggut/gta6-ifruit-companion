@@ -79,7 +79,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, phoneWeaponChk, legacy;
+    private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
+    private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
+    private final LanRecovery lanRecovery = new LanRecovery();
+    private int consecutivePollFailures;
     private android.widget.LinearLayout storyCallBar;
     private android.widget.TextView storyCallBarText;
     private android.widget.Button storyCallBarA, storyCallBarB, storyCallBarC;
@@ -342,6 +346,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         longCopy = findViewById(R.id.chkLongCopy);
         sourceCopy.setOnCheckedChangeListener((button, enabled) ->
                 longCopy.setVisibility(enabled ? View.VISIBLE : View.GONE));
+        lanDiscoveryChk = findViewById(R.id.chkLanDiscovery);
+        nearbyPcsBox = findViewById(R.id.nearbyPcsBox);
+        nearbyPcsList = findViewById(R.id.nearbyPcsList);
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
         connect = findViewById(R.id.connectBtn);
         density = getResources().getDisplayMetrics().density;
@@ -728,6 +735,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onPause() {
+        nsdDiscovery.stop();
         modHub.close();
         centre.pause();
         notices.background();
@@ -765,6 +773,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onDestroy() {
+        nsdDiscovery.stop();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.dismiss();
         if (galleryOverlay != null) galleryOverlay.destroy();
@@ -984,10 +993,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sourceCopy.setChecked(prefs.getBoolean("source_copy", false));
         longCopy.setVisibility(sourceCopy.isChecked() ? View.VISIBLE : View.GONE);
         longCopy.setChecked(prefs.getBoolean("long_copy", false));
+        lanDiscoveryChk.setChecked(Config.lanDiscoveryEnabled(this));
         phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
         stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
         refreshPcs();
+        renderNearbyPcs(java.util.Collections.emptyList());
+        if (Config.lanDiscoveryEnabled(this)) {
+            nsdDiscovery.start(this, hosts -> main.post(() -> {
+                if (editing && resumed) renderNearbyPcs(hosts);
+            }));
+        } else {
+            nsdDiscovery.stop();
+        }
         int saved = Config.configured(this) ? View.VISIBLE : View.GONE;
         findViewById(R.id.btnUnpair).setVisibility(saved);
         findViewById(R.id.btnForget).setVisibility(saved);
@@ -1065,10 +1083,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     p.host = p.host.substring(0, p.host.lastIndexOf(':') + 1) + port;
                 }
                 new CompanionClient(p.host, p.token, p.pin, legacyQuery).confirmPairing();
+                String observedSpki = HttpWire.lastVerifiedSpki(p.host);
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
                     ShareService.clearReport();
                     Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
+                    if (!cert.isEmpty() && !observedSpki.isEmpty()) {
+                        Config.recordVerifiedSpki(this, p.host, observedSpki);
+                    }
+                    Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
@@ -1368,6 +1391,89 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(host.getWindowToken(), 0);
     }
 
+    private void renderNearbyPcs(List<LanDiscovery.DiscoveredHost> hosts) {
+        if (nearbyPcsBox == null || nearbyPcsList == null) return;
+        nearbyPcsList.removeAllViews();
+        if (hosts == null || hosts.isEmpty()) {
+            nearbyPcsBox.setVisibility(View.GONE);
+            return;
+        }
+        nearbyPcsBox.setVisibility(View.VISIBLE);
+        List<Config.Pc> savedPcs = Config.Pc.list(prefs);
+        for (LanDiscovery.DiscoveredHost item : hosts) {
+            String url = item.tlsPort > 0
+                    ? "https://" + item.hostIp + ":" + item.tlsPort
+                    : "http://" + item.hostIp + ":" + item.httpPort;
+            String runnerLabel = "pengvin".equals(item.runner) ? "PengVIn"
+                    : "vodka".equals(item.runner) ? "Vodka" : "PC";
+            Button btn = new Button(this, null, 0, R.style.Action);
+            btn.setAllCaps(false);
+            btn.setText(runnerLabel + " · " + item.hostIp + ":"
+                    + (item.tlsPort > 0 ? item.tlsPort : item.httpPort));
+            btn.setOnClickListener(v -> {
+                for (Config.Pc pc : savedPcs) {
+                    LanDiscovery.SavedEndpoint se = new LanDiscovery.SavedEndpoint(
+                            pc.host.startsWith("https://"), pc.cert, pc.spki, pc.hostId);
+                    LanDiscovery.Resolution match = LanDiscovery.resolve(
+                            se, java.util.Collections.singletonList(item));
+                    if (match != null) {
+                        Config.updateRecoveredHost(this, pc.host, pc.token,
+                                match.hostUrl, match.leafCertSha256, match.spkiSha256, match.hostId);
+                        beginViewing();
+                        return;
+                    }
+                }
+                host.setText(url);
+                token.setText("");
+                pin.setText("");
+                setTicket("");
+                pairingCert = "";
+                setupMessage("Selected " + item.hostIp
+                        + ". Scan or paste the pairing link from your PC to pair.");
+            });
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = Math.round(6 * density);
+            nearbyPcsList.addView(btn, lp);
+        }
+    }
+
+    private void tryLanRecovery(String expectedHost, String expectedToken, String expectedPin,
+            String savedCert, String savedSpki, String savedHostId) {
+        if (!Config.lanDiscoveryEnabled(this) || !LanDiscovery.isLanAutoDiscoverable(expectedHost)) {
+            return;
+        }
+        LanDiscovery.SavedEndpoint saved = new LanDiscovery.SavedEndpoint(
+                true, savedCert, savedSpki, savedHostId);
+        commands.execute(() -> {
+            LanRecovery.Outcome outcome = lanRecovery.attempt(
+                    expectedHost, saved, now(),
+                    () -> NsdDiscovery.discoverOnce(getApplicationContext(), 2800L),
+                    (url, leafCert, spki) -> {
+                        HttpWire.beginRecovery(url, leafCert, spki);
+                        try {
+                            new CompanionClient(url, expectedToken, expectedPin, false).confirmPairing();
+                            return true;
+                        } catch (Exception ignored) {
+                            return false;
+                        } finally {
+                            HttpWire.endRecovery();
+                        }
+                    });
+            if (outcome == null) return;
+            main.post(() -> {
+                if (!resumed || editing) return;
+                if (Config.updateRecoveredHost(this, expectedHost, expectedToken,
+                        outcome.newHost, outcome.newCert, outcome.spki, outcome.hostId)) {
+                    consecutivePollFailures = 0;
+                    Toast.makeText(this, "Found PC at " + outcome.newHost, Toast.LENGTH_SHORT).show();
+                    endSession(false);
+                    beginViewing();
+                }
+            });
+        });
+    }
+
     private void beginViewing() {
         beginViewing(PhoneSession.Origin.HANDSET);
     }
@@ -1378,6 +1484,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             showSetup();
             return;
         }
+        nsdDiscovery.stop();
         editing = sleeping = false;
         notices.waking(origin != PhoneSession.Origin.HANDSET, prefs.getBoolean("dashboard", true));
         standbyCapable = false;
@@ -1919,9 +2026,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // A push received during the request is newer than the pending snapshot.
         if (current.pushedStatus == revision) {
             if (error == null) {
+                consecutivePollFailures = 0;
+                String activeHost = current.client.base;
+                String observedSpki = HttpWire.lastVerifiedSpki(activeHost);
+                if (!observedSpki.isEmpty()) Config.recordVerifiedSpki(this, activeHost, observedSpki);
                 if (!current.staleStatus(status)) applyStatus(current, wasLive, status);
+            } else {
+                consecutivePollFailures++;
+                if (consecutivePollFailures >= 2) {
+                    tryLanRecovery(current.client.base, current.client.token, current.client.pin,
+                            Config.certificate(this, current.client.base),
+                            Config.spki(this), Config.hostId(this));
+                }
+                if (!current.live(now())) showStandby(errorMessage(error));
             }
-            else if (!current.live(now())) showStandby(errorMessage(error));
         }
         current.polling = false;
         if (session != current) return;

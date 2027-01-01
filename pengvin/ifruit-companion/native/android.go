@@ -28,19 +28,19 @@ import (
 // The Android listener is pinned and has its own credentials. A previously
 // paired HTTP browser can neither redeem a tile QR nor upload a screen.
 type androidRelay struct {
-	copies       cameraCopies
-	videoContext context.Context
-	videoMu      sync.Mutex
-	share        atomic.Pointer[screenShare]
-	udp          *packetVideo
-	parent       *relay
-	public, cert string
-	creds        credentials
-	ticket       ticket
-	mu           sync.Mutex
-	generation   string
-	decoder      chan struct{}
-	videoClock   freshness
+	copies              cameraCopies
+	videoContext        context.Context
+	videoMu             sync.Mutex
+	share               atomic.Pointer[screenShare]
+	udp                 *packetVideo
+	parent              *relay
+	public, cert, pubFP string
+	creds               credentials
+	ticket              ticket
+	mu                  sync.Mutex
+	generation          string
+	decoder             chan struct{}
+	videoClock          freshness
 }
 
 // Only videoMu publishes or replaces a share. Stop and device revocation
@@ -74,8 +74,12 @@ func newAndroid(s *relay, addr string, cfg *tls.Config) (*androidRelay, error) {
 	mac.Write([]byte("ifruit-android-v1\x00" + s.creds.Token + "\x00" + s.creds.PIN))
 	secret := mac.Sum(nil)
 	digest := sha256.Sum256(leaf.Certificate[0])
+	pubFP := ""
+	if parsed, err := x509.ParseCertificate(leaf.Certificate[0]); err == nil {
+		pubFP = certSPKIFingerprint(parsed)
+	}
 	return &androidRelay{
-		parent: s, public: addr, cert: hex.EncodeToString(digest[:]),
+		parent: s, public: addr, cert: hex.EncodeToString(digest[:]), pubFP: pubFP,
 		creds:   credentials{hex.EncodeToString(secret[:24]), hex.EncodeToString(secret[24:])},
 		decoder: make(chan struct{}, 1),
 	}, nil

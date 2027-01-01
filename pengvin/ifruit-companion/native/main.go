@@ -295,6 +295,7 @@ func main() {
 	tlsMode := flag.String("tls-mode", os.Getenv("IFRUIT_TLS"), "TLS mode: http, lan_https, or tailscale")
 	port := flag.Int("port", defaultWebPort, "phone port")
 	local := flag.Int("desktop-port", 18767, "desktop loopback port")
+	noMDNS := flag.Bool("no-mdns", os.Getenv("IFRUIT_NO_MDNS") == "1", "disable LAN mDNS discovery responder")
 	managed := flag.Bool("managed", false, "exit when the game closes stdin")
 	flag.Parse()
 	if *version {
@@ -310,7 +311,7 @@ func main() {
 			editable = false
 		}
 	})
-	if err := runRelayWithTLS(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable); err != nil {
+	if err := runRelayWithTLS(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -327,7 +328,7 @@ func readCredentials(path string) (credentials, error) {
 	return c, nil
 }
 
-func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool) error {
+func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool, noMDNS ...bool) error {
 	creds, err := readCredentials(path)
 	if err != nil {
 		return err
@@ -479,6 +480,15 @@ func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, addres
 	}
 	remembered := s.initializeMobile(ctx, ip, os.Getenv("IFRUIT_ANDROID_PORT"))
 	defer s.mobile.close()
+	runner := "unknown"
+	if socket != "" {
+		runner = "pengvin"
+	} else if vodka > 0 {
+		runner = "vodka"
+	}
+	disableMDNS := len(noMDNS) > 0 && noMDNS[0]
+	s.initializeMDNS(ctx, runner, disableMDNS)
+	defer s.closeMDNS()
 	done := s.browser.done
 	go func() { done <- serve(admin, http.HandlerFunc(s.admin)) }()
 	if !initial.unavailable {

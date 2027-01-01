@@ -21,6 +21,8 @@ struct Pairing: Codable, Equatable {
     var token: String
     var pin: String
     var certificate: String?
+    var spkiFingerprint: String? = nil
+    var hostID: String? = nil
     var deviceID: String?
     var reference: String? { deviceID.map { String($0.prefix(6)) } }
     var auth: String { "Bearer \(token):\(pin)" }
@@ -76,6 +78,8 @@ struct Pairing: Codable, Equatable {
         _ = try Self.endpoint(base.absoluteString, exact: true)
         guard Self.credential(token), token.count >= 16, Self.credential(pin),
               deviceID.map({ lowerHex($0, count: 24) }) ?? true,
+              spkiFingerprint.map({ lowerHex($0, count: 64) }) ?? true,
+              hostID.map({ !$0.isEmpty && $0.count <= 32 }) ?? true,
               certificate.map({ base.scheme == "https" && Self.privateHost(base.host ?? "") && lowerHex($0, count: 64) }) ?? true else {
             throw ProtocolError(message: "Invalid pairing. Generate a fresh code on your PC.")
         }

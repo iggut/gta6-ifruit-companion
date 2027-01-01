@@ -21,6 +21,7 @@ const (
 	dnsTypePTR uint16 = 12
 	dnsTypeTXT uint16 = 16
 	dnsTypeSRV uint16 = 33
+	dnsTypeANY uint16 = 255
 	dnsClassIN uint16 = 1
 )
 
@@ -36,8 +37,15 @@ type mdnsAdvertisement struct {
 	TLSPort               int
 	HTTPPort              int
 	CertFingerprintSHA256 string
+	PubFingerprintSHA256  string
 	HostID                string
 	Addrs                 []net.IP
+}
+
+type dnsQuestion struct {
+	Name  string
+	Type  uint16
+	Class uint16
 }
 
 type dnsRecord struct {
@@ -130,6 +138,9 @@ func (a mdnsAdvertisement) Validate() error {
 	if a.CertFingerprintSHA256 != "" && !validSHA256Hex(a.CertFingerprintSHA256) {
 		return errors.New("invalid cert_fp hex")
 	}
+	if a.PubFingerprintSHA256 != "" && !validSHA256Hex(a.PubFingerprintSHA256) {
+		return errors.New("invalid pub_fp hex")
+	}
 	if !validHostID(a.HostID) {
 		return errors.New("invalid host_id")
 	}
@@ -149,14 +160,18 @@ func (a mdnsAdvertisement) BuildTXTRecords() ([]string, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
-	return []string{
+	out := []string{
 		"v=" + strconv.Itoa(mdnsProtocolVersion),
 		"runner=" + a.Runner,
 		"tls_port=" + strconv.Itoa(a.TLSPort),
 		"http_port=" + strconv.Itoa(a.HTTPPort),
 		"cert_fp=" + a.CertFingerprintSHA256,
 		"host_id=" + a.HostID,
-	}, nil
+	}
+	if a.PubFingerprintSHA256 != "" {
+		out = append(out, "pub_fp="+a.PubFingerprintSHA256)
+	}
+	return out, nil
 }
 
 // ParseTXTRecords validates an incoming TXT list and rejects secrets or unknown versions.
@@ -211,6 +226,10 @@ func ParseTXTRecords(entries []string) (mdnsAdvertisement, error) {
 	}
 	if out.CertFingerprintSHA256 != "" && !validSHA256Hex(out.CertFingerprintSHA256) {
 		return out, errors.New("invalid cert_fp")
+	}
+	out.PubFingerprintSHA256 = kv["pub_fp"]
+	if out.PubFingerprintSHA256 != "" && !validSHA256Hex(out.PubFingerprintSHA256) {
+		return out, errors.New("invalid pub_fp")
 	}
 	out.HostID = kv["host_id"]
 	if !validHostID(out.HostID) {
@@ -430,4 +449,50 @@ func DecodeDNSRecords(msg []byte) ([]dnsRecord, error) {
 		off += rdlen
 	}
 	return records, nil
+}
+
+// DecodeDNSQuestions extracts questions from an mDNS query packet (QR == 0).
+func DecodeDNSQuestions(msg []byte) ([]dnsQuestion, error) {
+	if len(msg) < 12 {
+		return nil, errors.New("DNS packet too short")
+	}
+	flags := binary.BigEndian.Uint16(msg[2:4])
+	if flags&0x8000 != 0 {
+		// Response packet, not a query.
+		return nil, nil
+	}
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	if qd == 0 || qd > 64 {
+		return nil, nil
+	}
+	off := 12
+	out := make([]dnsQuestion, 0, qd)
+	for i := 0; i < qd; i++ {
+		name, next, err := readDNSName(msg, off)
+		if err != nil || next+4 > len(msg) {
+			return nil, errors.New("invalid DNS question")
+		}
+		qtype := binary.BigEndian.Uint16(msg[next : next+2])
+		qclass := binary.BigEndian.Uint16(msg[next+2 : next+4])
+		out = append(out, dnsQuestion{Name: name, Type: qtype, Class: qclass & 0x7fff})
+		off = next + 4
+	}
+	return out, nil
+}
+
+func matchesMDNSQuery(q dnsQuestion, adv mdnsAdvertisement) bool {
+	if q.Class != dnsClassIN && q.Class != dnsTypeANY {
+		return false
+	}
+	name := strings.ToLower(q.Name)
+	svc := strings.ToLower(mdnsServiceType)
+	full := strings.ToLower(sanitizeInstanceLabel(adv.InstanceName) + "." + mdnsServiceType)
+	host := strings.ToLower(adv.HostName)
+	if name == svc && (q.Type == dnsTypePTR || q.Type == dnsTypeANY) {
+		return true
+	}
+	if name == full && (q.Type == dnsTypeSRV || q.Type == dnsTypeTXT || q.Type == dnsTypeANY) {
+		return true
+	}
+	return host != "" && name == host && (q.Type == dnsTypeA || q.Type == dnsTypeANY)
 }
