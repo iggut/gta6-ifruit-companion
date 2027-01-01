@@ -1,11 +1,15 @@
 mod android_tile;
 mod camera;
+#[allow(dead_code)]
+mod forward_video;
 mod gallery;
 mod grid;
 mod input_queue;
 mod jpeg;
 mod managed;
 mod mirror;
+#[allow(dead_code)]
+mod mod_manifest;
 mod navigation;
 mod phone_audio;
 mod phone_display;
