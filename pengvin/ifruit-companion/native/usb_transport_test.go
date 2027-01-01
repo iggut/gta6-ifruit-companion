@@ -270,3 +270,26 @@ func TestUSBAdminEndpointCSRFAndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted usb config, got %+v", loaded)
 	}
 }
+
+func TestAndroidAllowedHostForUSB(t *testing.T) {
+	r := &relay{}
+	a := &androidRelay{parent: r, public: "192.168.2.37:53317"}
+	if !a.allowedHost("192.168.2.37:53317") {
+		t.Fatal("must allow primary LAN host")
+	}
+	if a.allowedHost("127.0.0.1:53317") {
+		t.Fatal("must reject 127.0.0.1 when USB watcher is inactive")
+	}
+	if a.allowedHost("evil.example:53317") {
+		t.Fatal("must reject arbitrary host")
+	}
+	w := newUSBWatcher(func() usbTarget { return usbTarget{} }, "S", "", nil)
+	w.status.Active = true
+	r.usb.watcher = w
+	if !a.allowedHost("127.0.0.1:53317") {
+		t.Fatal("must allow 127.0.0.1:<port> when USB watcher is active")
+	}
+	if a.allowedHost("127.0.0.1:9999") {
+		t.Fatal("must reject mismatched loopback port even when USB is active")
+	}
+}

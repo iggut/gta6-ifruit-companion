@@ -217,9 +217,20 @@ func androidPixels(data []byte) ([]byte, error) {
 	return out.Pix, nil
 }
 
+func (a *androidRelay) allowedHost(host string) bool {
+	if host == a.public {
+		return true
+	}
+	if a.parent == nil || !a.parent.usbActive() {
+		return false
+	}
+	_, port, err := net.SplitHostPort(a.public)
+	return err == nil && port != "" && host == net.JoinHostPort("127.0.0.1", port)
+}
+
 func (a *androidRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	protect(w)
-	if r.TLS == nil || r.Host != a.public || r.Header.Get("Origin") != "" || r.URL.RawPath != "" || r.URL.IsAbs() || len(r.TransferEncoding) != 0 {
+	if r.TLS == nil || !a.allowedHost(r.Host) || r.Header.Get("Origin") != "" || r.URL.RawPath != "" || r.URL.IsAbs() || len(r.TransferEncoding) != 0 {
 		http.Error(w, "invalid transport", 403)
 		return
 	}

@@ -436,6 +436,16 @@ func (w *usbWatcher) clearMapping(ctx context.Context, devs []adbDevice, tetherS
 	w.mappedLocal = 0
 	w.bridge = nil
 	w.hasActiveTerm = false
+	w.mu.Unlock()
+	// Close the loopback splice before marking Active=false so in-flight USB
+	// sockets disconnect cleanly instead of receiving a spurious HTTP 403.
+	if oldBridge != nil {
+		oldBridge.close()
+	}
+	if oldSerial != "" && oldRemote > 0 {
+		w.removeMapping(ctx, oldSerial, oldRemote)
+	}
+	w.mu.Lock()
 	w.status = usbInfo{
 		Enabled:      true,
 		Active:       false,
@@ -445,12 +455,6 @@ func (w *usbWatcher) clearMapping(ctx context.Context, devs []adbDevice, tetherS
 		TetherAddrs:  tetherStrs,
 	}
 	w.mu.Unlock()
-	if oldSerial != "" && oldRemote > 0 {
-		w.removeMapping(ctx, oldSerial, oldRemote)
-	}
-	if oldBridge != nil {
-		oldBridge.close()
-	}
 }
 
 func (w *usbWatcher) close() {
@@ -519,6 +523,13 @@ func (s *relay) initializeUSB(ctx context.Context, opts usbOptions) {
 	if w != nil {
 		w.start(ctx)
 	}
+}
+
+func (s *relay) usbActive() bool {
+	s.usb.mu.Lock()
+	w := s.usb.watcher
+	s.usb.mu.Unlock()
+	return w != nil && w.snapshot().Active
 }
 
 func (s *relay) usbInfo() usbInfo {

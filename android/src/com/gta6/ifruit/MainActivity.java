@@ -1571,6 +1571,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
+    private void failoverFromUsb() {
+        android.util.Log.i("iFruitUsb", "USB tunnel lost; failing over to Wi-Fi");
+        HttpWire.setUsbAlias("");
+        usingUsb = false;
+        skipUsbOnce = true;
+        consecutivePollFailures = 0;
+        endSession(false);
+        beginViewing();
+    }
+
     private void startViewingSession(String activeHost, String token, String pin,
             boolean legacyMode, PhoneSession.Origin origin) {
         if (!resumed || session != null || requestingShare || ShareService.sharing()) return;
@@ -2099,6 +2109,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // must not hide a rejection, and the watchdog must not invite a stale retry.
         if (error instanceof CompanionClient.HttpException) {
             int code = ((CompanionClient.HttpException) error).code;
+            if (code == 403 && usingUsb) {
+                failoverFromUsb();
+                return;
+            }
             if (code == 401 || code == 403) {
                 standbyCapable = false;
                 endSession(false);
@@ -2118,13 +2132,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             } else {
                 consecutivePollFailures++;
                 if (usingUsb && consecutivePollFailures >= 2) {
-                    android.util.Log.i("iFruitUsb", "USB tunnel lost; failing over to Wi-Fi");
-                    HttpWire.setUsbAlias("");
-                    usingUsb = false;
-                    skipUsbOnce = true;
-                    consecutivePollFailures = 0;
-                    endSession(false);
-                    beginViewing();
+                    failoverFromUsb();
                     return;
                 }
                 if (consecutivePollFailures >= 2) {

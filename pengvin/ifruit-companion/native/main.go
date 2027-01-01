@@ -16,12 +16,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -313,7 +315,9 @@ func main() {
 			editable = false
 		}
 	})
-	if err := runRelayWithOptions(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS, usbOptions{enabled: *usbFlag, serial: *usbSerial}); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runRelayWithOptions(ctx, *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS, usbOptions{enabled: *usbFlag, serial: *usbSerial}); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal(err)
 	}
 }
