@@ -43,6 +43,8 @@ final class GpsIcons {
     private final LruCache<String, Bitmap> cache = new LruCache<>(MAX_CACHE);
     private final Set<String> inflight = new HashSet<>();
     private final Set<String> missing = new HashSet<>();
+    private long mapRev;
+    private String origin;
     private ExecutorService loader;
     private volatile CompanionClient connection;
 
@@ -68,6 +70,17 @@ final class GpsIcons {
         if (hiddenBelow > 0f && gameZoom < hiddenBelow) return 0;
         if (smallBelow > 0f && gameZoom < smallBelow) return 1;
         return 2;
+    }
+
+    void update(String sessionOrigin, long rev) {
+        if (sessionOrigin != null && !sessionOrigin.equals(origin)) {
+            origin = sessionOrigin;
+            missing.clear();
+        }
+        if (rev > mapRev) {
+            mapRev = rev;
+            missing.clear();
+        }
     }
 
     void pair(CompanionClient client) {

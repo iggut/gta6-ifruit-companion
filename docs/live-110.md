@@ -214,3 +214,20 @@ The Fold7 (SM-F966W) and REDMAGIC 9 (NX769J) passed the [isolated message card c
 On an Android 13 or newer test device, run `bash android/tests/message-cards/run.sh SERIAL` with its adb serial. The build uses the app's MessageHistory class, notification builder flags and HandsetService restore and publish loops. A temporary test package uses a low-importance channel, a system icon and no tap action. The script grants only notification posting to that package, reads its own cards and uninstalls it. It leaves an existing installation alone. REDMAGIC also reported an unrelated notification ID, so the check selects message ID 803 as the service does.
 
 This exercises the Android notification manager on real devices. It does not test live game delivery, manual swiping, lock-screen rendering, notification forwarding or the screen-sharing privacy tile.
+
+## Build 87 integrated GPS, BC7 icons and opt-in teleport
+
+On 31 December 2026 we verified build 87 (`versionCode="87"`) over real Wi-Fi on **REDMAGIC 9** (`NX769J`, isolated `com.gta6.ifruit.preview`, uninstalled afterward with `com.gta6.ifruit` untouched; Fold7 was left untouched throughout) against both **PengVIn** and **stock Vodka under Proton** using independent copies of the same save:
+
+| Check | PengVIn on Linux | Stock Vodka under Proton |
+| --- | --- | --- |
+| Nav pills & live morph | Standby pill and live top pill (`0.056` height, dead-level between clock and weather) opened GPS cleanly | Same; zero stray phone touches |
+| Local map cache (`gps-cache/`) | `icons.bin` `305K` (76 sprites), `roads.bin` `2.2M`, `shapes.bin` `2.4M` | `icons.bin` `301K` (75 sprites), `roads.bin` `2.9M`, `shapes.bin` `3.1M` |
+| Real 64×64 BC7 blip icons | All 76 crisp sprites rendered on map and **Nearby** rows (Barber, Food, Weapons, Fuel, Clothing, Garage, Gang, Kx, MW, Shop, Car mod, Race, Meditation) | Self-healed previously all-zero `icons.bin` (`75/75` zero tiles stripped on load); `vodka_readback_bc7` restored all **75/75** sprites byte-for-byte identical to PengVIn (`GPS icon readback active via Vodka bc_level0 (tls_off=0x28 tls_block=0x714d3570 gctx=0x0)`) |
+| Opt-in long-press teleport (default OFF) | Long-pressed Barber (`362 m` north) → popup (`SET WAYPOINT \| CANCEL \| TELEPORT`) → vehicle teleported `X −6399 Y 2930 m → X −6325 Y 3285 m` in `<1.2 s` onto the shop roof | Same exact route (`X −6399 Y 2930 m → X −6325 Y 3285 m`), `"Teleported"` toast, zero freeze/crash |
+
+**Verified limitations and notes:**
+- Indoor shop blips probe the highest solid surface above the target coordinates, landing on the roof when a shop sits beneath one.
+- On full-screen native apps (such as Weather) where `managedApp`/`textInput`/`keyCapture` are false, `liveNavPill` remains at top-center and can overlap centered app header text.
+- On stock Vodka, the first-time bounded `bc_level0` readback (6 sprites per 1.5 s scan tick) logged initial frame hitches (`167 ms`, `72 ms`, `31 ms` in `vise.log`) until cached locally in `icons.bin`.
+- Unit and package verification: `pengvin` `cargo test --lib` (`370 passed, 0 failed`, 0 warnings), Vodka ASI `cargo +1.98.1 check --target x86_64-pc-windows-gnu` (0 warnings), Go relay `go test ./...` (PASS), Android `./android/tests/run.sh` (PASS), `scripts/package.sh` verified all 9 release artifacts.

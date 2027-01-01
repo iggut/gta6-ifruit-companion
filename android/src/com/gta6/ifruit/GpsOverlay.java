@@ -178,7 +178,8 @@ final class GpsOverlay {
             if (open) active = socket;
         }
         hasInteractiveGps = true;
-        liveMode = status.phoneVisible && !status.landscape;
+        liveMode = status.phoneVisible && !status.landscape
+                && !status.managedApp && !status.textInput && !status.keyCapture;
         miles = prefs.getBoolean("drive_miles", false);
         updatePillVisibility();
 
@@ -241,7 +242,7 @@ final class GpsOverlay {
                 View.MeasureSpec.makeMeasureSpec(pillH, View.MeasureSpec.EXACTLY));
         int w = Math.min(livePill.getMeasuredWidth(), Math.round(maxW));
         float cx = phoneScreen.getLeft() + frameTmp.centerX();
-        float cy = phoneScreen.getTop() + frameTmp.top + frameTmp.height() * 0.082f;
+        float cy = phoneScreen.getTop() + frameTmp.top + frameTmp.height() * 0.056f;
         livePill.setX(cx - w / 2f);
         livePill.setY(Math.max(0f, cy - pillH / 2f));
     }
@@ -559,7 +560,7 @@ final class GpsOverlay {
                 dialog.dismiss();
                 stale(active);
             }
-        }, 4000);
+        }, 5500);
     }
 
     private final class Place {
@@ -812,7 +813,9 @@ final class GpsOverlay {
                     ? GpsMapProjection.World.at(point.optDouble(0), point.optDouble(1)) : null);
             plan = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0));
             String origin = value.optString("origin", "");
-            tiles.update(origin, value.optLong("map_rev", 0), value.optBoolean("has_tiles", false));
+            long mapRev = value.optLong("map_rev", 0);
+            tiles.update(origin, mapRev, value.optBoolean("has_tiles", false));
+            icons.update(origin, mapRev);
             roads.update(value, world);
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");

@@ -41,16 +41,16 @@ pub(super) struct Region {
 impl Region {
     fn new(index: usize, nodes: Vec<u8>, links: Vec<u8>) -> Option<Self> {
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        if nodes.is_empty() || nodes.len() % NODE != 0 || links.len() % LINK != 0 {
+        if nodes.is_empty()
+            || !nodes.len().is_multiple_of(NODE)
+            || !links.len().is_multiple_of(LINK)
+        {
             return None;
         }
-        for n in nodes.chunks_exact(NODE) {
+        for n in nodes.as_chunks::<NODE>().0 {
             let (x, y) = (f32_at(n, 0), f32_at(n, 4));
             let near = x.abs() < 50_000. && y.abs() < 50_000.;
-            if !near
-                || u16_at(n, 0x14) as usize != index
-                || links_of(n)?.end * LINK > links.len()
-            {
+            if !near || u16_at(n, 0x14) as usize != index || links_of(n)?.end * LINK > links.len() {
                 return None;
             }
             bounds = [
@@ -120,7 +120,11 @@ impl World {
     }
 
     pub(super) fn look(&mut self, read: Read<'_>, table: usize) -> usize {
-        if table <= 0xffff || table.checked_add(REGIONS * 8).is_none_or(|e| e >= (1usize << 47)) {
+        if table <= 0xffff
+            || table
+                .checked_add(REGIONS * 8)
+                .is_none_or(|e| e >= (1usize << 47))
+        {
             return 0;
         }
         let mut bytes = vec![0; REGIONS * 8];
@@ -128,8 +132,8 @@ impl World {
             return 0;
         }
         let mut there = 0;
-        for (i, b) in bytes.chunks_exact(8).enumerate() {
-            let at = u64::from_le_bytes(b.try_into().unwrap_or_default()) as usize;
+        for (i, b) in bytes.as_chunks::<8>().0.iter().enumerate() {
+            let at = u64::from_le_bytes(*b) as usize;
             let i = i as u16;
             if at <= 0xffff {
                 self.at.remove(&i);
@@ -180,7 +184,7 @@ impl World {
             {
                 continue;
             }
-            for (i, n) in r.nodes.chunks_exact(NODE).enumerate() {
+            for (i, n) in r.nodes.as_chunks::<NODE>().0.iter().enumerate() {
                 let Some(links) = links_of(n) else { continue };
                 for l in links.filter_map(|l| r.links.get(l * LINK..(l + 1) * LINK)) {
                     let target = u32_at(l, 4);
@@ -307,13 +311,17 @@ fn region(read: Read<'_>, index: usize, at: usize) -> Option<Region> {
     }
     let node_ptr = ptr(0);
     let node_len = node_count * NODE;
-    if node_ptr <= 0xffff || node_ptr.checked_add(node_len).is_none_or(|e| e >= (1usize << 47)) {
+    if node_ptr <= 0xffff
+        || node_ptr
+            .checked_add(node_len)
+            .is_none_or(|e| e >= (1usize << 47))
+    {
         return None;
     }
     let mut nodes = vec![0; node_len];
     read(node_ptr, &mut nodes).then_some(())?;
     let mut count = 0;
-    for n in nodes.chunks_exact(NODE) {
+    for n in nodes.as_chunks::<NODE>().0 {
         count = count.max(links_of(n)?.end);
     }
     if count > 32768 {
@@ -349,7 +357,9 @@ fn half_float(v: u16) -> f32 {
 mod tests {
     use super::*;
 
-    fn make(index: usize, list: &[([f32; 3], Vec<(u32, u8)>)]) -> Region {
+    type NodeSpec = ([f32; 3], Vec<(u32, u8)>);
+
+    fn make(index: usize, list: &[NodeSpec]) -> Region {
         let (mut nodes, mut links) = (Vec::new(), Vec::new());
         for (at, to) in list {
             let mut n = [0; NODE];
@@ -387,8 +397,7 @@ mod tests {
                 ],
             ),
         );
-        w.regions
-            .insert(4, make(4, &[([50., 80., 5.], vec![])]));
+        w.regions.insert(4, make(4, &[([50., 80., 5.], vec![])]));
         w.dirty = true;
         w.flush();
         let reopened = World::open(&file);

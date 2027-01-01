@@ -356,10 +356,12 @@ fn handle_command(
                 (Some("set"), Some(x), Some(y)) => Some((x, y)),
                 (Some("clear"), None, None) => None,
                 (Some("teleport"), Some(x), Some(y)) => {
-                    if bridge
-                        .gps
-                        .queue_teleport(touch.id, cmd.revision.unwrap_or_default(), (x, y), now)
-                    {
+                    if bridge.gps.queue_teleport(
+                        touch.id,
+                        cmd.revision.unwrap_or_default(),
+                        (x, y),
+                        now,
+                    ) {
                         return None;
                     }
                     return rejection("gps", "stale_map");

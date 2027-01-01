@@ -43,6 +43,17 @@ def exercise(f, port, code, local, apk):
     icon_hits = []
 
     orig_do_get = e.Fixture.do_GET
+    orig_status = e.Fixture.status
+    interactive_on = [False]
+
+    @staticmethod
+    def custom_status(server):
+        st = orig_status(server)
+        if interactive_on[0]:
+            st['interactive_gps'] = True
+        return st
+
+    e.Fixture.status = custom_status
 
     def custom_get(self):
         url = urllib.parse.urlsplit(self.path)
@@ -75,8 +86,16 @@ def exercise(f, port, code, local, apk):
     e.Fixture.do_GET = custom_get
 
     e.pair_standby(f, local, apk)
+    # Complete the live phone to standby handoff before advertising GPS.
+    e.push_json(f, dict(e.Fixture.status(f), t='status'))
+    wait_for(lambda: 'standbySetup' in views(), timeout=15)
+    interactive_on[0] = True
     e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
-    wait_for(lambda: 'standbyNavPill' in views(), timeout=15)
+    try:
+        wait_for(lambda: 'standbyNavPill' in views() and 'standbyGps' in views(), timeout=15)
+    except AssertionError:
+        print('Views present:', sorted(views()), flush=True)
+        raise
     print('Standby nav pill appeared cleanly', flush=True)
 
     end = threading.Event()
@@ -133,7 +152,8 @@ def exercise(f, port, code, local, apk):
         bounds = tuple(map(int, re.findall(r'\d+', views()['gpsCanvas'].get('bounds'))))
         img = Image.open(io.BytesIO(e.screen_png())).crop(bounds).convert('RGB')
         # Check that the synthetic land tint (195,210,155) or ocean tint (48,175,200) is painted.
-        pixels = img.resize((64, 64)).getdata()
+        small = img.resize((64, 64))
+        pixels = small.get_flattened_data() if hasattr(small, 'get_flattened_data') else small.getdata()
         painted = sum(1 for r, g, b in pixels if (g > 150 and r > 150) or (b > 170 and g > 140))
         assert painted > 500, f'Expected rendered map tiles on gpsCanvas, got {painted} matching pixels'
         print(f'Real map tiles ({len(tile_hits)}) and BC7 icons ({len(icon_hits)}) rendered visibly', flush=True)
@@ -149,23 +169,37 @@ def exercise(f, port, code, local, apk):
         tap(views()['gpsDone'])
         wait_for(lambda: 'standbySetup' in views())
 
-        # 3. Enable chkGpsTeleport in Setup, confirm checked="false" initially.
+        # 3. Enable chkGpsTeleport in Setup (scroll inside Setup ScrollView), confirm checked="false" initially.
         tap(views()['standbySetup'])
+        wait_for(lambda: 'setup' in views())
+        for _ in range(8):
+            if 'chkGpsTeleport' in views():
+                break
+            shell('input', 'swipe', 540, 1800, 540, 700, 250)
+            time.sleep(0.25)
         wait_for(lambda: 'chkGpsTeleport' in views())
         assert views()['chkGpsTeleport'].get('checked') == 'false', 'Expected chkGpsTeleport default false'
         tap(views()['chkGpsTeleport'])
         assert views()['chkGpsTeleport'].get('checked') == 'true'
+        for _ in range(8):
+            if 'connectBtn' in views():
+                break
+            shell('input', 'swipe', 540, 700, 540, 1800, 250)
+            time.sleep(0.25)
+        wait_for(lambda: 'connectBtn' in views())
         tap(views()['connectBtn'])
-        wait_for(lambda: 'standbyNavPill' in views())
+        wait_for(lambda: 'standbyNavPill' in views() or 'standby' in views(), timeout=15)
+        # Re-complete standby handoff after Save and connect.
+        interactive_on[0] = True
+        e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+        wait_for(lambda: 'standbyNavPill' in views(), timeout=15)
 
         # 4. Open GPS, long-press POI -> confirmation popup -> Teleport sends exact WS frame.
         tap(views()['standbyNavPill'])
         wait_for(lambda: 'gpsCanvas' in views() and revision[0] > 0)
         time.sleep(0.3)
         shell('input', 'swipe', cx, cy, cx, cy, 750)
-        wait_for(lambda: any(n.get('text') == 'Teleport' for n in views().values()), timeout=8)
-        tp_btn = next(n for n in views().values() if n.get('text') == 'Teleport')
-        tap(tp_btn)
+        e.dialog_item('Teleport')
         wait_for(lambda: len(teleports) == 1, timeout=6)
         assert teleports[0]['t'] == 'gps' and teleports[0]['action'] == 'teleport'
         print('Opt-in long-press teleport confirmation popup sent exact WS frame', flush=True)
@@ -173,11 +207,11 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: 'standbyNavPill' in views())
 
         # 5. Live iFruit top Dynamic-Island nav pill + auto-hide in Camera Pro + zero stray phone touches.
-        f.visible = True
-        for conn in f.ws_connections.copy():
-            if conn not in f.ws_closed:
-                push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True), conn)
-        tap(views()['standby'])
+        f.visible = f.viewer = True
+        before_upgrades = f.upgrades
+        shell('input', 'tap', 540, 500)
+        wait_for(lambda: f.upgrades > before_upgrades and 'handle' in views(), timeout=15)
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
         wait_for(lambda: 'liveNavPill' in views(), timeout=15)
         stray_touches.clear()
         tap(views()['liveNavPill'])
@@ -186,15 +220,14 @@ def exercise(f, port, code, local, apk):
         assert not stray_touches, f'Opening liveNavPill leaked touch to phone: {stray_touches}'
         tap(views()['gpsDone'])
         wait_for(lambda: 'liveNavPill' in views(), timeout=8)
-        for conn in f.ws_connections.copy():
-            if conn not in f.ws_closed:
-                push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True, camera=True), conn)
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True, camera=True))
         wait_for(lambda: 'liveNavPill' not in views(), timeout=8)
         print('Live top nav pill appeared, expanded with zero stray touches, and hid in Camera Pro', flush=True)
     finally:
         end.set()
         worker.join(timeout=3)
         e.Fixture.do_GET = orig_do_get
+        e.Fixture.status = orig_status
 
 
 if __name__ == '__main__':

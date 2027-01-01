@@ -8,11 +8,13 @@
         android:background="@drawable/handle" android:alpha="0.65"
         android:importantForAccessibility="no"/>
     <LinearLayout style="@style/Row" android:gravity="center_vertical">
-        <Button android:id="@+id/gpsDone" style="@style/CameraControl" android:text="Done"/>
+        <Button android:id="@+id/gpsDone" style="@style/CameraControl" android:text="Done"
+            android:layout_weight="0.85"/>
         <Button android:id="@+id/gpsMap" style="@style/CameraControl"
-            android:textColor="#7BF4CF" android:text="Map" android:layout_margin="0dp"/>
+            android:textColor="#7BF4CF" android:text="Map" android:layout_weight="0.85"
+            android:layout_marginHorizontal="6dp"/>
         <CheckBox android:id="@+id/gpsVoice" style="@style/Preference" android:layout_width="wrap_content"
-            android:minWidth="78dp" android:text="Voice"/>
+            android:layout_marginStart="4dp" android:paddingEnd="4dp" android:text="Voice"/>
     </LinearLayout>
     <TextView android:id="@+id/gpsInstruction" style="@style/Label" android:gravity="center"
         android:layout_width="match_parent" android:paddingVertical="6dp" android:maxLines="2"

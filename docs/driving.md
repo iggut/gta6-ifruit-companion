@@ -2,7 +2,7 @@
 
 **Leave iFruit open on the Tap to wake screen to see your speed and directions.** The dashboard uses the position of your player in the game. It works without Android notification or location access on current PengVIn and Vodka VISE builds.
 
-To choose a destination from the handset, see [Interactive game GPS](interactive-gps.md).
+To choose a destination from the handset (including the build 87 animated nav pill, live in-game vector map tiles, real BC7 POI icons and opt-in long-press teleport), see [Interactive game GPS](interactive-gps.md).
 
 1. Pair the Android app or [use a browser](#browser-standby). **Driving dashboard on standby** is on by default. To hide it, clear that option in **Setup** and save.
 2. Enter a vehicle in the game. Close the in-game phone and leave the companion on its **Tap to wake** screen. The driving panel appears above the standby buttons. On Android a call prompt takes priority over driving.

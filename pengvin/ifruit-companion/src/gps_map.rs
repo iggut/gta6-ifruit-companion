@@ -173,7 +173,12 @@ impl TeleportJob {
         self.started = false;
     }
 
-    fn finish(mut self, invoke: &Native<'_>, label: &'static str, now: Instant) -> (&'static str, Instant) {
+    fn finish(
+        mut self,
+        invoke: &Native<'_>,
+        label: &'static str,
+        now: Instant,
+    ) -> (&'static str, Instant) {
         self.cleanup(invoke);
         (label, now)
     }
@@ -206,14 +211,24 @@ impl MapCache {
     }
 
     fn revision(&self) -> u64 {
-        self.shapes.revision.wrapping_add(self.world.revision)
+        self.shapes
+            .revision
+            .wrapping_add(self.world.revision)
+            .wrapping_add(self.icons.revision)
     }
 
     fn has_tiles(&self) -> bool {
         !self.shapes.is_empty() || !self.world.is_empty()
     }
 
-    fn scan_step(&mut self, now: Instant, read: shapes::Read<'_>, base: usize) {
+    fn scan_step(
+        &mut self,
+        now: Instant,
+        read: shapes::Read<'_>,
+        base: usize,
+        center: Option<(f32, f32)>,
+        readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>>,
+    ) {
         self.ensure_init();
         if self
             .last_scan
@@ -222,8 +237,8 @@ impl MapCache {
             return;
         }
         self.last_scan = Some(now);
-        // Bounded incremental work so desktop frame time stays flat.
-        let added_shapes = self.shapes.scan(read, base, 2);
+        // Bounded incremental work so desktop frame time stays flat while filling nearest tiles first.
+        let added_shapes = self.shapes.scan(read, base, 12, center);
         if self.world_table.is_none()
             && let Some(root_addr) = base.checked_add(world::TABLE_ROOT)
         {
@@ -242,11 +257,13 @@ impl MapCache {
             if !self.world.waiting() {
                 self.world.look(read, table);
             }
-            added_world = self.world.read(read, 8);
+            added_world = self.world.read(read, 24);
         }
         let added_icons = if !self.last_sprites.is_empty() {
-            let sprites = std::mem::take(&mut self.last_sprites);
-            self.icons.load(read, base, sprites)
+            let sprites = self.last_sprites.clone();
+            let added = self.icons.load(read, base, sprites, readback);
+            self.last_sprites.retain(|&s| !self.icons.contains(s));
+            added
         } else {
             0
         };
@@ -256,7 +273,7 @@ impl MapCache {
         if added_world > 0 {
             self.world.flush();
         }
-        if added_icons > 0 {
+        if added_icons > 0 || self.icons.is_dirty() {
             self.icons.flush();
         }
     }
@@ -446,7 +463,10 @@ impl Map {
         else {
             return false;
         };
-        let target = (seen_fix.position.0 + offset.0, seen_fix.position.1 + offset.1);
+        let target = (
+            seen_fix.position.0 + offset.0,
+            seen_fix.position.1 + offset.1,
+        );
         if !valid(target) || target == (0., 0.) {
             return false;
         }
@@ -491,8 +511,11 @@ impl Map {
         let Ok(mut s) = self.state.try_lock() else {
             return;
         };
+        // Do not call b.call_available(): that requires !has_viewer(), which blocks
+        // GPS whenever the live iFruit phone screen is open.
         let allowed = playing
-            && b.call_available()
+            && b.window_focused.load(Ordering::Acquire)
+            && !b.stopping.load(Ordering::Acquire)
             && !b.stow_active.load(Ordering::Acquire)
             && b.ready.load(Ordering::Acquire)
             && !b.camera_active.load(Ordering::Acquire)
@@ -550,7 +573,23 @@ impl Map {
             let ok = true;
             if ok && let Ok(mut cache) = self.cache.try_lock() {
                 let reader = |at: usize, buf: &mut [u8]| h.memory().read(at, buf);
-                cache.scan_step(now, &reader, base_addr());
+                let center = s.sampled.as_ref().map(|(_, f, _)| f.position);
+                let base = base_addr();
+                #[cfg(windows)]
+                let rb = |tex_ptr: usize| {
+                    let call = |addr: usize, args: &[u64]| {
+                        // SAFETY: vodka_readback_bc7 verifies Vodka's replaced entry,
+                        // TLS/gctx state, and texture flags before invoking.
+                        unsafe { h.memory().call_win64(addr, args) }
+                    };
+                    let log_once = |msg: &str| crate::log(msg);
+                    icons::vodka_readback_bc7(&reader, base, tex_ptr, &call, &log_once)
+                };
+                #[cfg(windows)]
+                let readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>> = Some(&rb);
+                #[cfg(not(windows))]
+                let readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>> = None;
+                cache.scan_step(now, &reader, base, center, readback);
                 s.map_rev = cache.revision();
                 s.has_tiles = cache.has_tiles();
             }
@@ -811,9 +850,7 @@ fn advance_teleport(
     };
     let land_z = surface_z + lift;
 
-    if invoke(N_HAS_COLLISION_LOADED_AT_POS, &[xy, pack_z(land_z)])
-        .is_some_and(|r| r[0] & 1 == 0)
-    {
+    if invoke(N_HAS_COLLISION_LOADED_AT_POS, &[xy, pack_z(land_z)]).is_some_and(|r| r[0] & 1 == 0) {
         tp.ready_samples = 0;
         return Some(tp);
     }
@@ -1118,6 +1155,9 @@ mod tests {
         b.ready.store(true, Ordering::Release);
         b.window_focused.store(true, Ordering::Release);
         b.visible.store(true, Ordering::Release);
+        // Simulate an active live iFruit phone viewer subscriber (has_viewer() == true).
+        let _viewer = b.latest.subscribe();
+        assert!(b.has_viewer());
         let now = Instant::now();
         let combine = |x: f32, y: f32| u64::from(x.to_bits()) | u64::from(y.to_bits()) << 32;
         let player = Cell::new([1234, 5678]);
@@ -1267,7 +1307,10 @@ mod tests {
             b.gps
                 .tick(&b, true, now + Duration::from_millis(ms), &native)
         };
-        let snap = |ms| b.gps.snapshot(1, now + Duration::from_millis(ms), false, None);
+        let snap = |ms| {
+            b.gps
+                .snapshot(1, now + Duration::from_millis(ms), false, None)
+        };
 
         let _ = snap(0);
         tick(1);
@@ -1276,7 +1319,10 @@ mod tests {
 
         // Player switch active rejects teleport cleanly.
         switch.set(true);
-        assert!(b.gps.queue_teleport(1, r, (300., 400.), now + Duration::from_millis(10)));
+        assert!(
+            b.gps
+                .queue_teleport(1, r, (300., 400.), now + Duration::from_millis(10))
+        );
         tick(20);
         assert_eq!(snap(25)["teleport_state"], "cancelled");
         switch.set(false);
@@ -1285,8 +1331,14 @@ mod tests {
         vehicle.set([77, 88]);
         water_z.set(Some(14.0));
         calls.borrow_mut().clear();
-        assert!(!b.gps.queue_teleport(2, r, (300., 400.), now + Duration::from_millis(30)));
-        assert!(b.gps.queue_teleport(1, r, (300., 400.), now + Duration::from_millis(30)));
+        assert!(
+            !b.gps
+                .queue_teleport(2, r, (300., 400.), now + Duration::from_millis(30))
+        );
+        assert!(
+            b.gps
+                .queue_teleport(1, r, (300., 400.), now + Duration::from_millis(30))
+        );
         tick(40);
         assert_eq!(snap(45)["teleport_state"], "loading");
         scene_loaded.set(true);
@@ -1315,7 +1367,10 @@ mod tests {
 
         // Disconnect cancels and unfreezes cleanly.
         calls.borrow_mut().clear();
-        assert!(b.gps.queue_teleport(1, r, (50., 50.), now + Duration::from_millis(520)));
+        assert!(
+            b.gps
+                .queue_teleport(1, r, (50., 50.), now + Duration::from_millis(520))
+        );
         tick(530);
         b.gps.disconnect(1);
         tick(540);

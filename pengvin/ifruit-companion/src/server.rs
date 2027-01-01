@@ -159,8 +159,7 @@ impl Config {
     }
 }
 
-#[derive(Deserialize)]
-#[derive(Default)]
+#[derive(Deserialize, Default)]
 struct Request {
     key: Option<String>,
     t: Option<String>,
@@ -2031,9 +2030,7 @@ async fn gps_tile_route(
     headers: HeaderMap,
     Query(q): Query<GpsTileQuery>,
 ) -> Response {
-    if header_credentials(&headers).is_none()
-        || !bridge.authorized(&headers, &Request::default())
-    {
+    if header_credentials(&headers).is_none() || !bridge.authorized(&headers, &Request::default()) {
         return rejected();
     }
     if !(-2..=5).contains(&q.z) || q.x.abs() > 256 || q.y.abs() > 256 {
@@ -2062,9 +2059,7 @@ async fn gps_icon_route(
     headers: HeaderMap,
     Query(q): Query<GpsIconQuery>,
 ) -> Response {
-    if header_credentials(&headers).is_none()
-        || !bridge.authorized(&headers, &Request::default())
-    {
+    if header_credentials(&headers).is_none() || !bridge.authorized(&headers, &Request::default()) {
         return rejected();
     }
     if q.sprite.len() != 8

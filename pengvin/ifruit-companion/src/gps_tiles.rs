@@ -115,7 +115,7 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
     let a = tile_area(id);
     let (left, top) = (a[0], a[3]);
     let mut seen = vec![(0u16, f32::MIN); WIDE * WIDE];
-    let mut colours: Vec<(Rgb, bool)> = vec![(colour(shapes::WATER, 0x2800), false)];
+    let mut colours: Vec<(Rgb, bool)> = vec![([35., 46., 63.], false)];
     let mut numbers = HashMap::new();
     for s in squares {
         let lift = if s.layer == shapes::ROADS { 0.6 } else { 0. };
@@ -146,7 +146,14 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
         for (small, col) in [(true, PATH), (false, ROAD)] {
             for r in roads.iter().filter(|r| r.small == small) {
                 let place = |p: [f32; 2]| [(p[0] - left) / fine, (top - p[1]) / fine];
-                line(&mut lines, WIDE, place(r.a), place(r.b), (r.half / fine).max(1.), col);
+                line(
+                    &mut lines,
+                    WIDE,
+                    place(r.a),
+                    place(r.b),
+                    (r.half / fine).max(1.),
+                    col,
+                );
             }
         }
     }
@@ -188,7 +195,8 @@ fn face(seen: &mut [(u16, f32)], c: [[f32; 3]; 3], n: u16) {
     if most(0) < 0. || most(1) < 0. || least(0) >= wide || least(1) >= wide {
         return;
     }
-    let turn = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[2][0] - c[0][0]);
+    let turn =
+        (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[2][0] - c[0][0]);
     if turn.abs() < 1e-6 {
         return;
     }
@@ -317,13 +325,21 @@ mod tests {
             shapes::LAND,
             267,
             0x20000,
-            Some(vec![shapes::tests::flat([-500., -500., 500., 500.], 1., 0x2805)])
+            Some(vec![shapes::tests::flat(
+                [-500., -500., 500., 500.],
+                1.,
+                0x2805
+            )])
         ));
         assert!(shapes.take(
             shapes::BUILDINGS,
             267,
             0x30000,
-            Some(vec![shapes::tests::flat([-100., -100., 100., 100.], 12., 5)])
+            Some(vec![shapes::tests::flat(
+                [-100., -100., 100., 100.],
+                12.,
+                5
+            )])
         ));
         let world = World::default();
         let sq = shapes.within(tile_area((0, 5, 0)));

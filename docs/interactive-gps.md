@@ -1,6 +1,26 @@
 # Interactive game GPS
 
-Use **GPS** on standby to put a waypoint on the game map, review the route or find a nearby destination. This works through the desktop plugin for PengVIn and stock Vodka with VISE. Use the 1.1.0 app or the matching browser client with an authenticated pairing. GPS uses the player's position in the game. It needs no Android location permission, third-party map service or extra game script.
+Use the animated **GPS / Navigation** pill on standby or at the top of the live iFruit phone to open the integrated map, put a waypoint on the game map, review the route, search nearby places or (when opted in) teleport to a point. This works through the desktop plugin for PengVIn and stock Vodka with VISE. Use the 1.1.0 app (build 87+) or the matching browser client with an authenticated pairing. GPS uses the player's position in the game. It needs no Android location permission, third-party map service or extra game script.
+
+## Integrated nav pill and animation
+
+- **Standby**: A compact **Navigation** pill sits beneath the clock/driving info (alongside the **GPS** shortcut) and shows the next turn and distance when a route is active.
+- **Live iFruit**: A slim capsule (`liveNavPill`) sits centered at `0.056` frame height between the clock and weather above Reminders. It hides automatically during Camera Pro, landscape, reverse screen sharing, calls, `managedApp`, `textInput` and `keyCapture`.
+- **Smooth morph**: Tapping either pill morphs smoothly (`280 ms`, rounded-rect `ViewOutlineProvider` clip) into the fullscreen map without sending stray touches to the in-game phone. **Done** collapses it back into the source pill.
+
+## In-game vector map tiles and BC7 blip icons
+
+With build 87 and the matching PengVIn or Vodka VISE plugin, the host reads 2D vector map geometry (`gps_shapes.rs`), the path-network road graph (`gps_world.rs`), and 64×64 BC7 blip sprites (`gps_icons.rs`) strictly from the running GTA VI `1.0.2.1` process memory and caches them locally under `<config_dir>/gps-cache/` (`shapes.bin`, `roads.bin`, `icons.bin`). **Zero copyrighted game artwork is bundled in this repository.**
+
+- Authenticated header-only endpoints `GET /api/gps/tile` (256×256 supersampled PNG tiles, dark-slate `#232E3F` for unloaded squares, nearest-first scanning around the player) and `GET /api/gps/icon` serve cached assets to paired viewers.
+- On **PengVIn**, icons are read directly from the texture pack's mapped pages (`SW_4KB_S` micro-tile layout).
+- On **Stock Vodka under Proton**, where D3D12 discards CPU staging pages after upload, `vodka_readback_bc7` safely reads missing 64×64 BC7 sprites back through Vodka's replaced `tex_bc_readback_sync_level0_q` (`base + 0x56E_1990`) in bounded batches of 6 per scan tick, resolving the redirected static TLS slot from `base + 0x97_95e8` and guarding a null TLS `gctx` with an RAII scratch buffer restored to `0` immediately on return.
+- Invalid or all-zero BC7 tiles are rejected before PNG encoding and stripped automatically on cache open so poisoned caches self-heal instead of serving transparent icons that hide fallback dots.
+- Pinch to zoom, drag to pan and tap **Recenter** to snap back to the live player chevron.
+
+## Opt-in long-press teleport
+
+Teleporting is **OFF by default**. Enable **Allow GPS long-press teleport** in Android **Setup** (`SharedPreferences("ifruit")` key `"gps_teleport"`). With the toggle enabled, holding a map point or **Nearby** row for `~450 ms` opens a confirmation popup (**Set waypoint | Cancel | Teleport**). Choosing **Teleport** invokes the safe GTA VI `1.0.2.1` streaming teleport state machine (vehicle or on-foot, water surface lift, collision checks and mandatory `STREAMING::LOAD_SCENE_STOP` / `CLEAR_FOCUS` / unfreeze cleanup — never `NEW_LOAD_SCENE_STOP`). Indoor shop blips probe the highest solid surface from above, which can place you on the building's roof.
 
 ## Plan a trip
 
@@ -163,4 +183,4 @@ For a north-up map with known bounds, the horizontal fraction is `(x - west) / (
 
 ## References
 
-The waypoint interface and icon pool layout follow [mavis140's Phone Maps](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d), GPL-3.0-or-later. [GPS HUD by garuspl](https://github.com/garuspl/gta6-gps-hud) documents the matching road route layout. [Grand Theft Companion](https://github.com/BrianJr03/GrandTheftCompanion#blips-view) inspired the nearest-first list.
+The waypoint interface, vector map geometry, road graph, tile rendering and BC7 icon pool layout follow [mavis140's Phone Maps](https://github.com/mavis140/phone-maps/tree/7a4327e7d69563645cc333d40ad65ba7ff3c8d7d), GPL-3.0-or-later. `SW_4KB_S` micro-tile block ordering follows AMD addrlib (Copyright (C) 2007–2026 Advanced Micro Devices, Inc., MIT). [GPS HUD by garuspl](https://github.com/garuspl/gta6-gps-hud) documents the matching road route layout. [Grand Theft Companion](https://github.com/BrianJr03/GrandTheftCompanion#blips-view) inspired the nearest-first list.

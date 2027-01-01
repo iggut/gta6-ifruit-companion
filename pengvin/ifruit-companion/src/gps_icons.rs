@@ -59,32 +59,69 @@ pub(super) const fn name_hash(name: &str) -> u32 {
 
 /// Parses an exact 8-character lowercase hex sprite hash.
 pub(super) fn parse_sprite_hex(s: &str) -> Option<u32> {
-    if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if s.len() != 8
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     u32::from_str_radix(s, 16).ok().filter(|&v| v != 0)
 }
 
+/// Computes the SW_4KB_S micro-tile block index for a 4×4 block at `(bx, by)`.
+fn sw4kb_block_index(bx: usize, by: usize) -> usize {
+    let bit = |v: usize, from: usize, to: usize| ((v >> from) & 1) << to;
+    // SW_4KB_S micro-tile order: y0 y1 x0 x1 y2 x2 y3 x3
+    bit(by, 0, 0)
+        | bit(by, 1, 1)
+        | bit(bx, 0, 2)
+        | bit(bx, 1, 3)
+        | bit(by, 2, 4)
+        | bit(bx, 2, 5)
+        | bit(by, 3, 6)
+        | bit(bx, 3, 7)
+}
+
+/// Returns true iff a 4 KB BC7 tile contains at least one non-zero mode byte.
+pub(super) fn tile_has_visible_bc7(tile: &[u8]) -> bool {
+    tile.len() == TILE && tile.as_chunks::<16>().0.iter().any(|b| b[0] != 0)
+}
+
+/// Packs linear 16×16 BC7 blocks into a 4 KB SW_4KB_S-swizzled cache tile.
+#[cfg(any(windows, test))]
+pub(super) fn swizzle_linear_bc7(linear: &[u8], row_pitch: usize) -> Option<Vec<u8>> {
+    let need = 15usize.checked_mul(row_pitch)?.checked_add(256)?;
+    if row_pitch < 256 || linear.len() < need {
+        return None;
+    }
+    let mut tile = vec![0u8; TILE];
+    for by in 0..16 {
+        for bx in 0..16 {
+            let src = by * row_pitch + bx * 16;
+            let dst = sw4kb_block_index(bx, by) * 16;
+            tile[dst..dst + 16].copy_from_slice(&linear[src..src + 16]);
+        }
+    }
+    Some(tile)
+}
+
 /// Decodes a 4 KB SW_4KB_S-swizzled 64×64 BC7 tile into RGBA pixels via `bcdec_rs`.
+/// Returns `None` for invalid/all-zero tiles or fully transparent results so
+/// Android never replaces its fallback dot with a blank image.
 pub(super) fn decode_swizzled_bc7(tile: &[u8]) -> Option<Vec<u8>> {
-    if tile.len() != TILE {
+    if !tile_has_visible_bc7(tile) {
         return None;
     }
     let mut rgba = vec![0u8; 64 * 64 * 4];
     let mut block_rgba = [0u8; 4 * 4 * 4];
     for by in 0..16 {
         for bx in 0..16 {
-            let bit = |v: usize, from: usize, to: usize| ((v >> from) & 1) << to;
-            // SW_4KB_S micro-tile order: y0 y1 x0 x1 y2 x2 y3 x3
-            let idx = bit(by, 0, 0)
-                | bit(by, 1, 1)
-                | bit(bx, 0, 2)
-                | bit(bx, 1, 3)
-                | bit(by, 2, 4)
-                | bit(bx, 2, 5)
-                | bit(by, 3, 6)
-                | bit(bx, 3, 7);
+            let idx = sw4kb_block_index(bx, by);
             let src = tile.get(idx * 16..idx * 16 + 16)?;
+            if src[0] == 0 {
+                continue;
+            }
             bcdec_rs::bc7(src, &mut block_rgba, 4 * 4);
             for row in 0..4 {
                 let dst = ((by * 4 + row) * 64 + bx * 4) * 4;
@@ -93,7 +130,11 @@ pub(super) fn decode_swizzled_bc7(tile: &[u8]) -> Option<Vec<u8>> {
             }
         }
     }
-    Some(rgba)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] > 0)
+        .then_some(rgba)
 }
 
 #[derive(Default)]
@@ -104,6 +145,7 @@ pub(super) struct Icons {
     order: VecDeque<u32>,
     path: Option<PathBuf>,
     dirty: bool,
+    pub revision: u64,
 }
 
 impl Icons {
@@ -119,8 +161,13 @@ impl Icons {
             {
                 for chunk in rest.as_chunks::<{ 4 + TILE }>().0.iter().take(4096) {
                     let sprite = u32_at(chunk, 0);
+                    let tile = &chunk[4..];
                     if sprite != 0 {
-                        icons.tiles.insert(sprite, chunk[4..].to_vec());
+                        if tile_has_visible_bc7(tile) {
+                            icons.tiles.insert(sprite, tile.to_vec());
+                        } else {
+                            icons.dirty = true;
+                        }
                     }
                 }
             }
@@ -128,13 +175,16 @@ impl Icons {
         icons
     }
 
-    /// Loads any missing sprite tiles from memory into the local cache.
+    /// Loads any missing sprite tiles from memory (or optional GPU readback
+    /// fallback on Vodka) into the local cache.
     pub(super) fn load(
         &mut self,
         read: Read<'_>,
         base: usize,
         wanted: impl IntoIterator<Item = u32>,
+        readback: Option<&dyn Fn(usize) -> Option<Vec<u8>>>,
     ) -> usize {
+        const MAX_READBACKS_PER_STEP: usize = 6;
         let mut missing: Vec<u32> = wanted
             .into_iter()
             .filter(|&s| s != 0 && !self.tiles.contains_key(&s))
@@ -148,16 +198,44 @@ impl Icons {
             return 0;
         };
         let mut added = 0;
+        let mut readbacks = 0usize;
         for sprite in missing {
-            if let Some(&at) = locations.get(&sprite)
+            let Some(place) = locations.get(&sprite) else {
+                continue;
+            };
+            if let Some(at) = place.page_addr
                 && let Some(tile) = many(read, at, TILE)
+                && tile_has_visible_bc7(&tile)
             {
                 self.tiles.insert(sprite, tile);
+                self.revision = self.revision.wrapping_add(1).max(1);
                 self.dirty = true;
                 added += 1;
+                continue;
+            }
+            if let Some(rb) = readback
+                && readbacks < MAX_READBACKS_PER_STEP
+            {
+                readbacks += 1;
+                if let Some(tile) = rb(place.tex_ptr)
+                    && tile_has_visible_bc7(&tile)
+                {
+                    self.tiles.insert(sprite, tile);
+                    self.revision = self.revision.wrapping_add(1).max(1);
+                    self.dirty = true;
+                    added += 1;
+                }
             }
         }
         added
+    }
+
+    pub(super) fn contains(&self, sprite: u32) -> bool {
+        self.tiles.contains_key(&sprite)
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     pub(super) fn png(&mut self, sprite: u32) -> Option<Vec<u8>> {
@@ -217,7 +295,12 @@ impl Icons {
     }
 }
 
-fn pack_places(read: Read<'_>, base: usize) -> Option<HashMap<u32, usize>> {
+struct IconPlace {
+    page_addr: Option<usize>,
+    tex_ptr: usize,
+}
+
+fn pack_places(read: Read<'_>, base: usize) -> Option<HashMap<u32, IconPlace>> {
     let p = pack(read, base)?;
     let head = bytes::<0x40>(read, p)?;
     let count = u16_at(&head, 0x28) as usize;
@@ -228,7 +311,8 @@ fn pack_places(read: Read<'_>, base: usize) -> Option<HashMap<u32, usize>> {
     let textures = many(read, u64_at(&head, 0x30), count * 8)?;
     let mut all = Vec::with_capacity(count);
     for i in 0..count {
-        let t = bytes::<0x40>(read, u64_at(&textures, i * 8))?;
+        let tex_ptr = u64_at(&textures, i * 8);
+        let t = bytes::<0x40>(read, tex_ptr)?;
         let size = (u16_at(&t, 0xc) & 0xfff) as usize * u32_at(&t, 8) as usize;
         if size == 0 || !size.is_multiple_of(TILE) || size > (1 << 24) || t[0x3f] != BC7 {
             return None;
@@ -240,26 +324,232 @@ fn pack_places(read: Read<'_>, base: usize) -> Option<HashMap<u32, usize>> {
             return None;
         }
         let icon = size == TILE && [u16_at(&t, 0x38), u16_at(&t, 0x3a)] == [64, 64];
-        all.push((size, name, hash, icon));
+        all.push((size, name, hash, icon, tex_ptr));
     }
     all.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
-    let pages = pages(read, u64_at(&head, 8), all.iter().map(|t| t.0).sum())?;
+    let page_list = pages(read, u64_at(&head, 8), all.iter().map(|t| t.0).sum());
     let mut out = HashMap::new();
     let mut from = 0;
-    for (size, _, hash, icon) in all {
+    for (size, _, hash, icon, tex_ptr) in all {
         if icon {
-            let mut offset = from;
-            for &(at, len) in &pages {
-                if offset < len {
-                    out.insert(hash, at + offset);
-                    break;
+            let mut page_addr = None;
+            if let Some(ref list) = page_list {
+                let mut offset = from;
+                for &(at, len) in list {
+                    if offset < len {
+                        page_addr = Some(at + offset);
+                        break;
+                    }
+                    offset -= len;
                 }
-                offset -= len;
             }
+            out.insert(hash, IconPlace { page_addr, tex_ptr });
         }
         from += size;
     }
     Some(out)
+}
+
+/// Resolves the title's static TLS slot byte offset inside `gs:[0x58]` by
+/// inspecting `readback_sync_inner`'s load at `base + 0x97_95e8`. Vodka zeroes
+/// `_tls_index` and rewrites `mov rax, gs:[0x58]` to `call thunk; nop4`, where
+/// the thunk computes `lea rax, [rax + index * 8]`.
+#[cfg(windows)]
+fn title_tls_byte_offset(read: Read<'_>, base: usize) -> Option<usize> {
+    const RVA_TLS_SITE: usize = 0x97_95E8;
+    const ORIG_LOAD: [u8; 9] = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00];
+    const THUNK_PREFIX: [u8; 12] = [
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x80,
+    ];
+    let site = base.checked_add(RVA_TLS_SITE)?;
+    let code = bytes::<9>(read, site)?;
+    if code == ORIG_LOAD {
+        return Some(0);
+    }
+    if code[0] != 0xE8 {
+        return None;
+    }
+    let rel = i32::from_le_bytes([code[1], code[2], code[3], code[4]]) as isize;
+    let thunk_addr = site.checked_add(5)?.wrapping_add(rel as usize);
+    let thunk = bytes::<17>(read, thunk_addr)?;
+    if thunk[..12] != THUNK_PREFIX || thunk[16] != 0xC3 {
+        return None;
+    }
+    let disp = u32_at(&thunk, 12) as usize;
+    (disp.is_multiple_of(8) && disp < 8192).then_some(disp)
+}
+
+/// Reads a single 64×64 BC7 icon back from GPU memory through Vodka's replaced
+/// `tex_bc_readback_sync_level0_q` when the title's CPU pages were discarded.
+#[cfg(windows)]
+pub(super) fn vodka_readback_bc7(
+    read: Read<'_>,
+    base: usize,
+    tex_ptr: usize,
+    call: &dyn Fn(usize, &[u64]) -> Option<u64>,
+    log_once: &dyn Fn(&str),
+) -> Option<Vec<u8>> {
+    use std::sync::Once;
+    const RVA_BC_LEVEL0: usize = 0x56E_1990;
+    const RVA_ITEM_FREE_DEST: usize = 0x1F7_9130;
+    const RVA_ITEM_FREE: usize = 0x18E_F680;
+    const RVA_XMEM_FREE: usize = 0x4D9_C130;
+    const ORIG_BC_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+    const LOADED_HANDLE_BIT: usize = 1usize << 62;
+    static LOG_FAIL: Once = Once::new();
+    static LOG_OK: Once = Once::new();
+
+    let fail = |msg: String| -> Option<Vec<u8>> {
+        LOG_FAIL.call_once(|| log_once(&msg));
+        None
+    };
+
+    let Some(entry_at) = base.checked_add(RVA_BC_LEVEL0) else {
+        return fail("GPS icon readback skipped: bc_level0 address overflow".into());
+    };
+    let Some(entry) = bytes::<6>(read, entry_at) else {
+        return fail("GPS icon readback skipped: bc_level0 unreadable".into());
+    };
+    if entry == ORIG_BC_PROLOGUE || !matches!(entry[0], 0xE9 | 0xFF | 0x48) {
+        return fail("GPS icon readback skipped: bc_level0 not replaced by Vodka".into());
+    }
+
+    let Some(tls_off) = title_tls_byte_offset(read, base) else {
+        return fail("GPS icon readback skipped: could not resolve TLS slot from 0x9795e8".into());
+    };
+    let tls_array: usize;
+    // SAFETY: reads the TEB pointer to the calling thread's TLS slot array.
+    unsafe {
+        std::arch::asm!(
+            "mov {}, gs:[0x58]",
+            out(reg) tls_array,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    let Some(tls_slot) = tls_array.checked_add(tls_off) else {
+        return fail(format!(
+            "GPS icon readback skipped: TLS slot overflow (tls_off=0x{tls_off:x})"
+        ));
+    };
+    let Some(tls_block_b) = bytes::<8>(read, tls_slot) else {
+        return fail(format!(
+            "GPS icon readback skipped: TLS slot unreadable (tls_off=0x{tls_off:x})"
+        ));
+    };
+    let tls_block = u64_at(&tls_block_b, 0);
+    if tls_block <= 0xffff {
+        return fail(format!(
+            "GPS icon readback skipped: TLS block null (tls_off=0x{tls_off:x} tls_block=0x{tls_block:x})"
+        ));
+    }
+    let Some(gctx_slot) = tls_block.checked_add(0x12A8) else {
+        return fail(format!(
+            "GPS icon readback skipped: gctx slot overflow (tls_off=0x{tls_off:x} tls_block=0x{tls_block:x})"
+        ));
+    };
+    let Some(gctx_b) = bytes::<8>(read, gctx_slot) else {
+        return fail(format!(
+            "GPS icon readback skipped: gctx unreadable (tls_off=0x{tls_off:x} tls_block=0x{tls_block:x})"
+        ));
+    };
+    let gctx = u64_at(&gctx_b, 0);
+    struct RestoreGctx {
+        slot: *mut usize,
+        _buf: Vec<u8>,
+    }
+    impl Drop for RestoreGctx {
+        fn drop(&mut self) {
+            // SAFETY: slot is this thread's writable TLS +0x12A8 pointer, originally 0;
+            // cleared before `_buf` is dropped.
+            unsafe { self.slot.write(0) };
+        }
+    }
+    let gctx_guard = if gctx == 0 {
+        // Disassembly of 0x1409795d0 / 0x140979650 / 0x1409796d0 shows copy_out=false
+        // only writes +0x121A4=1 and tests +0x0c==1 before waiting on the global fence.
+        let mut buf = vec![0u8; 0x12200];
+        // SAFETY: slot is this thread's writable TLS +0x12A8 pointer, currently null.
+        unsafe { (gctx_slot as *mut usize).write(buf.as_mut_ptr() as usize) };
+        Some(RestoreGctx {
+            slot: gctx_slot as *mut usize,
+            _buf: buf,
+        })
+    } else if gctx <= 0xffff
+        || gctx
+            .checked_add(0x121A4)
+            .and_then(|a| bytes::<1>(read, a))
+            .is_none()
+    {
+        return fail(format!(
+            "GPS icon readback skipped: gctx null or unmapped (tls_off=0x{tls_off:x} tls_block=0x{tls_block:x} gctx=0x{gctx:x})"
+        ));
+    } else {
+        None
+    };
+
+    let Some(t) = bytes::<0x50>(read, tex_ptr) else {
+        return None;
+    };
+    if u64_at(&t, 0x20) != 0 {
+        return fail(format!(
+            "GPS icon readback skipped: texture has resource object (tls_off=0x{tls_off:x} gctx=0x{gctx:x})"
+        ));
+    }
+    if (u64_at(&t, 0x18) & LOADED_HANDLE_BIT) == 0 {
+        return fail(format!(
+            "GPS icon readback skipped: texture is not a loaded handle (tls_off=0x{tls_off:x} gctx=0x{gctx:x})"
+        ));
+    }
+    if u16_at(&t, 0x38) != 64 || u16_at(&t, 0x3a) != 64 || t[0x3f] != BC7 || t[0x42] < 1 {
+        return None;
+    }
+
+    let cache_res = call(entry_at, &[tex_ptr as u64]);
+    drop(gctx_guard);
+    let cache = cache_res? as usize;
+    if cache <= 0xffff {
+        return fail("GPS icon readback: bc_level0 returned null cache".into());
+    }
+    let item = bytes::<8>(read, cache).map(|b| u64_at(&b, 0)).unwrap_or(0);
+    let mut out = None;
+    if item > 0xffff {
+        if let Some(item_hdr) = bytes::<0x58>(read, item) {
+            let src_ptr = u64_at(&item_hdr, 0x18);
+            let src_size = u32_at(&item_hdr, 0x24) as usize;
+            let layout_ptr = u64_at(&item_hdr, 0x38);
+            let (row_pitch, rows) = bytes::<48>(read, layout_ptr)
+                .map(|l| (u32_at(&l, 32) as usize, u32_at(&l, 40) as usize))
+                .unwrap_or((256, 16));
+            if rows >= 16
+                && (256..=4096).contains(&row_pitch)
+                && src_ptr > 0xffff
+                && let Some(need) = 15usize
+                    .checked_mul(row_pitch)
+                    .and_then(|v| v.checked_add(256))
+                && src_size >= need
+                && let Some(linear) = many(read, src_ptr, need)
+                && let Some(tile) = swizzle_linear_bc7(&linear, row_pitch)
+                && tile_has_visible_bc7(&tile)
+            {
+                out = Some(tile);
+            }
+        }
+        let _ = call(base + RVA_ITEM_FREE_DEST, &[item as u64]);
+        let _ = call(base + RVA_ITEM_FREE, &[item as u64]);
+    }
+    let _ = call(base + RVA_XMEM_FREE, &[cache as u64]);
+    if out.is_some() {
+        LOG_OK.call_once(|| {
+            log_once(&format!(
+                "GPS icon readback active via Vodka bc_level0 (tls_off=0x{tls_off:x} tls_block=0x{tls_block:x} gctx=0x{gctx:x})"
+            ))
+        });
+    } else {
+        fail(format!(
+            "GPS icon readback returned no visible BC7 blocks (tls_off=0x{tls_off:x} gctx=0x{gctx:x})"
+        ));
+    }
+    out
 }
 
 fn pack(read: Read<'_>, base: usize) -> Option<usize> {
@@ -269,7 +559,10 @@ fn pack(read: Read<'_>, base: usize) -> Option<usize> {
         return None;
     }
     let bucket = (PACK % u64::from(buckets)) as usize;
-    let mut next = u32_at(&bytes::<4>(read, u64_at(&store, 0x90).checked_add(bucket * 4)?)?, 0);
+    let mut next = u32_at(
+        &bytes::<4>(read, u64_at(&store, 0x90).checked_add(bucket * 4)?)?,
+        0,
+    );
     for _ in 0..64 {
         if next == u32::MAX {
             return None;
@@ -277,7 +570,8 @@ fn pack(read: Read<'_>, base: usize) -> Option<usize> {
         let entry = bytes::<16>(read, u64_at(&store, 0x80).checked_add(next as usize * 16)?)?;
         if (u64_at(&entry, 0) as u64) == PACK {
             let slot = (u32_at(&entry, 8) & 0x3f_ffff) as usize;
-            let slot_addr = u64_at(&store, 0x38).checked_add(slot * u32_at(&store, 0x40) as usize)?;
+            let slot_addr =
+                u64_at(&store, 0x38).checked_add(slot * u32_at(&store, 0x40) as usize)?;
             return Some(u64_at(&bytes::<8>(read, slot_addr)?, 0)).filter(|&p| p != 0);
         }
         next = u32_at(&entry, 12);
@@ -353,7 +647,9 @@ mod tests {
         }
         block |= 0b11 << 63;
         let mut icons = Icons::open(&file);
-        icons.tiles.insert(0x3b82b0c7, block.to_le_bytes().repeat(256));
+        icons
+            .tiles
+            .insert(0x3b82b0c7, block.to_le_bytes().repeat(256));
         icons.dirty = true;
         icons.flush();
         let mut reopened = Icons::open(&file);
@@ -362,5 +658,93 @@ mod tests {
         assert!(png.len() <= MAX_ICON_PNG_BYTES);
         assert!(reopened.png(0x12345678).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn mode6_solid_block(r: u128, g: u128, b: u128, a: u128, pbits: u128) -> [u8; 16] {
+        let mut block = 1u128 << 6;
+        for (ch, v) in [r, g, b, a].into_iter().enumerate() {
+            block |= v << (7 + ch * 14);
+            block |= v << (7 + ch * 14 + 7);
+        }
+        block |= (pbits & 0b11) << 63;
+        block.to_le_bytes()
+    }
+
+    #[test]
+    fn zero_tile_is_rejected_and_stripped_on_open() {
+        let zero = vec![0u8; TILE];
+        assert!(!tile_has_visible_bc7(&zero));
+        assert!(decode_swizzled_bc7(&zero).is_none());
+
+        let transparent_block = mode6_solid_block(127, 127, 127, 0, 0);
+        let mut transparent_tile = vec![0u8; TILE];
+        transparent_tile[..16].copy_from_slice(&transparent_block);
+        assert!(decode_swizzled_bc7(&transparent_tile).is_none());
+
+        let dir = std::env::temp_dir().join(format!("ifruit-icons-zero-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("icons.bin");
+        let valid = mode6_solid_block(127, 127, 127, 127, 0b11).repeat(256);
+        let mut icons = Icons::open(&file);
+        icons.tiles.insert(0x11111111, zero);
+        icons.tiles.insert(0x22222222, valid);
+        icons.dirty = true;
+        icons.flush();
+
+        let mut reopened = Icons::open(&file);
+        assert!(reopened.is_dirty());
+        assert!(!reopened.contains(0x11111111));
+        assert!(reopened.contains(0x22222222));
+        assert!(reopened.png(0x11111111).is_none());
+        assert!(reopened.png(0x22222222).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swizzle_linear_round_trips_corners_for_multiple_pitches() {
+        let corners = [
+            (
+                0usize,
+                0usize,
+                mode6_solid_block(127, 0, 0, 127, 0),
+                [254, 0, 0, 254],
+            ),
+            (
+                15,
+                0,
+                mode6_solid_block(0, 127, 0, 127, 0),
+                [0, 254, 0, 254],
+            ),
+            (
+                0,
+                15,
+                mode6_solid_block(0, 0, 127, 127, 0),
+                [0, 0, 254, 254],
+            ),
+            (
+                15,
+                15,
+                mode6_solid_block(127, 127, 0, 127, 0),
+                [254, 254, 0, 254],
+            ),
+        ];
+        assert!(swizzle_linear_bc7(&[0u8; 256], 256).is_none());
+        for pitch in [256usize, 512usize] {
+            let mut linear = vec![0u8; 16 * pitch];
+            for (bx, by, block, _) in corners {
+                let off = by * pitch + bx * 16;
+                linear[off..off + 16].copy_from_slice(&block);
+            }
+            let swizzled = swizzle_linear_bc7(&linear, pitch).unwrap();
+            let rgba = decode_swizzled_bc7(&swizzled).unwrap();
+            for (bx, by, _, expected) in corners {
+                let px = ((by * 4) * 64 + bx * 4) * 4;
+                assert_eq!(
+                    &rgba[px..px + 4],
+                    &expected,
+                    "pitch={pitch} corner=({bx},{by})"
+                );
+            }
+        }
     }
 }

@@ -115,8 +115,10 @@ fn ptr(b: &[u8], at: usize) -> Option<usize> {
 fn list(read: Read<'_>, at: usize, n: usize) -> Option<Vec<usize>> {
     let b = bytes(read, at, n.checked_mul(8)?)?;
     Some(
-        b.chunks_exact(8)
-            .map(|p| u64::from_le_bytes(p.try_into().unwrap_or_default()) as usize)
+        b.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|p| u64::from_le_bytes(*p) as usize)
             .collect(),
     )
 }
@@ -130,8 +132,16 @@ fn decode(points: &[u8], faces: &[u8], parts: &[u8], from: [f32; 2]) -> Option<S
     let codes = u32_at(parts, 25 * 4)? as usize;
     let count = first.checked_sub(HEAD)? / 8;
     let axis = u32_at(points, 0x6c)? as usize;
-    let origin = [f32_at(points, 0x60)?, f32_at(points, 0x64)?, f32_at(points, 0x68)?];
-    let scale = [f32_at(points, 0x70)?, f32_at(points, 0x74)?, f32_at(points, 0x78)?];
+    let origin = [
+        f32_at(points, 0x60)?,
+        f32_at(points, 0x64)?,
+        f32_at(points, 0x68)?,
+    ];
+    let scale = [
+        f32_at(points, 0x70)?,
+        f32_at(points, 0x74)?,
+        f32_at(points, 0x78)?,
+    ];
     if count == 0 || count > 0x10000 || axis > 2 || codes < first {
         return None;
     }
@@ -139,7 +149,9 @@ fn decode(points: &[u8], faces: &[u8], parts: &[u8], from: [f32; 2]) -> Option<S
     let codes = points.get(codes..codes + count * 4)?;
     let fixed = |v: f32| (v / UNIT).round().clamp(-32768., 32767.) as i16;
     let corners: Vec<Corner> = packed
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|b| {
             let a = u32::from(b[1]) | u32::from(b[2]) << 8 | u32::from(b[3]) << 16;
             let c = u32::from(b[0]) | u32::from(b[4]) << 8 | u32::from(b[5]) << 16;
@@ -173,8 +185,7 @@ fn decode(points: &[u8], faces: &[u8], parts: &[u8], from: [f32; 2]) -> Option<S
     let indices_at = faces.get(idx_start..idx_start.checked_add(indices.checked_mul(2)?)?)?;
     let begin = |i: usize| {
         if i < clusters {
-            u32_at(faces, 12 + i * 16 + 4)
-                .map(|v| ((v & 0xffff) as usize, (v >> 16) as usize))
+            u32_at(faces, 12 + i * 16 + 4).map(|v| ((v & 0xffff) as usize, (v >> 16) as usize))
         } else {
             Some((indices, n))
         }
@@ -185,11 +196,14 @@ fn decode(points: &[u8], faces: &[u8], parts: &[u8], from: [f32; 2]) -> Option<S
         if b < a {
             return None;
         }
-        for f in faces_at.get(a * 4..b * 4)?.chunks_exact(4) {
+        for f in faces_at.get(a * 4..b * 4)?.as_chunks::<4>().0 {
             let f = u32_at(f, 0)?;
             let mut c = [0u16; 3];
             for (k, slot) in c.iter_mut().enumerate() {
-                *slot = u16_at(indices_at, base.checked_add((f >> (7 * k) & 127) as usize)? * 2)?;
+                *slot = u16_at(
+                    indices_at,
+                    base.checked_add((f >> (7 * k) & 127) as usize)? * 2,
+                )?;
                 corners.get(usize::from(*slot))?;
             }
             // Drop vertical wall faces that cannot be seen from above.
@@ -227,7 +241,11 @@ fn drawable(read: Read<'_>, at: usize, from: [f32; 2], out: &mut Vec<Shape>) -> 
     let lod = bytes(read, ptr(&head, 0x50)?, 0x10)?;
     for model in list(read, ptr(&lod, 0)?, usize::from(u16_at(&lod, 8)?).min(64))? {
         let model = bytes(read, model, 0x18)?;
-        for part in list(read, ptr(&model, 8)?, usize::from(u16_at(&model, 0x10)?).min(256))? {
+        for part in list(
+            read,
+            ptr(&model, 8)?,
+            usize::from(u16_at(&model, 0x10)?).min(256),
+        )? {
             let part = bytes(read, part, 0xa0)?;
             let dwords = |b: &[u8], off: usize| {
                 Some(u32_at(b, off)? as usize)
@@ -248,7 +266,11 @@ fn drawable(read: Read<'_>, at: usize, from: [f32; 2], out: &mut Vec<Shape>) -> 
 fn gather(read: Read<'_>, dictionary: usize, index: usize) -> Option<Vec<Shape>> {
     let head = bytes(read, dictionary, 0x40)?;
     let mut out = Vec::new();
-    for item in list(read, ptr(&head, 0x30)?, usize::from(u16_at(&head, 0x28)?).min(4096))? {
+    for item in list(
+        read,
+        ptr(&head, 0x30)?,
+        usize::from(u16_at(&head, 0x28)?).min(4096),
+    )? {
         drawable(read, item, middle(index), &mut out)?;
     }
     out.retain(|s| !s.faces.is_empty());
@@ -341,7 +363,11 @@ impl Shapes {
     }
 
     fn find(&mut self, read: Read<'_>, base: usize) -> Option<()> {
-        let map = bytes(read, ptr(&bytes(read, base.checked_add(MAP)?, 8)?, 0)?, 0x140)?;
+        let map = bytes(
+            read,
+            ptr(&bytes(read, base.checked_add(MAP)?, 8)?, 0)?,
+            0x140,
+        )?;
         for bucket in 0..(u32_at(&map, 0x128)? as usize).min(64) {
             let group = bytes(read, ptr(&map, 0x130)?.checked_add(bucket * 0x310)?, 0x310)?;
             for e in (0..15).filter(|e| group[*e] < 0x80) {
@@ -370,7 +396,14 @@ impl Shapes {
     ) -> bool {
         let Some(shapes) = shapes.filter(|s| !s.is_empty()) else {
             let r = self.refused.entry((layer, index as u16)).or_default();
-            *r = (there, if r.0 == there { r.1.saturating_add(1) } else { 1 });
+            *r = (
+                there,
+                if r.0 == there {
+                    r.1.saturating_add(1)
+                } else {
+                    1
+                },
+            );
             return false;
         };
         self.insert(layer, index, shapes);
@@ -378,12 +411,31 @@ impl Shapes {
         true
     }
 
-    /// Reads at most `budget` newly available squares from memory in one pass.
-    pub(super) fn scan(&mut self, read: Read<'_>, base: usize, budget: usize) -> usize {
+    /// Reads at most `budget` newly available squares, prioritizing those nearest `center`.
+    pub(super) fn scan(
+        &mut self,
+        read: Read<'_>,
+        base: usize,
+        budget: usize,
+        center: Option<(f32, f32)>,
+    ) -> usize {
         if budget == 0 {
             return 0;
         }
-        let pending = self.look(read, base);
+        let mut pending = self.look(read, base);
+        if let Some((cx, cy)) = center {
+            pending.sort_by(|a, b| {
+                let da = {
+                    let p = place(a.1);
+                    ((p[0] + p[2]) * 0.5 - cx).hypot((p[1] + p[3]) * 0.5 - cy)
+                };
+                let db = {
+                    let p = place(b.1);
+                    ((p[0] + p[2]) * 0.5 - cx).hypot((p[1] + p[3]) * 0.5 - cy)
+                };
+                da.total_cmp(&db).then_with(|| a.0.cmp(&b.0))
+            });
+        }
         let mut added = 0;
         for (layer, index, there) in pending.into_iter().take(budget) {
             let Some(holder) = self.table(layer, index) else {
@@ -459,13 +511,20 @@ impl Shapes {
     }
 
     fn insert(&mut self, layer: u8, index: usize, shapes: Vec<Shape>) {
-        self.squares
-            .insert((layer, index as u16), Arc::new(make_square(layer, index, shapes)));
+        self.squares.insert(
+            (layer, index as u16),
+            Arc::new(make_square(layer, index, shapes)),
+        );
         self.revision = self.revision.wrapping_add(1).max(1);
     }
 }
 
-pub(super) fn fetch(read: Read<'_>, holder: usize, there: usize, index: usize) -> Option<Vec<Shape>> {
+pub(super) fn fetch(
+    read: Read<'_>,
+    holder: usize,
+    there: usize,
+    index: usize,
+) -> Option<Vec<Shape>> {
     let shapes = gather(read, there, index)?;
     (ptr(&bytes(read, holder, 8)?, 0) == Some(there)).then_some(shapes)
 }
@@ -496,7 +555,9 @@ fn unpack(mut b: &[u8]) -> Option<Vec<Shape>> {
         let faces = b.get(c_end..f_end)?;
         let v = |s: &[u8], i: usize| u16::from_le_bytes([s[i * 2], s[i * 2 + 1]]);
         let corners: Vec<Corner> = corners
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .map(|c| Corner {
                 x: v(c, 0) as i16,
                 y: v(c, 1) as i16,
@@ -504,7 +565,9 @@ fn unpack(mut b: &[u8]) -> Option<Vec<Shape>> {
             })
             .collect();
         let faces: Vec<_> = faces
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|f| ([v(f, 0), v(f, 1), v(f, 2)], v(f, 3)))
             .collect();
         if faces
@@ -549,7 +612,12 @@ pub(super) mod tests {
             points[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
         points[0x6c] = axis as u8;
-        for (a, c, d) in [(0u32, 0u32, 0u32), (70_000, 0, 0), (0, 80_000, 0), (0, 0, 900)] {
+        for (a, c, d) in [
+            (0u32, 0u32, 0u32),
+            (70_000, 0, 0),
+            (0, 80_000, 0),
+            (0, 0, 900),
+        ] {
             let (a, c, d) = (a.to_le_bytes(), c.to_le_bytes(), d.to_le_bytes());
             points.extend([c[0], a[0], a[1], a[2], c[1], c[2], d[0], d[1]]);
         }
@@ -589,8 +657,22 @@ pub(super) mod tests {
         let (p, f, o) = packed(2);
         let s = decode(&p, &f, &o, [100., 200.]).unwrap();
         assert_eq!(s.faces, [([0, 1, 2], 0x2805)]);
-        assert_eq!(s.corners[1], Corner { x: 70 * 16, y: 0, z: 80 });
-        assert_eq!(s.corners[2], Corner { x: 0, y: 80 * 16, z: 80 });
+        assert_eq!(
+            s.corners[1],
+            Corner {
+                x: 70 * 16,
+                y: 0,
+                z: 80
+            }
+        );
+        assert_eq!(
+            s.corners[2],
+            Corner {
+                x: 0,
+                y: 80 * 16,
+                z: 80
+            }
+        );
         let (p, f, o) = packed(1);
         let s = decode(&p, &f, &o, [200., 5.]).unwrap();
         assert!(s.corners.is_empty());
@@ -605,7 +687,12 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(&dir);
         let file = dir.join("shapes.bin");
         let mut shapes = Shapes::open(&file);
-        assert!(shapes.take(LAND, 267, 0x10000, Some(vec![flat([-10., -10., 10., 10.], 2., 0x2805)])));
+        assert!(shapes.take(
+            LAND,
+            267,
+            0x10000,
+            Some(vec![flat([-10., -10., 10., 10.], 2., 0x2805)])
+        ));
         shapes.flush();
         let reopened = Shapes::open(&file);
         assert!(reopened.has(LAND, 267));
