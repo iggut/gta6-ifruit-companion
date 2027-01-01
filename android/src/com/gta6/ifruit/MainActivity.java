@@ -66,6 +66,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private View sharePanel;
     private Wallpaper standbyWallpaper;
     private GalleryOverlay galleryOverlay;
+    private ControlCentre centre;
     private GpsOverlay gpsOverlay;
     private final Runnable hideCaptureToast = this::hideToast;
     private StandbyNotices notices;
@@ -283,6 +284,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         notices = new StandbyNotices(standby, audio, promptSender, noticeState, gpsOverlay, origin -> {
             if (sleeping && !editing && hasWindowFocus() && !galleryOverlay.isOpen()) beginViewing(origin);
         });
+        centre = new ControlCentre(this, standby, notices, prefs,
+                () -> resumed && !editing && standby.isShown() && !notices.prompting()
+                        && !galleryOverlay.isOpen() && !gpsOverlay.isOpen(),
+                () -> {
+                    hapticsEnabled = Config.hapticsEnabled(this);
+                    notices.setFeedback(hapticsEnabled);
+                    audio.enable(Config.soundsEnabled(this));
+                });
         liveNotice = new LiveNotice(getWindow().getDecorView(), noticeState);
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
@@ -595,6 +604,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 fingerDown = false;
                 break;
         }
+        if (centre != null && centre.pull(event)) {
+            event.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(event);
+            event.setAction(MotionEvent.ACTION_UP);
+            findViewById(R.id.standbyCentre).performClick();
+            return true;
+        }
         return super.dispatchTouchEvent(event);
     }
 
@@ -694,6 +710,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        centre.resume();
         showDraftNotice();
         callAccess();
         HandsetService.foreground = true;
@@ -708,6 +725,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onPause() {
+        centre.pause();
         notices.background();
         resumed = false;
         notices.alerts.stop();
@@ -762,7 +780,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         if (cameraMode && cameraTools.restore()) return;
-        if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.close();
+        if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.back();
         else if (controls.getVisibility() == View.VISIBLE) closeControls();
         else if (editing && Config.configured(this)) {
             pairingAttempt++;

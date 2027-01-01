@@ -11,16 +11,30 @@
         <com.gta6.ifruit.Wallpaper android:id="@+id/standbyWallpaper" style="@style/Full"/>
         <LinearLayout android:id="@+id/standbyColumn" style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
             android:paddingHorizontal="26dp" android:paddingVertical="24dp">
-            <TextView android:id="@+id/standbyBrand" style="@style/FruitHeadline" android:text="iFruit"
+            <LinearLayout android:id="@+id/standbyTop" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:gravity="center_vertical" android:layoutDirection="ltr">
+                <TextView android:id="@+id/standbyBattery" style="@style/FruitHeadline"
+                    android:layout_width="0dp" android:layout_weight="1" android:maxLines="1"
+                    android:minHeight="48dp" android:gravity="center_vertical|start" android:textSize="15sp"/>
+                <TextView android:id="@+id/standbyBrand" style="@style/FruitHeadline" android:text="iFruit"
                 android:background="@drawable/standby_glass" android:minHeight="@dimen/touchHeight"
                 android:paddingHorizontal="20dp" android:drawablePadding="9dp" android:maxLines="1"
                 android:ellipsize="end" android:gravity="center" android:focusable="true" android:saveEnabled="false"/>
+                <FrameLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp">
+                    <ImageButton android:id="@+id/standbyCentre" android:layout_width="48dp"
+                        android:layout_height="48dp" android:layout_gravity="end" android:background="@drawable/standby_glass"
+                        android:src="@drawable/centre_controls" android:contentDescription="Control Centre"/>
+                </FrameLayout>
+            </LinearLayout>
             <Space android:id="@+id/standbySpacer" android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.55"/>
             <TextClock android:id="@+id/standbyDate" style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
                 android:textSize="19sp" android:maxLines="1" android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"/>
             <TextClock android:id="@+id/standbyClock" style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
                 android:textSize="90sp" android:includeFontPadding="false" android:letterSpacing="-0.06" android:maxLines="1"
                 android:fontFamily="sans-serif-medium"/>
+            <TextView android:id="@+id/standbyShortcut" style="@style/FruitHeadline"
+                android:layout_marginTop="8dp" android:minHeight="48dp" android:paddingHorizontal="20dp"
+                android:gravity="center" android:background="@drawable/standby_glass" android:visibility="gone"/>
             <LinearLayout android:id="@+id/standbyRoute" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:gravity="center_horizontal"
                 android:layout_marginTop="10dp" android:orientation="vertical">

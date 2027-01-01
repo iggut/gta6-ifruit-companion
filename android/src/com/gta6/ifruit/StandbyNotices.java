@@ -74,7 +74,7 @@ final class StandbyNotices implements WsClient.Listener {
         icon = standby.findViewById(R.id.noticeIcon);
         date = standby.findViewById(R.id.standbyDate);
         clock = standby.findViewById(R.id.standbyClock);
-        brand = standby.findViewById(R.id.standbyBrand);
+        brand = standby.findViewById(R.id.standbyTop);
         // The foreground window can be shorter than screenHeightDp after a
         // resize. Re-evaluate against its actual bounds once layout settles.
         column.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -214,6 +214,9 @@ final class StandbyNotices implements WsClient.Listener {
     boolean owns(WsClient owner) { return socket == owner; }
 
     boolean hasCall() { return prompts.hasCall(); }
+    boolean linked() { return socket != null && socket.isOpen(); }
+    boolean prompting() { return prompts.visible(); }
+    void setFeedback(boolean enabled) { haptics = enabled; }
 
     void yieldedVideo(PhoneSession.Origin previous) {
         returnOrigin = previous == PhoneSession.Origin.GAME ? previous : PhoneSession.Origin.CALL_RETURN;

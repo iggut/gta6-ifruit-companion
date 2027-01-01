@@ -117,6 +117,11 @@ public final class DriveDashboard extends LinearLayout {
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
     }
 
+    void refreshUnits() {
+        miles = prefs.getBoolean("drive_miles", false);
+        render(current);
+    }
+
     boolean present() { return current != null; }
 
     boolean update(Handset.Drive reading) {

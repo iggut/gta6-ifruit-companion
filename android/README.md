@@ -227,3 +227,9 @@ Review the proposed address on the phone and tap **Save and connect**. Values su
 Tap a GPS destination and choose **Save** to assign Home, Garage, Work or one of three favourites on this handset. Saving does not move the game pin. Search for a saved name, a place or “mission” to find available game markers. Select a result and confirm **Set pin**. Following adapts to speed until you zoom manually. Recenter to resume. ETA uses road distance and current speed with a 12 m/s estimate below 3 m/s. It uses the handset clock and does not predict traffic.
 
 In Camera Pro, tap the picture to meter brightness and drag the gold slider. **± EV** freezes a local preview with exposure and Natural, Warm, Cool and Mono controls. **Save copy** writes the adjusted 512 × 512 frame to Pictures/iFruit. **Done** keeps the look in the viewfinder and **Reset** clears it. The game shutter and video recorder still receive the original image. Metering works on the displayed pixels and does not change game focus.
+
+### Photos and standby controls in 1.1.0 (100)
+
+Open Gallery and tap the album name to switch between Snapmatic on the PC and **On iFruit** for JPEGs this installation saved in Pictures/iFruit. Tap a heart to mark a favourite, then use the filter beside the album name. Swipe or double-tap a photo to browse or zoom. Rotate, Crop (centred square), and Mono affect the preview. Reset undoes all three. Save copy keeps the original intact. Edited copies use the decoded preview resolution. Share saves a copy before Android asks where to send it. The wallpaper action always uses the original.
+
+Tap the top-right sliders, pull down from the upper right of standby or hold the clock to open Control Centre. Cycle Clock or Shortcut to personalise standby. Auto restores system-controlled brightness for the app window. Sound, haptic, stabilisation and distance settings are shared with the other iFruit controls. Screen sharing still uses the regular confirmation flow.

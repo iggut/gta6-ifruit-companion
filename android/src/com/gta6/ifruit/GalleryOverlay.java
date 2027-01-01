@@ -61,7 +61,42 @@ final class GalleryOverlay {
     private float swipeStartX;
     private long lastTapMs;
     private ScaleGestureDetector scaleDetector;
-    private boolean open;
+    private boolean open, local, favourites, crop, mono, saving;
+    private int generation, turns;
+    private Bitmap source, edited;
+    private Button album, filter;
+    private android.widget.ImageButton heart;
+    private final Button[] editTools = new Button[4];
+    private TextView caption;
+    private static final int GOLD = 0xffffd344;
+    private final List<CompanionClient.PhotoItem> library = new ArrayList<>();
+
+    private String key(CompanionClient.PhotoItem item) {
+        return item.name + "_" + item.modifiedMs + "_" + item.size;
+    }
+
+    private boolean favourite(CompanionClient.PhotoItem item) {
+        return activity.getSharedPreferences("gallery_hearts", 0).getBoolean(key(item), false);
+    }
+
+    private void refresh() {
+        items.clear();
+        for (CompanionClient.PhotoItem item : library)
+            if (!favourites || favourite(item)) items.add(item);
+        adapter.notifyDataSetChanged();
+        statusLabel.setText(items.size() == 1 ? "1 photo" : items.size() + " photos");
+        filter.setText(favourites ? "♥ Favourites" : "All photos");
+    }
+
+    void back() {
+        if (viewer != null && viewer.isShown()) {
+            generation++;
+            viewer.setVisibility(View.GONE);
+            source = edited = null;
+            fullImage.setImageDrawable(null);
+            refresh();
+        } else close();
+    }
 
     GalleryOverlay(Activity activity, Callbacks callbacks) {
         this.activity = activity;
@@ -92,6 +127,9 @@ final class GalleryOverlay {
         if (viewer != null) viewer.setVisibility(View.GONE);
         if (root != null) root.setVisibility(View.GONE);
         open = false;
+        generation++;
+        source = edited = null;
+        if (fullImage != null) fullImage.setImageDrawable(null);
     }
 
     void destroy() {
@@ -117,7 +155,7 @@ final class GalleryOverlay {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(activity);
-        title.setText("Snapmatic Gallery");
+        title.setText("Photos");
         title.setTextColor(Color.WHITE);
         title.setTextSize(19);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -127,6 +165,7 @@ final class GalleryOverlay {
         header.addView(statusLabel);
         Button closeBtn = new Button(activity);
         closeBtn.setText("×");
+        closeBtn.setContentDescription("Close photos");
         closeBtn.setTextColor(Color.WHITE);
         closeBtn.setTextSize(22);
         closeBtn.setBackgroundColor(Color.TRANSPARENT);
@@ -134,6 +173,15 @@ final class GalleryOverlay {
         header.addView(closeBtn, new LinearLayout.LayoutParams(Math.round(48 * d), Math.round(48 * d)));
         listCol.addView(header);
 
+        LinearLayout albums = new LinearLayout(activity);
+        album = actionButton("Snapmatic", v -> new android.app.AlertDialog.Builder(activity)
+                .setTitle("Photo library").setItems(new String[]{"Snapmatic · PC", "On iFruit · Phone"},
+                        (dialog, index) -> { local = index == 1; open(client); })
+                .setNegativeButton("Cancel", null).show());
+        filter = actionButton("All photos", v -> { favourites = !favourites; refresh(); });
+        albums.addView(album);
+        albums.addView(filter);
+        listCol.addView(albums);
         GridView grid = new GridView(activity);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(Math.round(6 * d));
@@ -149,19 +197,23 @@ final class GalleryOverlay {
                 iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 iv.setBackgroundColor(0xFF1C1A2C);
                 CompanionClient.PhotoItem item = items.get(position);
-                iv.setTag(item.name);
-                Bitmap cached = thumbCache.get(item.name);
+                String id = key(item);
+                iv.setContentDescription(item.name + (favourite(item) ? ", favourite" : ""));
+                iv.setClipToOutline(true);
+                iv.setBackgroundResource(R.drawable.button);
+                iv.setTag(id);
+                Bitmap cached = thumbCache.get(key(item));
                 iv.setImageBitmap(cached);
                 if (cached == null && client != null) {
                     CompanionClient activeClient = client;
                     loader.execute(() -> {
                         try {
-                            byte[] data = activeClient.galleryPhoto(item.name);
+                            byte[] data = GalleryCopies.read(activity.getContentResolver(), activeClient, item);
                             Bitmap bm = decodeSampled(data, 360);
                             if (bm == null) return;
-                            thumbCache.put(item.name, bm);
+                            thumbCache.put(id, bm);
                             main.post(() -> {
-                                if (item.name.equals(iv.getTag())) iv.setImageBitmap(bm);
+                                if (id.equals(iv.getTag())) iv.setImageBitmap(bm);
                             });
                         } catch (Exception ignored) {}
                     });
@@ -176,29 +228,42 @@ final class GalleryOverlay {
 
         // Fullscreen photo viewer overlay
         viewer = new FrameLayout(activity);
-        viewer.setBackgroundColor(0xFA05050C);
+        viewer.setBackgroundColor(Color.BLACK);
         viewer.setClickable(true);
         viewer.setVisibility(View.GONE);
 
         LinearLayout vCol = new LinearLayout(activity);
         vCol.setOrientation(LinearLayout.VERTICAL);
-        vCol.setPadding(pad, pad, pad, pad);
+        vCol.setPadding(0, pad, 0, pad);
 
         LinearLayout vHead = new LinearLayout(activity);
         vHead.setOrientation(LinearLayout.HORIZONTAL);
         vHead.setGravity(Gravity.CENTER_VERTICAL);
-        viewerTitle = new TextView(activity);
-        viewerTitle.setTextColor(Color.WHITE);
-        viewerTitle.setTextSize(15);
-        vHead.addView(viewerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button vClose = new Button(activity);
-        vClose.setText("×");
-        vClose.setTextColor(Color.WHITE);
-        vClose.setTextSize(22);
-        vClose.setBackgroundColor(Color.TRANSPARENT);
-        vClose.setOnClickListener(v -> viewer.setVisibility(View.GONE));
-        vHead.addView(vClose, new LinearLayout.LayoutParams(Math.round(48 * d), Math.round(48 * d)));
+        vHead.setPadding(pad,0,pad,0);
+        icon(vHead, R.drawable.photo_back, "Back to photos", v -> back());
+        viewerTitle = new TextView(activity,null,0,R.style.FruitHeadline);
+        viewerTitle.setGravity(Gravity.CENTER);
+        viewerTitle.setMaxLines(1);
+        vHead.addView(viewerTitle, new LinearLayout.LayoutParams(0,-2,1));
+        icon(vHead, R.drawable.photo_more, "Photo options", v -> options());
         vCol.addView(vHead);
+        LinearLayout navRow = new LinearLayout(activity);
+        navRow.setGravity(Gravity.CENTER_VERTICAL);
+        navRow.setPadding(pad,0,pad,0);
+        icon(navRow, R.drawable.photo_share, "Share", v -> saveCurrentPhoto(true));
+        heart = icon(navRow, R.drawable.photo_heart, "Add favourite", v -> {
+            CompanionClient.PhotoItem item = items.get(currentIndex);
+            boolean enabled = !favourite(item);
+            activity.getSharedPreferences("gallery_hearts",0).edit().putBoolean(key(item),enabled).apply();
+            updateHeart(item);
+        });
+        View spacer = new View(activity);
+        navRow.addView(spacer,new LinearLayout.LayoutParams(0,1,1));
+        Button save = actionButton("Save copy", v -> saveCurrentPhoto(false));
+        save.setBackgroundResource(R.drawable.cam_pill);
+        save.getBackground().mutate().setTint(GOLD);
+        save.setTextColor(Color.BLACK);
+        navRow.addView(save,new LinearLayout.LayoutParams(Math.round(110*d),Math.round(42*d)));
 
         fullImage = new ImageView(activity);
         fullImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -230,27 +295,35 @@ final class GalleryOverlay {
         });
         vCol.addView(fullImage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout navRow = new LinearLayout(activity);
-        navRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button prev = actionButton("Prev", v -> showViewer(currentIndex - 1));
-        Button next = actionButton("Next", v -> showViewer(currentIndex + 1));
-        Button save = actionButton("Save", v -> saveCurrentPhoto());
-        navRow.addView(prev, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        navRow.addView(next, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        navRow.addView(save, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout strip = new LinearLayout(activity);
+        strip.setGravity(Gravity.CENTER);
+        icon(strip,R.drawable.photo_back,"Previous photo",v -> showViewer(currentIndex-1));
+        caption = new TextView(activity,null,0,R.style.Hint);
+        caption.setGravity(Gravity.CENTER);
+        caption.setTextSize(13);
+        strip.addView(caption,new LinearLayout.LayoutParams(Math.round(160*d),-2));
+        icon(strip,R.drawable.photo_next,"Next photo",v -> showViewer(currentIndex+1));
+        vCol.addView(strip);
+        LinearLayout tools = new LinearLayout(activity);
+        tools.setBackgroundResource(R.drawable.cam_pill);
+        tools.setGravity(Gravity.CENTER);
+        String[] names = {"Rotate","Crop","Mono","Reset"};
+        int[] glyphs = {R.drawable.photo_rotate,R.drawable.photo_crop,R.drawable.photo_mono,R.drawable.photo_reset};
+        for (int i=0; i<names.length; i++) {
+            final int command = i;
+            Button b = actionButton(names[i], v -> edit(command));
+            b.setBackground(null);
+            b.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+            b.setTextSize(12);
+            b.setCompoundDrawablesWithIntrinsicBounds(0,glyphs[i],0,0);
+            b.setCompoundDrawablePadding(Math.round(4*d));
+            tools.addView(b);
+            editTools[i] = b;
+        }
+        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, Math.round(68*d));
+        bar.setMargins(pad,0,pad,pad);
+        vCol.addView(tools,bar);
         vCol.addView(navRow);
-
-        LinearLayout wallRow = new LinearLayout(activity);
-        wallRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button setWall = actionButton("Set Wallpaper", v -> setCurrentWallpaper());
-        Button resetWall = actionButton("Reset Wallpaper", v -> {
-            clearCachedWallpaper(activity);
-            callbacks.onWallpaperChanged(null, "");
-            Toast.makeText(activity, "Wallpaper reset", Toast.LENGTH_SHORT).show();
-        });
-        wallRow.addView(setWall, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        wallRow.addView(resetWall, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        vCol.addView(wallRow);
 
         viewer.addView(vCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(viewer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -259,11 +332,57 @@ final class GalleryOverlay {
         decor.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    private android.widget.ImageButton icon(LinearLayout parent, int glyph, String name, View.OnClickListener click) {
+        android.widget.ImageButton button = new android.widget.ImageButton(activity);
+        button.setBackground(null);
+        button.setImageResource(glyph);
+        button.setContentDescription(name);
+        button.setTooltipText(name);
+        button.setOnClickListener(click);
+        StandbyDock.tactile(button);
+        int side = Math.round(48*activity.getResources().getDisplayMetrics().density);
+        parent.addView(button,new LinearLayout.LayoutParams(side,side));
+        return button;
+    }
+
+    private void options() {
+        new android.app.AlertDialog.Builder(activity).setTitle("Wallpaper")
+                .setItems(new String[]{"Use original photo", "Restore default"}, (dialog, choice) -> {
+                    if (choice == 0) setCurrentWallpaper();
+                    else {
+                        clearCachedWallpaper(activity);
+                        callbacks.onWallpaperChanged(null, "");
+                        Toast.makeText(activity, "Wallpaper reset", Toast.LENGTH_SHORT).show();
+                    }
+                }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void updateTools() {
+        boolean[] active = {turns != 0, crop, mono, false};
+        for (int i=0; i<editTools.length; i++) {
+            int color = active[i] ? GOLD : Color.WHITE;
+            editTools[i].setTextColor(color);
+            editTools[i].setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(color));
+            editTools[i].setSelected(active[i]);
+        }
+    }
+
     private Button actionButton(String label, View.OnClickListener click) {
-        Button b = new Button(activity);
+        Button b = new Button(activity, null, 0, R.style.FruitAction);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        int gap = Math.round(3*activity.getResources().getDisplayMetrics().density);
+        lp.setMargins(gap,gap,gap,gap);
+        b.setLayoutParams(lp);
+        b.setMinWidth(0);
+        b.setPadding(2,0,2,0);
+        b.setTextSize(14);
+        b.setBackgroundResource(R.drawable.button);
+        StandbyDock.tactile(b);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
+        b.setMaxLines(1);
+        b.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         b.setOnClickListener(click);
         return b;
     }
@@ -279,22 +398,28 @@ final class GalleryOverlay {
         ensureViews();
         client = activeClient;
         open = true;
+        int request = ++generation;
+        boolean phone = local;
+        library.clear();
+        thumbCache.evictAll();
+        refresh();
+        album.setText(phone ? "On iFruit ▾" : "Snapmatic ▾");
         viewer.setVisibility(View.GONE);
         root.setVisibility(View.VISIBLE);
         statusLabel.setText("Loading…");
         loader.execute(() -> {
             try {
-                List<CompanionClient.PhotoItem> list = activeClient.gallery();
+                List<CompanionClient.PhotoItem> list = phone
+                        ? GalleryCopies.list(activity.getContentResolver(), activity.getPackageName())
+                        : activeClient.gallery();
                 main.post(() -> {
-                    if (!open) return;
-                    items.clear();
-                    items.addAll(list);
-                    adapter.notifyDataSetChanged();
-                    statusLabel.setText(list.isEmpty() ? "No photos yet" : list.size() + " photos");
+                    if (!open || request != generation) return;
+                    library.addAll(list);
+                    refresh();
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    if (open) statusLabel.setText("Gallery unavailable");
+                    if (open && request == generation) statusLabel.setText("Gallery unavailable");
                 });
             }
         });
@@ -304,19 +429,30 @@ final class GalleryOverlay {
         if (items.isEmpty() || client == null) return;
         currentIndex = (index + items.size()) % items.size();
         CompanionClient.PhotoItem item = items.get(currentIndex);
-        viewerTitle.setText(item.name);
+        final int request = ++generation;
+        source = edited = null;
+        crop = mono = false;
+        turns = 0;
+        updateHeart(item);
+        viewerTitle.setText((local ? "On iFruit" : "Snapmatic") + "  ·  " + (currentIndex+1) + " of " + items.size());
+        caption.setText("Loading…");
+        updateTools();
         setZoom(1f);
-        fullImage.setImageBitmap(thumbCache.get(item.name));
+        fullImage.setImageBitmap(thumbCache.get(key(item)));
         viewer.setVisibility(View.VISIBLE);
+        fullImage.setAlpha(.45f);
+        fullImage.animate().alpha(1f).setDuration(220).start();
         CompanionClient activeClient = client;
         loader.execute(() -> {
             try {
-                byte[] data = activeClient.galleryPhoto(item.name);
+                byte[] data = GalleryCopies.read(activity.getContentResolver(), activeClient, item);
                 Bitmap bm = decodeSampled(data, 1600);
                 if (bm == null) return;
                 main.post(() -> {
-                    if (open && currentIndex >= 0 && currentIndex < items.size()
+                    if (open && viewer.isShown() && generation == request && currentIndex >= 0 && currentIndex < items.size()
                             && items.get(currentIndex).name.equals(item.name)) {
+                        source = edited = bm;
+                        caption.setText(bm.getWidth() + " × " + bm.getHeight());
                         fullImage.setImageBitmap(bm);
                     }
                 });
@@ -324,28 +460,83 @@ final class GalleryOverlay {
         });
     }
 
-    private void saveCurrentPhoto() {
-        if (currentIndex < 0 || currentIndex >= items.size() || client == null) return;
+    private void updateHeart(CompanionClient.PhotoItem item) {
+        heart.setColorFilter(favourite(item) ? 0xffff4167 : Color.WHITE);
+        heart.setContentDescription(favourite(item) ? "Remove favourite" : "Add favourite");
+    }
+
+    private void edit(int command) {
+        if (source == null) return;
+        if (command == 0) turns = (turns + 1) % 4;
+        if (command == 1) crop = !crop;
+        if (command == 2) mono = !mono;
+        if (command == 3) { turns = 0; crop = mono = false; }
+        setZoom(1);
+        int request = ++generation;
+        Bitmap input = source;
+        int rotation = turns;
+        boolean square = crop, grey = mono;
+        edited = null;
+        loader.execute(() -> {
+            Bitmap result = GalleryCopies.render(input, rotation, square, grey);
+            main.post(() -> {
+                if (generation != request || !open || !viewer.isShown()) return;
+                edited = result;
+                displayEdit();
+            });
+        });
+    }
+
+    private void displayEdit() {
+        fullImage.setImageBitmap(edited);
+        fullImage.setAlpha(.65f);
+        fullImage.animate().alpha(1f).setDuration(170).start();
+        updateTools();
+        caption.setText((edited == source ? "" : "Edited · ") +
+                edited.getWidth() + " × " + edited.getHeight());
+    }
+
+    private void saveCurrentPhoto(boolean share) {
+        if (saving || edited == null) {
+            Toast.makeText(activity,"Please wait for the photo",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (share) {
+            new android.app.AlertDialog.Builder(activity).setTitle("Save and share a copy?")
+                    .setMessage("A JPEG will be saved in Pictures/iFruit before you choose where to share it.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Continue", (d,w) -> export(true)).show();
+        } else export(false);
+    }
+
+    private void export(boolean share) {
+        if (!open || saving || edited == null) return;
+        saving = true;
+        int request = generation;
+        Bitmap copy = edited;
+        boolean original = copy == source;
         CompanionClient.PhotoItem item = items.get(currentIndex);
         CompanionClient activeClient = client;
         loader.execute(() -> {
             try {
-                byte[] data = activeClient.galleryPhoto(item.name);
-                ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Images.Media.DISPLAY_NAME, "iFruit_" + item.name + ".jpg");
-                cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-                if (Build.VERSION.SDK_INT >= 29) {
-                    cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/iFruit");
-                }
-                Uri uri = activity.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
-                if (uri == null) throw new IllegalStateException("MediaStore insert failed");
-                try (OutputStream out = activity.getContentResolver().openOutputStream(uri)) {
-                    if (out == null) throw new IllegalStateException("No output stream");
-                    out.write(data);
-                }
-                main.post(() -> Toast.makeText(activity, "Saved to Pictures/iFruit", Toast.LENGTH_SHORT).show());
+                byte[] data = original ? GalleryCopies.read(activity.getContentResolver(), activeClient, item) : null;
+                Uri uri = GalleryCopies.save(activity.getContentResolver(),copy,data);
+                main.post(() -> {
+                    saving = false;
+                    if (!open || request != generation || !activity.hasWindowFocus()) return;
+                    Toast.makeText(activity,"Saved to Pictures/iFruit",Toast.LENGTH_SHORT).show();
+                    if (share) {
+                        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("image/jpeg").putExtra(android.content.Intent.EXTRA_STREAM,uri)
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        activity.startActivity(android.content.Intent.createChooser(intent,"Share photo"));
+                    }
+                });
             } catch (Exception e) {
-                main.post(() -> Toast.makeText(activity, "Could not save photo", Toast.LENGTH_SHORT).show());
+                main.post(() -> {
+                    saving = false;
+                    if (open) Toast.makeText(activity,"Could not save photo",Toast.LENGTH_SHORT).show();
+                });
             }
         });
     }
@@ -356,7 +547,7 @@ final class GalleryOverlay {
         CompanionClient activeClient = client;
         loader.execute(() -> {
             try {
-                byte[] data = activeClient.galleryPhoto(item.name);
+                byte[] data = GalleryCopies.read(activity.getContentResolver(), activeClient, item);
                 File dst = new File(activity.getFilesDir(), WALLPAPER_FILE);
                 try (FileOutputStream out = new FileOutputStream(dst)) {
                     out.write(data);
