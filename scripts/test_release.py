@@ -56,6 +56,15 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "phonekit/adapter.py"):
             release.verify_phonekit(list(files), files.__getitem__)
 
+    def test_pengvin_gallery_matches_archive_and_readme(self):
+        with contextlib.chdir(release.ROOT):
+            payload = {p.relative_to(release.MOD).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in (release.MOD / "images").rglob("*.jpg")}
+            release.verify_pengvin_gallery(payload)
+            payload.pop(next(iter(payload)))
+            with self.assertRaisesRegex(SystemExit, "screenshot payload"):
+                release.verify_pengvin_gallery(payload)
+
     def test_version_bump_is_idempotent(self):
         code = release.versions()
         with patch.object(release, "VERSION", "1000.20.30"):

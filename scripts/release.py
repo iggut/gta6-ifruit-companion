@@ -179,6 +179,21 @@ def verify_phonekit(names, read):
                 f"Missing, duplicate or stale {name}")
 
 
+def verify_pengvin_gallery(payload):
+    """The launcher shows six sorted gallery images and up to 16 in the README."""
+    folder = MOD / "images"
+    gallery = sorted(folder.glob("*.jpg"))
+    tour = sorted((folder / "tour").glob("*.jpg"))
+    require(len(gallery) == 6, "Expected six PengVIn gallery thumbnails")
+    links = re.findall(r'<img src="(images/tour/[^"]+)"', (MOD / "README.md").read_text())
+    require(0 < len(links) <= 16 and sorted(links) == [p.relative_to(MOD).as_posix() for p in tour],
+            "Incorrect PengVIn README screenshot links")
+    expected = {p.relative_to(MOD).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in gallery + tour}
+    require({n: h for n, h in payload.items() if n.startswith("images/")} == expected,
+            "Incorrect PengVIn screenshot payload")
+
+
 def verify_pengvin():
     with tarfile.open(OUT / LINUX) as tar:
         payload = {}
@@ -192,6 +207,7 @@ def verify_pengvin():
             require(member.isfile() and name not in payload, f"Unexpected archive member {name}")
             payload[name] = hashlib.sha256(tar.extractfile(member).read()).hexdigest()
         verify_phonekit(list(payload), lambda name: tar.extractfile("ifruit-companion/" + name).read())
+        verify_pengvin_gallery(payload)
         payload.pop("files.sha256", None)
         inventory = "".join(f"{payload[n]}  {n}\n" for n in sorted(payload))
         require(tar.extractfile("ifruit-companion/files.sha256").read() == inventory.encode(),

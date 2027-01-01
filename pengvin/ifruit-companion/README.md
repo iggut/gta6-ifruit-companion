@@ -474,3 +474,67 @@ Notes for anyone scripting the title:
 - Licensed under the **GNU General Public License v3.0 or later** (`LICENSE`).
 - Positional phone touch (`src/phone_touch.rs`) was ported to PengVIn's native mod ABI from **`jf-pc-native-controls`** by **`jfmmm`** (GPL-3.0-or-later, `crates/larp-hle/src/mouselook/phone.rs`, commit `d0c78797`).
 - Vendors the `pengvin-mod` ABI crate from **PengVIn** revision `96397a9f6cb8` (GPL-3.0-or-later).
+
+## Offline screenshot tour
+
+The six gallery thumbnails above show standby, a GPS destination, driving guidance, Camera Pro, photo editing and a connected call. Open a picture and use the arrow keys to browse. The driving, calls and messages use sample data on Android build 103. The other captures show PengVIn on a REDMAGIC 9.
+
+### Live iFruit home screen
+
+<img src="images/tour/finalhome.jpg" alt="Live iFruit home screen" width="260">
+
+### Control Centre
+
+<img src="images/tour/panel.jpg" alt="Control Centre" width="260">
+
+### Game apps and parking listings
+
+<img src="images/tour/apps.jpg" alt="Game apps and parking listings" width="260">
+
+### ViceDrive stations
+
+<img src="images/tour/stations.jpg" alt="ViceDrive stations" width="260">
+
+### Wallet in a phone-kit app
+
+<img src="images/tour/pg-fixed1.jpg" alt="Wallet in a phone-kit app" width="260">
+
+### Full region on PengVIn
+
+<img src="images/tour/full.jpg" alt="Full region on PengVIn" width="260">
+
+### Active waypoint
+
+<img src="images/tour/pin.jpg" alt="Active waypoint" width="260">
+
+### Next turn
+
+<img src="images/tour/android-gps-route.jpg" alt="Next turn" width="260">
+
+### Route overview
+
+<img src="images/tour/android-gps-overview.jpg" alt="Route overview" width="260">
+
+### Camera Pro video mode
+
+<img src="images/tour/finalvideo.jpg" alt="Camera Pro video mode" width="260">
+
+### Incoming call
+
+<img src="images/tour/android-ring.jpg" alt="Incoming call" width="260">
+
+### Timed offer
+
+<img src="images/tour/android-request.jpg" alt="Timed offer" width="260">
+
+### Standby message
+
+<img src="images/tour/android-text.jpg" alt="Standby message" width="260">
+
+### Message while waiting for the game
+
+<img src="images/tour/android-standby-long-text.jpg" alt="Message while waiting for the game" width="260">
+
+### Search draft with an incoming message
+
+<img src="images/tour/android-catalog-message.jpg" alt="Search draft with an incoming message" width="260">
