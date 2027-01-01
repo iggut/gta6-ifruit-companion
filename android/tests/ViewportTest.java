@@ -42,6 +42,24 @@ public class ViewportTest {
             throw new AssertionError("restore packed controls");
         fit.measure(1116, 2480, 640, 480, false, true);
         if (fit.cameraCrop) throw new AssertionError("unknown layout must stay intact");
+        for (int[] size : new int[][]{{1080,2520},{1968,2184},{1116,2480},{800,1280},{1080,1080}}) {
+            for (int i = 0; i < 2; i++) {
+                int w = size[i], h = size[1-i];
+                fit.measure(w, h, 512, 1024, true, true, 2.625f);
+                int x = fit.left(), y = fit.top(), side = fit.longEdge();
+                if (fit.turned || !fit.cameraCrop || side != fit.right - x || side <= 0
+                        || fit.contains(x - 1, y) || fit.contains(x, y - 1)
+                        || fit.contains(x + side, y) || fit.contains(x, y + side)
+                        || fit.right > w || fit.bottom > h)
+                    throw new AssertionError("camera controls or margins hit the live viewfinder");
+                point(fit, x, y, 0, 0);
+                if (Math.abs(fit.screenX(x+side-1, y) - (512 - 512f / side)) > .01f ||
+                        Math.abs(fit.screenY(x, y+side-1) - (512 - 512f / side)) > .01f)
+                    throw new AssertionError("camera source alignment changed");
+                fit.measure(w, h, 512, 1024, true, false, 2.625f);
+                if (fit.cameraCrop || fit.turned != (w > h)) throw new AssertionError("camera crop leaked");
+            }
+        }
         fit.measure(0, 0, 512, 1024, true);
         if (fit.contains(0, 0)) throw new AssertionError("empty viewport");
         System.out.println("Viewport tests passed");

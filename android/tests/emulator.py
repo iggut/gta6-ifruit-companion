@@ -1092,7 +1092,7 @@ def test_standby_prompts(f, sounds, card, empty):
         width, height = (2160, 1080) if landscape else (1080, 2160)
         assert ui['offerApp'].get('text') == 'TRAP' and ui['offerName'].get('text') == 'María'
         assert ui['offerBody'].get('text') == 'Meet at the marina?'
-        assert ui['status'].get('text') == 'Tap to wake'
+        assert ui['status'].get('text') == 'Slide to unlock'
         assert not {'callCard', 'noticeCard', 'handle'} & ui.keys()
         for key in ('offerCard', 'offerApp', 'offerName', 'offerBody', 'offerTime',
                     'offerDecline', 'offerLater', 'offerAccept'):
@@ -1657,7 +1657,7 @@ def test_live_call_handoff(f):
     assert 'handle' in views(), 'obsolete call interrupted the stream'
     f.live_prompt = dict(call_handoff=True)
     push_json(f, dict(Fixture.status(f), t='status'))
-    wait_for(lambda: views().get('status', {}).get('text') == 'Tap to wake')
+    wait_for(lambda: views().get('status', {}).get('text') == 'Slide to unlock')
     assert 'callAnswer' not in views(), 'handoff hint granted call buttons'
     assert active not in f.ws_closed and f.ws_connection is active
     f.viewer = False
@@ -1749,7 +1749,7 @@ def test_standby_notices(f, launch, sounds):
             return False
         if ui.get('noticeName', {}).get('text') != name or ui.get('noticeBody', {}).get('text') != body:
             return False
-        assert ui['status'].get('text') == 'Tap to wake' and 'handle' not in ui
+        assert ui['status'].get('text') == 'Slide to unlock' and 'handle' not in ui
         for key in ('noticeCard', 'noticeName', 'noticeBody'):
             x, y, right, bottom = map(int, re.findall(r'-?\d+', ui[key].get('bounds')))
             assert 0 <= x < right <= 1080 and 0 <= y < bottom <= 2160, (key, ui[key].attrib)
@@ -1759,7 +1759,7 @@ def test_standby_notices(f, launch, sounds):
 
     def empty():
         ui = views()
-        return (ui.get('status', {}).get('text') == 'Tap to wake'
+        return (ui.get('status', {}).get('text') == 'Slide to unlock'
                 and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'offerCard', 'handle'} & ui.keys())
 
     # Reopen against a capable host, initially waiting on the game.
@@ -2378,7 +2378,7 @@ def test_app(f, port, code, local, apk):
     assert 'handle' in views(), 'late hidden snapshot ended the new session'
     f.visible = False
     f.ws_connection.sendall(frame)
-    wait_for(lambda: views().get('status', {}).get('text') == 'Tap to wake')
+    wait_for(lambda: views().get('status', {}).get('text') == 'Slide to unlock')
     assert not f.events, 'a status change must not inject wake or stow'
     wait_for(lambda: f.ws_connection in f.ws_closed)
     assert f.upgrades == 1 and 'noticeCard' not in views(), 'legacy standby opened a socket'
@@ -2414,7 +2414,8 @@ def disposable_avd(profile='pixel_6'):
                         '-k', 'system-images;android-36;default;x86_64', '-d', profile],
                        input=b'no\n', env=env, check=True, stdout=subprocess.DEVNULL)
         with subprocess.Popen([SDK / 'emulator/emulator', '-avd', NAME, '-no-snapshot', '-no-window',
-                               '-no-audio', '-no-boot-anim', '-gpu', 'swangle', '-port', str(PORT)],
+                               '-no-audio', '-no-boot-anim', '-gpu', os.getenv('IFRUIT_EMULATOR_GPU', 'swangle'),
+                               '-port', str(PORT)],
                               env=env, stdout=subprocess.DEVNULL) as emulator:
             try:
                 adb('wait-for-device', timeout=90)

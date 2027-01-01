@@ -5,6 +5,22 @@ public final class GpsMapProjectionTest {
         if (!value) throw new AssertionError();
     }
     public static void main(String[] args) {
+        GpsMapProjection.Course camera = new GpsMapProjection.Course();
+        // Turning east puts a point east of the player straight ahead.
+        camera.set(90, 130);
+        check(Math.abs(camera.x(100, 0)) < .001 && Math.abs(camera.y(100, 0) - 30) < .001);
+        for (float degrees : new float[]{0, 1, 45, 90, 155, 270, 359, -1, 361}) {
+            camera.set(degrees, 112);
+            for (int x : new int[]{-291, 0, 17, 670}) {
+                for (int y : new int[]{-214, 0, 58, 378}) {
+                    float sx = camera.x(x,y), sy = camera.y(x,y);
+                    check(Math.abs(camera.inverseX(sx,sy) - x) < .001);
+                    check(Math.abs(camera.inverseY(sx,sy) - y) < .001);
+                }
+            }
+        }
+        check(GpsMapProjection.Course.nearest(359, 1) == 361);
+        check(GpsMapProjection.Course.nearest(1, 359) == -1);
         GpsMapProjection.World world = GpsMapProjection.World.at(-345.25, 501.75);
         check(world.gridX(100, .5f) == 90.5f && world.gridY(100, .5f) == 3.5f);
         check(world.label().equals("X -345   Y 502 m"));

@@ -1,0 +1,12 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <layer-list>
+            <item android:gravity="bottom|center_horizontal" android:bottom="6dp"
+                android:width="4dp" android:height="4dp">
+                <shape android:shape="oval">
+                    <solid android:color="#FFD64D"/>
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

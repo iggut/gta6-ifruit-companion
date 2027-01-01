@@ -11,30 +11,42 @@
         <com.gta6.ifruit.Wallpaper android:id="@+id/standbyWallpaper" style="@style/Full"/>
         <LinearLayout android:id="@+id/standbyColumn" style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
             android:paddingHorizontal="26dp" android:paddingVertical="24dp">
-            <Space android:id="@+id/standbySpacer" android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1"/>
+            <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit"
+                android:drawableStart="@drawable/standby_fruit" android:drawablePadding="4dp"
+                android:gravity="center_vertical" android:textSize="16sp" android:letterSpacing="-0.025"
+                android:fontFamily="sans-serif-medium" android:importantForAccessibility="no"/>
+            <Space android:id="@+id/standbySpacer" android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.55"/>
             <TextClock android:id="@+id/standbyDate" style="@style/Label" android:format12Hour="EEEE, MMMM d" android:format24Hour="EEEE, MMMM d"
-                android:textSize="18sp" android:fontFamily="sans-serif-medium"/>
+                android:textSize="19sp" android:maxLines="1" android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"/>
             <TextClock android:id="@+id/standbyClock" style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
-                android:textSize="82sp" android:includeFontPadding="false" android:letterSpacing="-0.055"
+                android:textSize="90sp" android:includeFontPadding="false" android:letterSpacing="-0.06" android:maxLines="1"
                 android:fontFamily="sans-serif-medium"/>
-            <com.gta6.ifruit.DriveDashboard android:id="@+id/driveInfo" android:visibility="gone"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:background="@drawable/notice" android:saveEnabled="false"/>
-            <LinearLayout android:id="@+id/standbyNavPill"
-                android:layout_width="wrap_content" android:layout_height="38dp"
-                android:layout_marginTop="10dp" android:minWidth="136dp"
-                android:paddingHorizontal="16dp" android:gravity="center"
-                android:orientation="horizontal" android:background="@drawable/nav_pill_bg"
-                android:clickable="true" android:focusable="true"
-                android:visibility="gone" android:saveEnabled="false"
-                android:contentDescription="Open iFruit GPS map">
-                <ImageView android:layout_width="15dp" android:layout_height="15dp"
-                    android:src="@drawable/ic_nav_pin" android:importantForAccessibility="no"/>
-                <TextView android:id="@+id/standbyNavText" style="@style/Label"
-                    android:layout_marginStart="8dp" android:text="Navigation"
-                    android:textSize="13sp" android:fontFamily="sans-serif-medium"
-                    android:textColor="#ECE9FF" android:maxLines="1" android:ellipsize="end"
-                    android:saveEnabled="false"/>
+            <LinearLayout android:id="@+id/standbyRoute" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:gravity="center_horizontal"
+                android:layout_marginTop="10dp" android:orientation="vertical">
+                <com.gta6.ifruit.DriveDashboard android:id="@+id/driveInfo" android:visibility="gone"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:saveEnabled="false"/>
+                <FrameLayout android:id="@+id/standbyMiniMap" android:layout_width="match_parent"
+                    android:layout_height="116dp" android:layout_marginHorizontal="10dp"
+                    android:clickable="true" android:focusable="true" android:visibility="gone"
+                    android:contentDescription="Expand route map"/>
+                <LinearLayout android:id="@+id/standbyNavPill"
+                    android:layout_width="wrap_content" android:layout_height="50dp"
+                    android:paddingStart="10dp" android:paddingEnd="16dp" android:gravity="center"
+                    android:orientation="horizontal" android:background="@drawable/standby_glass"
+                    android:clickable="true" android:focusable="true"
+                    android:visibility="gone" android:saveEnabled="false"
+                    android:contentDescription="Open iFruit GPS map">
+                    <ImageView android:layout_width="30dp" android:layout_height="30dp"
+                        android:src="@drawable/nav_arrow_badge" android:importantForAccessibility="no"/>
+                    <TextView android:id="@+id/standbyNavText" style="@style/Label"
+                        android:layout_marginHorizontal="10dp" android:text="Navigation"
+                        android:textSize="16sp" android:fontFamily="sans-serif-medium"
+                        android:textColor="#FFFFFF" android:maxLines="1" android:ellipsize="end"
+                        android:saveEnabled="false"/>
+                    <ImageView android:layout_width="14dp" android:layout_height="14dp"
+                        android:src="@drawable/standby_chevron" android:importantForAccessibility="no"/>
+                </LinearLayout>
             </LinearLayout>
             <com.gta6.ifruit.StandbyCards android:layout_width="match_parent"
                 android:layout_height="0dp" android:layout_weight="3">
@@ -125,34 +137,30 @@
                     </LinearLayout>
                 </LinearLayout>
             </com.gta6.ifruit.StandbyCards>
-            <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
-            <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
-                android:layout_marginTop="6dp" android:text="Connecting…" android:accessibilityLiveRegion="polite"/>
-            <LinearLayout android:id="@+id/standbyActions" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical"
-                android:gravity="center" android:baselineAligned="false">
-                <Button android:id="@+id/standbyShare" style="@style/Action"
-                    android:layout_weight="0" android:layout_width="wrap_content"
-                    android:paddingHorizontal="16dp" android:minHeight="48dp"
-                    android:text="Share to game" android:maxLines="1"
+            <com.gta6.ifruit.StandbySlider android:id="@+id/standbyUnlock"
+                android:layout_width="match_parent" android:layout_height="60dp"
+                android:background="@drawable/standby_glass" android:focusable="true"
+                android:clickable="true" android:saveEnabled="false">
+                <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
+                    android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:paddingStart="62dp" android:paddingEnd="34dp" android:text="Connecting…"
+                    android:fontFamily="sans-serif-medium" android:maxLines="2" android:textSize="17sp"
                     android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10dp"
-                    android:autoSizeMaxTextSize="15sp" android:autoSizeStepGranularity="1sp"/>
-                <LinearLayout android:id="@+id/standbyLinks" style="@style/Row">
-                    <Button android:id="@+id/standbyMessages" style="@style/StandbyLink"
-                        android:layout_weight="42" android:text="Messages"/>
-                    <Space android:id="@+id/standbyGutter" android:layout_width="0dp"
-                        android:layout_height="1dp" android:layout_weight="6" android:visibility="gone"/>
-                    <Button android:id="@+id/standbyGallery" style="@style/StandbyLink"
-                        android:layout_weight="32" android:text="Gallery"/>
-                    <Button android:id="@+id/standbyGps" style="@style/StandbyLink"
-                        android:layout_weight="20" android:text="GPS" android:visibility="gone"/>
-                    <Button android:id="@+id/standbyAlerts" style="@style/StandbyLink"
-                        android:layout_weight="26" android:text="Alerts" android:visibility="gone"
-                        android:contentDescription="Send phone alerts to game" android:saveEnabled="false"/>
-                    <Button android:id="@+id/standbySetup" style="@style/StandbyLink"
-                        android:layout_weight="26" android:text="Setup"/>
-                </LinearLayout>
-            </LinearLayout>
+                    android:autoSizeMaxTextSize="18sp" android:autoSizeStepGranularity="1sp"
+                    android:accessibilityLiveRegion="polite"/>
+            </com.gta6.ifruit.StandbySlider>
+            <com.gta6.ifruit.StandbyDock android:id="@+id/standbyActions"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:background="@drawable/standby_dock" android:layout_marginTop="18dp">
+                <Button android:id="@+id/standbyShare" style="@style/DockAction"
+                    android:text="Share" android:contentDescription="Share to game"/>
+                <Button android:id="@+id/standbyMessages" style="@style/DockAction" android:text="Messages"/>
+                <Button android:id="@+id/standbyGallery" style="@style/DockAction" android:text="Gallery"/>
+                <Button android:id="@+id/standbyGps" style="@style/DockAction" android:text="GPS" android:visibility="gone"/>
+                <Button android:id="@+id/standbyAlerts" style="@style/DockAction" android:text="Alerts"
+                    android:contentDescription="Send phone alerts to game" android:visibility="gone"/>
+                <Button android:id="@+id/standbySetup" style="@style/DockAction" android:text="Setup"/>
+            </com.gta6.ifruit.StandbyDock>
         </LinearLayout>
     </FrameLayout>
 
@@ -173,11 +181,11 @@
             android:saveEnabled="false"/>
     </LinearLayout>
 
-    <FrameLayout android:id="@+id/gpsSheet" style="@style/Full"
+    <com.gta6.ifruit.NavigationSheet android:id="@+id/gpsSheet" style="@style/Full"
         android:visibility="gone" android:clickable="true" android:focusable="true"
         android:elevation="12dp" android:saveEnabled="false">
         <include layout="@layout/gps"/>
-    </FrameLayout>
+    </com.gta6.ifruit.NavigationSheet>
 
     <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
         android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
@@ -319,53 +327,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Shown while the phone camera viewfinder is streamed: the app's own camera buttons. -->
-    <LinearLayout android:id="@+id/cameraBar" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal"
-        android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingBottom="18dp"
-        android:visibility="gone" android:clickable="true" android:focusable="true">
-        <!-- Stack the prompt above every control, including a growing copy status. -->
-        <LinearLayout android:id="@+id/captureToast" style="@style/Row"
-            android:layout_marginBottom="6dp" android:gravity="center_vertical"
-            android:paddingHorizontal="6dp" android:paddingVertical="4dp"
-            android:background="@drawable/notice" android:visibility="gone" android:clickable="true">
-            <TextView style="@style/Label" android:text="Photo taken" android:textSize="14sp"
-                android:layout_width="0dp" android:layout_weight="1.2" android:gravity="center"/>
-            <Button android:id="@+id/toastSave" style="@style/Primary"
-                android:minHeight="48dp" android:text="Save" android:textSize="14sp"/>
-            <Button android:id="@+id/toastRetake" style="@style/Action"
-                android:minHeight="48dp" android:text="Retake" android:textSize="14sp"/>
-        </LinearLayout>
-        <TextView android:id="@+id/camCopyStatus" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="5dp" android:gravity="center" android:visibility="gone"
-            android:paddingHorizontal="16dp" android:paddingVertical="7dp"
-            android:background="@drawable/notice" android:textColor="#FFF7FF"
-            android:textSize="14sp" android:textStyle="bold" android:accessibilityLiveRegion="none"/>
-        <LinearLayout style="@style/Row">
-            <Button android:id="@+id/camPhoto" style="@style/Primary" android:text="Photo"/>
-            <Button android:id="@+id/camRecord" style="@style/CameraControl" android:layout_weight="1.45"
-                android:text="● Record" android:contentDescription="Record silent game video"
-                android:background="@drawable/clip_button" android:accessibilityLiveRegion="none"/>
-            <Button android:id="@+id/camReview" style="@style/CameraControl" android:text="Last clip"
-                android:contentDescription="Review last video"/>
-        </LinearLayout>
-        <LinearLayout style="@style/Row">
-            <Button android:id="@+id/camZoomOut" style="@style/CameraControl" android:text="&#x2212;"
-                android:contentDescription="Zoom out"/>
-            <Button android:id="@+id/camZoomIn" style="@style/CameraControl" android:text="+"
-                android:contentDescription="Zoom in"/>
-            <Button android:id="@+id/camGyro" style="@style/CameraControl" android:text="Gyro on"/>
-            <Button android:id="@+id/camGyroGear" style="@style/CameraControl" android:text="\u2699 2.0\u00d7"
-                android:contentDescription="Gyro sensitivity" android:tooltipText="Gyro sensitivity"/>
-        </LinearLayout>
-        <LinearLayout style="@style/Row">
-            <Button android:id="@+id/camSelfie" style="@style/CameraControl" android:text="Selfie"/>
-            <Button android:id="@+id/camLight" style="@style/CameraControl" android:text="Light"/>
-            <Button android:id="@+id/camGallery" style="@style/CameraControl" android:text="Gallery"/>
-            <Button android:id="@+id/camExit" style="@style/CameraControl" android:text="Exit"/>
-        </LinearLayout>
-    </LinearLayout>
+    <include layout="@layout/camera_bar"/>
 
     <ScrollView android:id="@+id/sharePanel" style="@style/Full" android:visibility="gone"
         android:background="#12111E" android:clickable="true" android:fillViewport="true">

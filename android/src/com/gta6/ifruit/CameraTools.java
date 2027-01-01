@@ -12,13 +12,14 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.Locale;
 
 /** Only the camera owns these controls. Never remove the route's shutter or recording guards. */
 final class CameraTools {
     private static final String[] PROFILES = {"Off", "Steady", "Cinema", "Glide"};
     private final SharedPreferences prefs;
     private final PhoneScreen screen;
-    private final View[] rows;
+    private final CameraBar bar;
     private final int slop;
     private final CameraTracking tracking;
     final CameraMotion motion = new CameraMotion();
@@ -26,16 +27,43 @@ final class CameraTools {
     private float downX, downY;
     private long epoch;
 
-    CameraTools(Activity host, SharedPreferences prefs, PhoneScreen screen, LinearLayout bar,
+    CameraTools(Activity host, SharedPreferences prefs, PhoneScreen screen, CameraBar bar,
                 CameraTracking.Pan pan) {
         this.prefs = prefs;
+        this.bar = bar;
         tracking = host.getApplication() instanceof CameraTracking.Factory
-                ? ((CameraTracking.Factory) host.getApplication()).create(host, bar, pan) : null;
+                ? ((CameraTracking.Factory) host.getApplication()).create(host, bar.findViewById(R.id.camNotices), pan) : null;
         this.screen = screen;
-        rows = new View[] {(View) bar.findViewById(R.id.camPhoto).getParent(),
-                (View) bar.findViewById(R.id.camGyro).getParent(),
-                (View) bar.findViewById(R.id.camExit).getParent()};
+        bar.findViewById(R.id.camGuide).setOnClickListener(v -> {
+            if (!v.isShown()) return;
+            int grid = (guide() + 1) % CameraGuides.LABELS.length;
+            prefs.edit().putInt("camera_guide", grid).apply();
+            updateGuide(grid);
+            screen.cameraView(true, grid, false);
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            v.announceForAccessibility(v.getContentDescription());
+        });
         slop = ViewConfiguration.get(screen.getContext()).getScaledTouchSlop();
+    }
+
+    private void updateGuide(int grid) {
+        View gridButton = bar.findViewById(R.id.camGuide);
+        gridButton.setSelected(grid != 0);
+        String label = "Framing guides, " + CameraGuides.LABELS[grid];
+        gridButton.setContentDescription(label);
+        gridButton.setTooltipText(label);
+    }
+
+    void updateHud(boolean gyroOn, float gain) {
+        View gyro = bar.findViewById(R.id.camGyro);
+        gyro.setSelected(gyroOn);
+        gyro.setContentDescription(gyroOn ? "Gyro on" : "Gyro off");
+        gyro.setTooltipText(gyro.getContentDescription());
+        TextView info = bar.findViewById(R.id.camProfile);
+        int preset = profile();
+        String name = preset == CameraMotion.RAW ? "RAW" : PROFILES[preset].toUpperCase(Locale.US);
+        info.setText(gyroOn ? String.format(Locale.US, "%s  %.2f×", name, gain) : "GYRO OFF");
+        updateGuide(guide());
     }
 
     private int profile() {
@@ -58,14 +86,14 @@ final class CameraTools {
         epoch++;
         restore();
         motion.set(profile(), prefs.getBoolean("camera_lock", false));
-        screen.cameraView(active ? guide() : 0, false);
+        screen.cameraView(active, active ? guide() : 0, false);
     }
 
     boolean restore() {
         if (!clean) return false;
         clean = tap = false;
-        screen.cameraView(guide(), false);
-        for (View row : rows) row.setVisibility(View.VISIBLE);
+        screen.cameraView(true, guide(), false);
+        bar.clean(false);
         return true;
     }
 
@@ -117,11 +145,11 @@ final class CameraTools {
             motion.set(preset, pitch.isChecked());
             if (allowClean && hide.isChecked()) {
                 clean = true;
-                for (View row : rows) row.setVisibility(View.GONE);
+                bar.clean(true);
                 Toast.makeText(screen.getContext(), "Tap the picture or press Back to show controls",
                         Toast.LENGTH_SHORT).show();
             }
-            screen.cameraView(grid, clean);
+            screen.cameraView(true, grid, clean);
             if (physical != null && physical.isChecked()) tracking.request();
         }
     }

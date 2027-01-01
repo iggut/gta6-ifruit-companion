@@ -1,5 +1,7 @@
 # iFruit Companion — Android App (v1.1.0)
 
+[Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. Slide to unlock or tap the wallpaper to wake it.
+
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
 ## Share Android with the in-game phone
@@ -54,7 +56,7 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 These optional settings work with PengVIn and Vodka. Turn them on in **Setup** and tap **Save and connect**.
 
-- **Follow the in-game phone from standby**. Stow iFruit and leave the Android app open on **Tap to wake**. Open the phone with the controller or keyboard to bring the picture back on Android. Close it in the game to return to standby. If you leave Android during a session opened by the game, the game phone stays open. Use **Stow** to put it away from Android. The app waits for a fresh opening after reconnecting. It leaves other active viewers and calls alone. This requires the normal authenticated WebSocket connection. Android can still sleep on standby.
+- **Follow the in-game phone from standby**. Stow iFruit and leave the Android app open on **Slide to unlock**. Open the phone with the controller or keyboard to bring the picture back on Android. Close it in the game to return to standby. If you leave Android during a session opened by the game, the game phone stays open. Use **Stow** to put it away from Android. The app waits for a fresh opening after reconnecting. It leaves other active viewers and calls alone. This requires the normal authenticated WebSocket connection. Android can still sleep on standby.
 - **Use volume buttons for photos**. Press either volume button in the live camera to take a picture. Holding it takes one photo. Wait until **Save** and **Retake** disappear before taking another photo. Outside the camera, the buttons control Android volume.
 - **Use volume down for video instead**. Press Volume Down to start or stop a silent game clip. With both settings on, Volume Up takes a photo. Starting with build 68, Volume Down can still stop the clip while **Save** and **Retake** are visible. If Android interrupts a recording, open **Setup → Recover interrupted recording** to save or discard the draft. See [Camera Pro](../docs/camera-pro.md) for recording, playback and recovery.
 - **Last clip**. Drag the [playback slider](../docs/camera-review-54.md) to review a shot. For new clips with a frame interval over 250 ms, **Review gap** plays the lead-in to the longest one.
@@ -82,8 +84,8 @@ The call screen closes when the call ends, times out or disconnects. **Silence**
 - **Game calls** use the call screen, the caller's texture ID and the player's observed ringtone. With **Story calls on phone** enabled and a compatible host, choose **Answer** or **Decline** in the app. The earpiece is the default. Use **Speaker** to switch output or **PC audio** to return the voices to the computer. If the host lacks call audio support, answer in the game. See [story call setup and checks](calls/README.md).
 - **PhoneComms on PengVIn** offers Answer, Decline, Hang up or Cancel while the host confirms a supported call. Scripts can supply a hexadecimal game texture ID in the contact avatar field. A standard incoming script call uses game ringtone 1. Arbitrary script audio paths stay on the PC.
 - **Messages** appear while the app is in the background. The native reader skips existing unread history and only forwards supported text labels. The in-app previews and timed responses remain available.
-- **Driving** opens a [dashboard on standby](../docs/driving.md) when the player enters a vehicle. Set a waypoint on the game map. Read the next turn and remaining road distance, or follow the **Direct** bearing when the game has no matching route. Tap the dashboard to switch speed and distance units. **Est.** indicates a speed calculated from recent positions. It clears on exit or loss of status.
-- **Camera** uses adaptive gyro smoothing by default. Tap the camera gear to adjust sensitivity. Clear **Stabilize gyro camera** in Setup for the original response. Touch panning remains available.
+- **Driving** opens a [dashboard on standby](../docs/driving.md) when the player enters a vehicle. Tap **Navigation** or **GPS** to [set a waypoint](../docs/interactive-gps.md). Read the next turn and remaining road distance, or follow the **Direct** bearing when the game has no matching route. Tap the dashboard to switch speed and distance units. **Est.** indicates a speed calculated from recent positions. It clears on exit or loss of status.
+- **Camera** uses adaptive gyro smoothing by default. Tap the sliders button to adjust sensitivity. Clear **Stabilize gyro camera** in Setup for the original response. Touch panning remains available.
 
 The plugin reads the player's installed game assets on demand. It supports the retail 1.0.2.1 layouts. If automatic discovery fails, set the launcher environment variable `IFRUIT_GAME_DIR` to the directory containing `audio.rpf` and `data/ttdb/ui/ttdb_ui.ttpf` before starting the game. Only the authenticated current call can request its image or tone. Game art and audio stay out of the packages.
 

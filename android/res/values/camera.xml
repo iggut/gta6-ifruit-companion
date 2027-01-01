@@ -1,0 +1,46 @@
+<resources>
+    <style name="FinderButton" parent="@android:style/Widget.Material.ImageButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:stateListAnimator">@animator/cam_press</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:tint">@color/cam_tint</item>
+        <item name="android:background">?android:selectableItemBackgroundBorderless</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="FinderButton.Round">
+        <item name="android:background">@drawable/cam_pill</item>
+    </style>
+    <style name="FinderMode" parent="CameraControl">
+        <item name="android:background">@null</item>
+        <item name="android:layout_width">84dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_margin">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:autoSizeMaxTextSize">14sp</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:stateListAnimator">@animator/cam_press</item>
+        <item name="android:textColor">@color/cam_tint</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="FinderInfo" parent="Label">
+        <item name="android:background">@drawable/cam_glass</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:gravity">center</item>
+        <item name="android:letterSpacing">0.055</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">10dp</item>
+        <item name="android:autoSizeMaxTextSize">12sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="CameraSettings" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FFD64D</item>
+        <item name="android:colorBackground">#1B1B1C</item>
+        <item name="android:windowBackground">@drawable/cam_pill</item>
+    </style>
+</resources>

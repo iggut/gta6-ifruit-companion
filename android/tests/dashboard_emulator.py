@@ -7,9 +7,11 @@ import threading
 import time
 import urllib.parse
 
+from PIL import ImageChops
+
 import emulator
 from emulator import APP, adb, capture, posture, push_json, shell, tap, views, wait_for
-from handset_emulator import ids
+from handset_emulator import ids, setup_control
 
 
 ACTIONS = ('standbyShare', 'standbyMessages', 'standbyGallery', 'standbySetup')
@@ -28,11 +30,23 @@ def check_actions(ui, density, image, *, split=False):
         assert 0 <= left < right <= image.width and 0 <= top < bottom <= image.height
         assert all(right <= l or left >= r or bottom <= t or top >= b for l, t, r, b in boxes)
         boxes.append((left, top, right, bottom))
-        # The synthetic wallpaper is dark behind the buttons. A wrapped or
-        # clipped label can still have the full string in the UI hierarchy.
-        ink = image.crop(boxes[-1]).convert('L').point(lambda x: 255 if x > 198 else 0).getbbox()
-        assert ink and ink[2] - ink[0] > 24 * scale and ink[3] - ink[1] > 7 * scale, (key, ink)
-        assert ink[1] > 0 and ink[3] < height and ink[3] - ink[1] < 32 * scale, (key, ink)
+        # A visible tile can mask a clipped or missing label in a combined
+        # bounding box. The dock leaves a gap between its icon and text.
+        # The translucent rim can cross bright amber windows. Require white
+        # glyphs and label strokes in all three channels to exclude the skyline.
+        red, green, blue = image.crop(boxes[-1]).convert('RGB').split()
+        white = ImageChops.darker(red, ImageChops.darker(green, blue))
+        mask = white.point(lambda x: 255 if x > 198 else 0)
+        rows = mask.getprojection()[1]
+        ink = mask.getbbox()
+        assert ink and 0 < ink[1] < ink[3] < height, (key, ink)
+        gap = max((i for i in range(ink[1], ink[3]) if not rows[i]), default=-1)
+        assert gap > 0, (key, ink, 'missing dock icon or label')
+        icon = mask.crop((0, 0, width, gap)).getbbox()
+        label = mask.crop((0, gap, width, height)).getbbox()
+        assert icon and min(icon[2] - icon[0], icon[3] - icon[1]) > 10 * scale, (key, icon)
+        assert label and label[2] - label[0] > 24 * scale, (key, label)
+        assert 7 * scale < label[3] - label[1] < 32 * scale, (key, label)
     if split:
         assert max(t for _, t, _, _ in boxes) < min(b for _, _, _, b in boxes), boxes
         middle = image.width / 2
@@ -140,12 +154,12 @@ def exercise(f, port, code, local, apk, *, fold=False, large_text=False):
     tap(views()['connectBtn'])
     stow()
     tap(views()['standbySetup'])
-    tap(views()['chkHandset'])
+    tap(setup_control('chkHandset'))
     assert views()['chkHandset'].get('checked') == 'true'
     f.ws = f.standby_notices = large_text
     f.visible = True
     f.polls.clear()
-    tap(views()['connectBtn'])
+    tap(setup_control('connectBtn', up=True))
     wait_for(lambda: '801' in ids() and f.upgrades > 0, timeout=20)
     stow()
     assert 'driveInfo' not in views()
@@ -506,14 +520,11 @@ def waiting(f, port, code, local, apk):
         f.ready = f.visible = False
         wait_for(lambda: 'standbySetup' in views())
         tap(views()['standbySetup'])
-        ui = views()
-        if 'chkDashboard' not in ui:
-            shell('input swipe 540 1970 540 1280 450')
-            ui = views()
-        assert ui['chkDashboard'].get('checked') == 'true'
-        tap(ui['chkDashboard'])
+        dashboard = setup_control('chkDashboard')
+        assert dashboard.get('checked') == 'true'
+        tap(dashboard)
         f.events.clear()
-        tap(views()['connectBtn'])
+        tap(setup_control('connectBtn', up=True))
         wait_for(lambda: views()['status'].get('text') == 'Waiting for the game…')
         panel(None)
         assert f.drive == parked and f.ws_connection not in f.ws_closed
@@ -541,17 +552,9 @@ def foreground(f, port, code, local, apk, *, compact=False):
     shell(*launch, '--es', 'host', 'http://127.0.0.1:' + port,
           '--es', 'token', 'fixture-0123456789', '--es', 'pin', '1234')
 
-    def options():
-        ui = views()
-        if 'chkDashboard' not in ui:
-            shell('input swipe 540 1970 540 1280 450')
-            ui = views()
-        return ui
-
-    ui = options()
-    assert ui['chkHandset'].get('checked') == 'false'
-    assert ui['chkDashboard'].get('checked') == 'true'
-    tap(ui['connectBtn'])
+    assert setup_control('chkHandset').get('checked') == 'false'
+    assert setup_control('chkDashboard').get('checked') == 'true'
+    tap(setup_control('connectBtn', up=True))
 
     def connected():
         return f.ws_connections and f.ws_connection not in f.ws_closed
@@ -625,14 +628,16 @@ def foreground(f, port, code, local, apk, *, compact=False):
             panel('45 miles per hour. Turn right in 0.31 mi')
             check_actions(views(), 420, emulator.screenshot(), split=opened)
         print('Vodka standby kept guidance across a simulated fold with notifications denied', flush=True)
-        # Tap to wake with the game phone hidden and no viewer. The host
+        # Slide to unlock with the game phone hidden and no viewer. The host
         # can still provide live guidance even though it cannot show video.
         assert not f.visible and not f.viewer
-        tap(views()['status'])
+        slider = views()['standbyUnlock']
+        x, y, r, b = map(int, re.findall(r'\d+', slider.get('bounds')))
+        shell('input', 'swipe', x + (r - x) // 10, (y+b)//2, r - (r - x)//10, (y+b)//2, 350)
         wait_for(lambda: f.streams > streams)
         f.drive = dict(route, turn='keep_right', turn_m=140)
         panel('Keep right in 459 ft')
-        wait_for(lambda: views()['status'].get('text') == 'Tap to wake')
+        wait_for(lambda: views()['status'].get('text') == 'Slide to unlock')
         assert not f.events, f.events
         streams = f.streams
         print('Missing viewer returned to live guidance without a game command', flush=True)
@@ -699,9 +704,9 @@ def foreground(f, port, code, local, apk, *, compact=False):
 
     # PengVIn still listens for prompts when the dashboard is switched off.
     tap(views()['standbySetup'])
-    tap(options()['chkDashboard'])
+    tap(setup_control('chkDashboard'))
     f.standby_notices = f.visible = f.viewer = True
-    tap(views()['connectBtn'])
+    tap(setup_control('connectBtn', up=True))
     stow()
     push_json(f, dict(emulator.Fixture.status(f), t='status', drive=route,
                       notice=dict(id=41, kind='sms', name='Marina', body='Ready', remaining_ms=9000)))

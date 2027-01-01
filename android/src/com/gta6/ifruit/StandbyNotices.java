@@ -5,7 +5,6 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
@@ -17,8 +16,7 @@ final class StandbyNotices implements WsClient.Listener {
     final PhoneAlerts alerts;
     private final View card, date, brand, spacer, column;
     private final TextView name, body, clock;
-    private final LinearLayout actions, links;
-    private final TextView share;
+    private final View actions, slider, route, pill;
     private int safeX, safeTop, safeBottom;
     private final ImageView icon;
     private final PhoneAudio audio;
@@ -48,8 +46,10 @@ final class StandbyNotices implements WsClient.Listener {
         alerts = new PhoneAlerts(standby.findViewById(R.id.standbyAlerts), this, sender);
         column = standby.findViewById(R.id.standbyColumn);
         actions = standby.findViewById(R.id.standbyActions);
-        links = standby.findViewById(R.id.standbyLinks);
-        share = standby.findViewById(R.id.standbyShare);
+        route = standby.findViewById(R.id.standbyRoute);
+        slider = standby.findViewById(R.id.standbyUnlock);
+        pill = standby.findViewById(R.id.standbyNavPill);
+        StandbyDock.tactile(pill);
         // Keep the wallpaper full bleed. Inset just the interactive content.
         column.setOnApplyWindowInsetsListener((v, insets) -> {
             android.view.DisplayCutout cutout = insets.getDisplayCutout();
@@ -121,10 +121,11 @@ final class StandbyNotices implements WsClient.Listener {
         brand.setVisibility(compact ? View.GONE : View.VISIBLE);
         clock.setVisibility(shortWindow || shortPrompt || (driving && compact) ? View.GONE : View.VISIBLE);
         spacer.setVisibility(shortPrompt ? View.GONE : View.INVISIBLE);
-        clock.setTextSize(compact ? 44 : 82);
+        float font = Math.max(1, config.fontScale);
+        clock.setTextSize(Math.min(compact ? 44 : 92, (config.screenWidthDp - 40) / 2.65f / font));
         float density = card.getResources().getDisplayMetrics().density;
         int vertical = Math.round((shortWindow || shortPrompt ? 8 : 24) * density);
-        int horizontal = Math.round((config.screenWidthDp < 350 || config.fontScale > 1.3f ? 12 : 26) * density);
+        int horizontal = Math.round((config.screenWidthDp < 350 || config.fontScale > 1.3f ? 12 : 18) * density);
         horizontal = Math.max(safeX, horizontal);
         column.setPadding(horizontal, Math.max(safeTop, vertical), horizontal, Math.max(safeBottom, vertical));
         int width = column.getWidth() > 0 ? column.getWidth() : Math.round(config.screenWidthDp * density);
@@ -132,15 +133,27 @@ final class StandbyNotices implements WsClient.Listener {
         int available = width - 2 * horizontal;
         float room = (height - column.getPaddingTop() - column.getPaddingBottom()) / density;
         boolean largeText = config.fontScale > 1.3f;
-        // Budget for the prompt header, a full row of 52dp buttons and,
-        // for a timed message, at least one scrollable line of body text.
-        boolean singleRow = available >= 540 * density || (shortWindow && available >= 460 * density);
-        int barHeight = (largeText ? 54 : 48) * (singleRow ? 1 : 2) + 8;
+        int barHeight = shortWindow ? 64 : 97;
         int promptHeight = (prompts.hasCall() ? 150 : 190) + (largeText ? 45 : 0);
-        boolean focusPrompt = prompts.visible() && room < promptHeight + barHeight + (largeText ? 45 : 30);
+        boolean focusPrompt = prompts.visible() && room < promptHeight + barHeight + 12;
         actions.setVisibility(focusPrompt ? View.GONE : View.VISIBLE);
-        boolean condensed = driving && !singleRow && room < barHeight + (largeText ? 155 : 135);
-        resizeActions(available, density, largeText, singleRow || condensed, condensed);
+        // A full prompt owns the controls. Keep the wallpaper tap as a fallback on short screens.
+        slider.setVisibility(prompts.visible() || (driving && room < 290) ? View.GONE : View.VISIBLE);
+        limit(actions, available, density, 720);
+        limit(slider, available, density, 324);
+        limit(route, available, density, 720);
+        boolean grouped = route.getBackground() != null;
+        if (driving != grouped) {
+            route.setBackgroundResource(driving ? R.drawable.standby_route : 0);
+            pill.setBackgroundResource(driving ? 0 : R.drawable.standby_glass);
+        }
+        ViewGroup.LayoutParams pp = pill.getLayoutParams();
+        pp.width = driving ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+        pp.height = Math.round((driving ? 48 : 50) * density);
+        pill.setLayoutParams(pp);
+        ViewGroup.MarginLayoutParams dock = (ViewGroup.MarginLayoutParams) actions.getLayoutParams();
+        dock.topMargin = Math.round((shortWindow || driving && compact ? 7 : 17) * density);
+        actions.setLayoutParams(dock);
         ViewGroup.LayoutParams params = card.getLayoutParams();
         params.width = available > 420 * density ? Math.round(420 * density)
                 : ViewGroup.LayoutParams.MATCH_PARENT;
@@ -148,42 +161,13 @@ final class StandbyNotices implements WsClient.Listener {
         prompts.resize(params.width, focusPrompt);
     }
 
-    private void resizeActions(int available, float density, boolean largeText, boolean singleRow, boolean condensed) {
-        // On the inner display keep the centre clear between the two pairs.
-        // A short landscape window can use one row even without the gutter.
-        boolean split = available >= 540 * density;
-        String label = condensed ? "Share" : "Share to game";
-        if (!label.contentEquals(share.getText())) share.setText(label);
-        share.setContentDescription(condensed ? "Share to game" : null);
-        actions.setOrientation(singleRow ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        int maxWidth = singleRow ? 720 : largeText ? 460 : 330;
-        ViewGroup.LayoutParams bar = actions.getLayoutParams();
-        bar.width = available > maxWidth * density
-                ? Math.round(maxWidth * density) : ViewGroup.LayoutParams.MATCH_PARENT;
-        actions.setLayoutParams(bar);
-        int height = Math.round((largeText ? 54 : 48) * density);
-        LinearLayout.LayoutParams button = (LinearLayout.LayoutParams) share.getLayoutParams();
-        button.width = singleRow ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
-        button.weight = condensed ? 23 : split ? 27 : singleRow ? 38 : 0;
-        int padding = Math.round((condensed ? 2 : split ? 6 : 16) * density);
-        share.setPadding(padding, share.getPaddingTop(), padding, share.getPaddingBottom());
-        button.height = height;
-        share.setLayoutParams(button);
-        LinearLayout.LayoutParams row = (LinearLayout.LayoutParams) links.getLayoutParams();
-        row.width = singleRow ? 0 : ViewGroup.LayoutParams.MATCH_PARENT;
-        row.weight = singleRow ? 100 - button.weight : 0;
-        row.height = height;
-        links.setLayoutParams(row);
-        links.findViewById(R.id.standbyGutter).setVisibility(split ? View.INVISIBLE : View.GONE);
-        weight(R.id.standbyMessages, split ? 20 : 42);
-        weight(R.id.standbyGallery, split ? 25 : 32);
-        weight(R.id.standbyGps, split ? 15 : 22);
-        weight(R.id.standbyAlerts, split ? 20 : 26);
-        weight(R.id.standbySetup, split ? 22 : 26);
-    }
-
-    private void weight(int id, int value) {
-        ((LinearLayout.LayoutParams) links.findViewById(id).getLayoutParams()).weight = value;
+    private static void limit(View view, int available, float density, int maxDp) {
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+        int width = Math.min(available, Math.round(maxDp * density));
+        if (width > 0 && lp.width != width) {
+            lp.width = width;
+            view.setLayoutParams(lp);
+        }
     }
 
     void start(CompanionClient connection, boolean feedback, WsClient live, boolean followEnabled,
@@ -329,8 +313,8 @@ final class StandbyNotices implements WsClient.Listener {
         NoticeState.Change change = state.update(status, now);
         if (change == NoticeState.Change.IGNORE) return;
         alerts.status(owner);
-        gps.status(owner, status);
         refreshDrive(status, now);
+        gps.status(owner, status);
         prompts.update(owner, status.phonePrompt, now);
         render(status, now, change, haptics);
         boolean afterCall = returnToVideo.update(status, now);

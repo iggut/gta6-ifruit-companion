@@ -33,7 +33,7 @@ def exercise(f, port, code, local, apk):
         push_json(f, dict(Fixture.status(f), t='status', **values))
 
     def standby():
-        return views().get('status', {}).get('text') == 'Tap to wake'
+        return views().get('status', {}).get('text') == 'Slide to unlock'
 
     for port_name in ('PengVIn', 'Vodka'):
         f.visible = False

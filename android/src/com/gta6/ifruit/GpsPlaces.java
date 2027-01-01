@@ -1,0 +1,358 @@
+package com.gta6.ifruit;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
+import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/** Search the current game snapshot without replacing the map or changing its centre. */
+final class GpsPlaces {
+    interface Entry {
+        String name();
+        String subtitle();
+        Drawable icon(int pixels);
+        boolean select(boolean longPress);
+        boolean sameRow(Entry other);
+    }
+
+    private final View root, body, backdrop, handle, voice, clear, close, guidance, rail, recenter;
+    private final View dock, actions, waypoint, readout, follow;
+    private final TextView open, empty, confirm, pointName, pointDetail;
+    private final EditText search;
+    private final ListView results;
+    private final InputMethodManager keyboard;
+    private final ArrayAdapter<Entry> rows;
+    private final ArrayList<Entry> displayed = new ArrayList<>();
+    private final float density;
+    private final int slop;
+    private List<? extends Entry> entries = Collections.emptyList();
+    private ValueAnimator transition;
+    private float downY;
+    private boolean expanded, touchingList, confirming;
+    private static final PathInterpolator EASE = new PathInterpolator(.22f, 1f, .36f, 1f);
+
+    GpsPlaces(View sheet) {
+        root = sheet.findViewById(R.id.gpsRoot);
+        Context context = root.getContext();
+        density = context.getResources().getDisplayMetrics().density;
+        keyboard = context.getSystemService(InputMethodManager.class);
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        guidance = root.findViewById(R.id.gpsGuidance);
+        rail = root.findViewById(R.id.gpsRail);
+        recenter = root.findViewById(R.id.gpsRecenter);
+        follow = root.findViewById(R.id.gpsFollow);
+        readout = root.findViewById(R.id.gpsReadout);
+        dock = root.findViewById(R.id.gpsDock);
+        actions = root.findViewById(R.id.gpsActions);
+        waypoint = root.findViewById(R.id.gpsWaypoint);
+        confirm = root.findViewById(R.id.gpsConfirm);
+        pointName = root.findViewById(R.id.gpsPointName);
+        pointDetail = root.findViewById(R.id.gpsPointDetail);
+        body = root.findViewById(R.id.gpsResultsBody);
+        backdrop = root.findViewById(R.id.gpsBackdrop);
+        handle = root.findViewById(R.id.gpsGrab);
+        voice = root.findViewById(R.id.gpsVoice);
+        clear = root.findViewById(R.id.gpsClear);
+        open = root.findViewById(R.id.gpsPlaces);
+        close = root.findViewById(R.id.gpsCollapsePlaces);
+        empty = root.findViewById(R.id.gpsEmpty);
+        search = root.findViewById(R.id.gpsSearch);
+        results = root.findViewById(R.id.gpsResults);
+
+        rows = new ArrayAdapter<Entry>(context, R.layout.gps_place_row, displayed) {
+            @Override public View getView(int index, View row, ViewGroup parent) {
+                if (row == null) row = LayoutInflater.from(context).inflate(R.layout.gps_place_row, parent, false);
+                Entry item = getItem(index);
+                ((ImageView) row.findViewById(R.id.placeIcon)).setImageDrawable(item.icon(dp(36)));
+                ((TextView) row.findViewById(R.id.placeName)).setText(item.name());
+                ((TextView) row.findViewById(R.id.placeMeta)).setText(item.subtitle());
+                // Bind actions to the exact displayed revision even during a moving refresh.
+                row.setTag(item);
+                return row;
+            }
+        };
+        results.setAdapter(rows);
+        results.setEmptyView(empty);
+        results.setOnItemClickListener((parent, row, position, id) -> select(row, false));
+        results.setOnItemLongClickListener((parent, row, position, id) -> select(row, true));
+        results.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    touchingList = true;
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    touchingList = false;
+                    break;
+            }
+            return false;
+        });
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+                refresh();
+                results.setSelection(0);
+            }
+            public void afterTextChanged(Editable text) {}
+        });
+        search.setOnEditorActionListener((v, action, event) -> { hideKeyboard(); return true; });
+        open.setOnClickListener(v -> expand(true));
+        close.setOnClickListener(v -> dismiss());
+        backdrop.setOnClickListener(v -> dismiss());
+        handle.setOnClickListener(v -> {
+            if (confirming) waypoint.findViewById(R.id.gpsCancel).performClick();
+            else if (!dismiss()) expand(false);
+        });
+        handle.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: downY = event.getRawY(); break;
+                case MotionEvent.ACTION_UP:
+                    float dy = event.getRawY() - downY;
+                    if (confirming || Math.abs(dy) < slop) v.performClick();
+                    else if (dy > 0) dismiss();
+                    else expand(false);
+                    break;
+            }
+            return true;
+        });
+        root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int width = Math.max(1, Math.min(dp(560), r - l - dp(24)));
+            size(guidance, width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            size(dock, width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            // In a short window the tracking button belongs beside the rail, not on top of it.
+            int spacing = b - t < dp(560) ? dp(68) : dp(12);
+            for (View button : new View[]{recenter, follow}) {
+                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) button.getLayoutParams();
+                if (params.getMarginEnd() != spacing) {
+                    params.setMarginEnd(spacing);
+                    button.setLayoutParams(params);
+                }
+            }
+            if (expanded && (oldB - oldT != b - t)) {
+                if (transition != null) transition.cancel();
+                setHeight(maxHeight());
+            }
+        });
+    }
+
+    private int dp(float units) { return Math.round(units * density); }
+
+    private static void size(View view, int width, int height) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params.width == width && params.height == height) return;
+        params.width = width;
+        params.height = height;
+        view.setLayoutParams(params);
+    }
+
+    private int maxHeight() {
+        // Keep at least the search field and one row usable when the IME resizes the window.
+        int height = root.getHeight();
+        return Math.max(0, Math.min(dp(410), Math.min(height - dp(108),
+                Math.max(dp(112), Math.round(height * .47f)))));
+    }
+
+    private void setHeight(int height) {
+        size(body, ViewGroup.LayoutParams.MATCH_PARENT, height);
+        backdrop.setAlpha(Math.min(1f, height / (float) Math.max(1, maxHeight())));
+    }
+
+    private void transition(boolean show) {
+        if (transition != null) transition.cancel();
+        int from = body.getVisibility() == View.GONE ? 0 : body.getLayoutParams().height;
+        expanded = show;
+        controls();
+        body.setVisibility(View.VISIBLE);
+        backdrop.setVisibility(View.VISIBLE);
+        setHeight(from);
+        transition = ValueAnimator.ofInt(from, show ? maxHeight() : 0);
+        transition.setDuration(show ? 300 : 210);
+        transition.setInterpolator(EASE);
+        transition.addUpdateListener(a -> setHeight((int) a.getAnimatedValue()));
+        transition.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator a) {
+                if (a != transition) return;
+                transition = null;
+                if (!expanded) finishClose();
+            }
+        });
+        transition.start();
+    }
+
+    private void controls() {
+        int resting = expanded ? View.GONE : View.VISIBLE;
+        int searching = expanded ? View.VISIBLE : View.GONE;
+        search.setVisibility(searching);
+        close.setVisibility(searching);
+        open.setVisibility(resting);
+        voice.setVisibility(resting);
+        clear.setVisibility(clear.isEnabled() ? resting : View.GONE);
+        handle.setContentDescription(expanded ? "Collapse places" : "Browse nearby places");
+        int importance = expanded ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO;
+        guidance.setImportantForAccessibility(importance);
+        recenter.setImportantForAccessibility(importance);
+        follow.setImportantForAccessibility(importance);
+        rail.setImportantForAccessibility(importance);
+    }
+
+    private void expand(boolean type) {
+        if (expanded || confirming || !open.isEnabled()) return;
+        transition(true);
+        refresh();
+        if (type) {
+            search.requestFocus();
+            search.post(() -> {
+                if (expanded && search.hasFocus() && keyboard != null)
+                    keyboard.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT);
+            });
+        }
+    }
+
+    private void hideKeyboard() {
+        if (!search.hasFocus()) return;
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
+        search.clearFocus();
+    }
+
+    boolean dismiss() {
+        if (!expanded) return false;
+        hideKeyboard();
+        transition(false);
+        return true;
+    }
+
+    void showWaypoint(String name, String detail, boolean remove) {
+        if (expanded) dismiss();
+        pointName.setText(name);
+        pointDetail.setText(detail);
+        confirm.setText(remove ? "Clear pin" : "Set pin");
+        confirm.setBackgroundResource(remove ? R.drawable.gps_danger : R.drawable.gps_voice_on);
+        confirm.setTextColor(remove ? 0xffffadb4 : 0xff0d332e);
+        waypoint.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        swapActions(true, true);
+    }
+
+    void hideWaypoint(boolean animate) {
+        if (confirming) swapActions(false, animate);
+    }
+
+    private void swapActions(boolean show, boolean animate) {
+        int delta = dp(56); // Extra height of the selected point row plus its bottom inset.
+        boolean entering = show && !confirming;
+        confirming = show;
+        actions.setVisibility(show ? View.GONE : View.VISIBLE);
+        waypoint.setVisibility(show ? View.VISIBLE : View.GONE);
+        handle.setContentDescription(show ? "Cancel waypoint" : "Browse nearby places");
+        View incoming = show ? waypoint : actions;
+        incoming.animate().cancel();
+        incoming.setAlpha(animate ? .24f : 1f);
+        incoming.setTranslationY(animate ? dp(8) : 0f);
+        dock.animate().cancel();
+        dock.setTranslationY(animate ? (entering ? delta : show ? 0f : -delta) : 0f);
+        if (animate) {
+            incoming.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(EASE).start();
+            dock.animate().translationY(0f).setDuration(245).setInterpolator(EASE).start();
+        }
+        for (View control : new View[]{readout, follow, recenter}) {
+            control.animate().cancel();
+            if (animate) control.animate().translationY(show ? -delta : 0f)
+                    .setDuration(245).setInterpolator(EASE).start();
+            else control.setTranslationY(show ? -delta : 0f);
+        }
+    }
+
+    void reset() {
+        hideWaypoint(false);
+        entries = Collections.emptyList();
+        clear.setEnabled(false);
+        clear.setVisibility(View.GONE);
+        open.setEnabled(false);
+        handle.setEnabled(false);
+        if (transition != null) transition.cancel();
+        hideKeyboard();
+        expanded = false;
+        controls();
+        finishClose();
+    }
+
+    private void finishClose() {
+        touchingList = false;
+        body.setVisibility(View.GONE);
+        backdrop.setVisibility(View.GONE);
+        if (search.length() > 0) search.setText("");
+        rows.clear();
+    }
+
+    void update(List<? extends Entry> items, boolean pin) {
+        entries = items;
+        open.setEnabled(true);
+        handle.setEnabled(true);
+        clear.setEnabled(pin);
+        clear.setVisibility(pin && !expanded ? View.VISIBLE : View.GONE);
+        refresh(false);
+    }
+
+    void refresh() { refresh(true); }
+
+    private void refresh(boolean redraw) {
+        if (!expanded || touchingList) return;
+        String query = search.getText().toString();
+        int count = 0;
+        for (Entry entry : entries) {
+            if (!GpsPlan.matches(entry.name(), query)) continue;
+            if (count == displayed.size()) {
+                displayed.add(entry);
+                redraw = true;
+            } else if (!entry.sameRow(displayed.set(count, entry))) {
+                redraw = true;
+            }
+            count++;
+        }
+        if (displayed.size() > count) {
+            displayed.subList(count, displayed.size()).clear();
+            redraw = true;
+        }
+        String label = entries.isEmpty() ? "No places nearby" : "No matching places";
+        if (!label.contentEquals(empty.getText())) empty.setText(label);
+        if (redraw) {
+            rows.notifyDataSetChanged();
+        } else {
+            // A new snapshot normally has the same places. Keep their tap revisions
+            // fresh without rebuilding the list, icons and accessibility tree.
+            int first = results.getFirstVisiblePosition();
+            for (int i = 0; i < results.getChildCount() && first + i < count; i++) {
+                if (first >= 0) results.getChildAt(i).setTag(displayed.get(first + i));
+            }
+        }
+    }
+
+    private boolean select(View row, boolean longPress) {
+        if (!expanded || !(row.getTag() instanceof Entry)) return false;
+        if (!((Entry) row.getTag()).select(longPress)) return false;
+        if (longPress) row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        dismiss();
+        return true;
+    }
+}

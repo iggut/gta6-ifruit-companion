@@ -721,6 +721,68 @@ def shortcut_test(f, button, photos, video):
     assert not recording(button)
 
 
+def finder_test(f, buttons):
+    require_avd()
+
+    def rectangle(node):
+        return tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+
+    def check(ui, wide):
+        names = ('Exit', 'Light', 'Gyro', 'Guide', 'GyroGear', 'Review', 'ZoomOut', 'ZoomIn',
+                 'Photo', 'Record', 'ModePhoto', 'ModeVideo', 'Gallery', 'Selfie')
+        seen = {}
+        for name in names:
+            node = ui['cam' + name]
+            assert node.get('content-desc') and node.get('clickable') == 'true', name
+            left, top, right, bottom = rectangle(node)
+            assert left < right and top < bottom
+            for other, (x, y, x2, y2) in seen.items():
+                assert x2 <= left or right <= x or y2 <= top or bottom <= y, (name, other)
+            seen[name] = (left, top, right, bottom)
+        assert (seen['GyroGear'][2] < min(seen['Record'][0], seen['Photo'][0])) == wide
+
+    check(buttons, False)
+    capture('finder-photo')
+    start = len(f.events)
+    tap(buttons['camGuide'])
+    tap(buttons['camModeVideo'])
+    video = views()
+    assert video['camGuide'].get('selected') == video['camModeVideo'].get('selected') == 'true'
+    assert rectangle(video['camRecord']) == rectangle(buttons['camPhoto'])
+    assert rectangle(video['camPhoto']) == rectangle(buttons['camRecord'])
+    assert not recording(video['camRecord']) and not f.events[start:]
+    capture('finder-video')
+    shell('settings put system accelerometer_rotation 0')
+    shell('settings put system user_rotation 1')
+
+    def landscape():
+        width, height = emulator.screenshot().size
+        return width > height
+
+    wait_for(landscape)
+    wide = views()
+    check(wide, True)
+    assert wide['camModeVideo'].get('selected') == 'true'
+    capture('finder-wide')
+    tap(wide['camZoomIn'])
+    wait_for(lambda: any(a.get('action') == 'zoom_in' for _, a in f.events[start:]))
+    before = saved()
+    tap(wide['camRecord'])
+    time.sleep(1.8)
+    assert recording(wide['camRecord'])
+    tap(wide['camModePhoto'])  # While busy, neither shutter should move.
+    tap(wide['camPhoto'])
+    wait_for(lambda: any(a.get('action') == 'take' for _, a in f.events[start:]))
+    assert recording(wide['camRecord'])
+    capture('finder-record-photo')
+    tap(wide['camRecord'])
+    wait_for(lambda: len(saved() - before) == 1)
+    tap(wide['camModePhoto'])
+    assert rectangle(views()['camPhoto']) == rectangle(wide['camRecord'])
+    assert all(a.get('route_id') == str(f.frame_route) for _, a in f.events[start:])
+    print('Camera modes, shortcuts, guide, landscape, zoom, quick still and stable Stop passed')
+
+
 def fold_recording_test(f, buttons, frames):
     require_avd()
     before, original, requests = saved(), media_volume(), volume_requests()
@@ -740,8 +802,12 @@ def fold_recording_test(f, buttons, frames):
     def show_phase(size, shade):
         frames[:] = [picture(f.frame_route, i, shade) for i in range(len(frames))]
         width, height = size
-        side = min(width, height // 2)
-        point = ((width - side) // 2 + side // 8, height // 2 - side + side // 8)
+        # 420 dpi. The live square now sits between the upper tools and
+        # lower shutters. Probe the same 64,64 source pixel in each window.
+        density = 420 / 160
+        side = min(width, height - round(288 * density))
+        top = round(86 * density + (height - side - 288 * density) * .33)
+        point = ((width - side) // 2 + side // 8, top + side // 8)
 
         def visible():
             image = emulator.screenshot()
@@ -776,7 +842,7 @@ def fold_recording_test(f, buttons, frames):
 
 
 def exercise(f, port, code, local, apk, *, storage=False, interruption=False, destination=False,
-             publication=False, shortcuts=None, resize_stop=False, fold=False):
+             publication=False, shortcuts=None, resize_stop=False, fold=False, finder=False):
     shell('settings put secure immersive_mode_confirmations confirmed')
     if fold:
         require_avd()
@@ -877,6 +943,8 @@ def exercise(f, port, code, local, apk, *, storage=False, interruption=False, de
             return publication_test()
         if resize_stop:
             return resize_stop_test(f)
+        if finder:
+            return finder_test(f, buttons)
         if fold:
             return fold_recording_test(f, buttons, frames)
         if destination:
@@ -1012,6 +1080,7 @@ def checked(*args, **options):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--finder', action='store_true', help='check both camera modes and landscape controls')
     mode.add_argument('--fold', action='store_true', help='record through opening and closing a foldable AVD')
     mode.add_argument('--resize-stop', action='store_true', help='deliver a queued volume press after viewfinder resize')
     mode.add_argument('--shortcuts', choices=('off', 'photos', 'video', 'both'),

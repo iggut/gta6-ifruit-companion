@@ -48,11 +48,40 @@ public final class GpsTest {
                 == GpsPlan.Cue.LEFT);
     }
 
+    private static void mapViewport() {
+        check(GpsTiles.zoomForView(256, 384, 1) == 0);
+        // The diagonal includes the forward look-ahead during rotation.
+        float side = (float)Math.hypot(720, 1600 + 3200 * .155f);
+        float scale = 540f / 1440f;
+        int level = GpsTiles.zoomForView(side, side, scale);
+        check(level > GpsTiles.zoomForScale(scale));
+        double tiles = 1 + Math.ceil(2 * side * scale / GpsTiles.tileSpan(level));
+        check(tiles * tiles <= 64);
+        check(GpsTiles.zoomForView(side, side, 25) == GpsTiles.MAX_ZOOM);
+
+        GpsPlan.Labels layout = new GpsPlan.Labels();
+        layout.reset(200, 400, 1, 0, 150);
+        check(layout.place(60, 20, 65, 12) < 60); // choose the side away from zoom controls
+        check(Float.isNaN(layout.place(0, 150, 50, 9))); // car sits below centre
+        check(Float.isNaN(layout.place(0, -325, 50, 9))); // guidance card
+
+        // Densest permitted scene still has space for six names next to large icons.
+        layout.reset(400, 600, 1);
+        layout.dot(220, 210, 10);
+        for (int i = 0; i < 121; i++) layout.route(190, i, 192, i + 1);
+        for (int i = 0; i < 200; i++) {
+            if (i < 6) layout.dot(-150, -200 + 45 * i, 18);
+            else layout.dot(-320, 350, 18);
+        }
+        for (int i = 0; i < 6; i++) check(layout.place(-150, -200 + 45 * i, 70, 17) > -132);
+    }
+
     private static void check(boolean condition) {
         if (!condition) throw new AssertionError();
     }
     public static void main(String[] args) {
         missedMapSample();
+        mapViewport();
         // Both drives rerouted with just half a second between the first
         // U-turn preview and the urgent threshold. A full preview won't fit.
         GpsPlan.Voice reroute = new GpsPlan.Voice();
@@ -95,6 +124,9 @@ public final class GpsTest {
         GpsPlan.Change change = fix.pick(90, 70, 200, 240, 4, 300);
         check(change.x == -40 && change.y == 200);
         check(change.json(1000).equals("{\"t\":\"gps\",\"action\":\"set\",\"revision\":29,\"x\":-40,\"y\":200}"));
+        check(change.remaining(99) == 0 && change.remaining(300) == 3800);
+        check(change.remaining(4099) == 1 && change.json(4099) != null);
+        check(change.remaining(4100) == 0 && change.json(4100) == null);
         check(change.json(5000) == null);
         check(new GpsPlan(0, 100, 500).pick(90, 70, 200, 240, 4, 150) == null);
         check(fix.pick(80, 62, 100, 100, Float.NaN, 300) == null);

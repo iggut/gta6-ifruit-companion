@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:rotation="0" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="30" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="60" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="90" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="120" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="150" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="180" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="210" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="240" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="270" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="300" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <group android:rotation="330" android:pivotX="12" android:pivotY="12">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#EAF0FC" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,1.8V5.1"/>
+    </group>
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#F7F9FF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,4.8A7.2,7.2 0,1 1,11.999,4.8M12,9.2A2.8,2.8 0,1 1,11.999,9.2"/>
+</vector>

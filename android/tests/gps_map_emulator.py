@@ -75,15 +75,22 @@ def exercise(f, port, code, local, apk):
     responses = []
     requests = []
     session = "fixture-one"
+    pinned = True
     # One 16 by 32 m road at the southwest corner of the current 128 m tile.
     road = ('f' + '0' * 7) * 8 + '0' * 192
 
-    def has_road(canvas):
+    def has_road(canvas, following=False):
         image = Image.open(io.BytesIO(e.screen_png())).crop(canvas).convert('RGB')
-        scale = min(image.size) / 1200
         # At (-345.25, 501.75), the centre of this patch is 30.75 m west, 101.75 m south.
-        x = round(image.width / 2 - 30.75 * scale)
-        y = round(image.height / 2 + 101.75 * scale)
+        # Eastbound follow rotates the world counter-clockwise about the driver.
+        if following:
+            scale = min(image.size) / 540
+            x = round(image.width / 2 + 101.75 * scale)
+            y = round(image.height * .655 + 30.75 * scale)
+        else:
+            scale = min(image.size) / 1200
+            x = round(image.width / 2 - 30.75 * scale)
+            y = round(image.height / 2 + 101.75 * scale)
         return image.getpixel((x, y)) == (105, 122, 153)
 
 
@@ -108,10 +115,11 @@ def exercise(f, port, code, local, apk):
                 if session == "fixture-driving" and tile == [-3, 3]:
                     position += 32
                 responses.append(position)
+                route = [[0, 0], [100 - position, 0], [100 - position, 70]] if pinned else []
                 e.push_json(f, dict(t='gps', ttl_ms=1500, revision=len(responses),
                                     world=[-345.25 + position, 501.75], origin=session, offset=[position, 0], heading=90,
-                                    route=[[0, 0], [100 - position, 0], [100 - position, 70]],
-                                    pin=[100 - position, 70], places=[], road_step=4, **reply))
+                                    route=route, pin=route[-1] if route else None,
+                                    places=[], road_step=4, **reply))
 
     def open_map():
         start = len(responses)
@@ -131,11 +139,20 @@ def exercise(f, port, code, local, apk):
     try:
         canvas = open_map()
         assert not marker(canvas)
-        assert views()['gpsWorld'].get('text') == 'X -345   Y 502 m'
+        ui = views()
+        assert ui['gpsWorld'].get('text') == 'X -345   Y 502 m'
+        assert ui['gpsFollow'].get('content-desc') == 'Route overview'
+        wait_for(lambda: has_road(canvas, following=True))
+        e.capture('gps-eastbound')
+        # Removing the route restores north-up browsing. Alignment checks
+        # below measure the same still relative to the vehicle at map centre.
+        pinned = False
+        wait_for(lambda: 'gpsFollow' not in views())
         wait_for(lambda: has_road(canvas))
+        e.capture('gps-north-up')
         wait_for(lambda: len(requests) >= 3)
         assert requests[0] == [-3, 3] and requests.count([-3, 3]) == 1, requests
-        print('Road appeared southwest without a screenshot or alignment and was requested once')
+        print('One road sample rotated with the eastbound route, then returned southwest on clearing it')
         tap(views()['gpsDone'])
         canvas = open_map()
         wait_for(lambda: has_road(canvas))

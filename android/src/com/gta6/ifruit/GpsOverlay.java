@@ -14,19 +14,14 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.HapticFeedbackConstants;
-import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.PathInterpolator;
-import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -47,11 +42,14 @@ import java.util.concurrent.Executor;
  */
 final class GpsOverlay {
     private static final String PREF_TELEPORT = "gps_teleport";
-    private static final long MORPH_MS = 280L;
+    private static final long MORPH_MS = 390L;
     private static final long LONG_PRESS_MS = 450L;
     private static final PathInterpolator MORPH_EASE = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
-    private final View root, link, standbyPill, livePill, sheet, recenterBtn;
+    private final View root, link, standbyPill, livePill, recenterBtn;
+    private final NavigationSheet sheet;
+    private final android.widget.ImageButton followButton;
+    private float expansion;
     private final TextView standbyPillText, livePillText, instruction, worldLabel;
     private final PhoneScreen phoneScreen;
     private final Executor sender;
@@ -60,6 +58,9 @@ final class GpsOverlay {
     private final GpsBackground background;
     private final GpsTiles tiles;
     private final GpsIcons icons;
+    private final View dashboard;
+    private final GpsPreview preview;
+    private volatile WsClient previewOwner;
     private final Runnable expire = this::lost;
     private final Runnable staleDirections = () -> showDirections(null);
     private final float density;
@@ -73,7 +74,15 @@ final class GpsOverlay {
     private boolean hasInteractiveGps;
     private View lastSourcePill;
     private AlertDialog alert;
-    private Runnable refreshResults;
+    private final GpsPlaces places;
+    private GpsPlan.Change pendingPoint;
+    private final Runnable expirePoint = () -> {
+        if (dismissPoint(true)) stale(this.active);
+    };
+    private final ImageView direction;
+    private final TextView heading, scaleLabel, speedLabel;
+    private final ImageView north;
+    private int guidanceIcon;
     private MapView map;
     private GpsRoads roads;
     private final GpsPlan.PinTracker pinTracker = new GpsPlan.PinTracker();
@@ -103,16 +112,31 @@ final class GpsOverlay {
         livePill = root.findViewById(R.id.liveNavPill);
         livePillText = root.findViewById(R.id.liveNavText);
         sheet = root.findViewById(R.id.gpsSheet);
+        places = new GpsPlaces(sheet);
+        heading = sheet.findViewById(R.id.gpsHeading);
+        direction = sheet.findViewById(R.id.gpsDirection);
+        scaleLabel = sheet.findViewById(R.id.gpsScale);
+        north = sheet.findViewById(R.id.gpsNorth);
+        speedLabel = sheet.findViewById(R.id.gpsSpeed);
         instruction = sheet.findViewById(R.id.gpsInstruction);
         worldLabel = sheet.findViewById(R.id.gpsWorld);
         recenterBtn = sheet.findViewById(R.id.gpsRecenter);
+        followButton = sheet.findViewById(R.id.gpsFollow);
+        followButton.setOnClickListener(v -> {
+            if (map != null && map.fresh() && map.pin) map.toggleFollow();
+        });
 
         background = new GpsBackground(link, () -> { if (map != null) map.fitMap(); },
                 (c, scale) -> { if (map != null) map.drawAlignment(c, scale); });
-        tiles = new GpsTiles(() -> { if (map != null) map.invalidate(); });
+        dashboard = root.findViewById(R.id.driveInfo);
+        tiles = new GpsTiles(this::redrawMap);
+        FrameLayout previewHost = root.findViewById(R.id.standbyMiniMap);
+        preview = new GpsPreview(previewHost, tiles);
+        previewHost.addView(preview);
+        previewHost.setOnClickListener(this::openFrom);
         icons = new GpsIcons(() -> {
             if (map != null) map.invalidate();
-            if (refreshResults != null) refreshResults.run();
+            places.refresh();
         });
 
         sheet.setOutlineProvider(new ViewOutlineProvider() {
@@ -125,6 +149,19 @@ final class GpsOverlay {
             }
         });
         sheet.setClipToOutline(true);
+        sheet.setBackgroundColor(0xff112032);
+        sheet.onReturn(new NavigationSheet.ReturnGesture() {
+            @Override public void drag(float distance) {
+                if (!open || closing) return;
+                computeTargetRect(targetRect);
+                drawExpansion(1f - distance * .72f);
+            }
+            @Override public void finish(boolean commit) {
+                if (!open || closing) return;
+                if (commit && !dismissPlaces()) closeAnimated();
+                else animateMorph(false);
+            }
+        });
 
         link.setOnClickListener(v -> openFrom(v));
         if (standbyPill != null) standbyPill.setOnClickListener(v -> openFrom(v));
@@ -132,11 +169,15 @@ final class GpsOverlay {
 
         sheet.findViewById(R.id.gpsDone).setOnClickListener(v -> closeAnimated());
         sheet.findViewById(R.id.gpsMap).setOnClickListener(v -> background.show());
-        sheet.findViewById(R.id.gpsOut).setOnClickListener(v -> { if (map != null) map.zoom(2f); });
-        sheet.findViewById(R.id.gpsIn).setOnClickListener(v -> { if (map != null) map.zoom(0.5f); });
-        sheet.findViewById(R.id.gpsPlaces).setOnClickListener(v -> places());
+        sheet.findViewById(R.id.gpsOut).setOnClickListener(v -> { if (map != null) map.zoomStep(2f); });
+        sheet.findViewById(R.id.gpsIn).setOnClickListener(v -> { if (map != null) map.zoomStep(0.5f); });
         sheet.findViewById(R.id.gpsClear).setOnClickListener(v -> {
             if (map != null && map.fresh() && map.pin) confirm(map.plan.clear(PhoneSound.nowMs()), "");
+        });
+        sheet.findViewById(R.id.gpsCancel).setOnClickListener(v -> dismissPoint(true));
+        sheet.findViewById(R.id.gpsConfirm).setOnClickListener(v -> {
+            GpsPlan.Change selection = pendingPoint;
+            if (dismissPoint(true)) sendChange(selection, false);
         });
         recenterBtn.setOnClickListener(v -> { if (map != null) map.recenter(); });
         ((CheckBox) sheet.findViewById(R.id.gpsVoice)).setOnCheckedChangeListener((v, on) -> voice(on));
@@ -163,6 +204,7 @@ final class GpsOverlay {
         if (next == null) return;
         sessionSocket = next;
         if (open) active = next;
+        else syncPreview();
     }
 
     void status(WsClient socket, CompanionClient.Status status) {
@@ -208,7 +250,14 @@ final class GpsOverlay {
     void updatePillVisibility() {
         boolean showStandby = hasInteractiveGps && !liveMode && !reverseSharing;
         link.setVisibility(showStandby ? View.VISIBLE : View.GONE);
-        if (standbyPill != null) standbyPill.setVisibility(showStandby ? View.VISIBLE : View.GONE);
+        if (standbyPill != null && (standbyPill.getVisibility() == View.VISIBLE) != showStandby) {
+            standbyPill.setVisibility(showStandby ? View.VISIBLE : View.GONE);
+            if (showStandby && standbyPill.isShown()) {
+                standbyPill.setAlpha(0f);
+                standbyPill.setTranslationY(-10 * density);
+                standbyPill.animate().alpha(1f).translationY(0).setDuration(330).setInterpolator(MORPH_EASE).start();
+            }
+        }
         if (livePill != null) {
             boolean standbyGone = standbyRoot == null || standbyRoot.getVisibility() != View.VISIBLE;
             phoneScreen.frameRect(frameTmp);
@@ -218,6 +267,7 @@ final class GpsOverlay {
             livePill.setVisibility(showLive ? View.VISIBLE : View.GONE);
             if (showLive) positionLivePill();
         }
+        syncPreview();
     }
 
     void positionLivePill() {
@@ -260,6 +310,10 @@ final class GpsOverlay {
             standbyText = "Route active";
             liveText = "Nav";
         }
+        // The adjacent driving panel already carries the turn, distance and following maneuver.
+        if (current != null && dashboard.getVisibility() == View.VISIBLE) {
+            standbyText = "Navigation".equals(standbyText) ? "Open map" : "View route";
+        }
         if (standbyPillText != null && !standbyText.contentEquals(standbyPillText.getText())) {
             standbyPillText.setText(standbyText);
         }
@@ -268,6 +322,50 @@ final class GpsOverlay {
             if (livePill != null && livePill.getVisibility() == View.VISIBLE) positionLivePill();
         }
     }
+
+    private void redrawMap() {
+        if (map != null) map.invalidate();
+        else preview.invalidate();
+    }
+
+    private void pausePreview() {
+        previewOwner = null;
+        link.removeCallbacks(previewPoll);
+        preview.pause();
+    }
+
+    private boolean canPreview() {
+        android.content.res.Configuration config = context.getResources().getConfiguration();
+        return hasInteractiveGps && !liveMode && !controlsOpen && !reverseSharing
+                && sessionSocket != null && sessionSocket.isOpen() && roads != null
+                && reading != null && reading.direct >= 0 && dashboard.isShown()
+                && config.screenHeightDp >= 750 * Math.max(1, config.fontScale);
+    }
+
+    private void syncPreview() {
+        if (open) return; // Share the sheet's fixes until its return animation finishes.
+        boolean allowed = canPreview();
+        WsClient next = allowed ? sessionSocket : null;
+        if (next != previewOwner) {
+            if (previewOwner != null) preview.clear();
+            pausePreview();
+            previewOwner = next;
+            if (next != null) previewPoll.run();
+        }
+        if (!allowed) preview.clear();
+    }
+
+    private final Runnable previewPoll = new Runnable() {
+        public void run() {
+            WsClient owner = previewOwner;
+            if (owner == null || !owner.isOpen() || roads == null || open) return;
+            String request = roads.request(preview.world, !tiles.hasTiles());
+            sender.execute(() -> {
+                if (owner == previewOwner) owner.sendText(request);
+            });
+            link.postDelayed(this, 500);
+        }
+    };
 
     private final Runnable poll = new Runnable() {
         public void run() {
@@ -310,6 +408,7 @@ final class GpsOverlay {
         miles = prefs.getBoolean("drive_miles", false);
         open = true;
         closing = false;
+        pausePreview();
 
         FrameLayout canvasHost = sheet.findViewById(R.id.gpsCanvas);
         if (map != null) canvasHost.removeView(map);
@@ -326,60 +425,63 @@ final class GpsOverlay {
         savedStreamA11y = phoneScreen.getImportantForAccessibility();
         phoneScreen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
+        // Capture the source before hiding the live capsule or losing its measured bounds.
+        captureRect(sourcePill, sourceRect);
         if (livePill != null) livePill.setVisibility(View.GONE);
         lost();
-
-        captureRect(sourcePill, sourceRect);
         computeTargetRect(targetRect);
         sheet.setVisibility(View.VISIBLE);
-        animateMorph(sourceRect, sourceRect.height() / 2f, targetRect, 0f, false);
+        drawExpansion(0);
+        animateMorph(false);
         poll.run();
     }
 
     void closeAnimated() {
         if (!open || closing) return;
         closing = true;
-        View pill = lastSourcePill != null && lastSourcePill.getVisibility() == View.VISIBLE
-                ? lastSourcePill : (liveMode ? livePill : standbyPill);
-        if (pill == null || pill.getWidth() == 0) {
-            closeImmediate();
-            return;
-        }
-        captureRect(pill, sourceRect);
+        if (lastSourcePill != null && lastSourcePill.isShown()) captureRect(lastSourcePill, sourceRect);
         computeTargetRect(targetRect);
-        animateMorph(targetRect, 0f, sourceRect, sourceRect.height() / 2f, true);
+        animateMorph(true);
     }
 
-    private void animateMorph(Rect from, float fromR, Rect to, float toR, boolean collapse) {
+    // Animate one continuous value. Interactive dismissal and Back during
+    // opening both resume at the current shape instead of jumping to full size.
+    private void drawExpansion(float t) {
+        expansion = t;
+        float rest = 1f-t;
+        morphRect.set(
+                Math.round(sourceRect.left * rest), Math.round(sourceRect.top * rest),
+                Math.round(sourceRect.right * rest + targetRect.right * t),
+                Math.round(sourceRect.bottom * rest + targetRect.bottom * t));
+        morphCorner = rest * Math.min(32f * density, sourceRect.height()/2f);
+        View content = sheet.getChildAt(0);
+        float scale = 1f - rest * .28f;
+        content.setScaleX(scale);
+        content.setScaleY(scale);
+        content.setTranslationX(rest * (sourceRect.exactCenterX() - targetRect.exactCenterX()));
+        content.setTranslationY(rest * (sourceRect.exactCenterY() - targetRect.exactCenterY()));
+        content.setAlpha(Math.max(0, Math.min(1, (t-.10f)/.62f)));
+        sheet.invalidateOutline();
+    }
+
+    private void animateMorph(boolean collapse) {
         if (morphAnim != null) morphAnim.cancel();
-        View content = ((ViewGroup) sheet).getChildAt(0);
-        morphAnim = ValueAnimator.ofFloat(0f, 1f);
-        morphAnim.setDuration(MORPH_MS);
+        sheet.blockInput(true);
+        float end = collapse ? 0 : 1;
+        morphAnim = ValueAnimator.ofFloat(expansion, end);
+        morphAnim.setDuration(Math.round((collapse ? 305 : MORPH_MS)
+                * Math.sqrt(Math.abs(end-expansion))));
         morphAnim.setInterpolator(MORPH_EASE);
-        morphAnim.addUpdateListener(anim -> {
-            float t = (float) anim.getAnimatedValue();
-            morphRect.set(
-                    Math.round(from.left + (to.left - from.left) * t),
-                    Math.round(from.top + (to.top - from.top) * t),
-                    Math.round(from.right + (to.right - from.right) * t),
-                    Math.round(from.bottom + (to.bottom - from.bottom) * t));
-            morphCorner = fromR + (toR - fromR) * t;
-            if (content != null) {
-                float alpha = collapse ? Math.max(0f, 1f - t * 1.45f)
-                        : Math.max(0f, Math.min(1f, (t - 0.15f) / 0.70f));
-                content.setAlpha(alpha);
-            }
-            sheet.invalidateOutline();
-        });
+        morphAnim.addUpdateListener(a -> drawExpansion((float)a.getAnimatedValue()));
         morphAnim.addListener(new AnimatorListenerAdapter() {
             private boolean cancelled;
             @Override public void onAnimationCancel(Animator animation) { cancelled = true; }
             @Override public void onAnimationEnd(Animator animation) {
                 if (cancelled) return;
+                morphAnim = null;
                 morphRect.setEmpty();
-                morphCorner = 0f;
-                if (content != null) content.setAlpha(1f);
                 sheet.invalidateOutline();
+                sheet.blockInput(false);
                 if (collapse) closeImmediate();
             }
         });
@@ -387,11 +489,12 @@ final class GpsOverlay {
     }
 
     private void closeImmediate() {
+        if (!open) return;
         if (morphAnim != null) {
             morphAnim.cancel();
             morphAnim = null;
         }
-        if (roads != null) roads.pause();
+        if (roads != null && !canPreview()) roads.pause();
         background.pause();
         active = null;
         open = false;
@@ -400,7 +503,7 @@ final class GpsOverlay {
         link.removeCallbacks(expire);
         if (alert != null) alert.dismiss();
         alert = null;
-        refreshResults = null;
+        resetPlaces();
         if (map != null) {
             map.cancelLongPress();
             FrameLayout canvasHost = sheet.findViewById(R.id.gpsCanvas);
@@ -426,12 +529,27 @@ final class GpsOverlay {
         if (enabled) message("Voice on · Drive toward a turn for directions");
     }
 
+    private void guidance(String title, String detail, int icon, boolean reflect, float angle) {
+        if (!title.contentEquals(heading.getText())) heading.setText(title);
+        if (!detail.contentEquals(instruction.getText())) instruction.setText(detail);
+        if (icon != guidanceIcon) {
+            guidanceIcon = icon;
+            direction.setImageResource(icon);
+            direction.setAlpha(0.25f);
+            direction.animate().alpha(1f).setDuration(180).start();
+        }
+        direction.setScaleX(reflect ? -1f : 1f);
+        direction.setRotation(angle);
+    }
+
     private void showDirections(Handset.Drive current) {
         reading = current;
         updatePillLabels(current);
+        syncPreview();
         if (!open || map == null) return;
+        map.updateReadout();
         if ("loading".equals(lastTpState)) {
-            instruction.setText("Teleporting · Loading terrain…");
+            guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
             return;
         }
         boolean fresh = map.fresh();
@@ -439,17 +557,31 @@ final class GpsOverlay {
         if (fresh) pinResetPending = false;
         if (voice != null) voice.update(fresh && map.pin ? current : null, reset);
         if (!fresh) {
-            instruction.setText(liveMode ? "Waiting for the game…" : "Waiting for the game… Keep iFruit stowed.");
+            guidance("Navigation", "Waiting for the game…", R.drawable.gps_ic_pin, false, 0);
             return;
         }
-        if (current == null) {
-            instruction.setText(map.pin ? "Game waypoint active"
-                    : (teleportAllowed() ? "Tap to pin · Long-press to teleport" : "Tap the map or choose a nearby place."));
+        Handset.Drive.Display d = current == null ? null : new Handset.Drive.Display(current, miles);
+        if (d == null || d.symbol == Handset.Drive.Display.Symbol.PIN || !map.pin) {
+            String hint = teleportAllowed() ? "Tap to pin · Hold to teleport" : "Tap the map to set a waypoint";
+            guidance(map.pin ? "Waypoint active" : "Navigation", map.pin ? "Tap to move the pin" : hint,
+                    R.drawable.gps_ic_pin, false, 0);
             return;
         }
-        Handset.Drive.Display d = new Handset.Drive.Display(current, miles);
-        instruction.setText(d.symbol == Handset.Drive.Display.Symbol.PIN
-                ? (teleportAllowed() ? "Tap to pin · Long-press to teleport" : "Tap the map to set a waypoint.") : d.notice);
+        int icon;
+        switch (d.symbol) {
+            case TURN: icon = R.drawable.gps_ic_turn; break;
+            case KEEP: icon = R.drawable.gps_ic_keep; break;
+            case U_TURN: icon = R.drawable.gps_ic_uturn; break;
+            case ARRIVED: icon = R.drawable.gps_ic_arrived; break;
+            default: icon = R.drawable.gps_ic_route;
+        }
+        boolean bearing = d.symbol == Handset.Drive.Display.Symbol.BEARING;
+        boolean arrived = d.symbol == Handset.Drive.Display.Symbol.ARRIVED;
+        String detail = d.detail;
+        if (detail.startsWith("Then ") && current.road > 0)
+            detail += " · " + Handset.Drive.range(current.road, miles) + " remaining";
+        guidance(arrived ? d.heading : d.heading + " · " + d.distance, detail, icon,
+                !bearing && d.bearing < 0, bearing ? (float) d.bearing : 0);
     }
 
     private boolean teleportAllowed() {
@@ -457,8 +589,13 @@ final class GpsOverlay {
     }
 
     void receive(WsClient owner, JSONObject value, long started) {
-        if (!open || active != owner || !owner.isOpen() || map == null) return;
+        if (!owner.isOpen()) return;
         long left = value.optLong("ttl_ms", 0) - (PhoneSound.nowMs() - started);
+        if (!open) {
+            if (owner == previewOwner && roads != null) preview.update(value, left, roads);
+            return;
+        }
+        if (active != owner || map == null) return;
         if (left <= 0 || left > 1600 || value.optLong("revision", 0) == 0) {
             lost();
             return;
@@ -470,21 +607,27 @@ final class GpsOverlay {
             else if ("cancelled".equals(tpState)) message("Teleport cancelled");
         }
         map.update(value, started);
-        if (refreshResults != null) refreshResults.run();
+        // Lay out the destination card before shrinking the sheet into it. Both
+        // views use one immutable path and the same expiry, with no extra requests.
+        if (map.pin && map.fresh() && canPreview())
+            preview.show(roads, map.world, map.pinX, map.pinY, map.route, map.heading, left);
+        else preview.clear();
+        places.update(map.items, map.pin);
         link.removeCallbacks(expire);
         link.postDelayed(expire, left);
-        sheet.findViewById(R.id.gpsClear).setEnabled(map.pin);
-        sheet.findViewById(R.id.gpsPlaces).setEnabled(!map.items.isEmpty());
         showDirections(reading);
     }
 
     private void lost() {
         if (map == null) return;
+        if (map.plan != null) preview.clear();
         background.pause();
         if (alert != null) alert.dismiss();
-        sheet.findViewById(R.id.gpsClear).setEnabled(false);
-        sheet.findViewById(R.id.gpsPlaces).setEnabled(false);
+        resetPlaces();
         map.plan = null;
+        followButton.setVisibility(View.GONE);
+        recenterBtn.setVisibility(View.GONE);
+        map.cancelLongPress();
         map.position(null);
         map.invalidate();
         showDirections(reading);
@@ -507,7 +650,7 @@ final class GpsOverlay {
         if (isTeleport && !teleportAllowed()) return;
         if (isTeleport) {
             lastTpState = "loading";
-            instruction.setText("Teleporting · Loading terrain…");
+            guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
         }
         sender.execute(() -> {
             String json = change.json(PhoneSound.nowMs());
@@ -521,27 +664,28 @@ final class GpsOverlay {
     private void confirm(GpsPlan.Change change, String title) {
         if (change == null || map == null || !map.fresh()) { stale(active); return; }
         String distance = Handset.Drive.range(Math.hypot(change.x, change.y), miles);
-        String question = change.clear ? "Remove the game waypoint?"
-                : (map.pin ? "Replace the game waypoint?" : "Set a game waypoint?");
-        AlertDialog dialog = new AlertDialog.Builder(context)
-                .setTitle(question)
-                .setMessage(change.clear ? "This also clears the pin on the game map."
-                        : title + " · " + Handset.direction(Math.toDegrees(Math.atan2(change.x, change.y)))
-                                + " " + distance + " away")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton(change.clear ? "Clear pin" : "Set pin", (d, which) -> sendChange(change, false))
-                .show();
-        alert = dialog;
-        link.postDelayed(() -> {
-            if (dialog.isShowing() && change.json(PhoneSound.nowMs()) == null) {
-                dialog.dismiss();
-                stale(active);
-            }
-        }, 4000);
+        String bearing = Handset.direction(Math.toDegrees(Math.atan2(change.x, change.y)));
+        String detail = distance + " " + bearing + (map.pin ? " · Replace waypoint" : " · Game waypoint");
+        pendingPoint = change;
+        link.removeCallbacks(expirePoint);
+        link.postDelayed(expirePoint, change.remaining(PhoneSound.nowMs()));
+        places.showWaypoint(change.clear ? "Remove waypoint?" : title,
+                change.clear ? "This also clears the pin in the game." : detail, change.clear);
+        map.preview(change.clear ? null : change);
+    }
+
+    private boolean dismissPoint(boolean animate) {
+        if (pendingPoint == null) return false;
+        pendingPoint = null;
+        link.removeCallbacks(expirePoint);
+        places.hideWaypoint(animate);
+        if (map != null) map.preview(null);
+        return true;
     }
 
     private void confirmTeleport(GpsPlan originPlan, int x, int y, String title) {
         if (!teleportAllowed() || originPlan == null || map == null || !map.fresh()) return;
+        dismissPoint(true);
         GpsPlan.Change tpChange = originPlan.teleport(x, y, PhoneSound.nowMs());
         GpsPlan.Change pinChange = originPlan.select(x, y, PhoneSound.nowMs());
         if (tpChange == null || pinChange == null) { stale(active); return; }
@@ -563,7 +707,7 @@ final class GpsOverlay {
         }, 5500);
     }
 
-    private final class Place {
+    private final class Place implements GpsPlaces.Entry {
         final GpsPlan origin;
         final String title, sprite;
         final int x, y, plateColor, glyphColor, shape, layer;
@@ -585,78 +729,40 @@ final class GpsOverlay {
             this.hiddenBelow = hiddenBelow;
         }
 
-        String subtitle() {
+        @Override public String name() { return title; }
+
+        @Override public boolean sameRow(GpsPlaces.Entry other) {
+            if (!(other instanceof Place)) return false;
+            Place row = (Place) other;
+            return title.equals(row.title) && x == row.x && y == row.y && sprite.equals(row.sprite)
+                    && plateColor == row.plateColor && glyphColor == row.glyphColor && shape == row.shape;
+        }
+
+        @Override public Drawable icon(int pixels) {
+            return icons.createRowIcon(context, sprite, plateColor, glyphColor, shape, pixels);
+        }
+
+        @Override public String subtitle() {
             String dir = Handset.direction(Math.toDegrees(Math.atan2(x, y)));
             return dir + " · " + Handset.Drive.range(Math.hypot(x, y), miles);
         }
 
-        @Override public String toString() {
-            return title + "   " + subtitle();
+        @Override public boolean select(boolean longPress) {
+            if (map == null || !map.fresh()) return false;
+            if (longPress) {
+                if (!teleportAllowed()) return false;
+                confirmTeleport(origin, x, y, title);
+            } else {
+                confirm(origin.select(x, y, PhoneSound.nowMs()), title);
+            }
+            return true;
         }
     }
 
-    private void places() {
-        if (map == null || !map.fresh()) return;
-        EditText search = new EditText(context);
-        search.setSingleLine();
-        search.setHint("Search nearby places");
-        search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        int iconPx = Math.round(30 * density);
-        ArrayAdapter<Place> list = new ArrayAdapter<Place>(context, android.R.layout.simple_list_item_2,
-                android.R.id.text1, new ArrayList<>()) {
-            @Override public View getView(int position, View convertView, ViewGroup parent) {
-                View row = convertView;
-                if (row == null) {
-                    row = LayoutInflater.from(context).inflate(R.layout.gps_place_row, parent, false);
-                }
-                Place item = getItem(position);
-                if (item != null) {
-                    ImageView icon = row.findViewById(R.id.placeIcon);
-                    TextView name = row.findViewById(R.id.placeName);
-                    TextView dist = row.findViewById(R.id.placeMeta);
-                    Drawable d = icons.createRowIcon(context, item.sprite, item.plateColor,
-                            item.glyphColor, item.shape, iconPx);
-                    icon.setImageDrawable(d);
-                    name.setText(item.title);
-                    dist.setText(item.subtitle());
-                }
-                return row;
-            }
-        };
-        AlertDialog results = new AlertDialog.Builder(context)
-                .setCustomTitle(search)
-                .setNegativeButton("Cancel", null)
-                .setAdapter(list, (d, i) -> {
-                    if (map == null || i < 0 || i >= list.getCount()) return;
-                    Place p = list.getItem(i);
-                    confirm(p.origin.select(p.x, p.y, PhoneSound.nowMs()), p.title);
-                }).show();
-        results.getListView().setOnItemLongClickListener((parent, view, position, id) -> {
-            if (!teleportAllowed() || map == null || position < 0 || position >= list.getCount()) return false;
-            Place p = list.getItem(position);
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            results.dismiss();
-            confirmTeleport(p.origin, p.x, p.y, p.title);
-            return true;
-        });
-        Runnable refresh = () -> {
-            if (!results.isShowing() || results.getListView().isPressed() || map == null) return;
-            list.setNotifyOnChange(false);
-            list.clear();
-            for (Place item : map.items) {
-                if (GpsPlan.matches(item.title, search.getText().toString())) list.add(item);
-            }
-            list.notifyDataSetChanged();
-        };
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { refresh.run(); }
-            public void afterTextChanged(Editable s) {}
-        });
-        results.setOnDismissListener(d -> { if (refreshResults == refresh) refreshResults = null; });
-        refreshResults = refresh;
-        alert = results;
-        refresh.run();
+    boolean dismissPlaces() { return dismissPoint(true) || places.dismiss(); }
+    private void resetPlaces() {
+        dismissPoint(false);
+        places.reset();
     }
 
     /** Renders real in-game map tiles + real BC7 POI sprites with smooth pan, pinch zoom, and long-press teleport. */
@@ -669,6 +775,13 @@ final class GpsOverlay {
         private final ScaleGestureDetector pinch;
         private float widthMetres = background.fit(1200), heading;
         private float panX, panY;
+        private final GpsMapProjection.Course course = new GpsMapProjection.Course();
+        private ValueAnimator steering;
+        private boolean following, browsed;
+        private GpsPlan.Change pendingPin;
+        private float angleTarget = Float.NaN, offsetTarget;
+        private ValueAnimator motion;
+        private float zoomTarget = widthMetres;
         private GpsMapProjection.World world;
         private int pinX, pinY;
         private boolean pin;
@@ -695,7 +808,7 @@ final class GpsOverlay {
         MapView(Context context) {
             super(context);
             setContentDescription("North-up in-game map. Tap to set waypoint, drag to pan, pinch to zoom.");
-            setBackgroundColor(0xff191a31);
+            setBackgroundColor(0xff151f2c);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeCap(Paint.Cap.ROUND);
             pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -723,21 +836,119 @@ final class GpsOverlay {
             }
         }
 
-        void recenter() {
-            panX = 0f;
-            panY = 0f;
-            recenterBtn.setVisibility(View.GONE);
+        @Override protected void onDetachedFromWindow() {
+            if (motion != null) motion.cancel();
+            if (steering != null) steering.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        void preview(GpsPlan.Change change) {
+            pendingPin = change != null && "set".equals(change.action) ? change : null;
             invalidate();
+        }
+
+        private void followControls() {
+            updateReadout();
+            recenterBtn.setVisibility(browsed && fresh() ? VISIBLE : GONE);
+            followButton.setVisibility(pin && !browsed && fresh() ? VISIBLE : GONE);
+            followButton.setImageResource(following ? R.drawable.gps_ic_overview : R.drawable.gps_ic_follow);
+            followButton.setContentDescription(following ? "Route overview" : "Follow route");
+        }
+
+        private void steer() {
+            if (browsed) return;
+            float to = GpsMapProjection.Course.nearest(course.degrees, following ? heading : 0);
+            float offset = following ? getHeight() * (getHeight() > getWidth() ? .155f : .09f) : 0;
+            if (to == angleTarget && offset == offsetTarget) return;
+            angleTarget = to;
+            offsetTarget = offset;
+            if (steering != null) steering.cancel();
+            float from = course.degrees, before = course.ahead;
+            steering = ValueAnimator.ofFloat(0f, 1f);
+            steering.setDuration(370);
+            steering.setInterpolator(MORPH_EASE);
+            steering.addUpdateListener(a -> {
+                float k = (float)a.getAnimatedValue();
+                course.set(from + (to-from)*k, before + (offset-before)*k);
+                north.setRotation(-course.degrees);
+                invalidate();
+            });
+            steering.start();
+        }
+
+        void recenter() {
+            browsed = false;
+            following = pin;
+            followControls();
+            steer();
+            animateTo(following ? 540f : widthMetres, 0, 0);
+        }
+
+        void toggleFollow() {
+            if (!following) {
+                recenter();
+                return;
+            }
+            following = false;
+            float left = Math.min(0, pinX), right = Math.max(0, pinX);
+            float low = Math.min(0, pinY), high = Math.max(0, pinY);
+            for (int i = 0; i < route.length; i += 2) {
+                left = Math.min(left, route[i]);
+                right = Math.max(right, route[i]);
+                low = Math.min(low, route[i+1]);
+                high = Math.max(high, route[i+1]);
+            }
+            float span = Math.max((right-left)/(.63f*getWidth()), (high-low)/(.56f*getHeight()));
+            float metres = span * Math.min(getWidth(), getHeight());
+            animateTo(Math.min(19200, Math.max(620, metres)), (left+right)/2, (low+high)/2);
+            followControls();
+            steer();
         }
 
         void fitMap() {
-            widthMetres = background.fit(widthMetres);
+            if (motion != null) motion.cancel();
+            widthMetres = zoomTarget = background.fit(widthMetres);
+            updateScale();
             invalidate();
         }
 
+        void zoomStep(float by) {
+            animateTo(Math.max(150f, Math.min(19200f, zoomTarget * by)), panX, panY);
+        }
+
+        private void animateTo(float targetWidth, float x, float y) {
+            if (motion != null) motion.cancel();
+            zoomTarget = targetWidth;
+            float fromWidth = widthMetres, fromX = panX, fromY = panY;
+            motion = ValueAnimator.ofFloat(0f, 1f);
+            motion.setDuration(200);
+            motion.setInterpolator(MORPH_EASE);
+            motion.addUpdateListener(animation -> {
+                float progress = animation.getAnimatedFraction();
+                widthMetres = fromWidth + (targetWidth - fromWidth) * progress;
+                panX = fromX + (x - fromX) * progress;
+                panY = fromY + (y - fromY) * progress;
+                updateScale();
+                invalidate();
+            });
+            motion.start();
+        }
+
         void zoom(float by) {
-            widthMetres = Math.max(150f, Math.min(19200f, widthMetres * by));
+            widthMetres = zoomTarget = Math.max(150f, Math.min(19200f, widthMetres * by));
+            updateScale();
             invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            if (following) steer();
+            updateScale();
+        }
+
+        private void updateScale() {
+            if (getWidth() == 0 || getHeight() == 0) return;
+            String label = "↔ " + Handset.Drive.range(scale() * getWidth(), miles);
+            if (!label.contentEquals(scaleLabel.getText())) scaleLabel.setText(label);
         }
 
         private float scale() {
@@ -748,9 +959,19 @@ final class GpsOverlay {
 
         void position(GpsMapProjection.World fix) {
             world = fix;
-            worldLabel.setVisibility(fix == null ? GONE : VISIBLE);
             String label = fix == null ? "" : fix.label();
             if (!label.contentEquals(worldLabel.getText())) worldLabel.setText(label);
+        }
+
+        private void updateReadout() {
+            boolean speed = following && !browsed && fresh() && pin && reading != null && reading.speed >= 0;
+            worldLabel.setVisibility(!speed && world != null ? VISIBLE : GONE);
+            speedLabel.setVisibility(speed ? VISIBLE : GONE);
+            if (speed) {
+                Handset.Drive.Display display = new Handset.Drive.Display(reading, miles);
+                String value = display.speed + " " + display.units;
+                if (!value.contentEquals(speedLabel.getText())) speedLabel.setText(value);
+            }
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
@@ -760,6 +981,8 @@ final class GpsOverlay {
             float slop = 10f * unit;
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
+                    if (motion != null) motion.cancel();
+                    zoomTarget = widthMetres;
                     downX = lastX = pressX = event.getX();
                     downY = lastY = pressY = event.getY();
                     dragging = false;
@@ -772,6 +995,7 @@ final class GpsOverlay {
                     }
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
+                    pinching = true;
                     cancelLongPress();
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -784,9 +1008,14 @@ final class GpsOverlay {
                     }
                     if (dragging) {
                         float sc = scale();
-                        panX = Math.max(-12000f, Math.min(12000f, panX - dx * sc));
-                        panY = Math.max(-12000f, Math.min(12000f, panY + dy * sc));
-                        recenterBtn.setVisibility(Math.hypot(panX, panY) > 12f ? View.VISIBLE : View.GONE);
+                        if (!browsed) {
+                            browsed = true;
+                            if (steering != null) steering.cancel();
+                            angleTarget = Float.NaN;
+                            followControls();
+                        }
+                        panX = Math.max(-12000f, Math.min(12000f, panX - course.inverseX(dx, dy + course.ahead) * sc));
+                        panY = Math.max(-12000f, Math.min(12000f, panY + course.inverseY(dx, dy + course.ahead) * sc));
                         invalidate();
                     }
                     lastX = event.getX();
@@ -794,7 +1023,8 @@ final class GpsOverlay {
                     return true;
                 case MotionEvent.ACTION_UP:
                     cancelLongPress();
-                    if (!dragging && !pinching && !longPressed) {
+                    if (!dragging && !pinching && !longPressed
+                            && event.getEventTime() - event.getDownTime() < LONG_PRESS_MS) {
                         select(event.getX(), event.getY());
                     }
                     return true;
@@ -807,10 +1037,8 @@ final class GpsOverlay {
         }
 
         void update(JSONObject value, long started) {
-            JSONArray point = value.optJSONArray("world");
-            position(point != null && point.length() == 2 && point.opt(0) instanceof Number
-                    && point.opt(1) instanceof Number
-                    ? GpsMapProjection.World.at(point.optDouble(0), point.optDouble(1)) : null);
+            updateScale();
+            position(GpsRoute.position(value));
             plan = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0));
             String origin = value.optString("origin", "");
             long mapRev = value.optLong("map_rev", 0);
@@ -819,6 +1047,7 @@ final class GpsOverlay {
             roads.update(value, world);
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");
+            boolean hadPin = pin;
             pin = target != null && target.length() == 2;
             if (pin) {
                 pinX = target.optInt(0);
@@ -826,19 +1055,13 @@ final class GpsOverlay {
             }
             JSONArray offset = value.optJSONArray("offset");
             boolean hasOffset = offset != null && offset.length() == 2;
-            if (pinTracker.resetNeeded(origin, pin, hasOffset,
-                    hasOffset ? offset.optInt(0) : 0, hasOffset ? offset.optInt(1) : 0, pinX, pinY)) {
+            boolean replaced = pinTracker.resetNeeded(origin, pin, hasOffset,
+                    hasOffset ? offset.optInt(0) : 0, hasOffset ? offset.optInt(1) : 0, pinX, pinY);
+            if (replaced) {
                 pinResetPending = true;
                 reading = null;
             }
-            JSONArray line = value.optJSONArray("route");
-            route = new int[line == null ? 0 : Math.min(121, line.length()) * 2];
-            for (int i = 0; i < route.length; i += 2) {
-                JSONArray p = line.optJSONArray(i / 2);
-                if (p == null || p.length() != 2) { route = new int[0]; break; }
-                route[i] = p.optInt(0);
-                route[i + 1] = p.optInt(1);
-            }
+            route = GpsRoute.path(value);
             items.clear();
             JSONArray places = value.optJSONArray("places");
             if (places != null) {
@@ -871,6 +1094,14 @@ final class GpsOverlay {
             sortedByLayer.addAll(items);
             Collections.sort(sortedByLayer, Comparator.comparingInt(a -> a.layer));
             background.update(value, plan);
+            // Wait for the title's waypoint. An unconfirmed tap cannot start guidance.
+            if (pin && (!hadPin || replaced)) recenter();
+            else if (hadPin && !pin) {
+                browsed = following = false;
+                animateTo(background.fit(1200), 0, 0);
+            }
+            followControls();
+            steer();
             invalidate();
         }
 
@@ -906,6 +1137,9 @@ final class GpsOverlay {
         }
 
         private void select(float x, float y) {
+            float dx = x - getWidth()/2f, dy = y - getHeight()/2f;
+            x = getWidth()/2f + course.inverseX(dx, dy);
+            y = getHeight()/2f + course.inverseY(dx, dy);
             Place choice = findPlaceNear(x, y);
             if (choice != null) {
                 confirm(plan.select(choice.x, choice.y, PhoneSound.nowMs()), choice.title);
@@ -918,6 +1152,9 @@ final class GpsOverlay {
         }
 
         private void selectForTeleport(float x, float y) {
+            float dx = x - getWidth()/2f, dy = y - getHeight()/2f;
+            x = getWidth()/2f + course.inverseX(dx, dy);
+            y = getHeight()/2f + course.inverseY(dx, dy);
             Place choice = findPlaceNear(x, y);
             if (choice != null) {
                 confirmTeleport(plan, choice.x, choice.y, choice.title);
@@ -934,10 +1171,15 @@ final class GpsOverlay {
             float w = getWidth() / 2f, h = getHeight() / 2f, scale = scale();
             c.save();
             c.translate(w, h);
-
+            c.save();
+            c.translate(0, course.ahead);
+            c.rotate(-course.degrees);
+            float side = (float)Math.hypot(w, h + course.ahead);
+            float spanX = course.degrees == 0 ? w : side;
+            float spanY = course.degrees == 0 ? h + course.ahead : side;
             boolean drewTiles = false;
             if (world != null && tiles.hasTiles()) {
-                drewTiles = tiles.draw(c, world.east + panX, world.north + panY, w, h, scale);
+                drewTiles = tiles.draw(c, world.east + panX, world.north + panY, spanX, spanY, scale);
             }
 
             c.save();
@@ -950,51 +1192,49 @@ final class GpsOverlay {
             if (!drewTiles) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(unit);
-                paint.setColor(0xff34384b);
+                paint.setColor(0x68374960);
                 float step = widthMetres / 4, grid = step / scale;
                 float gx = world == null ? 0 : world.gridX(step, scale);
                 float gy = world == null ? 0 : world.gridY(step, scale);
-                for (float x = gx - grid * (1 + (float) Math.ceil((w + Math.abs(panX / scale)) / grid));
-                     x <= w + Math.abs(panX / scale); x += grid)
-                    c.drawLine(x, -h - Math.abs(panY / scale), x, h + Math.abs(panY / scale), paint);
-                for (float y = gy - grid * (1 + (float) Math.ceil((h + Math.abs(panY / scale)) / grid));
-                     y <= h + Math.abs(panY / scale); y += grid)
-                    c.drawLine(-w - Math.abs(panX / scale), y, w + Math.abs(panX / scale), y, paint);
-                paint.setColor(0xffaca8cc);
+                for (float x = gx - grid * (1 + (float) Math.ceil((spanX + Math.abs(panX / scale)) / grid));
+                     x <= spanX + Math.abs(panX / scale); x += grid)
+                    c.drawLine(x, -spanY - Math.abs(panY / scale), x, spanY + Math.abs(panY / scale), paint);
+                for (float y = gy - grid * (1 + (float) Math.ceil((spanY + Math.abs(panY / scale)) / grid));
+                     y <= spanY + Math.abs(panY / scale); y += grid)
+                    c.drawLine(-spanX - Math.abs(panX / scale), y, spanX + Math.abs(panX / scale), y, paint);
+                paint.setColor(0x545b7898);
                 for (int i = 1; i <= 2; i++) c.drawCircle(0, 0, grid * i, paint);
             }
 
-            labels.reset(w, h, unit);
+            labels.reset(w, h, unit, course.x(-panX/scale, panY/scale), course.y(-panX/scale, panY/scale));
             if (pin) {
+                paint.setStyle(Paint.Style.STROKE);
                 path.reset();
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
                 path.moveTo(0, 0);
                 float lastRouteX = 0, lastRouteY = 0;
                 for (int i = 0; i < route.length; i += 2) {
                     float rx = route[i] / scale, ry = -route[i + 1] / scale;
                     path.lineTo(rx, ry);
-                    labels.route(lastRouteX - panX / scale, lastRouteY + panY / scale,
-                            rx - panX / scale, ry + panY / scale);
+                    float x1 = lastRouteX - panX / scale, y1 = lastRouteY + panY / scale;
+                    float x2 = rx - panX / scale, y2 = ry + panY / scale;
+                    labels.route(course.x(x1,y1), course.y(x1,y1), course.x(x2,y2), course.y(x2,y2));
                     lastRouteX = rx;
                     lastRouteY = ry;
                 }
-                paint.setColor(0x99120e28);
-                paint.setStrokeWidth(7 * unit);
-                c.drawPath(path, paint);
-                paint.setColor(0xffc975ff);
-                paint.setStrokeWidth(4.5f * unit);
-                c.drawPath(path, paint);
-                paint.setPathEffect(dash);
-                paint.setStrokeWidth(2.2f * unit);
-                paint.setColor(0xff73f6d6);
-                c.drawLine(lastRouteX, lastRouteY, pinX / scale, -pinY / scale, paint);
-                paint.setPathEffect(null);
-                labels.dot(pinX / scale - panX / scale, -pinY / scale + panY / scale, 10);
+                GpsRoute.trace(c, paint, path, dash, unit, lastRouteX, lastRouteY, pinX / scale, -pinY / scale);
+                float px = (pinX-panX)/scale, py = (panY-pinY)/scale;
+                labels.dot(course.x(px,py), course.y(px,py), 10);
             }
-
+            c.restore(); // local pan
+            c.restore(); // rotation and look-ahead
+            // Keep all labels and POIs upright at every heading.
             // Draw real in-game POI icons sorted by layer, with exact plates and zoom visibility.
             for (Place item : sortedByLayer) {
-                float sx = item.x / scale, sy = -item.y / scale;
-                float vx = sx - panX / scale, vy = sy + panY / scale;
+                float px = (item.x-panX)/scale, py = (panY-item.y)/scale;
+                float vx = course.x(px,py), vy = course.y(px,py);
+                float sx = vx, sy = vy;
                 if (Math.abs(vx) > w + 28 * unit || Math.abs(vy) > h + 28 * unit) continue;
                 int look = GpsIcons.lookAtZoom(scale, item.smallBelow, item.hiddenBelow);
                 if (look == 0) continue;
@@ -1014,15 +1254,16 @@ final class GpsOverlay {
             paint.setTextSize(11.5f * unit);
             int names = 0;
             for (Place item : items) {
-                float sx = item.x / scale, sy = -item.y / scale;
-                float vx = sx - panX / scale, vy = sy + panY / scale;
+                float px = (item.x-panX)/scale, py = (panY-item.y)/scale;
+                float vx = course.x(px,py), vy = course.y(px,py);
+                float sx = vx, sy = vy;
                 if (Math.abs(vx) > w || Math.abs(vy) > h) continue;
                 if (GpsIcons.lookAtZoom(scale, item.smallBelow, item.hiddenBelow) < 2) continue;
                 float tw = paint.measureText(item.title);
-                float left = labels.place(vx, vy, tw);
+                float left = labels.place(vx, vy, tw, Math.max(9f, Math.min(17f, 12f * item.scale)));
                 if (Float.isNaN(left)) continue;
-                float drawLeft = left + panX / scale;
-                paint.setColor(0xd818172d);
+                float drawLeft = left;
+                paint.setColor(0xe519232e);
                 c.drawRoundRect(drawLeft - 5 * unit, sy - 9 * unit,
                         drawLeft + tw + 5 * unit, sy + 9 * unit, 5 * unit, 5 * unit, paint);
                 paint.setColor(0xfff4f1ff);
@@ -1030,6 +1271,20 @@ final class GpsOverlay {
                 if (++names == 6) break;
             }
 
+            c.save();
+            c.translate(0, course.ahead);
+            c.rotate(-course.degrees);
+            c.translate(-panX / scale, panY / scale);
+            if (pendingPin != null) {
+                float x = pendingPin.x / scale, y = -pendingPin.y / scale;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x55ff6485);
+                c.drawCircle(x,y,23*unit,paint);
+                paint.setColor(0xffffffff);
+                c.drawCircle(x,y,10*unit,paint);
+                paint.setColor(0xfffa4767);
+                c.drawCircle(x,y,7*unit,paint);
+            }
             if (pin) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(0xff140f24);
@@ -1040,24 +1295,7 @@ final class GpsOverlay {
                 c.drawCircle(pinX / scale, -pinY / scale, 2.5f * unit, paint);
             }
 
-            // Player directional chevron.
-            c.save();
-            c.rotate(heading);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xff74ffda);
-            path.reset();
-            path.moveTo(0, -15 * unit);
-            path.lineTo(-10 * unit, 10 * unit);
-            path.lineTo(0, 6 * unit);
-            path.lineTo(10 * unit, 10 * unit);
-            path.close();
-            c.drawPath(path, paint);
-            paint.setColor(0xff111b37);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2.2f * unit);
-            c.drawPath(path, paint);
-            c.restore();
-
+            GpsRoute.marker(c, paint, path, unit, heading, pin);
             c.restore(); // undo pan translation
 
             // Subtle expanding press ring when long-pressing for opt-in teleport.
@@ -1070,19 +1308,6 @@ final class GpsOverlay {
                 if (progress < 1f) postInvalidateOnAnimation();
             }
 
-            // Compass and scale badge.
-            paint.setStyle(Paint.Style.FILL);
-            paint.setTextSize(12 * unit);
-            paint.setColor(0xd818172d);
-            c.drawRoundRect(-w + 8 * unit, -h + 6 * unit, -w + 46 * unit, -h + 28 * unit, 10 * unit, 10 * unit, paint);
-            paint.setColor(0xffffffff);
-            c.drawText("N ↑", -w + 15 * unit, -h + 21 * unit, paint);
-            String scaleText = Handset.Drive.range(widthMetres / 4, miles) + " per grid";
-            float sw = paint.measureText(scaleText);
-            paint.setColor(0xd818172d);
-            c.drawRoundRect(-w + 8 * unit, h - 28 * unit, -w + sw + 22 * unit, h - 6 * unit, 10 * unit, 10 * unit, paint);
-            paint.setColor(0xffffffff);
-            c.drawText(scaleText, -w + 15 * unit, h - 13 * unit, paint);
             c.restore();
         }
     }

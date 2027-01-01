@@ -38,7 +38,7 @@ public final class PhoneScreen extends View {
     private final CameraGuides guides = new CameraGuides(getResources().getDisplayMetrics().density);
     private final Rect square = new Rect(0, 0, 512, 512);
     private final RectF bounds = new RectF(), finder = new RectF();
-    private boolean cleanCamera;
+    private boolean camera, cleanCamera;
     private final PhoneViewport viewport = new PhoneViewport();
     private boolean landscape;
     private long fittedAt = Long.MAX_VALUE;
@@ -75,9 +75,10 @@ public final class PhoneScreen extends View {
         invalidate();
     }
 
-    void cameraView(int grid, boolean clean) {
+    void cameraView(boolean active, int grid, boolean clean) {
         boolean update = guides.change(grid);
-        if (cleanCamera == clean && !update) return;
+        if (camera == active && cleanCamera == clean && !update) return;
+        camera = active;
         cleanCamera = clean;
         measureFrame();
         invalidate();
@@ -101,14 +102,15 @@ public final class PhoneScreen extends View {
             return;
         }
         boolean wasTurned = viewport.turned;
-        viewport.measure(getWidth(), getHeight(), frame.getWidth(), frame.getHeight(), landscape, cleanCamera);
+        viewport.measure(getWidth(), getHeight(), frame.getWidth(), frame.getHeight(), landscape, camera,
+                cleanCamera ? 0f : getResources().getDisplayMetrics().density);
         int x = viewport.insetX, y = viewport.insetY;
         if (wasTurned != viewport.turned || bounds.left != x || bounds.top != y
-                || bounds.right != viewport.width - x || bounds.bottom != viewport.height - y) {
+                || bounds.right != viewport.right || bounds.bottom != viewport.bottom) {
             // A late status can rotate a static image that has already been
             // presented. Ignore contacts started before the new layout draws.
             fittedAt = Long.MAX_VALUE;
-            bounds.set(x, y, viewport.width - x, viewport.height - y);
+            bounds.set(x, y, viewport.right, viewport.bottom);
             if (onFrameRectChanged != null) onFrameRectChanged.run();
         }
     }
@@ -124,6 +126,7 @@ public final class PhoneScreen extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (frame == null) return;
+        if (viewport.cameraCrop) canvas.drawColor(0xff050505);
         if (viewport.turned) {
             canvas.save();
             canvas.translate(0, getHeight());

@@ -123,7 +123,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     // Phone camera viewfinder: the mod streams the game frame's centre square and the app
     // draws its own buttons; gyro aiming sends rotation deltas to /api/look.
-    private LinearLayout cameraBar;
+    private CameraBar cameraBar;
     private final VolumeShutter volumeKeys = new VolumeShutter();
     private Spinner cameraPacing;
     private CheckBox volumeShutter, volumeRecord, sourceCopy, longCopy;
@@ -131,7 +131,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private boolean copying, notifiedRetry;
     private TextView copyStatus;
     private boolean volumeRecordEnabled;
-    private Button record, review, recoverDraft;
+    private Button record, recoverDraft;
+    private View review;
     private ClipPlayer playback;
     private CameraClip clip;
     private boolean preparing, saving, draftPending, checkingDraft = true;
@@ -140,7 +141,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // KeyEvent timestamps use uptime, unlike elapsedRealtime for clip duration.
     private long recordingKeyBarrier = -1;
     private boolean volumeShutterEnabled;
-    private Button camGyro, camGyroGear;
+    private View camGyro, camGyroGear;
     private boolean cameraMode, gyroOn = true, gyroListening, haveOrientation;
     private boolean camTouching, camPinching;
     private float camLastX, camLastY, camPinchSpan;
@@ -363,6 +364,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 beginViewing();
             }
         });
+        findViewById(R.id.standbyUnlock).setOnClickListener(v -> standby.performClick());
         findViewById(R.id.standbySetup).setOnClickListener(v -> showSetup());
         findViewById(R.id.standbyGallery).setOnClickListener(v -> openGallery());
         findViewById(R.id.standbyMessages).setOnClickListener(v -> quickMessages());
@@ -501,7 +503,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindCameraButton(R.id.camExit, "exit");
         camGyro.setOnClickListener(v -> {
             gyroOn = !gyroOn;
-            camGyro.setText(gyroOn ? "Gyro on" : "Gyro off");
+            updateGyroGear();
             if (gyroOn) startGyro();
             else stopGyro();
             feedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -510,7 +512,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         requestingShare = saved != null && saved.getBoolean("requestingShare");
         if (requestingShare || ShareService.sharing()) {
             sleeping = true;
-            showStandby("Tap to wake");
+            showStandby("Slide to unlock");
             return;
         }
         Object retained = getLastNonConfigurationInstance();
@@ -527,7 +529,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         else if (saved.getBoolean("sleeping")) {
             sleeping = true;
             standbyCapable = saved.getBoolean("standbyCapable");
-            showStandby("Tap to wake");
+            showStandby("Slide to unlock");
         }
         if (!editing && !Config.configured(this)) showSetup();
     }
@@ -558,7 +560,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         touch.setDensity(density);
         notices.resize();
         int width = getResources().getDisplayMetrics().widthPixels;
-        for (View panel : new View[]{sheet, findViewById(R.id.form), cameraBar}) {
+        for (View panel : new View[]{sheet, findViewById(R.id.form)}) {
             ViewGroup.LayoutParams params = panel.getLayoutParams();
             params.width = width > 550*density ? (int)(520*density) : ViewGroup.LayoutParams.MATCH_PARENT;
             panel.setLayoutParams(params);
@@ -722,7 +724,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             // triggered this session already proved standby is supported.
             sleeping = standbyCapable = true;
             endSession(false);
-            showStandby("Tap to wake");
+            showStandby("Slide to unlock");
         } else endSession(true);
         super.onPause();
     }
@@ -750,7 +752,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
-        if (gpsOverlay != null && gpsOverlay.isOpen()) { gpsOverlay.closeAnimated(); return; }
+        if (gpsOverlay != null && gpsOverlay.isOpen()) {
+            if (!gpsOverlay.dismissPlaces()) gpsOverlay.closeAnimated();
+            return;
+        }
         if (cameraMode && cameraTools.restore()) return;
         if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.close();
         else if (controls.getVisibility() == View.VISIBLE) closeControls();
@@ -1142,7 +1147,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         endSession(false);
         notices.stop(false);
         stopService(new Intent(this, HandsetService.class));
-        showStandby("Tap to wake");
+        showStandby("Slide to unlock");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS) != 0) {
@@ -1374,7 +1379,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         sleeping = true;
         endSession(stow);
-        showStandby("Tap to wake");
+        showStandby("Slide to unlock");
         listenOnStandby(carry);
         if (carry != null && notices.owns(carry)) {
             notices.status(carry, last);
@@ -2281,7 +2286,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void updateGyroGear() {
         if (camGyroGear == null) return;
-        camGyroGear.setText(String.format(Locale.US, "\u2699 %.1f\u00d7", gyroGain));
+        cameraTools.updateHud(gyroOn, gyroGain);
         camGyroGear.setContentDescription(String.format(Locale.US,
                 "Camera Pro settings, gyro sensitivity %.2f times", gyroGain));
         camGyroGear.setTooltipText("Camera Pro settings");
@@ -2293,14 +2298,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void showGyroGainDialog() {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        LinearLayout box = new LinearLayout(this);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this, R.style.CameraSettings);
+        LinearLayout box = new LinearLayout(dialog.getContext());
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, pad / 2, pad, 0);
-        TextView value = new TextView(this);
-        value.setTextColor(0xFFEDEBF8);
+        TextView value = new TextView(box.getContext());
+        value.setTextColor(0xFFFFD64D);
         value.setTextSize(16);
         value.setText(String.format(Locale.US, "Sensitivity: %.2f\u00d7", gyroGain));
-        SeekBar slider = new SeekBar(this);
+        SeekBar slider = new SeekBar(box.getContext());
         slider.setMax(90); // 0.50x .. 5.00x in 0.05 steps
         slider.setProgress(Math.max(0, Math.min(90, Math.round((gyroGain - 0.5f) / 0.05f))));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -2314,12 +2320,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         box.addView(slider);
         MjpegStream current = stream;
         MjpegStream.Reader reader = current == null ? null : current.recordingSource();
-        TextView pacing = new TextView(this);
+        TextView pacing = new TextView(box.getContext());
         pacing.setPadding(0, pad / 2, 0, 0);
         pacing.setText(reader == null ? "Waiting for camera pacing" : reader.pacingLabel);
         box.addView(pacing);
         CameraTools.Options options = cameraTools.new Options(box, allowCleanView());
-        new AlertDialog.Builder(this)
+        dialog
                 .setTitle("Camera Pro")
                 .setView(options.scroll)
                 .setPositiveButton("OK", (d, w) -> {
@@ -2584,6 +2590,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     : draftPending ? "Recover interrupted recording" : "Record silent game video");
         }
         record.setActivated(active);
+        cameraBar.recording(active ? String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60) : "",
+                active || preparing || saving, saving || preparing || draftPending);
         record.setEnabled((!saving || copying) && !checkingDraft);
         recoverDraft.setVisibility(draftPending ? View.VISIBLE : View.GONE);
         recoverDraft.setEnabled(!saving);

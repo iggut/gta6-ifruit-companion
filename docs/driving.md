@@ -1,13 +1,13 @@
 # Driving dashboard
 
-**Leave iFruit open on the Tap to wake screen to see your speed and directions.** The dashboard uses the position of your player in the game. It works without Android notification or location access on current PengVIn and Vodka VISE builds.
+**Leave iFruit open on standby to see your speed and directions.** The dashboard uses the position of your player in the game. It works without Android notification or location access on current PengVIn and Vodka VISE builds.
 
-To choose a destination from the handset (including the build 87 animated nav pill, live in-game vector map tiles, real BC7 POI icons and opt-in long-press teleport), see [Interactive game GPS](interactive-gps.md).
+[Android build 89](standby-89.md) shows a compact, heading-up map below the turn when a waypoint is active and there is room. Tap the map or **View route** for [interactive navigation](interactive-gps.md). Compact screens keep the turn and the button.
 
 1. Pair the Android app or [use a browser](#browser-standby). **Driving dashboard on standby** is on by default. To hide it, clear that option in **Setup** and save.
-2. Enter a vehicle in the game. Close the in-game phone and leave the companion on its **Tap to wake** screen. The driving panel appears above the standby buttons. On Android a call prompt takes priority over driving.
-3. Set a waypoint on the game map and return to play. When the game provides turn guidance, the large number on the right counts down to the next maneuver. Read the action above that number and the remaining road distance below it. **Follow route** gives only the remaining road distance. Refer to the in-game map for junction detail.
-4. Tap the dashboard to switch between kilometres and miles. The app remembers this preference on each phone. The optional navigation notification uses the same units and omits speed.
+2. Enter a vehicle in the game. Close the in-game phone and leave the companion on standby. The driving panel appears above the standby buttons. On Android a call prompt takes priority over driving.
+3. On Android, tap **Navigation**, choose a destination and confirm **Set pin**. You can also use the in-game map. When the game provides turn guidance, the large number on the right counts down to the next maneuver. Read the action above that number and the remaining road distance below it. **Follow route** gives only the remaining road distance. Refer to the in-game map for junction detail.
+4. Tap the speed or turn to switch between kilometres and miles. The app remembers this preference on each phone. The optional navigation notification uses the same units and omits speed.
 5. Change or remove the pin on the game map. The dashboard updates after play resumes. Leaving the vehicle or disconnecting clears the panel.
 
 **Pairing with the map open.** Starting with [Android build 66](standby-drive.md#pairing-with-the-game-map-open-in-build-66), **Waiting for the game…** can show fresh guidance while phone controls are unavailable. The panel clears when the reading expires. If it is missing, close the map and return to play. If the in-game phone opens, put it away and leave iFruit on **Tap to wake**. If closing a foldable locks Android, unlock it normally. On [Vodka](standby-drive.md#live-vodka-recovery-in-build-66), a pause can clear directions after about three seconds. Make sure you have left the pause menu completely before checking the route. See also the [PengVIn Fold7 check](drive-fold.md#live-navigation-on-pengvin-with-build-65).

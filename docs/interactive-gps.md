@@ -2,11 +2,11 @@
 
 Use the animated **GPS / Navigation** pill on standby or at the top of the live iFruit phone to open the integrated map, put a waypoint on the game map, review the route, search nearby places or (when opted in) teleport to a point. This works through the desktop plugin for PengVIn and stock Vodka with VISE. Use the 1.1.0 app (build 87+) or the matching browser client with an authenticated pairing. GPS uses the player's position in the game. It needs no Android location permission, third-party map service or extra game script.
 
-## Integrated nav pill and animation
+## Open the map on Android
 
-- **Standby**: A compact **Navigation** pill sits beneath the clock/driving info (alongside the **GPS** shortcut) and shows the next turn and distance when a route is active.
-- **Live iFruit**: A slim capsule (`liveNavPill`) sits centered at `0.056` frame height between the clock and weather above Reminders. It hides automatically during Camera Pro, landscape, reverse screen sharing, calls, `managedApp`, `textInput` and `keyCapture`.
-- **Smooth morph**: Tapping either pill morphs smoothly (`280 ms`, rounded-rect `ViewOutlineProvider` clip) into the fullscreen map without sending stray touches to the in-game phone. **Done** collapses it back into the source pill.
+On [build 89](standby-89.md), tap **Navigation** under the standby clock. The pill expands into an interactive map without opening the phone in the game. The **GPS** shortcut in the dock opens the same map. During normal portrait phone use, tap the small GPS pill above the live picture. The app hides it during calls, text entry, camera use and screen sharing.
+
+Use the **×** button, Android Back or a rightward swipe from the left edge to return. A drag further inside the map pans it. The map expands from the control you touched over 390 ms and contracts over 305 ms at normal animation speed. A partial edge swipe springs back. The sheet consumes touches during the transition.
 
 ## In-game vector map tiles and BC7 blip icons
 
@@ -24,15 +24,15 @@ Teleporting is **OFF by default**. Enable **Allow GPS long-press teleport** in A
 
 ## Plan a trip
 
-1. Return to gameplay, put the in-game phone away and leave the game window focused. If the companion is showing live video, use **Stow**. Leave other viewers on standby too.
-2. Tap **GPS**. The centre follows your character, the arrow shows your heading and north stays at the top. **+** zooms in and **−** zooms out. A route can appear on foot as well as in a vehicle.
-3. Choose a point on the diagram or a listed place. Android **Nearby** searches by category and lists the closest matches first. Its arrows use the same north-up orientation as the diagram. The browser shows its search box alongside or below the diagram. Try **Food**, **Clothing**, **Bank** or **Garage**. Results depend on the icons the game supplies. Generic categories can include several businesses or activities.
-4. Choose **Set pin** to confirm. This replaces any player waypoint in the game. **Cancel** leaves the game alone. A successful change shows a new pin on a fresh reading from the game. If a selection expires or the game changes the waypoint, check the game map and choose the destination again.
-5. Use **Clear pin** and confirm to remove the player waypoint. **Done** closes the diagram and leaves the waypoint in place. The [standby driving panel](driving.md) continues to show directions while you drive.
+1. Leave the game in play with the desktop window focused. Stow the in-game phone and tap **Navigation** on Android.
+2. Drag or pinch to explore. Use **+** and **−** for stepped zoom. Tap a point, a place marker or **Search nearby**. The search covers the current list of places from the game.
+3. Check the highlighted point and distance, then choose **Set pin** to replace the current waypoint. **Cancel** leaves it alone. If the position expires, select the point again on the fresh map.
+4. When the game returns a pin, the map moves the player below centre and turns with the vehicle. Use **Route overview** to fit the route north up. Tap **Follow route** to resume. After panning, use **Recenter**.
+5. Close the map to keep the pin. While driving with the dashboard enabled, tap **View route** or the compact map to reopen it. To remove the waypoint, choose **Clear pin** and confirm.
 
 ## Game coordinates on Android
 
-With build 79 and a matching desktop plugin, opening GPS shows your position in game metres. X increases east and Y increases north. The grid stays fixed to the game world as you move. The arrow and distance rings follow the player. Coordinates disappear when the map expires. Older hosts still support the player-centered diagram without the X/Y readout.
+With build 79 and a matching desktop plugin, the browsing and overview maps show your position in game metres. While following a route, vehicle speed takes that spot when available. X increases east and Y increases north. The grid stays fixed to the game world as you move. The arrow and distance rings follow the player. Coordinates disappear when the map expires. Older hosts still support the player-centered diagram without the X/Y readout.
 
 These coordinates identify a point in the game. They do not tell Companion which part of the world an unmarked screenshot depicts or how far you zoomed out. The optional screenshot below still needs a scale. No image is needed for the world grid.
 
@@ -42,7 +42,7 @@ With build 80 and the matching PengVIn or Vodka VISE plugin, open **GPS** while 
 
 Companion checks the estimated ground height and whether a point lies on a road at 4 m intervals. Android requests 128 m squares around your position, up to five squares across and five high. Build 82 requests the current square first when choosing new work. During movement it favours squares ahead by projecting the last change in position four polls forward, capped at 64 m. A change below 2 m or above 64 m disables prediction for that sample. The host processes one square at a time. Each game tick checks at most 64 points and stops starting new checks after 200 microseconds. A single call can run past that budget. Road checks run only when requested, and the game never receives a file path or a custom sampling distance from the phone.
 
-A finished square contains 1,024 yes/no values. Android draws it at the game's world coordinates and retains up to 96 squares in memory. In build 81, **Done** stops the requests but keeps completed squares so reopening GPS on the same standby connection can reuse them. Leaving standby or receiving a different game session clears them. No map is drawn until a fresh position arrives. No road images or game files are transferred. The first squares take time to fill in. Blank space can mean an area has not been checked yet. Narrow lanes, bridges, tunnels and roads outside the loaded area can have gaps. This sketch does not show buildings, water or terrain.
+A finished square contains 1,024 yes/no values. Android draws it at the game's world coordinates and retains up to 96 squares in memory. Closing GPS keeps completed squares on the same standby connection. On Android build 89 the compact map can keep fetching nearby roads while the dashboard shows a route. Leaving standby or receiving a different game session clears them. No map is drawn until a fresh position arrives. No road images or game files are transferred. The first squares take time to fill in. Blank space can mean an area has not been checked yet. Narrow lanes, bridges, tunnels and roads outside the loaded area can have gaps. This sketch does not show buildings, water or terrain.
 
 An aligned screenshot takes priority over this layer. Choose **Map → Forget map** to return to the automatic sketch.
 
@@ -60,9 +60,9 @@ The desktop keeps one square JPEG in relay memory, at most 2048 pixels per side 
 
 ## Read the route
 
-Older plugins show a simplified route diagram. On Android the pink dot marks the player waypoint, the continuous mint line shows a confirmed road path and a dashed line points to the pin across any remaining gap. A dashed line alone means the road path is unavailable. Check the in-game map for roads, buildings, water and precise junctions. Zoom out if the waypoint is beyond the visible edge.
+On Android the blue arrow marks the player. The compass needle points north. A solid violet line shows the path the game provided. A mint dashed line marks a direct gap to the pink waypoint. When no road path is available, only the dashed bearing appears. The nearby road sketch can have gaps.
 
-Pale dots represent nearby places. Android labels up to four at a time, hiding labels that would cover a route, marker or other label. Zoom in or open **Nearby** to choose from a crowded group.
+Coloured dots or game icons mark places. Up to six place names appear at a time. Names stay upright during turns and yield to route segments, markers and controls. Use **Search nearby** for a crowded group.
 
 When the game identifies two upcoming maneuvers, **Then** shows the distance from the first turn to the second. A later known turn cannot stand in for an unknown junction. The ordinary standby panel still works with a single maneuver or only a direction to the pin.
 
@@ -70,15 +70,15 @@ When the game identifies two upcoming maneuvers, **Then** shows the distance fro
 
 See [driving tests on PengVIn and Vodka](voice-driving.md) for example warning distances and playback checks.
 
-1. Set your distance units on the standby dashboard. Open **GPS** and tick **Voice**. You should hear “Spoken guidance enabled.” Check media volume and the phone’s selected audio output if the confirmation is silent.
+1. Set your distance units on the standby dashboard. Open **GPS** and tap the speaker button. You should hear “Spoken guidance enabled.” Check media volume and the phone’s selected audio output if the confirmation is silent.
 2. Set a waypoint and drive toward a turn. Leave the panel open. Guidance starts when the vehicle moves at about 3 km/h or faster. You hear a preview, then a shorter instruction near the junction. Faster driving gives more warning. When the nearest turn is already close, you get the short instruction directly.
-3. Untick **Voice** or close **GPS** to stop. A lost route or expired position stops current directions. Leaving standby or an incoming in-game call closes the panel and turns guidance off.
+3. Untap the speaker button or close **GPS** to stop. A lost route or expired position stops current directions. Leaving standby or an incoming in-game call closes the panel and turns guidance off.
 
 English cues are bundled with the app. No speech engine installation, network voice or location permission is needed. If Android has a local English voice, the app uses it for turn directions and can include approximate distances and a closely following turn. When less than 5.5 seconds remain before the urgent cue, the preview omits the following turn. Below four seconds it also omits the distance. Below two seconds it waits for the urgent cue. These are estimates based on current speed. If the engine cannot start, the app uses its shorter built-in instructions. Both paths request temporary navigation audio focus. They respect other calls and audio focus changes.
 
 ## Freshness and scope
 
-The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Only a GPS map request with `"world":true` receives the player’s absolute game position as `world: [x, y]`. Android asks while its GPS panel is open. Player handles stay on the desktop. The position comes from the same game sample as the map revision. Route points, places and waypoint commands still use relative offsets. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. When the plugin advertises `road_step` of 4, Android can add `roads: [column, row]` to a world fix request. Integer indices run east and north from zero, using floor division for negative positions. A completed response adds a third item containing 256 hexadecimal digits. Each digit encodes four consecutive road answers, low bit first. Each 32-point row runs west to east, starting at the southwest corner. Samples are centered in their 4 m cells. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
+The PC reads the map on demand. It sends heading, relative distances and offsets in metres to the viewer requesting the map. Only a GPS map request with `"world":true` receives the player’s absolute game position as `world: [x, y]`. Build 89 requests these fixes every half second while the GPS sheet is open or the foreground standby dashboard can show an active route preview. The preview has no waypoint controls or voice playback. Closing the map with no route, hiding the dashboard, losing the driving status or leaving the app stops preview requests. Player handles stay on the desktop. The position comes from the same game sample as the map revision. Route points, places and waypoint commands still use relative offsets. A temporary game-session ID and movement relative to the first GPS fix keep a downloaded image aligned. The regular GPS feed contains no images. When the plugin advertises `road_step` of 4, Android can add `roads: [column, row]` to a world fix request. Integer indices run east and north from zero, using floor division for negative positions. A completed response adds a third item containing 256 hexadecimal digits. Each digit encodes four consecutive road answers, low bit first. Each 32-point row runs west to east, starting at the southwest corner. Samples are centered in their 4 m cells. The diagram can show up to 80 supported nearby icons. Category names come from a small built-in list. Map icons refresh about every five seconds while GPS is open. Search covers those results only.
 
 A tap refers to the position shown when you selected it. A separate confirmation requests one change over the same connection. The host checks the player, earlier waypoint, current controls and time again on the game tick. It drops stale actions on a disconnect, competing viewer, call or focus loss. The diagram expires after at most 1.6 seconds without an updated sample. Leave menus and return focus to the game if GPS keeps waiting.
 

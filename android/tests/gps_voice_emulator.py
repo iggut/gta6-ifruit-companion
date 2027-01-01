@@ -104,9 +104,13 @@ def exercise(f, port, code, local, apk):
     try:
         wait_for(lambda: 'standbyGps' in views())
         tap(views()['standbyGps'])
-        wait_for(lambda: 'gpsVoice' in views())
-        tap(views()['gpsVoice'])
+        wait_for(lambda: 'gpsFollow' in views())
+        ui = views()
+        assert ui['gpsFollow'].get('content-desc') == 'Route overview'
+        assert ui['gpsVoice'].get('checked') == 'false'
+        tap(ui['gpsVoice'])
         wait_for(lambda: 'done path=bundled' in log())
+        assert views()['gpsVoice'].get('checked') == 'true'
         junction = (100, 430)
         wait_for(lambda: 'done path=system' in log(), timeout=12)
         # A later right turn has a different remaining route beyond the junction.
@@ -116,7 +120,12 @@ def exercise(f, port, code, local, apk):
         paused.set()
         wait_for(lambda: 'stale path=system' in log())
         paused.clear()
-        wait_for(lambda: views()['gpsClear'].get('enabled') == 'true')
+        # Stale fixes hide Clear and Follow. Both become usable on the
+        # recovered route without requiring the driver to re-enable voice.
+        wait_for(lambda: 'gpsClear' in views())
+        ui = views()
+        assert ui['gpsClear'].get('enabled') == 'true'
+        assert ui['gpsVoice'].get('checked') == 'true' and 'gpsFollow' in ui
         time.sleep(1)
         assert log().count('start path=system') == 2, 'Replayed preview after GPS recovery'
         # Change only the second instruction while the first is being spoken.

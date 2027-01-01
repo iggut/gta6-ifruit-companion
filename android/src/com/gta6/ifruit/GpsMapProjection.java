@@ -3,6 +3,26 @@ package com.gta6.ifruit;
 /** Keep game-world positions separate from capture-relative offsets. */
 final class GpsMapProjection {
     static final int MIN = 150, MAX = 24000;
+    /** Screen-space transform shared by map drawing, hit testing and panning.
+     * X is right and Y is down. The host heading is clockwise from north. */
+    static final class Course {
+        private float c = 1, s;
+        float degrees, ahead;
+        void set(float angle, float offset) {
+            degrees = angle;
+            ahead = offset;
+            c = (float)Math.cos(Math.toRadians(angle));
+            s = (float)Math.sin(Math.toRadians(angle));
+        }
+        static float nearest(float from, float to) {
+            return from + (float)Math.IEEEremainder(to - from, 360);
+        }
+        float x(float x, float y) { return c*x + s*y; }
+        float y(float x, float y) { return c*y - s*x + ahead; }
+        float inverseX(float x, float y) { return c*x - s*(y-ahead); }
+        float inverseY(float x, float y) { return s*x + c*(y-ahead); }
+    }
+
     static final class World {
         final double east, north;
         private World(double east, double north) { this.east = east; this.north = north; }

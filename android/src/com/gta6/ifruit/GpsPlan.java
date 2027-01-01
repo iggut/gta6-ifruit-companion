@@ -1,7 +1,7 @@
 package com.gta6.ifruit;
 
-/** A diagram is always north up, centred on the car. Keep its revision with a
- * selected offset while a newer diagram may arrive in the background. */
+/** Keep the revision with its east/north selection. MapView converts from
+ * the current screen rotation and pan before submitting an offset. */
 final class GpsPlan {
     private final long revision, received, expires;
     GpsPlan(long revision, long received, long lifetime) {
@@ -50,9 +50,12 @@ final class GpsPlan {
             this.y = y;
         }
         boolean isTeleport() { return "teleport".equals(action); }
-        String json(long now) {
+        long remaining(long now) {
             // Leave margin for the original sample age and wire delay (host limit 6 s).
-            if (now < received || now - received >= 4000) return null;
+            return now < received ? 0 : Math.max(0, 4000 - (now - received));
+        }
+        String json(long now) {
+            if (remaining(now) == 0) return null;
             return "{\"t\":\"gps\",\"action\":\"" + action
                     + "\",\"revision\":" + revision + (clear ? "" : ",\"x\":" + x + ",\"y\":" + y) + "}";
         }
@@ -65,17 +68,21 @@ final class GpsPlan {
     /** Reserve symbol, route and text bounds in screen pixels before labelling
      * each point. Try both sides and leave crowded markers accessible by tap. */
     static final class Labels {
-        // At most 80 dots, 121 road segments, a final line, the pin, player and 4 names.
-        private final float[] bounds = new float[4 * 209];
+        // Up to 200 visible POIs, 121 route segments, pin, player, zoom rail and six labels.
+        private final float[] bounds = new float[4 * (200 + 121 + 3 + 6)];
         private float w, h, unit;
         private int used;
 
         void reset(float halfWidth, float halfHeight, float unit) {
+            reset(halfWidth, halfHeight, unit, 0, 0);
+        }
+        void reset(float halfWidth, float halfHeight, float unit, float carX, float carY) {
             used = 0;
             w = halfWidth - 5 * unit;
-            h = halfHeight - 25 * unit;
+            h = halfHeight - Math.min(92 * unit, halfHeight * .44f);
             this.unit = unit;
-            dot(0, 0, 17);
+            dot(carX, carY, 17);
+            reserve(halfWidth - 64 * unit, -77 * unit, halfWidth, 77 * unit);
         }
         private void reserve(float l, float t, float r, float b) {
             bounds[used++] = l;
@@ -92,11 +99,13 @@ final class GpsPlan {
             reserve(Math.min(x, xx) - pad, Math.min(y, yy) - pad,
                     Math.max(x, xx) + pad, Math.max(y, yy) + pad);
         }
-        float place(float x, float y, float width) {
+        float place(float x, float y, float width) { return place(x, y, width, 4); }
+        float place(float x, float y, float width, float iconRadius) {
+            float gap = (iconRadius + 7) * unit;
             float t = y - 10 * unit, b = y + 10 * unit;
             if (t < -h || b > h) return Float.NaN;
             for (int side = 0; side < 2; side++) {
-                float text = side == 0 ? x + 10 * unit : x - width - 10 * unit;
+                float text = side == 0 ? x + gap : x - width - gap;
                 float l = text - 4 * unit, r = text + width + 4 * unit;
                 if (l < -w || r > w) continue;
                 int i = 0;
