@@ -14,13 +14,33 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Android NsdManager browser for `_ifruit._tcp.` (API 29–35+ safe, P1). */
 final class NsdDiscovery {
     static final String SERVICE_TYPE = "_ifruit._tcp.";
+
+    // Shared idle-reaping executor with DiscardPolicy so late Android 14–16
+    // ConnectivityThread unregister callbacks never throw RejectedExecutionException.
+    private static final ThreadPoolExecutor NSD_EXECUTOR = createExecutor();
+
+    private static ThreadPoolExecutor createExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 1, 15L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "ifruit-nsd");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.DiscardPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     interface Listener {
         void onHostsChanged(List<LanDiscovery.DiscoveredHost> hosts);
@@ -31,9 +51,8 @@ final class NsdDiscovery {
     private final Map<String, NsdManager.ServiceInfoCallback> api34Callbacks = new HashMap<>();
     private NsdManager manager;
     private NsdManager.DiscoveryListener discovery;
-    private ExecutorService executor;
     private Listener listener;
-    private boolean active;
+    private volatile boolean active;
 
     private static LanDiscovery.DiscoveredHost fromInfo(NsdServiceInfo info) {
         if (info == null) return null;
@@ -65,7 +84,8 @@ final class NsdDiscovery {
     static List<LanDiscovery.DiscoveredHost> discoverOnce(Context context, long timeoutMs) {
         long clamped = Math.max(500L, Math.min(timeoutMs, 3500L));
         List<LanDiscovery.DiscoveredHost> snapshot = new ArrayList<>();
-        CountDownLatch done = new CountDownLatch(1);
+        CountDownLatch firstHit = new CountDownLatch(1);
+        AtomicBoolean sawAny = new AtomicBoolean();
         NsdDiscovery browser = new NsdDiscovery();
         try {
             browser.start(context, hosts -> {
@@ -73,15 +93,14 @@ final class NsdDiscovery {
                     snapshot.clear();
                     snapshot.addAll(hosts);
                 }
-                if (!hosts.isEmpty()) {
-                    // Wait briefly for sibling LAN PCs to answer before returning.
-                    new Thread(() -> {
-                        try { Thread.sleep(350L); } catch (InterruptedException ignored) {}
-                        done.countDown();
-                    }, "ifruit-nsd-settle").start();
+                if (!hosts.isEmpty() && sawAny.compareAndSet(false, true)) {
+                    firstHit.countDown();
                 }
             });
-            done.await(clamped, TimeUnit.MILLISECONDS);
+            if (firstHit.await(clamped, TimeUnit.MILLISECONDS)) {
+                // Brief settle window so sibling LAN PCs can respond too.
+                Thread.sleep(350L);
+            }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         } finally {
@@ -98,11 +117,6 @@ final class NsdDiscovery {
         try {
             NsdManager nsd = (NsdManager) context.getApplicationContext().getSystemService(Context.NSD_SERVICE);
             if (nsd == null) return;
-            ExecutorService exec = Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "ifruit-nsd");
-                t.setDaemon(true);
-                return t;
-            });
             NsdManager.DiscoveryListener dl = new NsdManager.DiscoveryListener() {
                 @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { stop(); }
                 @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
@@ -120,7 +134,6 @@ final class NsdDiscovery {
             synchronized (lock) {
                 manager = nsd;
                 discovery = dl;
-                executor = exec;
                 listener = callback;
                 active = true;
                 byService.clear();
@@ -133,15 +146,16 @@ final class NsdDiscovery {
 
     private void resolve(NsdServiceInfo info) {
         NsdManager nsd;
-        ExecutorService exec;
         String name = info.getServiceName();
         synchronized (lock) {
             if (!active || manager == null) return;
             nsd = manager;
-            exec = executor;
         }
         try {
-            if (Build.VERSION.SDK_INT >= 34 && exec != null) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                Executor safeExecutor = cmd -> {
+                    if (active) NSD_EXECUTOR.execute(cmd);
+                };
                 NsdManager.ServiceInfoCallback cb = new NsdManager.ServiceInfoCallback() {
                     @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode) {}
                     @Override public void onServiceUpdated(NsdServiceInfo updated) {
@@ -158,7 +172,7 @@ final class NsdDiscovery {
                         try { nsd.unregisterServiceInfoCallback(prev); } catch (RuntimeException ignored) {}
                     }
                 }
-                nsd.registerServiceInfoCallback(info, exec, cb);
+                nsd.registerServiceInfoCallback(info, safeExecutor, cb);
             } else {
                 nsd.resolveService(info, new NsdManager.ResolveListener() {
                     @Override public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {}
@@ -199,20 +213,17 @@ final class NsdDiscovery {
     void stop() {
         NsdManager nsd;
         NsdManager.DiscoveryListener dl;
-        ExecutorService exec;
         List<NsdManager.ServiceInfoCallback> cbs;
         synchronized (lock) {
             if (!active && manager == null) return;
             active = false;
             nsd = manager;
             dl = discovery;
-            exec = executor;
             cbs = new ArrayList<>(api34Callbacks.values());
             api34Callbacks.clear();
             byService.clear();
             manager = null;
             discovery = null;
-            executor = null;
             listener = null;
         }
         if (nsd != null) {
@@ -225,6 +236,5 @@ final class NsdDiscovery {
                 try { nsd.stopServiceDiscovery(dl); } catch (RuntimeException ignored) {}
             }
         }
-        if (exec != null) exec.shutdownNow();
     }
 }

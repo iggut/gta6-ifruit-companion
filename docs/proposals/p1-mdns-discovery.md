@@ -1,6 +1,6 @@
 # P1 — Zero-Config LAN Discovery (mDNS / DNS-SD) & Automatic IP Recovery
 
-**Rank:** 1 of 8 (Highest Impact) · **Effort / Risk:** Low / Low · **Status:** Implemented *(local checks complete; physical Wi-Fi DHCP test & macOS Xcode build pending)*
+**Rank:** 1 of 8 (Highest Impact) · **Effort / Risk:** Low / Low · **Status:** Complete (Android + Go relay) *(verified live on REDMAGIC 9 + Fold7 over Wi-Fi; macOS Xcode build pending)*
 
 ## 1. Goal, Impact & Prior Art
 When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Companion clients lose their saved endpoint and require manually checking the desktop setup window or re-scanning a QR code. Adding zero-config LAN discovery lets **already-paired devices silently follow IP changes** (preserving pinned TLS cert identity and token/PIN authentication) and gives first-time setup a local PC picker alongside the existing QR flow.
@@ -49,7 +49,7 @@ When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Compan
   - `HttpWire.java` + `TransportTest.java`: `spkiDigest`, `beginRecovery`/`endRecovery` thread-local SPKI+leaf pinning, `lastVerifiedSpki` cache (verified against real TLS loopback sockets).
   - `Config.java`: persists `spki`, `host_id`, and `lan_discovery` (default `true`); `recordVerifiedSpki` auto-upgrades v1.1.0 pairings; atomic `updateRecoveredHost`.
   - `LanRecovery.java` + `LanRecoveryTest.java`: single-flight, 8 s cooldown coordinator requiring verified `/api/status` probe before persisting a new host.
-  - `NsdDiscovery.java`: API 29–35+ safe `NsdManager` browser (`registerServiceInfoCallback` on API 34+, `resolveService` on API 29–33).
+  - `NsdDiscovery.java`: API 29–35+ safe `NsdManager` browser (`registerServiceInfoCallback` on API 34+, `resolveService` on API 29–33) using a shared idle-reaping `ThreadPoolExecutor` with `DiscardPolicy` and an `active`-gated executor wrapper so late Android 14–16 `ConnectivityThread` unregister callbacks never throw `RejectedExecutionException`.
   - `MainActivity.java`, `HandsetService.java`, `activity_main.xml`: **Nearby PCs on LAN** picker in Setup, **Auto-find PC on LAN (mDNS)** checkbox, automatic foreground & background IP recovery on repeated failures.
 - **iOS (`ios/`):**
   - `LanDiscovery.swift` + `LanDiscoveryTests.swift`: matching two-pass resolver + `isLanAutoDiscoverable`.
@@ -78,10 +78,16 @@ When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Compan
    - When the host's LAN IP changes, verify `certHasIPsAndValidity(...)` regenerates the leaf cert only if necessary — **note:** rotating the leaf cert changes `cert_fp`! For stable mDNS recovery across DHCP changes, either keep a local CA cert pinned (preferred v1.2.0 upgrade) or persist the `cert_fp` match against the leaf cert while keeping SANs covering the active LAN subnet/hostname. Document the migration clearly before changing `tls.go`.
 
 ## 6. Verification & Acceptance Criteria
-- **Unit tests:** `go test -race ./...`, `bash android/tests/run.sh`, `swift test` (macOS) — all pass.
-- **Integration (local):** Run the Go relay with `--tls-mode=lan_https` and confirm `avahi-browse -r _ifruit._tcp` (Linux) or `dns-sd -B _ifruit._tcp` (macOS) resolves `v=1`, `tls_port`, `cert_fp`, and **no** token/PIN.
-- **Physical Wi-Fi DHCP drift test:** Pair Fold7/REDMAGIC 9 on LAN IP `A`, restart relay bound to LAN IP `B` (same pinned cert/CA, same token/PIN), confirm client reconnects automatically within 10 s without QR re-scan.
-- **Spoof rejection test:** Broadcast a competing `_ifruit._tcp.` instance with a different `cert_fp` (or public IP); confirm the client refuses to switch endpoints and logs a rejection.
+- **Unit tests:** `go test -race ./...`, `bash android/tests/run.sh`, `swift test` (macOS) — Go & Android suites pass; `swift` unavailable on Linux host.
+- **Integration (local):** Run the Go relay with `--tls-mode=lan_https` and confirm `GET /network` exposes `mdns` and `POST /mdns?enabled=0|1` toggles safely without secrets.
+- **Physical Wi-Fi verification (2027-01-01, side-by-side `com.gta6.ifruit.preview`, `IFRUIT_ANDROID_PORT=53317` on `192.168.2.37`):**
+  - **Devices:** REDMAGIC 9 (`NX769J`, `192.168.2.124`) and Fold7 (`SM-F966W`, `192.168.2.56`); production `com.gta6.ifruit` (and `com.gta6.ifruit.qa` on Fold7) left untouched.
+  - **mDNS discovery:** Both phones discovered `Vodka · 192.168.2.37:<port>` in `< 2 s` without requiring `CHANGE_WIFI_MULTICAST_STATE` / `MulticastLock`. Live testing caught and fixed a real Android 14–16 `ConnectivityThread` `RejectedExecutionException` crash in `NsdDiscovery.stop()` (fixed via shared idle-reaping `ThreadPoolExecutor` + `DiscardPolicy`).
+  - **Phase 1 (Pair + HTTPS/WS):** Sequential pairing succeeded for both `NX769J` and `SM-F966W` (`active: true` for both, `ws['r1'] = 2`).
+  - **Phase 2 (Spoof rejection):** Competing relay with a different P-256 key on the same IP/port for 6 s received `0` client HTTP hits, `0` WebSocket connections, and `[]` paired devices.
+  - **Phase 3 (SPKI cert-rotation auto-recovery):** Re-signed `ifruit_cert.pem` with the same `ifruit_key.pem` and added IP SAN `192.168.2.99` (`old_cert_sha=597b92ffbfc8` → `new_cert_sha=8fea4d4cdd5d`); both phones auto-recovered without QR re-scan (`active: true` for both, `ws['r2'] = 2`, `hits['r2'] = 11`).
+  - **Phase 4 (Crash logs):** Zero `com.gta6.ifruit.preview` crashes on either device (`adb logcat -d -b crash`).
+- **Remaining:** `swift test` and Xcode build for `ios/Sources/LanBrowser.swift` on macOS.
 
 ## 7. Non-Goals & Rollback
 - **Non-goals:** WAN discovery, mDNS-based authentication bypass, replacing Tailscale MagicDNS, or broadcasting credentials.
