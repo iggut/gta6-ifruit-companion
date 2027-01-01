@@ -1093,7 +1093,8 @@ def test_standby_prompts(f, sounds, card, empty):
         width, height = (2160, 1080) if landscape else (1080, 2160)
         assert ui['offerApp'].get('text') == 'TRAP' and ui['offerName'].get('text') == 'María'
         assert ui['offerBody'].get('text') == 'Meet at the marina?'
-        assert ui['status'].get('text') == 'Slide to unlock'
+        # A full prompt owns the controls, including on short landscape screens.
+        assert not {'status', 'standbyUnlock'} & ui.keys(), ui.keys()
         assert not {'callCard', 'noticeCard', 'handle'} & ui.keys()
         for key in ('offerCard', 'offerApp', 'offerName', 'offerBody', 'offerTime',
                     'offerDecline', 'offerLater', 'offerAccept'):
