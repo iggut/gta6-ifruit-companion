@@ -79,7 +79,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, forwardAvcChk, phoneWeaponChk, legacy;
+    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
+    private Button liveChipPermBtn;
+    private boolean pendingOpenGps;
     private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
     private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
     private final LanRecovery lanRecovery = new LanRecovery();
@@ -348,6 +350,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 longCopy.setVisibility(enabled ? View.VISIBLE : View.GONE));
         lanDiscoveryChk = findViewById(R.id.chkLanDiscovery);
         forwardAvcChk = findViewById(R.id.chkForwardAvc);
+        liveUpdatesChk = findViewById(R.id.chkLiveUpdates);
+        liveChipPermBtn = findViewById(R.id.btnLiveChipPerm);
+        liveUpdatesChk.setOnCheckedChangeListener((btn, checked) -> updateLiveChipButton(checked));
+        liveChipPermBtn.setOnClickListener(v -> {
+            try {
+                startActivity(LiveUpdatePublisher.promotionSettingsIntent(this));
+            } catch (RuntimeException ignored) {}
+        });
         nearbyPcsBox = findViewById(R.id.nearbyPcsBox);
         nearbyPcsList = findViewById(R.id.nearbyPcsList);
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
@@ -672,6 +682,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // Links and explicit intents are equally untrusted. Only pair() persists a proposal.
     private void applyExtras(Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra("open_gps", false)) {
+            pendingOpenGps = true;
+        }
         Uri data = intent.getData();
         Config.Parsed proposal;
         if (data != null && "ifruit".equalsIgnoreCase(data.getScheme())) {
@@ -964,6 +977,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         button.setText("Saved PCs (" + pcs.size() + ")" + suffix);
     }
 
+    private void updateLiveChipButton(boolean checked) {
+        boolean show = checked
+                && LiveActivityState.supportsNativeLiveUpdates(android.os.Build.VERSION.SDK_INT)
+                && !LiveUpdatePublisher.canPostPromoted(this);
+        liveChipPermBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
     private void showSetup() {
         restoredTicket = false;
         setTicket("");
@@ -996,6 +1016,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         longCopy.setChecked(prefs.getBoolean("long_copy", false));
         lanDiscoveryChk.setChecked(Config.lanDiscoveryEnabled(this));
         forwardAvcChk.setChecked(Config.forwardAvcEnabled(this));
+        boolean liveOn = Config.liveUpdatesEnabled(this);
+        liveUpdatesChk.setChecked(liveOn);
+        updateLiveChipButton(liveOn);
         phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
         stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
@@ -1095,6 +1118,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     }
                     Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
                     Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
+                    Config.setLiveUpdatesEnabled(this, liveUpdatesChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
@@ -1684,6 +1708,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (gpsOverlay != null) {
                         gpsOverlay.pair(current.client);
                         gpsOverlay.status(owner, s);
+                        if (pendingOpenGps && !gpsOverlay.isOpen()) {
+                            pendingOpenGps = false;
+                            findViewById(R.id.standbyGps).performClick();
+                        }
                     }
                     // The initial WS snapshot can predate a newer frame. Confirm
                     // a close or call handoff before giving up the video stream.

@@ -36,6 +36,10 @@ public final class Config {
     public static void setForwardAvcEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("forward_avc", enabled).apply();
     }
+    public static boolean liveUpdatesEnabled(Context c) { return prefs(c).getBoolean("live_updates", true); }
+    public static void setLiveUpdatesEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("live_updates", enabled).apply();
+    }
 
     static void recordVerifiedSpki(Context c, String origin, String spki) {
         if (!LanDiscovery.isValidSha256Hex(spki)) return;

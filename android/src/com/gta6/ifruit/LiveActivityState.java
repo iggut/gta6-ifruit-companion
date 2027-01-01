@@ -112,6 +112,86 @@ final class LiveActivityState {
         return tenths == 0 ? km + "km" : km + "." + tenths + "km";
     }
 
+    static int progressMilli(float fraction) {
+        return Math.round(clamp01(fraction) * 1000f);
+    }
+
+    static DriveInput fromHandsetDrive(Handset.Drive reading, boolean miles, int peakMeters) {
+        if (reading == null || reading.direct < 0) return null;
+        Handset.Drive.Display display = new Handset.Drive.Display(reading, miles);
+        int etaMeters = (int) Math.round(reading.road > 0 ? reading.road : reading.direct);
+        int totalMeters = Math.max(peakMeters, etaMeters);
+        int etaSeconds = reading.speed > 1.0 ? (int) Math.round(etaMeters / reading.speed) : -1;
+        return new DriveInput(true, display.heading, etaMeters, totalMeters, etaSeconds);
+    }
+
+    /** Coalesces rapid telemetry ticks so Live Updates and Wear OS never churn or re-buzz. */
+    static final class Throttle {
+        private Snapshot last;
+        private long lastPublishMs;
+        private int lastDriveMeters = -1;
+
+        void reset() {
+            last = null;
+            lastPublishMs = 0L;
+            lastDriveMeters = -1;
+        }
+
+        boolean shouldPublish(Snapshot next, long nowMs) {
+            if (next == null) return false;
+            if (last == null) {
+                if (next.kind == Kind.NONE) {
+                    last = next;
+                    lastPublishMs = nowMs;
+                    return false;
+                }
+                return record(next, nowMs);
+            }
+            if (next.kind != last.kind) {
+                return record(next, nowMs);
+            }
+            if (next.kind == Kind.NONE) {
+                return false;
+            }
+            if (next.kind == Kind.CALL) {
+                if (!next.title.equals(last.title)
+                        || !next.subtitle.equals(last.subtitle)
+                        || !next.actionIds.equals(last.actionIds)) {
+                    return record(next, nowMs);
+                }
+                return false;
+            }
+            if (next.kind == Kind.OFFER) {
+                if (!next.title.equals(last.title) || !next.actionIds.equals(last.actionIds)) {
+                    return record(next, nowMs);
+                }
+                if (nowMs - lastPublishMs >= 1000L
+                        && (!next.subtitle.equals(last.subtitle)
+                                || Math.abs(next.progressFraction - last.progressFraction) >= 0.02f)) {
+                    return record(next, nowMs);
+                }
+                return false;
+            }
+            // DRIVE: new maneuver publishes immediately; distance ticks rate-limited to 1 Hz / 25 m.
+            if (!next.title.equals(last.title)) {
+                return record(next, nowMs);
+            }
+            if (nowMs - lastPublishMs >= 1000L
+                    && (Math.abs(next.etaMeters - lastDriveMeters) >= 25
+                            || !next.subtitle.equals(last.subtitle))) {
+                return record(next, nowMs);
+            }
+            return false;
+        }
+
+        private boolean record(Snapshot next, long nowMs) {
+            last = next;
+            lastPublishMs = nowMs;
+            lastDriveMeters = next.kind == Kind.DRIVE ? next.etaMeters : -1;
+            return true;
+        }
+    }
+
     static Snapshot reduce(CallInput call, OfferInput offer, DriveInput drive, long nowMs) {
         if (call != null && call.active) {
             String title = truncate(call.caller == null || call.caller.isEmpty() ? "iFruit call" : call.caller,
