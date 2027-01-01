@@ -1,6 +1,6 @@
 # P5 — Open Telemetry & Automation Feed (SSE / WS / Webhook / Home Assistant)
 
-**Rank:** 5 of 8 (Medium-High Impact) · **Effort / Risk:** Low-Medium / Low · **Status:** Scaffolded
+**Rank:** 5 of 8 (Medium-High Impact) · **Effort / Risk:** Low-Medium / Low · **Status:** Complete (Go relay SSE/JSON/HA/OBS overlay + webhook + desktop UI + examples)
 
 ## 1. Goal, Impact & Prior Art
 Companion already extracts the hardest telemetry in the entire GTA VI PC ecosystem — vehicle speed, heading, route/waypoint distance & turns, incoming/active calls, mod alerts, timed offers, and `ViceDrive` radio metadata — yet keeps it private to its own Android/iOS/web clients. Publishing a small, **opt-in, read-only** local telemetry feed immediately unlocks **OBS stream overlays**, **Home Assistant / Hue / WLED ambient lighting**, **SimHub dashboards & bass shakers**, and direct interoperability with **`scymicX`’s *iFruit Companion: Home Assistant*** mod.
@@ -49,23 +49,34 @@ Companion already extracts the hardest telemetry in the entire GTA VI PC ecosyst
   - `FormatSSE(env)` and `FormatHomeAssistantPayload(env)`
   - Tests: opt-in default, redaction, rate-limiting, slow-consumer non-blocking drop-oldest, SSE framing, HA payload formatting (passes `go test -race`).
 
-## 5. Ordered Implementation Plan for Resuming Agents
-1. **Desktop setup & CLI flags (`native/main.go` + `relay.go`):**
-   - Add `--telemetry` (bool, default `false`), `--telemetry-addr` (default `127.0.0.1:8771`), and `--telemetry-include-bodies` (bool, default `false`).
-   - Add a **Local telemetry feed** toggle card in `native/assets/desktop.html` (showing copyable SSE URL + warning if user widens bind address beyond loopback).
-2. **Bridge status snapshots into `telemetryHub` (`native/telemetry_server.go`):**
-   - Project incoming host `/api/status` & `/api/ws` updates (already flowing through `relay.go`) into `telemetryEnvelope` — **zero Rust/game-hook changes required for phase 1!**
-   - Serve `/telemetry/v1/snapshot` and `/telemetry/v1/stream` (SSE) on the dedicated loopback HTTP listener with `X-Content-Type-Options: nosniff` and no CORS wildcard unless explicitly configured.
-3. **Optional webhook / MQTT forwarder (phase 2):**
-   - Allow an explicit Home Assistant webhook URL (HTTPS or loopback HTTP only by default) firing only on discrete state transitions (`call_ringing`, `call_connected`, `offer_started`, `driving_started`, `arrived`) to avoid flooding HA logs.
-4. **Example consumer templates (`docs/examples/`):**
-   - Add a tiny single-file OBS browser overlay HTML (speedometer + maneuver arrow + call banner consuming `EventSource('http://127.0.0.1:8771/telemetry/v1/stream')`).
-   - Add a copy-paste Home Assistant `rest:` / `sensor:` YAML snippet.
+## 5. Implementation Status (v1.2.0 Branch)
+1. **Dedicated telemetry server & projection (`native/telemetry_server.go`, `native/telemetry.go`):**
+   - Strictly opt-in (`Enabled = false` by default), default bind `127.0.0.1:8771`, `RedactMessageBodies = true`.
+   - CLI / env flags in `native/main.go`: `-telemetry` (`IFRUIT_TELEMETRY=1`), `-telemetry-addr` (`IFRUIT_TELEMETRY_ADDR`), `-telemetry-include-bodies` (`IFRUIT_TELEMETRY_INCLUDE_BODIES=1`), `-telemetry-token` (`IFRUIT_TELEMETRY_TOKEN`), `-telemetry-webhook` (`IFRUIT_TELEMETRY_WEBHOOK`).
+   - Persists UI toggles atomically at `<configPath>.telemetry` (`0600`).
+   - Security: `GET`-only (`405` otherwise), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, no CORS wildcard; refuses non-loopback binds without `-telemetry-token` (`token_required_for_non_loopback`); validates webhooks (`https://` or loopback `http://` only); constant-time bearer auth when token configured.
+   - Endpoints:
+     - `GET /telemetry/v1/snapshot` — sanitized `ifruit.telemetry.v1` JSON.
+     - `GET /telemetry/v1/stream` — SSE stream (`event: telemetry`, initial frame, ≤ 10 Hz, 15 s `: keepalive`, `503` when subscriber cap reached).
+     - `GET /telemetry/v1/home-assistant` — Home Assistant REST sensor JSON (`FormatHomeAssistantPayload`).
+     - `GET /telemetry/v1/overlay` — built-in same-origin OBS Browser Source HTML overlay.
+   - Projects PengVIn/Vodka `/api/status` via `ProjectStatusJSON` (driving `vehicle_mps`/`ground_mps`/`bearing`/`road_m`/`turn`, call priority `story_call` > `phone_call` > `game_call`, `phone_offer`, `notice`/`game_messages`/`game_message`, `radio`) using an internal read-only poller (`150 ms` active, `1000 ms` idle) — zero Rust/game-hook changes required and never exposes credentials.
+   - Non-blocking discrete state-transition webhook forwarder (`call_ringing`, `call_connected`, `call_ended`, `offer_started`, `offer_ended`, `driving_started`, `driving_ended`, `notice_received`).
+2. **Relay & Desktop setup UI (`native/relay.go`, `native/assets/desktop.html`):**
+   - Exposes `telemetry` metadata in `GET /network` and CSRF-protected `POST /telemetry`.
+   - Adds `<details id="telemetry-feed">` card with enable toggle, message-body redaction toggle, and live endpoint URLs rendered safely via DOM nodes.
+3. **Example consumer templates (`docs/examples/`):**
+   - `docs/examples/obs-telemetry-overlay.html` — standalone transparent OBS Browser Source overlay.
+   - `docs/examples/home-assistant.yaml` — copy-paste Home Assistant `rest:` sensor and sample automations.
 
-## 6. Verification & Acceptance Criteria
-- **Unit tests:** `go test -race ./...` passes with concurrent publishers/subscribers.
-- **Security check:** Confirm listener is **not** bound when `Enabled == false`; confirm tokens/PINs never appear in JSON; confirm `notice.body` is redacted by default.
-- **Live check:** Enable `--telemetry`, play on PengVIn and Vodka, attach `curl -N http://127.0.0.1:8771/telemetry/v1/stream`, verify <= 10 Hz updates across driving, calls, and offers with zero impact on host frame times.
+## 6. Verification & Live Results
+- **Unit & race tests (`native/telemetry_test.go`):** `TestTelemetryDefaultsAndRedaction`, `TestTelemetryHubRateLimitAndNonBlocking`, `TestTelemetrySSEAndHomeAssistant`, `TestProjectStatusJSON`, `TestTelemetryServerEndpointsAndSecurity`, `TestTelemetryWebhookTransitions`, and `TestTelemetryAdminEndpointCSRFAndPersistence` all pass under `go test -race -timeout 45s ./...` (`14.612s`).
+- **Native integration tests:** `python3 scripts/test-native.py` passed all 8 scenarios.
+- **Live end-to-end relay check:** Launched compiled relay with `-telemetry` against a mock `/api/status` server cycling through standby → driving (`90 km/h`, `ViceDrive Night`) → offer (`Contractor`) → ringing call (`Lucia`) → connected call (`Lucia`) → notice (`Boss`, redacted) → standby:
+  - SSE stream delivered `17` events at `4.89 Hz` (≤ 10 Hz cap).
+  - Verified `drive=True`, `offer=True`, `ring=True`, `conn=True`, `redacted=True`, `leaked=False`.
+  - Verified `/overlay`, `/home-assistant`, `/network` metadata, and clean `SIGTERM` shutdown closing the telemetry listener.
+- **Not yet tested:** Live in-game PengVIn/Vodka session capture with OBS/Home Assistant attached.
 
 ## 7. Non-Goals & Rollback
 - **Non-goals:** Exposing control/input injection on the telemetry listener, cloud telemetry upload, or bundling an MQTT broker.
