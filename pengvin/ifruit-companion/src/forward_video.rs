@@ -10,7 +10,9 @@ pub const FLAG_KEYFRAME: u16 = 1 << 0;
 pub const FLAG_ANNEX_B: u16 = 1 << 1;
 pub const FLAG_CAMERA_MODE: u16 = 1 << 2;
 
+#[allow(dead_code)]
 pub const IFCA_FLAG_SPEECH_ACTIVE: u16 = 1 << 0;
+#[allow(dead_code)]
 pub const IFCA_FLAG_CODEC_OPUS: u16 = 1 << 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,7 @@ pub enum ForwardCodec {
     H264 = 1,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioCodec {
@@ -45,6 +48,7 @@ pub enum FrameError {
 }
 
 impl Ifv1Header {
+    #[allow(dead_code)]
     pub fn is_keyframe(self) -> bool {
         self.flags & FLAG_KEYFRAME != 0
     }
@@ -61,6 +65,7 @@ impl Ifv1Header {
         out
     }
 
+    #[allow(dead_code)]
     pub fn decode(raw: &[u8]) -> Result<Self, FrameError> {
         if raw.len() < IFV1_HEADER_LEN {
             return Err(FrameError::Truncated);
@@ -101,6 +106,7 @@ pub fn encode_frame_packet(header: Ifv1Header, payload: &[u8]) -> Result<Vec<u8>
     Ok(out)
 }
 
+#[allow(dead_code)]
 pub fn decode_frame_packet(packet: &[u8]) -> Result<(Ifv1Header, &[u8]), FrameError> {
     let hdr = Ifv1Header::decode(packet)?;
     let end = IFV1_HEADER_LEN + hdr.payload_len as usize;
@@ -110,6 +116,7 @@ pub fn decode_frame_packet(packet: &[u8]) -> Result<(Ifv1Header, &[u8]), FrameEr
     Ok((hdr, &packet[IFV1_HEADER_LEN..end]))
 }
 
+#[allow(dead_code)]
 pub fn audio_codec_from_flags(flags: u16) -> AudioCodec {
     if flags & IFCA_FLAG_CODEC_OPUS != 0 {
         AudioCodec::Opus
@@ -118,6 +125,7 @@ pub fn audio_codec_from_flags(flags: u16) -> AudioCodec {
     }
 }
 
+#[allow(dead_code)]
 pub fn encode_ifca_flags(speech_active: bool, codec: AudioCodec) -> u16 {
     let mut flags = 0u16;
     if speech_active {

@@ -1,7 +1,7 @@
 mod android_tile;
 mod camera;
-#[allow(dead_code)]
 mod forward_video;
+mod forward_video_enc;
 mod gallery;
 mod grid;
 mod input_queue;
@@ -239,7 +239,7 @@ impl LatestRgba {
                 | mirror::Route::Layer
         ));
         let left_list = bridge.switch_route(route);
-        bridge.latest.send_replace(None);
+        bridge.clear_frames();
         left_list
     }
 
@@ -1334,7 +1334,7 @@ impl NativeMod for Companion {
             .bridge
             .set_camera_mode(camera_mode, &self.capture.latest);
         if camera_changed {
-            self.bridge.latest.send_replace(None);
+            self.bridge.clear_frames();
         }
         self.bridge
             .cell_cam_active
@@ -1417,7 +1417,7 @@ impl NativeMod for Companion {
         if visible != was_visible {
             if !visible {
                 self.capture.latest.invalidate();
-                self.bridge.latest.send_replace(None);
+                self.bridge.clear_frames();
             }
             self.host.log(
                 LogLevel::Info,
@@ -1497,7 +1497,7 @@ impl NativeMod for Companion {
             self.capture.paint.clear();
             self.capture.latest.invalidate();
             self.capture.latest.reset_phone();
-            self.bridge.latest.send_replace(None);
+            self.bridge.clear_frames();
         }
         let mut display = if watching {
             sample.and_then(|(ped, ..)| {
@@ -2011,10 +2011,19 @@ struct FrameEncoder {
     previous_route: u32,
     rgb: Vec<u8>,
     jpeg: Vec<u8>,
+    h264: Option<forward_video_enc::ForwardH264Encoder>,
+    codec_policy: forward_video::CodecPolicy,
+    last_ifv1_codec: Option<forward_video::ForwardCodec>,
+    last_ifv1_route: u32,
+    motion_window_start: Instant,
+    motion_frames: u32,
+    motion_fps: u32,
+    ifv1_start: Instant,
 }
 
 impl FrameEncoder {
     fn new() -> Self {
+        let now = Instant::now();
         Self {
             turbo: jpeg::Turbo::new(),
             previous: vec![0; RGBA_BYTES],
@@ -2022,6 +2031,14 @@ impl FrameEncoder {
             previous_route: 0,
             rgb: Vec::with_capacity((WIDTH * HEIGHT * 3) as usize),
             jpeg: Vec::with_capacity(48 * 1024),
+            h264: None,
+            codec_policy: forward_video::CodecPolicy::default(),
+            last_ifv1_codec: None,
+            last_ifv1_route: 0,
+            motion_window_start: now,
+            motion_frames: 0,
+            motion_fps: 0,
+            ifv1_start: now,
         }
     }
 
@@ -2060,28 +2077,119 @@ impl FrameEncoder {
         current: impl FnOnce() -> bool,
     ) -> FrameResult {
         let quality = bridge.jpeg_quality.load(Ordering::Relaxed).clamp(35, 90);
+        let jpeg_viewer = bridge.latest.receiver_count() > 0;
+        let avc_viewer = bridge.has_avc_viewer();
+        let camera = route != 0 && bridge.camera_active.load(Ordering::Acquire);
+        let pixels_same = self.previous_route == route
+            && self.previous_quality == quality
+            && self.previous == *rgba;
+        let idr_due = avc_viewer
+            && (bridge.idr_requested.load(Ordering::Acquire)
+                || bridge.latest_ifv1.borrow().is_none());
         // A sampled hash misses narrow changes like cursors and text strokes.
         // Swap buffers after encoding so exact comparison needs no new copies.
-        if self.previous_route == route
-            && self.previous_quality == quality
-            && self.previous == *rgba
-            && bridge.latest.borrow().is_some()
+        if pixels_same
+            && !idr_due
+            && (!jpeg_viewer || bridge.latest.borrow().is_some())
+            && (!avc_viewer || bridge.latest_ifv1.borrow().is_some())
         {
             return FrameResult::Unchanged;
         }
-        let Some(bytes) = self.compress(
-            rgba,
-            quality,
-            route != 0 && bridge.camera_active.load(Ordering::Acquire),
-        ) else {
-            return FrameResult::Skipped;
-        };
-        if !bridge.publish_if(bytes, route, current) {
+        if !current() {
             return FrameResult::Skipped;
         }
-        std::mem::swap(&mut self.previous, rgba);
-        self.previous_quality = quality;
-        self.previous_route = route;
+
+        let mut sent = false;
+        let mut jpeg_ok = false;
+        if jpeg_viewer
+            && (!pixels_same || bridge.latest.borrow().is_none())
+            && let Some(bytes) = self.compress(rgba, quality, camera)
+        {
+            jpeg_ok = true;
+            sent |= bridge.publish_if(bytes, route, || true);
+        }
+
+        if avc_viewer {
+            if !pixels_same {
+                self.motion_frames = self.motion_frames.saturating_add(1);
+            }
+            let elapsed = self.motion_window_start.elapsed();
+            if elapsed >= Duration::from_millis(500) {
+                let secs = elapsed.as_secs_f32().max(0.001);
+                self.motion_fps = (self.motion_frames as f32 / secs).round() as u32;
+                self.motion_frames = 0;
+                self.motion_window_start = Instant::now();
+            }
+            let mut codec = self
+                .codec_policy
+                .select_codec(camera, self.motion_fps, true, 0);
+            if codec == forward_video::ForwardCodec::H264 && self.h264.is_none() {
+                self.h264 =
+                    forward_video_enc::ForwardH264Encoder::new(WIDTH as usize, HEIGHT as usize);
+                if self.h264.is_none() {
+                    codec = forward_video::ForwardCodec::Jpeg;
+                }
+            }
+            let pts_us = self.ifv1_start.elapsed().as_micros() as u64;
+            let cam_flag = if camera {
+                forward_video::FLAG_CAMERA_MODE
+            } else {
+                0
+            };
+            let force_idr = bridge.idr_requested.swap(false, Ordering::AcqRel)
+                || self.last_ifv1_codec != Some(forward_video::ForwardCodec::H264)
+                || self.last_ifv1_route != route;
+            if codec == forward_video::ForwardCodec::H264
+                && let Some(enc) = self.h264.as_mut()
+                && let Some((annex_b, is_kf)) = enc.encode_rgba(rgba, force_idr)
+            {
+                let mut flags = forward_video::FLAG_ANNEX_B | cam_flag;
+                if is_kf {
+                    flags |= forward_video::FLAG_KEYFRAME;
+                }
+                let hdr = forward_video::Ifv1Header {
+                    flags,
+                    codec: forward_video::ForwardCodec::H264,
+                    route_id: route,
+                    pts_us,
+                    payload_len: annex_b.len() as u32,
+                };
+                if bridge.publish_ifv1_if(hdr, annex_b, || true) {
+                    self.last_ifv1_codec = Some(forward_video::ForwardCodec::H264);
+                    self.last_ifv1_route = route;
+                    sent = true;
+                }
+            } else {
+                let maybe_jpeg = if jpeg_ok && self.turbo.is_none() {
+                    Some(self.jpeg.as_slice())
+                } else {
+                    self.compress(rgba, quality, camera)
+                };
+                if let Some(bytes) = maybe_jpeg {
+                    let hdr = forward_video::Ifv1Header {
+                        flags: forward_video::FLAG_KEYFRAME | cam_flag,
+                        codec: forward_video::ForwardCodec::Jpeg,
+                        route_id: route,
+                        pts_us,
+                        payload_len: bytes.len() as u32,
+                    };
+                    if bridge.publish_ifv1_if(hdr, bytes, || true) {
+                        self.last_ifv1_codec = Some(forward_video::ForwardCodec::Jpeg);
+                        self.last_ifv1_route = route;
+                        sent = true;
+                    }
+                }
+            }
+        }
+
+        if !sent {
+            return FrameResult::Skipped;
+        }
+        if !pixels_same {
+            std::mem::swap(&mut self.previous, rgba);
+            self.previous_quality = quality;
+            self.previous_route = route;
+        }
         FrameResult::Sent
     }
 }
@@ -2145,7 +2253,7 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
         if encoded == FrameResult::Sent {
             last_push = Instant::now();
         } else if last_push.elapsed() >= KEEPALIVE_INTERVAL {
-            bridge.latest.send_if_modified(|frame| frame.is_some());
+            bridge.replay_frames();
             last_push = Instant::now();
         }
     }
@@ -2157,6 +2265,20 @@ declare_mod!(Companion);
 mod tests {
     use super::*;
     const APP_BYTES: usize = 690 * 1206 * 4;
+
+    #[test]
+    fn frame_encoder_skips_h264_without_avc_viewer() {
+        let bridge = Bridge::new(server::Config::test_config());
+        let _jpeg_viewer = bridge.latest.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.camera_active.store(true, Ordering::Release);
+        let mut enc = FrameEncoder::new();
+        let mut rgba = vec![128u8; RGBA_BYTES];
+        assert!(enc.encode(&bridge, &mut rgba));
+        assert!(enc.h264.is_none());
+        assert!(bridge.latest.borrow().is_some());
+        assert!(bridge.latest_ifv1.borrow().is_none());
+    }
 
     #[test]
     fn app_action_waits_for_key_release_and_expires_on_handoff() {

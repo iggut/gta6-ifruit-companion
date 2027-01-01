@@ -584,7 +584,7 @@ fn handle_command_with_audio(
             result
         }
         "resync" => {
-            bridge.latest.send_if_modified(|frame| frame.is_some());
+            bridge.replay_frames();
             return None;
         }
         "quick_messages" => {
