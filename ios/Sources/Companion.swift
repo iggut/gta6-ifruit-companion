@@ -53,6 +53,13 @@ import UIKit
     @Published var vibrationEnabled = UserDefaults.standard.object(forKey:"phoneVibration") as? Bool ?? true {
         didSet { UserDefaults.standard.set(vibrationEnabled,forKey:"phoneVibration") }
     }
+    @Published var liveActivityEnabled = UserDefaults.standard.object(forKey:"liveActivityEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveActivityEnabled, forKey:"liveActivityEnabled")
+            if !liveActivityEnabled { liveActivity.endAll() }
+        }
+    }
+    private let liveActivity = LiveActivityManager()
     private var lifecycle = CompanionLifecycle()
     private var foreground: Bool { lifecycle.foreground }
     private var tracker = CallTracker()
@@ -235,6 +242,39 @@ import UIKit
         } else if socketReady, foreground, video==nil, let p=pairing {
             openVideo(p,id:connectionID)
         }
+        publishLiveActivity()
+    }
+    private func publishLiveActivity() {
+        guard liveActivityEnabled else {
+            liveActivity.endAll()
+            return
+        }
+        let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+        let callIn: LiveCallInput?
+        if let sc = storyCall {
+            callIn = LiveCallInput(
+                active: true,
+                caller: sc.name,
+                phase: sc.phase == .connected ? "connected" : "ringing",
+                canAnswer: sc.can_answer == true,
+                canDecline: sc.can_decline == true,
+                canHangup: sc.can_hangup == true
+            )
+        } else if let pc = phoneCall {
+            callIn = LiveCallInput(
+                active: true,
+                caller: pc.name,
+                phase: pc.phase == .connected ? "connected" : "ringing",
+                canAnswer: pc.phase == .ringing,
+                canDecline: pc.phase == .ringing,
+                canHangup: pc.phase == .connected
+            )
+        } else {
+            callIn = nil
+        }
+        let state = LiveActivityReducer.reduce(call: callIn, offer: nil, drive: nil, nowMs: nowMs)
+        let pcName = saved.entries.first(where: { $0.id == saved.selected })?.name ?? "iFruit PC"
+        liveActivity.update(state: state, pcName: pcName, nowMs: nowMs)
     }
     private func stopVideo() {
         cancelContact(); videoID=UUID(); video?.stop();video=nil;frame=nil
@@ -392,6 +432,7 @@ import UIKit
         message = "Disconnected"
         notice = nil
         lastNotice = 0
+        liveActivity.endAll()
     }
     func editPC(_ id: UUID, name: String?) {
         guard loaded, !busy, saved.entries.contains(where: { $0.id == id }) else { return }

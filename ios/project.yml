@@ -24,12 +24,15 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         MARKETING_VERSION: '1.1.0'
         CURRENT_PROJECT_VERSION: '1'
+    dependencies:
+      - target: iFruitLiveActivity
     info:
       path: Generated-Info.plist
       properties:
         CFBundleDisplayName: iFruit
         NSLocalNetworkUsageDescription: Connect to your game's phone on your local PC.
         NSBonjourServices: [_ifruit._tcp]
+        NSSupportsLiveActivities: true
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:
@@ -46,6 +49,24 @@ targets:
           - CFBundleURLSchemes: [ifruit]
             CFBundleURLName: com.gta6.ifruit.ios.pair
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  iFruitLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LiveActivity
+      - path: Sources/LiveActivityState.swift
+      - path: Sources/LiveActivityManager.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gta6.ifruit.ios.liveactivity
+        GENERATE_INFOPLIST_FILE: 'YES'
+        MARKETING_VERSION: '1.1.0'
+        CURRENT_PROJECT_VERSION: '1'
+    info:
+      path: LiveActivity/Generated-Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   iFruitCompanionTests:
     type: bundle.unit-test
     platform: iOS

@@ -26,4 +26,47 @@ final class LiveActivityStateTests: XCTestCase {
         XCTAssertEqual(idle.kind, .none)
         XCTAssertTrue(idle.actionIDs.isEmpty)
     }
+
+    func testCodableRoundTripAndThrottle() throws {
+        let state = LiveActivityReducer.reduce(
+            call: nil,
+            offer: LiveOfferInput(active: true, title: "TRAP Deal", startedAtMs: 0, expiresAtMs: 30_000),
+            drive: nil,
+            nowMs: 10_000
+        )
+        let data = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(LiveActivityContentState.self, from: data)
+        XCTAssertEqual(decoded, state)
+
+        var throttle = LiveActivityThrottle()
+        let none = LiveActivityReducer.reduce(call: nil, offer: nil, drive: nil, nowMs: 0)
+        XCTAssertFalse(throttle.shouldPublish(none, nowMs: 0))
+
+        let d0 = LiveActivityReducer.reduce(
+            call: nil, offer: nil,
+            drive: LiveDriveInput(active: true, maneuver: "Turn right", etaMeters: 640, totalMeters: 1000, etaSeconds: 60),
+            nowMs: 1000
+        )
+        XCTAssertTrue(throttle.shouldPublish(d0, nowMs: 1000))
+        let dSmall = LiveActivityReducer.reduce(
+            call: nil, offer: nil,
+            drive: LiveDriveInput(active: true, maneuver: "Turn right", etaMeters: 635, totalMeters: 1000, etaSeconds: 60),
+            nowMs: 1200
+        )
+        XCTAssertFalse(throttle.shouldPublish(dSmall, nowMs: 1200))
+        let dLater = LiveActivityReducer.reduce(
+            call: nil, offer: nil,
+            drive: LiveDriveInput(active: true, maneuver: "Turn right", etaMeters: 600, totalMeters: 1000, etaSeconds: 56),
+            nowMs: 2100
+        )
+        XCTAssertTrue(throttle.shouldPublish(dLater, nowMs: 2100))
+        let dNewTurn = LiveActivityReducer.reduce(
+            call: nil, offer: nil,
+            drive: LiveDriveInput(active: true, maneuver: "Turn left", etaMeters: 595, totalMeters: 1000, etaSeconds: 55),
+            nowMs: 2200
+        )
+        XCTAssertTrue(throttle.shouldPublish(dNewTurn, nowMs: 2200))
+        XCTAssertTrue(throttle.shouldPublish(none, nowMs: 2300))
+        XCTAssertFalse(throttle.shouldPublish(none, nowMs: 3000))
+    }
 }

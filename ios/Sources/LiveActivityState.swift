@@ -155,3 +155,66 @@ public enum LiveActivityReducer {
         )
     }
 }
+
+public struct LiveActivityThrottle: Sendable {
+    private var last: LiveActivityContentState?
+    private var lastPublishMs: Int64 = 0
+    private var lastDriveMeters: Int = -1
+
+    public init() {}
+
+    public mutating func reset() {
+        last = nil
+        lastPublishMs = 0
+        lastDriveMeters = -1
+    }
+
+    public mutating func shouldPublish(_ next: LiveActivityContentState, nowMs: Int64) -> Bool {
+        guard let prev = last else {
+            if next.kind == .none {
+                last = next
+                lastPublishMs = nowMs
+                return false
+            }
+            return record(next, nowMs: nowMs)
+        }
+        if next.kind != prev.kind {
+            return record(next, nowMs: nowMs)
+        }
+        switch next.kind {
+        case .none:
+            return false
+        case .call:
+            if next.title != prev.title || next.subtitle != prev.subtitle || next.actionIDs != prev.actionIDs {
+                return record(next, nowMs: nowMs)
+            }
+            return false
+        case .offer:
+            if next.title != prev.title || next.actionIDs != prev.actionIDs {
+                return record(next, nowMs: nowMs)
+            }
+            if nowMs - lastPublishMs >= 1000
+                && (next.subtitle != prev.subtitle || abs(next.progressFraction - prev.progressFraction) >= 0.02) {
+                return record(next, nowMs: nowMs)
+            }
+            return false
+        case .drive:
+            if next.title != prev.title {
+                return record(next, nowMs: nowMs)
+            }
+            let meters = next.etaMeters ?? -1
+            if nowMs - lastPublishMs >= 1000
+                && (abs(meters - lastDriveMeters) >= 25 || next.subtitle != prev.subtitle) {
+                return record(next, nowMs: nowMs)
+            }
+            return false
+        }
+    }
+
+    private mutating func record(_ next: LiveActivityContentState, nowMs: Int64) -> Bool {
+        last = next
+        lastPublishMs = nowMs
+        lastDriveMeters = next.kind == .drive ? (next.etaMeters ?? -1) : -1
+        return true
+    }
+}
