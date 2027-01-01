@@ -806,12 +806,147 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--borde
       }
     };
   }
+  const IFV1_HEADER_LEN = 24, IFV1_MAX_PAYLOAD = 2 << 20;
+  let avcFallback = false;
+  function canUseWebCodecs() {
+    try {
+      return !avcFallback
+        && typeof VideoDecoder === 'function'
+        && typeof EncodedVideoChunk === 'function'
+        && localStorage.getItem('ifruit_avc') === '1';
+    } catch { return false; }
+  }
+  function parseIfv1Header(u8) {
+    if (!u8 || u8.length < IFV1_HEADER_LEN) return null;
+    if (u8[0] !== 73 || u8[1] !== 70 || u8[2] !== 86 || u8[3] !== 49) return null;
+    const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const flags = view.getUint16(4, true);
+    const codec = u8[6];
+    if (codec !== 0 && codec !== 1) return null;
+    const routeId = view.getUint32(8, true);
+    const lo = view.getUint32(12, true), hi = view.getUint32(16, true);
+    const ptsUs = hi * 4294967296 + lo;
+    const payloadLen = view.getUint32(20, true);
+    if (!payloadLen || payloadLen > IFV1_MAX_PAYLOAD) return null;
+    return {flags, codec, keyframe: (flags & 1) !== 0, routeId, ptsUs, payloadLen};
+  }
+  function ifv1Reader(onPacket) {
+    let hdrBuf = new Uint8Array(IFV1_HEADER_LEN), hdrUsed = 0;
+    let hdr = null, payload = null, used = 0;
+    return bytes => {
+      let i = 0;
+      while (i < bytes.length) {
+        if (!hdr) {
+          const take = Math.min(bytes.length - i, IFV1_HEADER_LEN - hdrUsed);
+          hdrBuf.set(bytes.subarray(i, i + take), hdrUsed);
+          hdrUsed += take;
+          i += take;
+          if (hdrUsed < IFV1_HEADER_LEN) continue;
+          hdr = parseIfv1Header(hdrBuf);
+          hdrUsed = 0;
+          if (!hdr) throw Error('Invalid IFV1 header');
+          payload = new Uint8Array(hdr.payloadLen);
+          used = 0;
+        }
+        const count = Math.min(bytes.length - i, payload.length - used);
+        payload.set(bytes.subarray(i, i + count), used);
+        used += count;
+        i += count;
+        if (used === payload.length) {
+          const doneHdr = hdr, donePayload = payload;
+          hdr = null;
+          payload = null;
+          onPacket(doneHdr, donePayload);
+        }
+      }
+    };
+  }
   async function readVideo(signal, publish) {
     // WebKit rejects multipart fetches. Ask for the same bytes as binary.
-    const r = await fetch('/stream', {headers:{...authHeaders(), Accept:'application/octet-stream'}, signal});
+    const wantAvc = canUseWebCodecs();
+    const headers = {...authHeaders(), Accept:'application/octet-stream'};
+    if (wantAvc) headers['X-iFruit-Video'] = 'avc-v1';
+    const r = await fetch('/stream', {headers, signal});
     if (signal.aborted || checkRejection(r)) return;
     if (!r.ok) throw Error('Video unavailable');
-    const reader = r.body.getReader(), consume = jpegReader(publish);
+    const reader = r.body.getReader();
+    const framing = r.headers?.get?.('x-ifruit-framing') || '';
+    if (wantAvc && framing.toLowerCase() === 'ifv1') {
+      let decoder = null, awaitingKey = true, failed = null, canvas = null, ctx = null;
+      const closeDec = () => {
+        if (decoder) { try { decoder.close(); } catch {} decoder = null; }
+      };
+      const failAvc = err => {
+        avcFallback = true;
+        failed = err || Error('WebCodecs error');
+        closeDec();
+      };
+      const ensureDec = () => {
+        if (decoder) return decoder;
+        decoder = new VideoDecoder({
+          output(frame) {
+            try {
+              if (signal.aborted || failed) return;
+              if (typeof document.createElement === 'function') {
+                if (!canvas) {
+                  canvas = document.createElement('canvas');
+                  ctx = canvas.getContext?.('2d') || null;
+                }
+                if (canvas && ctx) {
+                  if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
+                  if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
+                  ctx.drawImage(frame, 0, 0);
+                  if (typeof canvas.toBlob === 'function') {
+                    canvas.toBlob(blob => {
+                      if (blob && !signal.aborted && !failed) {
+                        blob.arrayBuffer?.().then(ab => publish(new Uint8Array(ab)), () => {});
+                      }
+                    }, 'image/jpeg', 0.85);
+                  }
+                }
+              }
+            } finally {
+              frame.close?.();
+            }
+          },
+          error(err) { failAvc(err); }
+        });
+        decoder.configure({codec:'avc1.42001E', optimizeForLatency:true});
+        return decoder;
+      };
+      const consume = ifv1Reader((hdr, payload) => {
+        if (failed) throw failed;
+        if (hdr.codec === 0) {
+          awaitingKey = true;
+          publish(payload);
+          return;
+        }
+        if (awaitingKey && !hdr.keyframe) return;
+        awaitingKey = false;
+        try {
+          const dec = ensureDec();
+          dec.decode(new EncodedVideoChunk({
+            type: hdr.keyframe ? 'key' : 'delta',
+            timestamp: hdr.ptsUs,
+            data: payload
+          }));
+        } catch (err) {
+          failAvc(err);
+          throw failed;
+        }
+      });
+      try {
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (done || signal.aborted) return;
+          consume(value);
+          if (failed) throw failed;
+        }
+      } finally {
+        closeDec();
+      }
+    }
+    const consume = jpegReader(publish);
     for (;;) {
       const {done, value} = await reader.read();
       if (done || signal.aborted) return;
