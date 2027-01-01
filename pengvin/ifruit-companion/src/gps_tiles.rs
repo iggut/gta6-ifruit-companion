@@ -64,29 +64,32 @@ pub(super) fn colour(layer: u8, code: u16) -> Rgb {
     }
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
+// Fine samples use premultiplied colour and coverage. Uncovered samples have
+// no ground colour, even when a real road passes through the same pixel.
+type Sample = [f32; 4];
 
-fn line(pixels: &mut [Rgb], wide: usize, a: [f32; 2], b: [f32; 2], half: f32, colour: Rgb) {
+fn line(pixels: &mut [Sample], clip: Area, a: [f32; 2], b: [f32; 2], half: f32, colour: Rgb) {
     if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
         return;
     }
     let reach = half + 1.;
-    let span = |u: f32, v: f32, most: usize| {
-        (u.min(v) - reach).max(0.) as usize..((u.max(v) + reach).max(0.) as usize + 1).min(most)
+    let span = |i: usize| {
+        let first = (a[i].min(b[i]) - reach).max(clip[i]);
+        let last = (a[i].max(b[i]) + reach).ceil().min(clip[i + 2]);
+        first as usize..(last as usize).min(WIDE)
     };
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let long = (dx * dx + dy * dy).max(1e-6);
-    let height = pixels.len() / wide;
-    for y in span(a[1], b[1], height) {
-        for x in span(a[0], b[0], wide) {
+    let paint = [colour[0], colour[1], colour[2], 1.];
+    let xs = span(0);
+    for y in span(1) {
+        for x in xs.clone() {
             let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
             let t = ((px * dx + py * dy) / long).clamp(0., 1.);
             let cover = (half - (px - t * dx).hypot(py - t * dy) + 0.5).clamp(0., 1.);
             if cover > 0. {
-                let p = &mut pixels[y * wide + x];
-                *p = mix(*p, colour, cover);
+                let p = &mut pixels[y * WIDE + x];
+                *p = std::array::from_fn(|i| p[i] + (paint[i] - p[i]) * cover);
             }
         }
     }
@@ -110,12 +113,12 @@ pub(super) fn valid_key(z: i32, x: i32, y: i32) -> bool {
     (MIN_ZOOM..=MAX_ZOOM).contains(&z) && x.abs() <= MAX_TILE_COORD && y.abs() <= MAX_TILE_COORD
 }
 
-fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
+fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[(Road, Area)]) -> Vec<u8> {
     let fine = pixel_size(id.0) / FINE as f32;
     let a = tile_area(id);
     let (left, top) = (a[0], a[3]);
     let mut seen = vec![(0u16, f32::MIN); WIDE * WIDE];
-    let mut colours: Vec<(Rgb, bool)> = vec![([35., 46., 63.], false)];
+    let mut colours: Vec<(Sample, bool)> = vec![([0.; 4], false)];
     let mut numbers = HashMap::new();
     for s in squares {
         let lift = if s.layer == shapes::ROADS { 0.6 } else { 0. };
@@ -133,22 +136,25 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
                 .collect();
             for (f, code) in &shape.faces {
                 let n = *numbers.entry((s.layer, *code)).or_insert_with(|| {
-                    colours.push((colour(s.layer, *code), s.layer >= shapes::BUILDINGS));
+                    let [r, g, b] = colour(s.layer, *code);
+                    colours.push(([r, g, b, 1.], s.layer >= shapes::BUILDINGS));
                     colours.len() as u16 - 1
                 });
                 face(&mut seen, f.map(|c| corners[usize::from(c)]), n);
             }
         }
     }
-    let mut lines: Vec<Rgb> = Vec::new();
+    let mut lines: Vec<Sample> = Vec::new();
     if !roads.is_empty() {
         lines = seen.iter().map(|s| colours[usize::from(s.0)].0).collect();
         for (small, col) in [(true, PATH), (false, ROAD)] {
-            for r in roads.iter().filter(|r| r.small == small) {
+            for (r, gap) in roads.iter().filter(|(r, _)| r.small == small) {
                 let place = |p: [f32; 2]| [(p[0] - left) / fine, (top - p[1]) / fine];
+                let [x0, y0] = place([gap[0], gap[3]]);
+                let [x1, y1] = place([gap[2], gap[1]]);
                 line(
                     &mut lines,
-                    WIDE,
+                    [x0, y0, x1, y1],
                     place(r.a),
                     place(r.b),
                     (r.half / fine).max(1.),
@@ -157,7 +163,7 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
             }
         }
     }
-    let fine_at = |i: usize| -> Rgb {
+    let fine_at = |i: usize| -> Sample {
         let (n, z) = seen[i];
         let (mut c, building) = colours[usize::from(n)];
         if !lines.is_empty() {
@@ -166,7 +172,9 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
         if building {
             let edge = |j: usize| seen.get(j).is_some_and(|s| s.1 < z - 1.5);
             if (i % WIDE + 1 < WIDE && edge(i + 1)) || edge(i + WIDE) {
-                c = c.map(|v| v * 0.86);
+                for ch in &mut c[..3] {
+                    *ch *= 0.86;
+                }
             }
         }
         c
@@ -174,15 +182,22 @@ fn paint_rgba(id: TileKey, squares: &[Arc<Square>], roads: &[Road]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(SIDE * SIDE * 4);
     for y in 0..SIDE {
         for x in 0..SIDE {
-            let mut sum = [0f32; 3];
+            let mut sum = [0f32; 4];
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let c = fine_at((y * FINE + dy) * WIDE + x * FINE + dx);
                 sum = std::array::from_fn(|i| sum[i] + c[i]);
             }
-            for ch in sum {
-                rgba.push((ch / 4. + 0.5).clamp(0., 255.) as u8);
+            // PNG stores straight alpha. Average the covered colours alone,
+            // so translucent edges never pick up a dark background fringe.
+            let alpha = (sum[3] * 255. / (FINE * FINE) as f32 + 0.5) as u8;
+            if alpha == 0 {
+                rgba.extend_from_slice(&[0; 4]);
+            } else {
+                for ch in &sum[..3] {
+                    rgba.push((ch / sum[3] + 0.5) as u8);
+                }
+                rgba.push(alpha);
             }
-            rgba.push(255);
         }
     }
     rgba
@@ -253,7 +268,12 @@ fn missing_road_areas(area: Area, shapes: &Shapes) -> Vec<Area> {
             && sa[3] > area[1]
             && !shapes.has(shapes::ROADS, i)
         {
-            missing.push(sa);
+            missing.push([
+                sa[0].max(area[0]),
+                sa[1].max(area[1]),
+                sa[2].min(area[2]),
+                sa[3].min(area[3]),
+            ]);
         }
     }
     missing
@@ -285,13 +305,19 @@ impl TileCache {
         let mut fallback_roads = Vec::new();
         let gaps = missing_road_areas(area, shapes);
         if !gaps.is_empty() && !world.is_empty() {
+            // A link may straddle loaded and missing road squares. Clip it
+            // to each gap rather than guessing coverage from its midpoint.
+            let fine = pixel_size(key.0) / FINE as f32;
             for r in world.roads(area) {
-                let mid = [(r.a[0] + r.b[0]) * 0.5, (r.a[1] + r.b[1]) * 0.5];
-                if gaps
-                    .iter()
-                    .any(|g| mid[0] >= g[0] && mid[0] < g[2] && mid[1] >= g[1] && mid[1] < g[3])
-                {
-                    fallback_roads.push(r);
+                let padding = r.half.max(fine) + fine * 0.5;
+                for &gap in &gaps {
+                    if r.a[0].max(r.b[0]) + padding > gap[0]
+                        && r.a[1].max(r.b[1]) + padding > gap[1]
+                        && r.a[0].min(r.b[0]) - padding < gap[2]
+                        && r.a[1].min(r.b[1]) - padding < gap[3]
+                    {
+                        fallback_roads.push((r, gap));
+                    }
                 }
             }
         }
@@ -299,6 +325,9 @@ impl TileCache {
             return None;
         }
         let rgba = paint_rgba(key, &sq, &fallback_roads);
+        if !rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0) {
+            return None;
+        }
         let png = encode_png(SIDE as u32, SIDE as u32, &rgba)?;
         if png.len() > MAX_PNG_BYTES {
             return None;
@@ -317,6 +346,59 @@ impl TileCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_terrain_has_transparent_gaps_and_clean_road_edges() {
+        let key = (0, 0, 0);
+        let mut shapes = Shapes::default();
+        // Square 266 spans [0,1024] in X and Y. Only its western strip is loaded.
+        let land = shapes::tests::flat([-512., -512., -383.5, -256.], 1., 5);
+        assert!(shapes.take(shapes::LAND, 266, 0x20000, Some(vec![land])));
+        let sq = shapes.within(tile_area(key));
+        let road = Road {
+            a: [0., 128.25],
+            b: [256., 128.25],
+            half: 2.,
+            small: false,
+        };
+        let rgba = paint_rgba(key, &sq, &[(road, tile_area(key))]);
+        let pixel = |x: usize, y: usize| &rgba[4 * (y * SIDE + x)..][..4];
+        let expected = |c: Rgb, alpha: u8| {
+            let [r, g, b] = c.map(|v| v.round() as u8);
+            [r, g, b, alpha]
+        };
+        assert_eq!(pixel(30, 70), expected(PARK, 255));
+        assert_eq!(pixel(180, 70), [0; 4]);
+        assert_eq!(pixel(128, 70), expected(PARK, 128));
+        assert_eq!(pixel(180, 128), expected(ROAD, 255));
+        let edge = pixel(180, 125);
+        assert!((1..255).contains(&edge[3]));
+        assert_eq!(edge, expected(ROAD, edge[3]));
+        assert_eq!(pixel(30, 125)[3], 255);
+    }
+
+    #[test]
+    fn empty_space_inside_a_square_bounds_is_not_a_tile() {
+        let mut shapes = Shapes::default();
+        let islands = vec![
+            shapes::tests::flat([-500., -500., -350., -350.], 1., 5),
+            shapes::tests::flat([350., 350., 500., 500.], 1., 5),
+        ];
+        assert!(shapes.take(shapes::LAND, 266, 0x20000, Some(islands)));
+        let mut cache = TileCache::default();
+        assert!(
+            cache
+                .render(1, (0, 1, 1), &shapes, &World::default())
+                .is_none()
+        );
+        let water = shapes::tests::flat([-256., -256., 0., 0.], 0., 0);
+        assert!(shapes.take(shapes::WATER, 266, 0x30000, Some(vec![water])));
+        assert!(
+            cache
+                .render(2, (0, 1, 1), &shapes, &World::default())
+                .is_some()
+        );
+    }
 
     #[test]
     fn higher_layer_covers_lower_and_renders_valid_png() {

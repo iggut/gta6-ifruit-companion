@@ -336,6 +336,8 @@ impl Shapes {
     }
 
     pub(super) fn look(&mut self, read: Read<'_>, base: usize) -> Vec<(u8, usize, usize)> {
+        // Only follow layer tables that are still present in this scan.
+        self.tables = Default::default();
         self.find(read, base);
         let mut new = Vec::new();
         for (l, table) in self.tables.iter().enumerate() {
@@ -345,6 +347,7 @@ impl Shapes {
                     continue;
                 }
                 let Some(there) = bytes(read, at + 0x30, 8).and_then(|b| ptr(&b, 0)) else {
+                    self.refused.remove(&key);
                     continue;
                 };
                 let tired = self
@@ -394,21 +397,20 @@ impl Shapes {
         there: usize,
         shapes: Option<Vec<Shape>>,
     ) -> bool {
-        let Some(shapes) = shapes.filter(|s| !s.is_empty()) else {
-            let r = self.refused.entry((layer, index as u16)).or_default();
-            *r = (
-                there,
-                if r.0 == there {
-                    r.1.saturating_add(1)
-                } else {
-                    1
-                },
-            );
-            return false;
-        };
-        self.insert(layer, index, shapes);
-        self.dirty = true;
-        true
+        if shapes.is_some_and(|s| self.insert(layer, index, s)) {
+            self.dirty = true;
+            return true;
+        }
+        let r = self.refused.entry((layer, index as u16)).or_default();
+        *r = (
+            there,
+            if r.0 == there {
+                r.1.saturating_add(1)
+            } else {
+                1
+            },
+        );
+        false
     }
 
     /// Reads at most `budget` newly available squares, prioritizing those nearest `center`.
@@ -502,20 +504,31 @@ impl Shapes {
             if usize::from(layer) >= LAYERS.len() || index >= SQUARES {
                 break;
             }
-            if !shapes.is_empty() {
-                self.insert(layer, index, shapes);
+            if !self.insert(layer, index, shapes) {
+                // Skip only this record. Other squares remain usable and the
+                // live reader can fetch this layer again when it streams in.
+                self.dirty = true;
             }
             at = end;
         }
         at
     }
 
-    fn insert(&mut self, layer: u8, index: usize, shapes: Vec<Shape>) {
-        self.squares.insert(
-            (layer, index as u16),
-            Arc::new(make_square(layer, index, shapes)),
-        );
+    fn insert(&mut self, layer: u8, index: usize, shapes: Vec<Shape>) -> bool {
+        if shapes.is_empty() {
+            return false;
+        }
+        // A recycled dictionary can contain the adjacent square. Boundary
+        // contact alone must not permanently mark this layer as loaded.
+        let square = make_square(layer, index, shapes);
+        let [left, bottom, right, top] = place(index);
+        let [x0, y0, x1, y1] = square.area;
+        if x1 <= left || y1 <= bottom || x0 >= right || y0 >= top {
+            return false;
+        }
+        self.squares.insert((layer, index as u16), Arc::new(square));
         self.revision = self.revision.wrapping_add(1).max(1);
+        true
     }
 }
 
@@ -702,6 +715,34 @@ pub(super) mod tests {
         fs::write(&file, bytes).unwrap();
         assert!(Shapes::open(&file).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disjoint_streamed_dictionary_never_claims_its_neighbours_square() {
+        let mut shapes = Shapes::default();
+        // A recycled dictionary can still point at the previous square's roads.
+        let outside = flat([-1536., -512., -512., -156.], 10., 0);
+        let shared = flat([-752., -500., 380., 100.], 10., 5);
+        assert!(!shapes.take(WATER, 155, 0x10000, Some(vec![outside.clone()])));
+        assert!(!shapes.has(WATER, 155));
+        assert!(shapes.take(WATER, 155, 0x20000, Some(vec![shared.clone()])));
+        let mut data = Vec::new();
+        for (index, s) in [(155u32, outside), (156, shared)] {
+            let blob = pack(&[s]);
+            data.extend(index.to_le_bytes());
+            data.extend((blob.len() as u32).to_le_bytes());
+            data.extend(blob);
+        }
+        let mut loaded = Shapes::default();
+        assert_eq!(loaded.load(&data), data.len());
+        assert!(!loaded.has(WATER, 155));
+        assert!(loaded.has(WATER, 156));
+        assert!(loaded.take(
+            WATER,
+            155,
+            0x30000,
+            Some(vec![flat([-500., -500., 500., 500.], 0., 0)])
+        ));
     }
 
     #[test]

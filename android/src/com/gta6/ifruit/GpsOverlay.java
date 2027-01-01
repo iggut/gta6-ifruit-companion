@@ -1228,19 +1228,20 @@ final class GpsOverlay {
             float side = (float)Math.hypot(w, h + course.ahead);
             float spanX = course.degrees == 0 ? w : side;
             float spanY = course.degrees == 0 ? h + course.ahead : side;
-            boolean drewTiles = false;
-            if (world != null && tiles.hasTiles()) {
-                drewTiles = tiles.draw(c, world.east + panX, world.north + panY, spanX, spanY, scale);
-            }
-
+            boolean tiled = world != null && tiles.hasTiles();
+            if (tiled) tiles.backdrop(c, world.east + panX, world.north + panY, spanX, spanY, scale);
             c.save();
             c.translate(-panX / scale, panY / scale);
-            if (!drewTiles) {
-                if (background.hasImage()) background.draw(c, scale);
-                else roads.draw(c, world, scale);
-            }
-
-            if (!drewTiles) {
+            if (background.hasImage()) background.draw(c, scale);
+            else roads.draw(c, world, scale);
+            if (tiled) {
+                // Roads and an aligned user map remain visible through transparent
+                // or pending cells, even when neighbouring tiles have loaded.
+                c.restore();
+                tiles.draw(c, world.east + panX, world.north + panY, spanX, spanY, scale);
+                c.save();
+                c.translate(-panX / scale, panY / scale);
+            } else {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(unit);
                 paint.setColor(0x68374960);

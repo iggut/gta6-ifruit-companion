@@ -1,6 +1,8 @@
 # iFruit Companion — Android App (v1.1.0)
 
-Build 90 keeps driving guidance available when the game temporarily blocks phone use. Waypoint editing pauses during that lockout. If position updates stop, the map labels the last known position for up to six seconds and mutes guidance until the next fresh fix. Use the matching host for live read-only navigation and [Camera Pro frame recovery](../docs/camera-pro.md).
+Build 91 keeps the open map following the player when getting into or out of a vehicle, with or without a waypoint. When the game blocks phone input, the map remains read-only. If position updates stop, the map labels the last known position for up to six seconds and mutes guidance until the next fresh fix.
+
+At wide zoom, the map shows the available roads while terrain loads. Areas without terrain data use a light grid. Install the matching host for continuous navigation, transparent map tiles and [Camera Pro frame recovery](../docs/camera-pro.md).
 
 [Build 89 standby and Camera Pro](../docs/standby-89.md) · Tap **Navigation** to plan a route while the in-game phone is stowed. Slide to unlock or tap the wallpaper to wake it.
 

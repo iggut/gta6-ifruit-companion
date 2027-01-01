@@ -27,18 +27,19 @@ PLACES = [dict(name='Marina Cafe', x=112, y=64, plate=[245, 176, 97]),
 STREETS = '3000000c' * 14 + 'ffffffff' * 4 + '3000000c' * 14
 
 
-def screen(*required, absent=()):
+def screen(*required, absent=(), text=None):
     ui = {}
 
     def ready():
         nonlocal ui
         ui = views()
-        return all(key in ui for key in required) and not any(key in ui for key in absent)
+        return (all(key in ui for key in required) and not any(key in ui for key in absent)
+                and all(key in ui and ui[key].get('text') == value for key, value in (text or {}).items()))
 
     try:
         wait_for(ready, timeout=15)
     except AssertionError:
-        print('Expected', required, 'excluding', absent, 'found', sorted(ui), flush=True)
+        print('Expected', required, 'excluding', absent, 'text', text, 'found', sorted(ui), flush=True)
         raise
     return ui
 
@@ -104,6 +105,30 @@ def guidance(action='Route overview'):
     return ui
 
 
+def map_fix(revision, trip):
+    # A single fixed destination survives leaving the vehicle. Movement stays
+    # within the first northbound segment, so only the relative offsets change.
+    north, read_only = trip if trip is not None else (0, False)
+    route = [[0, 0]] + [[x, y - north] for x, y in ROUTE[1:]] if trip is not None else []
+    reply = dict(t='gps', revision=revision, ttl_ms=1500, origin='standby-test',
+                 world=[128, 128 + north], offset=[0, north], heading=0, route=route,
+                 pin=route[-1] if route else None, road_step=4,
+                 places=[dict(p, y=p['y'] - north) for p in PLACES])
+    if read_only:
+        reply['read_only'] = True
+    return reply
+
+
+def walking(y):
+    ui = screen('gpsCanvas', 'gpsFollow', 'gpsVoice', 'gpsHeading',
+                absent=('gpsClear', 'gpsConfirm', 'gpsSpeed', 'gpsRecenter'),
+                text={'gpsWorld': f'X 128   Y {y} m'})
+    assert ui['gpsFollow'].get('content-desc') == 'Route overview'
+    assert ui['gpsHeading'].get('text') == 'Waypoint active'
+    assert ui['gpsVoice'].get('enabled') == 'true'
+    return ui
+
+
 def exercise(f, port, code, local, apk):
     require_avd()
     shell('settings put secure immersive_mode_confirmations confirmed')
@@ -122,6 +147,7 @@ def exercise(f, port, code, local, apk):
     stop = threading.Event()
     served = {}
     streets = set()
+    trip = None
 
     def send():
         revision = 0
@@ -142,11 +168,7 @@ def exercise(f, port, code, local, apk):
                     if path != '/api/ws' or command.get('t') != 'gps' or command.get('action') != 'map':
                         continue
                     revision += 1
-                    route = ROUTE if f.drive else []
-                    reply = dict(t='gps', revision=revision, ttl_ms=1500,
-                                 origin='standby-test', world=[128, 128], offset=[0, 0],
-                                 heading=0, route=route, pin=route[-1] if route else None,
-                                 places=PLACES, road_step=4)
+                    reply = map_fix(revision, trip)
                     tile = command.get('roads')
                     if tile is not None:
                         reply['roads'] = [*tile, STREETS]
@@ -200,6 +222,7 @@ def exercise(f, port, code, local, apk):
         f.drive = dict(vehicle=True, distance=516, bearing=30, vehicle_mps=16,
                        road_m=704, turn='right', turn_m=192, then='left', then_m=256,
                        remaining_ms=3000)
+        trip = (0, False)
         gps = guidance()
         capture('gps-route')
         tap(gps['gpsFollow'])
@@ -254,10 +277,39 @@ def exercise(f, port, code, local, apk):
         ui = screen('driveInfo', 'standbyUnlock', 'standbyNavPill', absent=('handle', 'liveNavPill'))
         capture('standby-return')
         tap(screen('standbyMiniMap')['standbyMiniMap'])
-        tap(guidance()['gpsClear'])
+        guidance()
+
+        # Exit, walk to a second vehicle and enter it without closing the sheet.
+        # Phone controls can be blocked while positions and timed turns stay live.
+        owner, before = f.ws_connection, changes()
+        vehicle = f.drive
+        f.ready = False
+        f.drive = None
+        trip = (8, True)
+        walking(136)
+        trip = (28, True)
+        gps = walking(156)
+        capture('gps-on-foot')
+        tap(gps['gpsCanvas'])
+        assert 'gpsConfirm' not in views(), 'Read-only walking opened an edit'
+        f.drive = dict(vehicle, distance=492, bearing=31, vehicle_mps=7, road_m=676, turn_m=164)
+        gps = screen('gpsFollow', 'gpsHeading', 'gpsVoice', text={'gpsSpeed': '25 km/h'},
+                     absent=('gpsClear', 'gpsConfirm', 'gpsWorld', 'gpsRecenter'))
+        assert 'Turn right' in gps['gpsHeading'].get('text') and '164 m' in gps['gpsHeading'].get('text')
+        assert gps['gpsFollow'].get('content-desc') == 'Route overview'
+        assert gps['gpsVoice'].get('enabled') == 'true'
+        capture('gps-vehicle-entry')
+        f.ready = True
+        trip = (28, False)
+        gps = screen('gpsClear', 'gpsFollow', text={'gpsSpeed': '25 km/h'})
+        assert gps['gpsClear'].get('enabled') == 'true'
+        assert f.ws_connection is owner and owner not in f.ws_closed and changes() == before
+        print('Read-only GPS followed vehicle exit, walking and re-entry without losing the pin', flush=True)
+        tap(gps['gpsClear'])
         card = screen('gpsConfirm', 'gpsCancel')
         assert card['gpsConfirm'].get('text') == 'Clear pin'
         confirm(card, 'clear')
+        trip = None
         f.drive = None
         gps = screen('gpsHeading', 'gpsDone', absent=('gpsConfirm', 'gpsClear', 'gpsFollow'))
         assert gps['gpsHeading'].get('text') == 'Navigation'

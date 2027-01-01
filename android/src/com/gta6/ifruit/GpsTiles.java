@@ -8,6 +8,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.LruCache;
 
 import java.util.HashSet;
@@ -29,19 +30,24 @@ final class GpsTiles {
     private static final int FRAME_BUDGET = 64;
     private static final int MAX_CACHE_ENTRIES = 96;
     private static final int MAX_MISSING_ENTRIES = 256;
+    private static final int LOADERS = 3;
+    private static final long RETRY_MS = 1_200;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable onLoaded;
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
     private final RectF quadrant = new RectF();
     private final LruCache<Long, Entry> cache = new LruCache<>(MAX_CACHE_ENTRIES);
     private final Set<Long> inflight = new HashSet<>();
-    private final Set<Long> missing = new HashSet<>();
+    private final LruCache<Long, Long> unavailable = new LruCache<>(MAX_MISSING_ENTRIES);
+    private final Window window = new Window();
+    private final Requests requests = new Requests();
     private ExecutorService loader;
     private volatile CompanionClient connection;
-    private long mapRev;
+    private long mapRev, generation;
     private boolean serverHasTiles;
     private String origin;
 
@@ -56,6 +62,7 @@ final class GpsTiles {
 
     GpsTiles(Runnable onLoaded) {
         this.onLoaded = onLoaded;
+        grid.setColor(0x16344751);
     }
 
     static int zoomForScale(float metresPerPixel) {
@@ -98,15 +105,76 @@ final class GpsTiles {
 
     static boolean validTile(int z, int x, int y) {
         return z >= MIN_ZOOM && z <= MAX_ZOOM
-                && Math.abs(x) <= MAX_TILE_COORD
-                && Math.abs(y) <= MAX_TILE_COORD;
+                && x >= -MAX_TILE_COORD && x <= MAX_TILE_COORD
+                && y >= -MAX_TILE_COORD && y <= MAX_TILE_COORD;
+    }
+
+    /** The tile budget sets detail, never coverage. At the widest level even
+     * a ninth row can contain an on-screen corner on a tall, rotated phone. */
+    static final class Window {
+        int z, x0, y0, x1, y1, cx, cy;
+
+        void set(double x, double y, float halfW, float halfH, float scale) {
+            z = zoomForView(halfW, halfH, scale);
+            for (;;) {
+                x0 = worldToTile(x - halfW * scale, z);
+                y0 = worldToTile(y - halfH * scale, z);
+                x1 = worldToTile(x + halfW * scale, z);
+                y1 = worldToTile(y + halfH * scale, z);
+                if (z == MAX_ZOOM || validTile(z, x0, y0) && validTile(z, x1, y1)) break;
+                z++;
+            }
+            cx = worldToTile(x, z);
+            cy = worldToTile(y, z);
+        }
+    }
+
+    /** Keep only work a free loader can start this frame. A fast pan must
+     * not queue dozens of HTTPS requests for positions already off screen. */
+    static final class Requests {
+        private final long[] ids = new long[LOADERS];
+        private final int[] scores = new int[LOADERS];
+        final int[] zoom = new int[LOADERS], x = new int[LOADERS], y = new int[LOADERS];
+        private int limit;
+        int count;
+
+        void reset(int busy) {
+            count = 0;
+            limit = LOADERS - busy;
+        }
+
+        void offer(int z, int tx, int ty, int score) {
+            long id = key(z, tx, ty);
+            int pos = 0;
+            while (pos < count && scores[pos] <= score) {
+                if (ids[pos] == id) return;
+                pos++;
+            }
+            if (pos >= limit) return;
+            int end = pos;
+            while (end < count && ids[end] != id) end++;
+            if (end == count && count < limit) count++;
+            for (int i = Math.min(end, limit - 1); i > pos; i--) {
+                ids[i] = ids[i-1];
+                scores[i] = scores[i-1];
+                zoom[i] = zoom[i-1];
+                x[i] = x[i-1];
+                y[i] = y[i-1];
+            }
+            ids[pos] = id;
+            scores[pos] = score;
+            zoom[pos] = z;
+            x[pos] = tx;
+            y[pos] = ty;
+        }
     }
 
     void pair(CompanionClient client) {
-        if (connection != null && client != null
-                && (!connection.base.equals(client.base)
+        if (connection != null && (client == null || !connection.base.equals(client.base)
                 || !String.valueOf(connection.authHeader).equals(String.valueOf(client.authHeader)))) {
             clear();
+            serverHasTiles = false;
+            origin = null;
         }
         connection = client;
     }
@@ -118,7 +186,7 @@ final class GpsTiles {
         }
         if (rev > mapRev) {
             mapRev = rev;
-            missing.clear();
+            unavailable.evictAll();
         }
         serverHasTiles = hasTiles;
     }
@@ -128,82 +196,89 @@ final class GpsTiles {
     }
 
     void clear() {
+        generation++;
+        mapRev = 0;
         cache.evictAll();
-        missing.clear();
+        unavailable.evictAll();
         inflight.clear();
+        ui.removeCallbacks(retry);
     }
 
     void shutdown() {
+        clear();
+        connection = null;
         if (loader != null) {
             loader.shutdownNow();
             loader = null;
         }
-        inflight.clear();
     }
 
     private ExecutorService executor() {
         if (loader == null || loader.isShutdown()) {
-            loader = Executors.newFixedThreadPool(3);
+            loader = Executors.newFixedThreadPool(LOADERS);
         }
         return loader;
     }
 
-    /**
-     * Draws real in-game map tiles covering the viewport centred on `(centerX, centerY)`.
-     * Returns true if at least one tile bitmap was drawn (so fallback roads can stay hidden).
-     */
-    boolean draw(Canvas canvas, double centerX, double centerY, float halfW, float halfH, float scale) {
-        if (!hasTiles() || !(scale > 0f) || !Float.isFinite(scale)) return false;
-        int z = zoomForView(halfW, halfH, scale);
-        double span = tileSpan(z);
-        double minX = centerX - halfW * scale;
-        double maxX = centerX + halfW * scale;
-        double minY = centerY - halfH * scale;
-        double maxY = centerY + halfH * scale;
-        int x0 = worldToTile(minX, z);
-        int x1 = worldToTile(maxX, z);
-        int y0 = worldToTile(minY, z);
-        int y1 = worldToTile(maxY, z);
-        // On extremely wide displays even the coarsest level can exceed the
-        // budget. Keep the centre visible while the map rotates and zooms.
-        if ((x1 - x0 + 1) * (y1 - y0 + 1) > FRAME_BUDGET) {
-            int cx = worldToTile(centerX, z), cy = worldToTile(centerY, z);
-            x0 = Math.max(x0, cx - 4);
-            x1 = Math.min(x1, cx + 3);
-            y0 = Math.max(y0, cy - 4);
-            y1 = Math.min(y1, cy + 3);
-        }
+    // Transparent terrain and unavailable squares share a quiet, world-aligned
+    // background. Never invent land, water or roads where the game has no data.
+    void backdrop(Canvas canvas, double centerX, double centerY, float halfW, float halfH, float scale) {
+        canvas.drawColor(0xff879a9d);
+        float metres = tileSpan(zoomForScale(scale)) * .5f;
+        float step = metres / scale;
+        float x = (float) (-(centerX % metres) / scale);
+        float y = (float) ((centerY % metres) / scale);
+        x -= step * (float) Math.floor((halfW + x) / step);
+        y -= step * (float) Math.floor((halfH + y) / step);
+        for (; x <= halfW; x += step) canvas.drawLine(x, -halfH, x, halfH, grid);
+        for (; y <= halfH; y += step) canvas.drawLine(-halfW, y, halfW, y, grid);
+    }
 
-        boolean drewAny = false;
-        for (int ty = y0; ty <= y1; ty++) {
-            for (int tx = x0; tx <= x1; tx++) {
+    void draw(Canvas canvas, double centerX, double centerY, float halfW, float halfH, float scale) {
+        if (!hasTiles() || !(scale > 0f) || !Float.isFinite(scale)) return;
+        window.set(centerX, centerY, halfW, halfH, scale);
+        requests.reset(inflight.size());
+        int z = window.z;
+        double span = tileSpan(z);
+        long now = SystemClock.uptimeMillis();
+        for (int ty = window.y0; ty <= window.y1; ty++) {
+            for (int tx = window.x0; tx <= window.x1; tx++) {
                 if (!validTile(z, tx, ty)) continue;
-                float left = (float) ((tileToWorld(tx, z) - centerX) / scale);
-                float top = (float) ((centerY - tileToWorld(ty + 1, z)) / scale);
-                float size = (float) (span / scale);
-                dst.set(left, top, left + size, top + size);
+                // Calculate shared edges identically on both sides of each seam.
+                dst.set((float)((tx * span - centerX) / scale),
+                        (float)((centerY - (ty + 1) * span) / scale),
+                        (float)(((tx + 1) * span - centerX) / scale),
+                        (float)((centerY - ty * span) / scale));
                 if (canvas.quickReject(dst, Canvas.EdgeType.AA)) continue;
                 long k = key(z, tx, ty);
                 Entry entry = cache.get(k);
+                int dx = tx - window.cx, dy = ty - window.cy;
+                int distance = dx * dx + dy * dy;
                 if (entry != null) {
                     canvas.drawBitmap(entry.bitmap, null, dst, paint);
-                    drewAny = true;
-                    if (entry.rev < mapRev) request(z, tx, ty, k, mapRev);
+                    if (entry.rev < mapRev) queue(z, tx, ty, 200 + distance, now);
                 } else {
-                    if (drawParentFallback(canvas, z, tx, ty, dst)
-                            || drawChildren(canvas, z, tx, ty)) drewAny = true;
-                    request(z, tx, ty, k, mapRev);
+                    boolean covered = drawParentFallback(canvas, z, tx, ty, dst);
+                    if (!covered) covered = drawChildren(canvas, z, tx, ty);
+                    // A first coarse picture can cover up to 16 cells. Bring
+                    // the centre into focus before requesting distant parents.
+                    if (!covered && z <= 2) {
+                        queue(z + 2, Math.floorDiv(tx, 4), Math.floorDiv(ty, 4), distance, now);
+                    }
+                    int priority = distance == 0 ? 0 : (covered ? 100 : 50) + distance;
+                    queue(z, tx, ty, priority, now);
                 }
             }
         }
-        return drewAny;
+        for (int i = 0; i < requests.count; i++)
+            request(requests.zoom[i], requests.x[i], requests.y[i]);
     }
 
     // When widening the view, retain detail from the previous level until
     // this larger tile arrives. World Y increases north, canvas Y increases south.
     private boolean drawChildren(Canvas canvas, int z, int tx, int ty) {
         if (z <= MIN_ZOOM) return false;
-        boolean drawn = false;
+        int drawn = 0;
         for (int x = 0; x <= 1; x++) {
             for (int y = 0; y <= 1; y++) {
                 Entry child = cache.get(key(z - 1, 2 * tx + x, 2 * ty + y));
@@ -211,10 +286,10 @@ final class GpsTiles {
                 quadrant.set(x == 0 ? dst.left : dst.centerX(), y == 0 ? dst.centerY() : dst.top,
                         x == 0 ? dst.centerX() : dst.right, y == 0 ? dst.bottom : dst.centerY());
                 canvas.drawBitmap(child.bitmap, null, quadrant, paint);
-                drawn = true;
+                drawn++;
             }
         }
-        return drawn;
+        return drawn == 4;
     }
 
     private boolean drawParentFallback(Canvas canvas, int z, int tx, int ty, RectF target) {
@@ -237,11 +312,23 @@ final class GpsTiles {
         return false;
     }
 
-    private void request(int z, int x, int y, long k, long rev) {
+    private void queue(int z, int x, int y, int score, long now) {
+        long k = key(z, x, y);
+        if (inflight.contains(k)) return;
+        Long until = unavailable.get(k);
+        if (until != null && until > now) return;
+        requests.offer(z, x, y, score);
+    }
+
+    private final Runnable retry = this::redraw;
+    private void redraw() {
+        if (onLoaded != null) onLoaded.run();
+    }
+
+    private void request(int z, int x, int y) {
         CompanionClient client = connection;
         if (client == null || client.authHeader == null) return;
-        if (inflight.contains(k) || missing.contains(k)) return;
-        if (inflight.size() >= 12) return;
+        long k = key(z, x, y), rev = mapRev, ticket = generation;
         inflight.add(k);
         executor().execute(() -> {
             Bitmap decoded = null;
@@ -257,15 +344,23 @@ final class GpsTiles {
             Bitmap finalBmp = decoded;
             boolean finalMissing = notFound;
             ui.post(() -> {
+                if (ticket != generation) return;
                 inflight.remove(k);
                 if (finalBmp != null) {
                     cache.put(k, new Entry(finalBmp, rev));
-                    missing.remove(k);
-                    if (onLoaded != null) onLoaded.run();
-                } else if (finalMissing) {
-                    if (missing.size() >= MAX_MISSING_ENTRIES) missing.clear();
-                    missing.add(k);
+                    unavailable.remove(k);
+                } else if (rev == mapRev) {
+                    if (finalMissing) {
+                        cache.remove(k);
+                        unavailable.put(k, Long.MAX_VALUE);
+                    } else {
+                        unavailable.put(k, SystemClock.uptimeMillis() + RETRY_MS);
+                        if (!ui.hasCallbacks(retry)) ui.postDelayed(retry, RETRY_MS);
+                    }
                 }
+                // A 404 frees a slot too. Later visible tiles must advance
+                // even if an entire batch was missing on a stationary map.
+                redraw();
             });
         });
     }

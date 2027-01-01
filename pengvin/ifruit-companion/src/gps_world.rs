@@ -382,6 +382,29 @@ mod tests {
     }
 
     #[test]
+    fn a_road_crossing_into_an_unloaded_square_keeps_its_visible_end() {
+        use super::super::{shapes, tiles::TileCache};
+        let mut world = World::default();
+        // The segment midpoint lies in the west square, but the last 32 m are
+        // in the east square, where only the road graph has streamed in.
+        world.regions.insert(
+            3,
+            make(
+                3,
+                &[
+                    ([968., 448., 5.], vec![(3 | 1 << 16, 1)]),
+                    ([1056., 448., 5.], vec![]),
+                ],
+            ),
+        );
+        let mut shapes = shapes::Shapes::default();
+        let west = shapes::tests::flat([-512., -512., 512., 512.], 0., 0x2800);
+        assert!(shapes.take(shapes::ROADS, 266, 0x10000, Some(vec![west])));
+        let mut cache = TileCache::default();
+        assert!(cache.render(1, (2, 1, 0), &shapes, &world).is_some());
+    }
+
+    #[test]
     fn roads_round_trip_and_deduplicate_across_regions() {
         let dir = std::env::temp_dir().join(format!("ifruit-roads-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

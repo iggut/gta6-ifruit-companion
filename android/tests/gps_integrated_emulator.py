@@ -14,9 +14,11 @@ from emulator import capture, push_json, shell, tap, views, wait_for
 from handset_emulator import setup_control
 
 
-def make_tile_png():
-    img = Image.new('RGBA', (256, 256), (48, 175, 200, 255))
-    img.paste((195, 210, 155, 255), (0, 60, 256, 196))
+def make_tile_png(sparse=False):
+    img = Image.new('RGBA', (256, 256))
+    if not sparse:
+        img.paste((48, 175, 200, 255), (0, 0, 256, 256))
+        img.paste((195, 210, 155, 255), (0, 60, 256, 196))
     img.paste((220, 220, 228, 255), (108, 0, 148, 256))
     buf = io.BytesIO()
     img.save(buf, format='PNG')
@@ -38,6 +40,7 @@ def exercise(f, port, code, local, apk):
     shell('wm dismiss-keyguard')
 
     tile_png = make_tile_png()
+    sparse_png = make_tile_png(sparse=True)
     icon_png = make_icon_png()
     tile_hits = []
     icon_hits = []
@@ -63,11 +66,17 @@ def exercise(f, port, code, local, apk):
                 self.send_error(401)
                 return
             tile_hits.append(url.query)
+            query = urllib.parse.parse_qs(url.query)
+            tx, ty = int(query['x'][0]), int(query['y'][0])
+            if tx < 0 and ty >= 0:
+                self.send_error(404)
+                return
+            payload = sparse_png if tx < 0 else tile_png
             self.send_response(200)
             self.send_header('Content-Type', 'image/png')
-            self.send_header('Content-Length', str(len(tile_png)))
+            self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
-            self.wfile.write(tile_png)
+            self.wfile.write(payload)
             return
         if url.path == '/api/gps/icon':
             if self.headers.get('Authorization') != 'Bearer fixture-0123456789:1234':
@@ -153,7 +162,23 @@ def exercise(f, port, code, local, apk):
         assert 'gpsFollow' not in ui and 'gpsClear' not in ui
         assert ui['gpsHeading'].get('text') == 'Navigation'
         bounds = tuple(map(int, re.findall(r'\d+', ui['gpsCanvas'].get('bounds'))))
-        img = Image.open(io.BytesIO(e.screen_png())).crop(bounds).convert('RGB')
+        # NW has no data, SW has only roads. Both should share the same neutral
+        # underlay. Wait for a SW road so a wholly blank map can't pass.
+        left, top, right, bottom = bounds
+        west = (right - left) // 10
+        south = round(.60 * (bottom - top))
+
+        def western_road():
+            row = e.screenshot().crop((left, top + south, left + (right - left) // 3, top + south + 1))
+            return sum(n for n, rgb in row.getcolors(row.width) if min(rgb) > 205) > 16
+
+        wait_for(western_road, timeout=10)
+        img = e.screenshot().crop(bounds)
+        for y in [round(.35 * img.height), south]:
+            pixel = img.getpixel((west, y))
+            assert max(abs(a - b) for a, b in zip(pixel, (135, 154, 157))) < 16, pixel
+        missing = [q for q in tile_hits if 'x=-' in q and 'y=-' not in q]
+        assert missing and len(set(missing)) == len(missing), f'Expected one request per empty tile: {missing}'
         # Check that the synthetic land tint (195,210,155) or ocean tint (48,175,200) is painted.
         small = img.resize((64, 64))
         pixels = small.get_flattened_data() if hasattr(small, 'get_flattened_data') else small.getdata()

@@ -127,9 +127,12 @@ final class GpsPreview extends View {
         c.save();
         c.translate(x,y);
         c.rotate(-angle);
-        if (world == null || !tiles.hasTiles()
-                || !tiles.draw(c, world.east, world.north, radius, radius, scale)) {
-            roads.draw(c, world, scale);
+        boolean tiled = world != null && tiles.hasTiles();
+        if (tiled) tiles.backdrop(c, world.east, world.north, radius, radius, scale);
+        roads.draw(c, world, scale);
+        if (tiled) {
+            tiles.draw(c, world.east, world.north, radius, radius, scale);
+        } else {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(density);
             paint.setColor(0x485e87ac);

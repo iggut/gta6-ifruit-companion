@@ -116,12 +116,12 @@ fn fix(invoke: &Native<'_>) -> Option<Fix> {
     if !valid(position) || !heading.is_finite() {
         return None;
     }
-    let vehicle = pin.and_then(|_| {
-        if invoke(N_IS_PED_IN_ANY_VEHICLE, &[a, b, 0, 0, 0])?[0] & 1 == 0 {
-            return None;
-        }
-        invoke(N_GET_VEHICLE_PED_IS_USING, &[a, b, 0]).filter(|v| *v != [0; 2])
-    });
+    let vehicle =
+        if invoke(N_IS_PED_IN_ANY_VEHICLE, &[a, b, 0, 0, 0]).is_some_and(|v| v[0] & 1 != 0) {
+            invoke(N_GET_VEHICLE_PED_IS_USING, &[a, b, 0]).filter(|v| *v != [0; 2])
+        } else {
+            None
+        };
     Some(Fix {
         player,
         vehicle,
@@ -131,14 +131,16 @@ fn fix(invoke: &Native<'_>) -> Option<Fix> {
     })
 }
 
-// During a collision the player can lose the ability to raise the handset.
-// Preserve only an existing trip, with the same loading and task checks that
-// normally protect the phone. A missing native result ends the exception.
+// The phone can lock before the player gets in and stay locked after they
+// get out. Track the same player through either edge, even without a pin.
+// A direct change between two occupied vehicles is a scene discontinuity.
 fn same_trip(previous: Fix, current: Fix, invoke: &Native<'_>) -> bool {
     let [a, b] = current.player;
     previous.player == current.player
-        && previous.vehicle.is_some()
-        && previous.vehicle == current.vehicle
+        && !matches!((previous.vehicle, current.vehicle), (Some(a), Some(b)) if a != b)
+        && (current.position.0 - previous.position.0)
+            .hypot(current.position.1 - previous.position.1)
+            < 350.
         && previous.pin == current.pin
         && invoke(N_IS_PLAYER_SWITCH_IN_PROGRESS, &[]).is_some_and(|v| v[0] & 1 == 0)
         && invoke(N_GET_IS_LOADING_SCREEN_ACTIVE, &[]).is_some_and(|v| v[0] & 1 == 0)
@@ -166,8 +168,7 @@ struct TeleportJob {
     last_tick: Instant,
     target: Point,
     origin_player: [u64; 2],
-    move_entity: Option<[u64; 2]>,
-    in_vehicle: bool,
+    origin_vehicle: Option<[u64; 2]>,
     started: bool,
     froze: bool,
     load_scene_started: bool,
@@ -181,19 +182,18 @@ struct TeleportJob {
 
 impl TeleportJob {
     fn cleanup(&mut self, invoke: &Native<'_>) {
+        if !self.started {
+            return;
+        }
         if self.load_scene_started
             || invoke(N_IS_LOAD_SCENE_ACTIVE, &[]).is_some_and(|r| r[0] & 1 != 0)
         {
             let _ = invoke(N_LOAD_SCENE_STOP, &[]);
             self.load_scene_started = false;
         }
-        if self.started {
-            let _ = invoke(N_CLEAR_FOCUS, &[]);
-        }
-        if self.froze
-            && let Some(entity) = self.move_entity
-            && invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|r| r[0] & 1 != 0)
-        {
+        let _ = invoke(N_CLEAR_FOCUS, &[]);
+        let entity = self.origin_vehicle.unwrap_or(self.origin_player);
+        if self.froze && invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|r| r[0] & 1 != 0) {
             let _ = invoke(N_FREEZE_ENTITY_POSITION, &[entity[0], entity[1], 0]);
         }
         self.froze = false;
@@ -238,8 +238,9 @@ impl MapCache {
     }
 
     fn revision(&self) -> u64 {
-        self.shapes
-            .revision
+        // Distinguish transparent tiles from the old opaque raster cache.
+        (1u64 << 32)
+            .wrapping_add(self.shapes.revision)
             .wrapping_add(self.world.revision)
             .wrapping_add(self.icons.revision)
     }
@@ -467,7 +468,10 @@ impl Map {
             None if fix.pin.is_some() => None,
             _ => return false,
         };
-        s.reset();
+        // Revoke edit permissions immediately, but keep the live fix. Entry
+        // can interrupt the command before the title has a chance to apply it.
+        s.seen.clear();
+        s.read_only = true;
         s.pending = Some(Pending {
             id,
             when: now,
@@ -519,8 +523,7 @@ impl Map {
             last_tick: now,
             target,
             origin_player: seen_fix.player,
-            move_entity: None,
-            in_vehicle: false,
+            origin_vehicle: seen_fix.vehicle,
             started: false,
             froze: false,
             load_scene_started: false,
@@ -601,9 +604,10 @@ impl Map {
             if now.saturating_duration_since(last) > DISPLAY {
                 Some("polling expired")
             } else if read_only
-                && !s.sampled.as_ref().is_some_and(|(at, prior, _)| {
-                    prior.vehicle.is_some() && now.saturating_duration_since(*at) < DISPLAY
-                })
+                && !s
+                    .sampled
+                    .as_ref()
+                    .is_some_and(|(at, _, _)| now.saturating_duration_since(*at) < DISPLAY)
             {
                 Some("handset unavailable")
             } else {
@@ -618,29 +622,29 @@ impl Map {
             s.roads = roads::Roads::default();
             return;
         }
+        let had_pending = s.pending.is_some();
         if read_only {
             s.pending = None;
             s.seen.clear();
         }
-        if let Some(change) = s.pending.take() {
-            if now.saturating_duration_since(change.when) < QUEUE
-                && let Some(current) = fix(invoke)
-                && current.player == change.fix.player
-                && current.pin == change.fix.pin
-                && (current.position.0 - change.fix.position.0)
-                    .hypot(current.position.1 - change.fix.position.1)
-                    < 350.
-            {
-                if let Some((x, y)) = change.target {
-                    invoke(
-                        N_SET_NEW_WAYPOINT,
-                        &[u64::from(x.to_bits()), u64::from(y.to_bits()), 0, 0],
-                    );
-                } else {
-                    invoke(N_SET_WAYPOINT_OFF, &[]);
-                }
+        if let Some(change) = s.pending.take()
+            && now.saturating_duration_since(change.when) < QUEUE
+            && let Some(current) = fix(invoke)
+            && current.player == change.fix.player
+            && current.vehicle == change.fix.vehicle
+            && current.pin == change.fix.pin
+            && (current.position.0 - change.fix.position.0)
+                .hypot(current.position.1 - change.fix.position.1)
+                < 350.
+        {
+            if let Some((x, y)) = change.target {
+                invoke(
+                    N_SET_NEW_WAYPOINT,
+                    &[u64::from(x.to_bits()), u64::from(y.to_bits()), 0, 0],
+                );
+            } else {
+                invoke(N_SET_WAYPOINT_OFF, &[]);
             }
-            return;
         }
         if let Some((_, previous, _)) = &s.sampled {
             let position = previous.position;
@@ -677,7 +681,8 @@ impl Map {
         }
         // Sample immediately on both transitions. A read-only revision must
         // never become writable, even when a lockout lasts just one tick.
-        if s.read_only == read_only
+        if !had_pending
+            && s.read_only == read_only
             && s.sampled.as_ref().is_some_and(|(t, _, _)| {
                 now.saturating_duration_since(*t) < Duration::from_millis(350)
             })
@@ -709,6 +714,7 @@ impl Map {
         });
         if let Some((at, prior, _)) = &s.sampled
             && (prior.player != fix.player
+                || prior.vehicle != fix.vehicle
                 || prior.pin != fix.pin
                 || now.saturating_duration_since(*at) >= DISPLAY)
         {
@@ -782,6 +788,20 @@ fn advance_teleport(
         .clamp(0.0, 0.25);
     tp.last_tick = now;
 
+    // Navigation follows the player across seat changes. A confirmed move
+    // must instead stay bound to the entity shown at confirmation, including
+    // the time spent waiting for the destination to stream in.
+    let ped = tp.origin_player;
+    let entity = tp.origin_vehicle.unwrap_or(ped);
+    if invoke(N_PLAYER_PED_ID, &[]) != Some(ped)
+        || invoke(N_GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0])
+            != Some(tp.origin_vehicle.unwrap_or([0; 2]))
+        || !invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|v| v[0] & 1 != 0)
+    {
+        *status = Some(tp.finish(invoke, "cancelled", now));
+        return None;
+    }
+
     if !tp.started {
         if now.saturating_duration_since(tp.queued_at) > CONFIRM {
             *status = Some(tp.finish(invoke, "cancelled", now));
@@ -791,20 +811,6 @@ fn advance_teleport(
             *status = Some(tp.finish(invoke, "cancelled", now));
             return None;
         }
-        let Some(ped) = invoke(N_PLAYER_PED_ID, &[]).filter(|&p| p != [0; 2]) else {
-            *status = Some(tp.finish(invoke, "cancelled", now));
-            return None;
-        };
-        if ped != tp.origin_player {
-            *status = Some(tp.finish(invoke, "cancelled", now));
-            return None;
-        }
-        let veh = invoke(N_GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0])
-            .filter(|&v| v != [0; 2])
-            .filter(|&v| invoke(N_DOES_ENTITY_EXIST, &v).is_some_and(|r| r[0] & 1 != 0));
-        let target_entity = veh.unwrap_or(ped);
-        tp.move_entity = Some(target_entity);
-        tp.in_vehicle = veh.is_some();
         tp.started = true;
 
         if let Some(h) = invoke(
@@ -816,13 +822,15 @@ fn advance_teleport(
         ) {
             let hz = f32::from_bits(h[0] as u32);
             if hz.is_finite() && hz > -100.0 && hz < 2000.0 {
-                tp.fallback_z = hz + if tp.in_vehicle { 1.5 } else { 1.0 };
+                tp.fallback_z = hz
+                    + if tp.origin_vehicle.is_some() {
+                        1.5
+                    } else {
+                        1.0
+                    };
             }
         }
-        let _ = invoke(
-            N_FREEZE_ENTITY_POSITION,
-            &[target_entity[0], target_entity[1], 1],
-        );
+        let _ = invoke(N_FREEZE_ENTITY_POSITION, &[entity[0], entity[1], 1]);
         tp.froze = true;
 
         let focus_z = tp.fallback_z.max(50.0);
@@ -843,17 +851,6 @@ fn advance_teleport(
     }
 
     tp.elapsed_sec += dt;
-    let Some(entity) = tp.move_entity else {
-        *status = Some(tp.finish(invoke, "cancelled", now));
-        return None;
-    };
-    let current_ped = invoke(N_PLAYER_PED_ID, &[]);
-    if current_ped != Some(tp.origin_player)
-        || invoke(N_DOES_ENTITY_EXIST, &entity).is_some_and(|r| r[0] & 1 == 0)
-    {
-        *status = Some(tp.finish(invoke, "cancelled", now));
-        return None;
-    }
 
     if tp.moved {
         tp.settle_sec += dt;
@@ -943,7 +940,7 @@ fn advance_teleport(
         surface_z = 0.0;
         on_water = true;
     }
-    let lift = if tp.in_vehicle {
+    let lift = if tp.origin_vehicle.is_some() {
         1.2
     } else if on_water {
         0.5
@@ -1434,7 +1431,75 @@ mod tests {
     }
 
     #[test]
-    fn read_only_navigation_requires_continuous_gameplay_vehicle_and_pin() {
+    fn entering_and_leaving_keep_fresh_positions_with_or_without_a_destination() {
+        for pinned in [false, true] {
+            let b = Bridge::new(Config::test_config());
+            b.window_focused.store(true, Ordering::Release);
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            let seated = Cell::new(false);
+            let x = Cell::new(100.);
+            let native = |n, _: &[u64]| {
+                Some(match n {
+                    N_IS_WAYPOINT_ACTIVE => [u64::from(pinned), 0],
+                    N_IS_PED_IN_ANY_VEHICLE => [u64::from(seated.get()), 0],
+                    N_GET_VEHICLE_PED_IS_USING if !seated.get() => [0, 0],
+                    _ => driving(n, x.get()),
+                })
+            };
+            let poll = |ms, ready| {
+                b.ready.store(ready, Ordering::Release);
+                b.gps.tick(&b, true, true, at(ms), &native);
+                b.gps.snapshot(1, at(ms), true, None)
+            };
+            let revision = |v: &Value| v["revision"].as_u64().unwrap() as u32;
+            poll(0, true);
+            let first = poll(1, true);
+            let mut ms = 2;
+            let mut before = revision(&first);
+            for entering in [true, false] {
+                // This lasts longer than the handset's last-known-position timeout.
+                // Phone access drops before the seat changes and returns after it.
+                let mut last = before;
+                for step in 0..16 {
+                    if step == 9 {
+                        seated.set(entering);
+                    }
+                    x.set(x.get() + 1.);
+                    let live = poll(ms, false);
+                    assert!(
+                        revision(&live) > last,
+                        "entering={entering} step={step}: {live}"
+                    );
+                    last = revision(&live);
+                    assert_eq!(live["origin"], first["origin"]);
+                    assert_eq!(live["world"], json!([x.get(), 200.]));
+                    assert_eq!(live["read_only"], true);
+                    if pinned {
+                        assert_eq!(live["pin"], json!([(500. - x.get()) as i32, 300]));
+                    } else {
+                        assert!(live["pin"].is_null());
+                    }
+                    assert!(!b.gps.queue(1, before, Some((5., 4.)), at(ms)));
+                    assert!(!b.gps.queue_teleport(1, last, (5., 4.), at(ms)));
+                    ms += 450;
+                }
+                let after = poll(ms, true);
+                before = revision(&after);
+                assert!(before > last);
+                assert_ne!(after["read_only"], true);
+                assert!(!b.gps.queue(1, last, Some((5., 4.)), at(ms)));
+                ms += 1;
+            }
+            // A queued edit must cancel cleanly if entry begins before its title tick.
+            assert!(b.gps.queue(1, before, Some((5., 4.)), at(ms)));
+            assert_eq!(poll(ms + 1, false)["read_only"], true);
+            assert!(revision(&poll(ms + 2, true)) > before);
+        }
+    }
+
+    #[test]
+    fn read_only_navigation_requires_continuous_gameplay_player_and_pin() {
         let b = Bridge::new(Config::test_config());
         b.window_focused.store(true, Ordering::Release);
         let start = Instant::now();
@@ -1470,9 +1535,9 @@ mod tests {
         for broken in [
             (N_PLAYER_PED_ID, [1, 3]),
             (N_GET_ENTITY_COORDS, [pack_xy(f32::NAN, 200.), 0]),
+            (N_GET_ENTITY_COORDS, [pack_xy(900., 200.), 0]),
             (N_IS_WAYPOINT_ACTIVE, [0, 0]),
             (N_GET_WAYPOINT_COORDS, [pack_xy(600., 500.), 0]),
-            (N_IS_PED_IN_ANY_VEHICLE, [0, 0]),
             (N_GET_VEHICLE_PED_IS_USING, [3, 5]),
             (N_IS_PLAYER_SWITCH_IN_PROGRESS, [1, 0]),
             (N_IS_SCREEN_FADED_IN, [0, 0]),
@@ -1505,6 +1570,40 @@ mod tests {
     }
 
     #[test]
+    fn a_seat_change_cannot_retarget_a_confirmed_action() {
+        let b = Bridge::new(Config::test_config());
+        b.ready.store(true, Ordering::Release);
+        b.window_focused.store(true, Ordering::Release);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let seated = Cell::new(false);
+        let native = |n, _: &[u64]| {
+            Some(match n {
+                N_IS_WAYPOINT_ACTIVE => [0, 0],
+                N_IS_PED_IN_ANY_VEHICLE => [u64::from(seated.get()), 0],
+                N_GET_VEHICLE_PED_IS_USING if !seated.get() => [0, 0],
+                N_DOES_ENTITY_EXIST => [1, 0],
+                _ => driving(n, 100.),
+            })
+        };
+        let poll = |ms| {
+            b.gps.tick(&b, true, true, at(ms), &native);
+            b.gps.snapshot(1, at(ms), true, None)
+        };
+        poll(0);
+        let foot = poll(1)["revision"].as_u64().unwrap() as u32;
+        assert!(b.gps.queue_teleport(1, foot, (25., 15.), at(2)));
+        seated.set(true);
+        assert_eq!(poll(3)["teleport_state"], "cancelled");
+        let car = poll(401)["revision"].as_u64().unwrap() as u32;
+        assert!(!b.gps.queue(1, foot, Some((25., 15.)), at(402)));
+        assert!(b.gps.queue_teleport(1, car, (25., 15.), at(403)));
+        assert_eq!(poll(404)["teleport_state"], "loading");
+        seated.set(false);
+        assert_eq!(poll(405)["teleport_state"], "cancelled");
+    }
+
+    #[test]
     fn teleport_streams_probes_water_moves_vehicle_and_cleans_up() {
         let b = Bridge::new(Config::test_config());
         b.ready.store(true, Ordering::Release);
@@ -1514,7 +1613,7 @@ mod tests {
         let switch = Cell::new(false);
         let scene_loaded = Cell::new(false);
         let collision = Cell::new(true);
-        let vehicle = Cell::new([0u64; 2]);
+        let vehicle = [77u64, 88];
         let water_z = Cell::new(None::<f32>);
         let calls = RefCell::new(Vec::<(u64, Vec<u64>)>::new());
 
@@ -1526,7 +1625,8 @@ mod tests {
                 N_GET_ENTITY_HEADING => Some([0, 0]),
                 N_IS_WAYPOINT_ACTIVE => Some([0, 0]),
                 N_IS_PLAYER_SWITCH_IN_PROGRESS => Some([u64::from(switch.get()), 0]),
-                N_GET_VEHICLE_PED_IS_USING => Some(vehicle.get()),
+                N_IS_PED_IN_ANY_VEHICLE => Some([1, 0]),
+                N_GET_VEHICLE_PED_IS_USING => Some(vehicle),
                 N_DOES_ENTITY_EXIST => Some([1, 0]),
                 N_HEIGHT => Some([u64::from(12.0f32.to_bits()), 0]),
                 N_IS_LOAD_SCENE_ACTIVE => Some([1, 0]),
@@ -1575,7 +1675,6 @@ mod tests {
         switch.set(false);
 
         // Vehicle + water surface lift teleport.
-        vehicle.set([77, 88]);
         water_z.set(Some(14.0));
         calls.borrow_mut().clear();
         assert!(
