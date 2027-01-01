@@ -16,7 +16,8 @@ final class GpsPreview extends View {
     private final View host;
     private final GpsTiles tiles;
     private final float density;
-    private final Runnable expire = this::clear;
+    private final Runnable expire = this::refresh;
+    private GpsPlan plan;
     private GpsRoads roads;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -43,25 +44,44 @@ final class GpsPreview extends View {
     }
 
     void pause() {
-        removeCallbacks(expire);
+        // Even while the full sheet owns polling, the return card must still expire.
         if (turn != null) turn.cancel();
         turn = null;
     }
 
     void clear() {
         pause();
+        removeCallbacks(expire);
+        plan = null;
         roads = null;
         line = null;
         world = null;
         host.setVisibility(GONE);
     }
 
-    void update(JSONObject value, long left, GpsRoads roads) {
-        JSONArray pin = value.optJSONArray("pin");
-        long revision = value.optLong("revision", 0);
-        if (left <= 0 || left > 1600 || revision <= 0 || revision > 0xffffffffL
-                || pin == null || pin.length() != 2) {
+    void refresh() {
+        removeCallbacks(expire);
+        long now = PhoneSound.nowMs();
+        if (plan == null || !plan.visible(now)) {
             clear();
+            return;
+        }
+        if (!plan.fresh(now)) pause();
+        String description = plan.fresh(now) ? "Expand route map" : "GPS interrupted. Last known position.";
+        if (!description.equals(host.getContentDescription())) host.setContentDescription(description);
+        postDelayed(expire, plan.nextTransition(now));
+        invalidate();
+    }
+
+    void update(JSONObject value, GpsPlan sample, GpsRoads roads) {
+        plan = GpsPlan.receive(plan, sample, PhoneSound.nowMs());
+        if (plan != sample) {
+            refresh();
+            return;
+        }
+        JSONArray pin = value.optJSONArray("pin");
+        if (pin == null || pin.length() != 2) {
+            clear(); // A fresh "no waypoint" is authoritative, even during recovery.
             return;
         }
         GpsMapProjection.World fix = GpsRoute.position(value);
@@ -69,12 +89,12 @@ final class GpsPreview extends View {
                 value.optBoolean("has_tiles", false));
         roads.update(value, fix);
         show(roads, fix, pin.optInt(0), pin.optInt(1), GpsRoute.path(value),
-                value.optInt("heading", 0), left);
+                value.optInt("heading", 0), sample);
     }
 
     void show(GpsRoads roads, GpsMapProjection.World fix, int x, int y, int[] route,
-            float heading, long left) {
-        removeCallbacks(expire);
+            float heading, GpsPlan sample) {
+        plan = sample;
         this.roads = roads;
         world = fix;
         pinX = x;
@@ -94,12 +114,12 @@ final class GpsPreview extends View {
             setAlpha(0);
             animate().alpha(1).setDuration(220).start();
         }
-        postDelayed(expire, left);
-        invalidate();
+        refresh();
     }
 
     @Override protected void onDraw(Canvas c) {
-        if (line == null || roads == null) return;
+        long now = PhoneSound.nowMs();
+        if (line == null || roads == null || plan == null || !plan.visible(now)) return;
         float x = getWidth() / 2f, y = getHeight() * .72f;
         float scale = 250f / Math.max(1f, y);
         float radius = (float)Math.hypot(x,y);
@@ -135,5 +155,17 @@ final class GpsPreview extends View {
         c.drawCircle(pinX/scale, -pinY/scale, 5*density, paint);
         GpsRoute.marker(c, paint, path, .82f*density, angle, true);
         c.restore();
+
+        if (!plan.fresh(now)) {
+            c.drawColor(0x42071520);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(12 * density);
+            String label = "GPS interrupted";
+            float width = paint.measureText(label);
+            paint.setColor(0xf21e2531);
+            c.drawRoundRect(8*density, 8*density, 28*density + width, 34*density, 13*density, 13*density, paint);
+            paint.setColor(0xffffd589);
+            c.drawText(label, 18*density, 25*density, paint);
+        }
     }
 }

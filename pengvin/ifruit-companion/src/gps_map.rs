@@ -44,6 +44,10 @@ const N_IS_WAYPOINT_ACTIVE: u64 = 0x3954a11bdfd4e440;
 const N_GET_WAYPOINT_COORDS: u64 = 0x3c0878c4d64cf2f8;
 const N_SET_NEW_WAYPOINT: u64 = 0x43d5f41aed047ff0;
 const N_SET_WAYPOINT_OFF: u64 = 0xfdf2cbc60573be17;
+const N_IS_PED_IN_ANY_VEHICLE: u64 = 0xe2da35f466854298;
+const N_IS_SCREEN_FADED_IN: u64 = 0x0430b50dc8065bd9;
+const N_GET_IS_LOADING_SCREEN_ACTIVE: u64 = 0x6f9a64f38e2b40a7;
+const N_IS_PED_RUNNING_MOBILE_PHONE_TASK: u64 = 0x7d0da88ad501ad08;
 const N_GET_VEHICLE_PED_IS_USING: u64 = 0xe5d157829f6b52fe;
 const N_DOES_ENTITY_EXIST: u64 = 0xd1f0e9882bd42914;
 const N_FREEZE_ENTITY_POSITION: u64 = 0x294e68ab82610485;
@@ -71,6 +75,7 @@ struct Aligned4([f32; 4]);
 #[derive(Clone, Copy)]
 struct Fix {
     player: [u64; 2],
+    vehicle: Option<[u64; 2]>,
     position: Point,
     pin: Option<Point>,
     heading: f32,
@@ -111,12 +116,34 @@ fn fix(invoke: &Native<'_>) -> Option<Fix> {
     if !valid(position) || !heading.is_finite() {
         return None;
     }
+    let vehicle = pin.and_then(|_| {
+        if invoke(N_IS_PED_IN_ANY_VEHICLE, &[a, b, 0, 0, 0])?[0] & 1 == 0 {
+            return None;
+        }
+        invoke(N_GET_VEHICLE_PED_IS_USING, &[a, b, 0]).filter(|v| *v != [0; 2])
+    });
     Some(Fix {
         player,
+        vehicle,
         position,
         pin,
         heading: heading.rem_euclid(360.),
     })
+}
+
+// During a collision the player can lose the ability to raise the handset.
+// Preserve only an existing trip, with the same loading and task checks that
+// normally protect the phone. A missing native result ends the exception.
+fn same_trip(previous: Fix, current: Fix, invoke: &Native<'_>) -> bool {
+    let [a, b] = current.player;
+    previous.player == current.player
+        && previous.vehicle.is_some()
+        && previous.vehicle == current.vehicle
+        && previous.pin == current.pin
+        && invoke(N_IS_PLAYER_SWITCH_IN_PROGRESS, &[]).is_some_and(|v| v[0] & 1 == 0)
+        && invoke(N_GET_IS_LOADING_SCREEN_ACTIVE, &[]).is_some_and(|v| v[0] & 1 == 0)
+        && invoke(N_IS_SCREEN_FADED_IN, &[]).is_some_and(|v| v[0] & 1 != 0)
+        && invoke(N_IS_PED_RUNNING_MOBILE_PHONE_TASK, &[a, b, 0]).is_some_and(|v| v[0] & 1 == 0)
 }
 
 struct Seen {
@@ -285,6 +312,8 @@ struct State {
     interested: Option<Instant>,
     roads: roads::Roads,
     sampled: Option<(Instant, Fix, Value)>,
+    read_only: bool,
+    last_trace: &'static str,
     places: Option<(Instant, Vec<Place>)>,
     revision: u32,
     seen: VecDeque<Seen>,
@@ -296,6 +325,16 @@ struct State {
 }
 
 impl State {
+    fn trace(&mut self, state: &'static str) {
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("IFRUIT_GPS_TRACE").is_some_and(|v| v == "1")
+        });
+        if *ENABLED && self.last_trace != state {
+            self.last_trace = state;
+            super::log_msg(&format!("iFruit GPS: {state}"));
+        }
+    }
+
     fn reset(&mut self) {
         self.sampled = None;
         self.pending = None;
@@ -358,7 +397,10 @@ impl Map {
             return json!({"t":"gps","revision":0});
         };
         let revision = s.revision;
-        if !s.seen.iter().any(|r| r.id == id && r.revision == revision) {
+        // Only a revision delivered while writable can authorize a change.
+        if s.read_only {
+            value["read_only"] = json!(true);
+        } else if !s.seen.iter().any(|r| r.id == id && r.revision == revision) {
             if s.seen.len() >= 96 {
                 s.seen.pop_front();
             }
@@ -507,26 +549,47 @@ impl Map {
         }
     }
 
-    pub(crate) fn tick(&self, b: &Bridge, playing: bool, now: Instant, invoke: &Native<'_>) {
+    pub(crate) fn tick(
+        &self,
+        b: &Bridge,
+        playing: bool,
+        game_focused: bool,
+        now: Instant,
+        invoke: &Native<'_>,
+    ) {
         let Ok(mut s) = self.state.try_lock() else {
             return;
         };
         // Do not call b.call_available(): that requires !has_viewer(), which blocks
         // GPS whenever the live iFruit phone screen is open.
-        let allowed = playing
-            && b.window_focused.load(Ordering::Acquire)
-            && !b.stopping.load(Ordering::Acquire)
-            && !b.stow_active.load(Ordering::Acquire)
-            && b.ready.load(Ordering::Acquire)
-            && !b.camera_active.load(Ordering::Acquire)
-            && !b.cell_cam_active.load(Ordering::Acquire)
-            && !b.calls.protected(now)
-            && !b.notices.ringing(now)
-            && !crate::server::reverse::active();
+        if s.interested.is_none() && s.teleport.is_none() {
+            return;
+        }
+        let blocked = if !playing {
+            Some("gameplay unavailable")
+        } else if !game_focused || b.stopping.load(Ordering::Acquire) {
+            Some("unfocused or stopping")
+        } else if b.stow_active.load(Ordering::Acquire) {
+            Some("stowing")
+        } else if b.camera_active.load(Ordering::Acquire)
+            || b.cell_cam_active.load(Ordering::Acquire)
+        {
+            Some("camera")
+        } else if b.calls.protected(now) || b.notices.ringing(now) {
+            Some("call")
+        } else if crate::server::reverse::active() {
+            Some("Android tile")
+        } else {
+            None
+        };
+        // The input gate also closes when the handset cannot be raised. Keep
+        // validating it for commands, independently of the actual game window.
+        let read_only =
+            !b.ready.load(Ordering::Acquire) || !b.window_focused.load(Ordering::Acquire);
 
         // Always finish or cleanly unwind any active teleport even if guards drop.
         if let Some(tp) = s.teleport.take() {
-            if !allowed {
+            if blocked.is_some() || read_only {
                 s.tp_status = Some(tp.finish(invoke, "cancelled", now));
             } else if let Some(keep) = advance_teleport(tp, now, invoke, &mut s.tp_status) {
                 s.teleport = Some(keep);
@@ -534,12 +597,30 @@ impl Map {
         }
 
         let Some(last) = s.interested else { return };
-        if !allowed || now.saturating_duration_since(last) > DISPLAY {
+        let blocked = blocked.or_else(|| {
+            if now.saturating_duration_since(last) > DISPLAY {
+                Some("polling expired")
+            } else if read_only
+                && !s.sampled.as_ref().is_some_and(|(at, prior, _)| {
+                    prior.vehicle.is_some() && now.saturating_duration_since(*at) < DISPLAY
+                })
+            {
+                Some("handset unavailable")
+            } else {
+                None
+            }
+        });
+        if let Some(reason) = blocked {
+            s.trace(reason);
             s.reset();
             s.places = None;
             s.interested = None;
             s.roads = roads::Roads::default();
             return;
+        }
+        if read_only {
+            s.pending = None;
+            s.seen.clear();
         }
         if let Some(change) = s.pending.take() {
             if now.saturating_duration_since(change.when) < QUEUE
@@ -594,17 +675,38 @@ impl Map {
                 s.has_tiles = cache.has_tiles();
             }
         }
-        if s.sampled
-            .as_ref()
-            .is_some_and(|(t, _, _)| now.saturating_duration_since(*t) < Duration::from_millis(350))
+        // Sample immediately on both transitions. A read-only revision must
+        // never become writable, even when a lockout lasts just one tick.
+        if s.read_only == read_only
+            && s.sampled.as_ref().is_some_and(|(t, _, _)| {
+                now.saturating_duration_since(*t) < Duration::from_millis(350)
+            })
         {
             return;
         }
         let Some(fix) = fix(invoke) else {
+            s.trace("invalid fix");
             gps::reset();
             s.reset();
             return;
         };
+        if read_only
+            && !s
+                .sampled
+                .as_ref()
+                .is_some_and(|(_, prior, _)| same_trip(*prior, fix, invoke))
+        {
+            s.trace("trip interrupted");
+            gps::reset();
+            s.reset();
+            return;
+        }
+        s.read_only = read_only;
+        s.trace(if read_only {
+            "navigation read-only"
+        } else {
+            "live"
+        });
         if let Some((at, prior, _)) = &s.sampled
             && (prior.player != fix.player
                 || prior.pin != fix.pin
@@ -1182,7 +1284,7 @@ mod tests {
         let poll = |socket, at| b.gps.snapshot(socket, at, false, None);
         let tick = |ms| {
             b.gps
-                .tick(&b, true, now + Duration::from_millis(ms), &native)
+                .tick(&b, true, true, now + Duration::from_millis(ms), &native)
         };
         let rev = |at| {
             poll(1, now + Duration::from_millis(at))["revision"]
@@ -1257,6 +1359,151 @@ mod tests {
         assert_ne!(rev(2710), 0);
     }
 
+    fn driving(n: u64, x: f32) -> [u64; 2] {
+        match n {
+            N_PLAYER_PED_ID => [1, 2],
+            N_GET_ENTITY_COORDS => [pack_xy(x, 200.), 0],
+            N_IS_WAYPOINT_ACTIVE | N_IS_PED_IN_ANY_VEHICLE | N_IS_SCREEN_FADED_IN => [1, 0],
+            N_GET_WAYPOINT_COORDS => [pack_xy(500., 500.), 0],
+            N_GET_VEHICLE_PED_IS_USING => [3, 4],
+            N_SET_NEW_WAYPOINT | N_SET_WAYPOINT_OFF | N_SET_ENTITY_COORDS_NO_OFFSET => {
+                panic!("unexpected action during lockout")
+            }
+            _ => [0, 0],
+        }
+    }
+
+    #[test]
+    fn vehicle_navigation_stays_live_but_read_only_during_phone_lockout() {
+        let b = Bridge::new(Config::test_config());
+        b.ready.store(true, Ordering::Release);
+        b.window_focused.store(true, Ordering::Release);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let x = Cell::new(100.);
+        let native = |n, _: &[u64]| Some(driving(n, x.get()));
+        let snap = |ms| {
+            b.gps.tick(&b, true, true, at(ms), &native);
+            b.gps.snapshot(1, at(ms), true, None)
+        };
+        let revision = |v: &Value| v["revision"].as_u64().unwrap() as u32;
+        assert_eq!(revision(&snap(0)), 0);
+        let initial = snap(1);
+        let before = revision(&initial);
+        assert_ne!(before, 0);
+        assert!(b.gps.queue_teleport(1, before, (25., 15.), at(2)));
+
+        // The driver hits an obstacle and cannot open the phone for 3.5 seconds.
+        // The player, vehicle and pin stay valid and the car keeps inching forward.
+        b.ready.store(false, Ordering::Release);
+        // Real PengVIn focus updates also withdraw input when phone access drops.
+        #[cfg(unix)]
+        assert!(!b.update_phone_focus(false, true));
+        let mut locked = before;
+        for i in 0..=7 {
+            let ms = 5 + 500 * i;
+            x.set(101. + i as f32);
+            let live = snap(ms);
+            assert!(revision(&live) > locked, "lost fix while driving: {live}");
+            locked = revision(&live);
+            assert_eq!(live["read_only"], true);
+            assert_eq!(live["origin"], initial["origin"]);
+            assert_eq!(live["world"], json!([x.get(), 200.]));
+            assert_eq!(live["pin"], json!([399 - i, 300]));
+            if i == 0 {
+                assert_eq!(live["teleport_state"], "cancelled");
+            }
+            assert!(!b.gps.queue(1, before, None, at(ms)));
+            assert!(!b.gps.queue(1, locked, Some((20., 30.)), at(ms)));
+            assert!(!b.gps.queue(1, locked, None, at(ms)));
+            assert!(!b.gps.queue_teleport(1, locked, (20., 30.), at(ms)));
+        }
+        b.ready.store(true, Ordering::Release);
+        #[cfg(unix)]
+        assert!(b.update_phone_focus(true, true));
+        let recovered = snap(3506);
+        assert!(revision(&recovered) > locked);
+        assert_ne!(recovered["read_only"], true);
+        assert!(!b.gps.queue(1, before, None, at(3507)));
+        assert!(!b.gps.queue_teleport(1, locked, (20., 30.), at(3507)));
+        assert!(b.gps.queue(1, revision(&recovered), None, at(3507)));
+        b.ready.store(false, Ordering::Release);
+        snap(3508);
+        b.ready.store(true, Ordering::Release);
+        snap(3509); // The pending clear must not execute after the lockout.
+    }
+
+    #[test]
+    fn read_only_navigation_requires_continuous_gameplay_vehicle_and_pin() {
+        let b = Bridge::new(Config::test_config());
+        b.window_focused.store(true, Ordering::Release);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let change = Cell::new(None);
+        let native = |n, _: &[u64]| {
+            if let Some((hash, value)) = change.get()
+                && n == hash
+            {
+                Some(value)
+            } else {
+                Some(driving(n, 100.))
+            }
+        };
+        let focused = Cell::new(true);
+        let tick = |ms, playing| {
+            b.gps.tick(&b, playing, focused.get(), at(ms), &native);
+            b.gps.snapshot(1, at(ms), false, None)["revision"] != 0
+        };
+        assert!(!tick(0, true));
+        assert!(!tick(1, true)); // No new session when the phone is blocked.
+        let mut clock = 1;
+        let mut begin = || {
+            clock += 2000;
+            b.ready.store(true, Ordering::Release);
+            change.set(None);
+            tick(clock, true);
+            assert!(tick(clock + 1, true));
+            b.ready.store(false, Ordering::Release);
+            assert!(tick(clock + 2, true));
+            clock + 502
+        };
+        for broken in [
+            (N_PLAYER_PED_ID, [1, 3]),
+            (N_GET_ENTITY_COORDS, [pack_xy(f32::NAN, 200.), 0]),
+            (N_IS_WAYPOINT_ACTIVE, [0, 0]),
+            (N_GET_WAYPOINT_COORDS, [pack_xy(600., 500.), 0]),
+            (N_IS_PED_IN_ANY_VEHICLE, [0, 0]),
+            (N_GET_VEHICLE_PED_IS_USING, [3, 5]),
+            (N_IS_PLAYER_SWITCH_IN_PROGRESS, [1, 0]),
+            (N_IS_SCREEN_FADED_IN, [0, 0]),
+            (N_GET_IS_LOADING_SCREEN_ACTIVE, [1, 0]),
+            (N_IS_PED_RUNNING_MOBILE_PHONE_TASK, [1, 0]),
+        ] {
+            let ms = begin();
+            change.set(Some(broken));
+            assert!(!tick(ms, true), "{broken:?}");
+            change.set(None);
+            assert!(!tick(ms + 1, true)); // No restart until normal gameplay returns.
+        }
+        assert!(!tick(begin(), false));
+        let ms = begin();
+        focused.set(false);
+        assert!(!tick(ms, true));
+        focused.set(true);
+        for gate in [
+            &b.camera_active,
+            &b.cell_cam_active,
+            &b.stow_active,
+            &b.stopping,
+        ] {
+            let ms = begin();
+            gate.store(true, Ordering::Release);
+            assert!(!tick(ms, true));
+            gate.store(false, Ordering::Release);
+        }
+        assert!(!tick(begin() + 1200, true)); // No fresh fix for over 1600 ms.
+    }
+
     #[test]
     fn teleport_streams_probes_water_moves_vehicle_and_cleans_up() {
         let b = Bridge::new(Config::test_config());
@@ -1305,7 +1552,7 @@ mod tests {
         };
         let tick = |ms| {
             b.gps
-                .tick(&b, true, now + Duration::from_millis(ms), &native)
+                .tick(&b, true, true, now + Duration::from_millis(ms), &native)
         };
         let snap = |ms| {
             b.gps

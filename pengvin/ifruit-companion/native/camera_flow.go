@@ -30,6 +30,7 @@ type cameraFlow struct {
 	shared          atomic.Int64
 	capture         *captureStream
 	trace, adaptive bool
+	recovery        bool
 	started         time.Time
 	lastBlock       atomic.Int64
 	// No phone identity, URLs, credentials or picture contents in diagnostics.

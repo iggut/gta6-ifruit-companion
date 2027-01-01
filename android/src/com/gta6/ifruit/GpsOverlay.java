@@ -88,6 +88,7 @@ final class GpsOverlay {
     private final GpsPlan.PinTracker pinTracker = new GpsPlan.PinTracker();
     private boolean pinResetPending;
     private volatile WsClient active;
+    private volatile long editGeneration;
     private WsClient sessionSocket;
     private Handset.Drive reading;
     private boolean miles;
@@ -180,7 +181,10 @@ final class GpsOverlay {
             if (dismissPoint(true)) sendChange(selection, false);
         });
         recenterBtn.setOnClickListener(v -> { if (map != null) map.recenter(); });
-        ((CheckBox) sheet.findViewById(R.id.gpsVoice)).setOnCheckedChangeListener((v, on) -> voice(on));
+        ((CheckBox) sheet.findViewById(R.id.gpsVoice)).setOnCheckedChangeListener((v, on) -> {
+            if (on && (map == null || !map.fresh())) v.setChecked(false);
+            else voice(on);
+        });
 
         phoneScreen.setOnFrameRectChanged(this::updatePillVisibility);
     }
@@ -497,6 +501,7 @@ final class GpsOverlay {
         if (roads != null && !canPreview()) roads.pause();
         background.pause();
         active = null;
+        editGeneration++;
         open = false;
         closing = false;
         link.removeCallbacks(poll);
@@ -548,23 +553,25 @@ final class GpsOverlay {
         syncPreview();
         if (!open || map == null) return;
         map.updateReadout();
+        if (!map.fresh()) {
+            if (voice != null) voice.interrupt();
+            if (map.plan != null && map.plan.visible(PhoneSound.nowMs()))
+                guidance("GPS interrupted", "Last known position · Retrying…", R.drawable.gps_ic_pin, false, 0);
+            else guidance("Navigation", "Waiting for the game…", R.drawable.gps_ic_pin, false, 0);
+            return;
+        }
         if ("loading".equals(lastTpState)) {
+            if (voice != null) voice.interrupt();
             guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
             return;
         }
-        boolean fresh = map.fresh();
-        boolean reset = fresh && (!map.pin || pinResetPending);
-        if (fresh) pinResetPending = false;
-        if (voice != null) voice.update(fresh && map.pin ? current : null, reset);
-        if (!fresh) {
-            guidance("Navigation", "Waiting for the game…", R.drawable.gps_ic_pin, false, 0);
-            return;
-        }
+        if (voice != null) voice.update(map.pin ? current : null, !map.pin || pinResetPending);
+        pinResetPending = false;
         Handset.Drive.Display d = current == null ? null : new Handset.Drive.Display(current, miles);
         if (d == null || d.symbol == Handset.Drive.Display.Symbol.PIN || !map.pin) {
             String hint = teleportAllowed() ? "Tap to pin · Hold to teleport" : "Tap the map to set a waypoint";
-            guidance(map.pin ? "Waypoint active" : "Navigation", map.pin ? "Tap to move the pin" : hint,
-                    R.drawable.gps_ic_pin, false, 0);
+            String detail = map.plan.readOnly ? "Waypoint editing paused" : map.pin ? "Tap to move the pin" : hint;
+            guidance(map.pin ? "Waypoint active" : "Navigation", detail, R.drawable.gps_ic_pin, false, 0);
             return;
         }
         int icon;
@@ -590,47 +597,86 @@ final class GpsOverlay {
 
     void receive(WsClient owner, JSONObject value, long started) {
         if (!owner.isOpen()) return;
-        long left = value.optLong("ttl_ms", 0) - (PhoneSound.nowMs() - started);
+        GpsPlan sample = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0),
+                value.has("read_only") && !Boolean.FALSE.equals(value.opt("read_only")));
         if (!open) {
-            if (owner == previewOwner && roads != null) preview.update(value, left, roads);
+            if (owner == previewOwner && roads != null) preview.update(value, sample, roads);
             return;
         }
         if (active != owner || map == null) return;
-        if (left <= 0 || left > 1600 || value.optLong("revision", 0) == 0) {
+        long now = PhoneSound.nowMs();
+        GpsPlan previous = map.plan;
+        boolean cancel = previous != null && (!previous.fresh(now) || sample.readOnly && !previous.readOnly);
+        map.plan = GpsPlan.receive(previous, sample, now);
+        if (map.plan != sample) {
             lost();
             return;
         }
+        // A stalled UI thread may deliver recovery before the old expiry callback.
+        if (cancel) cancelEdits();
         String tpState = value.optString("teleport_state", "");
         if (!tpState.equals(lastTpState)) {
             lastTpState = tpState;
             if ("done".equals(tpState)) message("Teleported");
             else if ("cancelled".equals(tpState)) message("Teleport cancelled");
         }
-        map.update(value, started);
+        map.update(value);
+        enableControls(true);
         // Lay out the destination card before shrinking the sheet into it. Both
         // views use one immutable path and the same expiry, with no extra requests.
         if (map.pin && map.fresh() && canPreview())
-            preview.show(roads, map.world, map.pinX, map.pinY, map.route, map.heading, left);
+            preview.show(roads, map.world, map.pinX, map.pinY, map.route, map.heading, sample);
         else preview.clear();
-        places.update(map.items, map.pin);
+        places.update(map.items, map.pin && !sample.readOnly);
         link.removeCallbacks(expire);
-        link.postDelayed(expire, left);
+        link.postDelayed(expire, sample.nextTransition(now));
         showDirections(reading);
+    }
+
+    private void cancelEdits() {
+        editGeneration++;
+        if (alert != null) alert.dismiss();
+        alert = null;
+        dismissPoint(false);
+        map.cancelLongPress();
+        map.longPressed = true; // Never finish a gesture begun before the interruption.
+    }
+
+    private void enableControls(boolean enabled) {
+        sheet.findViewById(R.id.gpsVoice).setEnabled(enabled);
+        sheet.findViewById(R.id.gpsMap).setEnabled(enabled);
+        sheet.findViewById(R.id.gpsIn).setEnabled(enabled);
+        sheet.findViewById(R.id.gpsOut).setEnabled(enabled);
+        sheet.findViewById(R.id.gpsRail).setAlpha(enabled ? 1f : .45f);
+        sheet.findViewById(R.id.gpsDock).setAlpha(enabled ? 1f : .55f);
     }
 
     private void lost() {
         if (map == null) return;
-        if (map.plan != null) preview.clear();
-        background.pause();
-        if (alert != null) alert.dismiss();
+        long now = PhoneSound.nowMs();
+        link.removeCallbacks(expire);
+        map.plan = GpsPlan.receive(map.plan, null, now);
+        if (map.plan != null) {
+            background.interrupt();
+            preview.refresh();
+            link.postDelayed(expire, map.plan.nextTransition(now));
+        } else {
+            background.pause();
+            map.position(null);
+        }
+        cancelEdits();
         resetPlaces();
-        map.plan = null;
-        followButton.setVisibility(View.GONE);
-        recenterBtn.setVisibility(View.GONE);
-        map.cancelLongPress();
-        map.position(null);
+        enableControls(false);
+        map.followControls();
         map.invalidate();
         showDirections(reading);
+    }
+
+    private boolean canEdit() {
+        if (map == null || !map.fresh()) return false;
+        if (!map.plan.readOnly) return true;
+        message("Waypoint editing is paused in the game. Try again shortly.");
+        return false;
     }
 
     private void message(String text) {
@@ -647,15 +693,18 @@ final class GpsOverlay {
             stale(owner);
             return;
         }
-        if (isTeleport && !teleportAllowed()) return;
+        if (!canEdit() || isTeleport && !teleportAllowed()) return;
+        GpsPlan approval = map.plan;
+        long generation = editGeneration;
         if (isTeleport) {
             lastTpState = "loading";
             guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
         }
         sender.execute(() -> {
-            String json = change.json(PhoneSound.nowMs());
-            if (owner != active) return;
-            if (json == null || owner.sendText(json) != WsClient.Delivery.SENT) {
+            long now = PhoneSound.nowMs();
+            String json = change.json(now);
+            if (owner != active || generation != editGeneration) return;
+            if (!approval.writable(now) || json == null || owner.sendText(json) != WsClient.Delivery.SENT) {
                 link.post(() -> stale(owner));
             }
         });
@@ -749,6 +798,7 @@ final class GpsOverlay {
 
         @Override public boolean select(boolean longPress) {
             if (map == null || !map.fresh()) return false;
+            if (!canEdit()) return true;
             if (longPress) {
                 if (!teleportAllowed()) return false;
                 confirmTeleport(origin, x, y, title);
@@ -965,7 +1015,7 @@ final class GpsOverlay {
 
         private void updateReadout() {
             boolean speed = following && !browsed && fresh() && pin && reading != null && reading.speed >= 0;
-            worldLabel.setVisibility(!speed && world != null ? VISIBLE : GONE);
+            worldLabel.setVisibility(!speed && world != null && fresh() ? VISIBLE : GONE);
             speedLabel.setVisibility(speed ? VISIBLE : GONE);
             if (speed) {
                 Handset.Drive.Display display = new Handset.Drive.Display(reading, miles);
@@ -975,8 +1025,8 @@ final class GpsOverlay {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!fresh()) return true;
             pinch.onTouchEvent(event);
-            if (!fresh()) return false;
             int action = event.getActionMasked();
             float slop = 10f * unit;
             switch (action) {
@@ -1036,10 +1086,9 @@ final class GpsOverlay {
             }
         }
 
-        void update(JSONObject value, long started) {
+        void update(JSONObject value) {
             updateScale();
             position(GpsRoute.position(value));
-            plan = new GpsPlan(value.optLong("revision", 0), started, value.optLong("ttl_ms", 0));
             String origin = value.optString("origin", "");
             long mapRev = value.optLong("map_rev", 0);
             tiles.update(origin, mapRev, value.optBoolean("has_tiles", false));
@@ -1137,6 +1186,7 @@ final class GpsOverlay {
         }
 
         private void select(float x, float y) {
+            if (!canEdit()) return;
             float dx = x - getWidth()/2f, dy = y - getHeight()/2f;
             x = getWidth()/2f + course.inverseX(dx, dy);
             y = getHeight()/2f + course.inverseY(dx, dy);
@@ -1152,6 +1202,7 @@ final class GpsOverlay {
         }
 
         private void selectForTeleport(float x, float y) {
+            if (!canEdit()) return;
             float dx = x - getWidth()/2f, dy = y - getHeight()/2f;
             x = getWidth()/2f + course.inverseX(dx, dy);
             y = getHeight()/2f + course.inverseY(dx, dy);
@@ -1167,7 +1218,7 @@ final class GpsOverlay {
         }
 
         @Override protected void onDraw(Canvas c) {
-            if (!fresh()) return;
+            if (plan == null || !plan.visible(PhoneSound.nowMs())) return;
             float w = getWidth() / 2f, h = getHeight() / 2f, scale = scale();
             c.save();
             c.translate(w, h);
@@ -1309,6 +1360,7 @@ final class GpsOverlay {
             }
 
             c.restore();
+            if (!fresh()) c.drawColor(0x38071520);
         }
     }
 }

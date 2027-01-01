@@ -461,7 +461,7 @@ extern "C" fn companion_tick(menu: bool) -> State {
         if bridge.has_viewer() && bridge.pointer_down() {
             phone_companion::portrait_activity();
         }
-        phone_touch::observer::sample(bridge, play && !private, false, &invoke);
+        phone_touch::observer::sample(bridge, play && !private, focused, false, &invoke);
     }
     ifruit::WAKE.publish(bindings);
     // An unfocused poll releases every held key and retires pending wake,

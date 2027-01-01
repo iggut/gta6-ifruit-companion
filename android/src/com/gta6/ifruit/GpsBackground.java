@@ -78,10 +78,15 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         redraw.run();
     }
 
-    void pause() {
-        current = null;
+    /** Keep the last aligned image drawable without offering any capture actions. */
+    void interrupt() {
         sample = null;
         cancel();
+    }
+
+    void pause() {
+        interrupt();
+        current = null;
     }
 
     void update(JSONObject value, GpsPlan plan) {

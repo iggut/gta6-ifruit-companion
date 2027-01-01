@@ -1282,16 +1282,18 @@ impl NativeMod for Companion {
             PhoneStatus::default()
         };
         drop(history);
+        // The GPS tick must validate writes against this frame's handset access.
+        self.bridge.ready.store(ready, Ordering::Relaxed);
         phone_touch::observer::sample(
             &self.bridge,
             sample.is_some(),
+            self.host.input().window_focused() && !self.host.input_ext().focus_held(),
             ring_transition,
             &|hash, args| {
                 // SAFETY: script tick, guarded handset reads and confirmed map-pin commands. At most two result cells.
                 unsafe { self.host.natives().call::<2>(hash, args) }
             },
         );
-        self.bridge.ready.store(ready, Ordering::Relaxed);
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);
         let phone = if visible {

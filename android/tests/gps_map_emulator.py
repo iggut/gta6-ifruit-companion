@@ -70,7 +70,7 @@ def exercise(f, port, code, local, apk):
     e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
 
     end = threading.Event()
-    paused = threading.Event()
+    interrupted = threading.Event()
     east = 0
     responses = []
     requests = []
@@ -105,7 +105,8 @@ def exercise(f, port, code, local, apk):
                 tile = request.pop('roads', None)
                 if request != {'t': 'gps', 'action': 'map', 'world': True}:
                     continue
-                if paused.is_set():
+                if interrupted.is_set():
+                    e.push_json(f, dict(t='gps', revision=0))
                     continue
                 reply = {}
                 if tile is not None:
@@ -180,12 +181,21 @@ def exercise(f, port, code, local, apk):
         assert abs(x - x2 - 80 * side / 600) < 5 and abs(y - y2) < 5, (x, y, x2, y2)
         print('80 m east moved the downloaded pixels %.1f px west' % (x - x2))
 
-        paused.set()
-        wait_for(lambda: not marker(canvas))
-        assert 'gpsWorld' not in views()
-        paused.clear()
+        # Repeated unavailable frames may never restart the retention timer.
+        interrupted.set()
+        wait_for(lambda: views()['gpsHeading'].get('text') == 'GPS interrupted')
+        ui = views()
+        assert 'gpsWorld' not in ui and 'gpsSpeed' not in ui
+        for action in ('gpsMap', 'gpsIn', 'gpsOut', 'gpsVoice', 'gpsPlaces'):
+            assert ui[action].get('enabled') == 'false', action
+        assert marker(canvas), 'The last approved map disappeared on the first missing fix'
+        e.capture('gps-interrupted')
+        wait_for(lambda: not marker(canvas), timeout=9)
+        assert views()['gpsInstruction'].get('text') == 'Waiting for the game…'
+        interrupted.clear()
         wait_for(lambda: marker(canvas))
-        print('Stale telemetry hid the map and a fresh fix restored it')
+        assert views()['gpsMap'].get('enabled') == 'true'
+        print('Invalid frames retained a labelled map, expired it once, then restored alignment on recovery')
         tap(views()['gpsDone'])
         canvas = open_map()
         x3, y3 = locate(canvas)

@@ -73,6 +73,7 @@ def exercise(f, port, code, local, apk):
     wait_for(lambda: 'standbySetup' in views())
     end = threading.Event()
     paused = threading.Event()
+    read_only = threading.Event()
     pause_status = threading.Event()
     junction = (0, 0)
     following = "left"
@@ -92,9 +93,12 @@ def exercise(f, port, code, local, apk):
                 index += 1
                 if not paused.is_set() and (path, command) == ('/api/ws', {'t': 'gps', 'action': 'map', 'world': True}):
                     revision += 1
-                    e.push_json(f, dict(t='gps', ttl_ms=1500, revision=revision, heading=0,
-                                        origin='sim-1', offset=[0, 0],
-                                        route=[[0, 0], [0, ahead], [40, ahead]], pin=pin_pos, places=[]))
+                    reply = dict(t='gps', ttl_ms=1500, revision=revision, heading=0,
+                                 origin='sim-1', offset=[0, 0],
+                                 route=[[0, 0], [0, ahead], [40, ahead]], pin=pin_pos, places=[])
+                    if read_only.is_set():
+                        reply['read_only'] = True
+                    e.push_json(f, reply)
 
     def log():
         return shell("logcat -d -v brief -s iFruitGPS:D FixtureVoice:I")
@@ -119,6 +123,10 @@ def exercise(f, port, code, local, apk):
         wait_for(lambda: log().count('start path=system') == 2)
         paused.set()
         wait_for(lambda: 'stale path=system' in log())
+        ui = views()
+        assert ui['gpsHeading'].get('text') == 'GPS interrupted'
+        assert ui['gpsVoice'].get('enabled') == 'false' and ui['gpsVoice'].get('checked') == 'true'
+        assert 'gpsClear' not in ui and 'gpsFollow' not in ui and 'gpsSpeed' not in ui
         paused.clear()
         # Stale fixes hide Clear and Follow. Both become usable on the
         # recovered route without requiring the driver to re-enable voice.
@@ -128,6 +136,23 @@ def exercise(f, port, code, local, apk):
         assert ui['gpsVoice'].get('checked') == 'true' and 'gpsFollow' in ui
         time.sleep(1)
         assert log().count('start path=system') == 2, 'Replayed preview after GPS recovery'
+        # A live, read-only frame still carries turn guidance. It cancels a
+        # pending edit, blocks new edits and leaves the voice preference intact.
+        before = len(f.events)
+        tap(ui['gpsClear'])
+        wait_for(lambda: 'gpsConfirm' in views())
+        read_only.set()
+        wait_for(lambda: 'gpsConfirm' not in views())
+        ui = views()
+        assert 'Turn right' in ui['gpsHeading'].get('text') and 'gpsFollow' in ui and 'gpsClear' not in ui
+        assert ui['gpsVoice'].get('enabled') == 'true' and ui['gpsVoice'].get('checked') == 'true'
+        tap(ui['gpsCanvas'])
+        assert 'gpsConfirm' not in views()
+        assert not [c for p, c in f.events[before:] if p == '/api/ws' and isinstance(c, dict)
+                    and c.get('t') == 'gps' and c.get('action') != 'map']
+        read_only.clear()
+        wait_for(lambda: 'gpsClear' in views())
+        print('Read-only live GPS retained guidance, cancelled editing and recovered automatically')
         # Change only the second instruction while the first is being spoken.
         junction = (100, 325)
         wait_for(lambda: log().count('start path=system') == 3)

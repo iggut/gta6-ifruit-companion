@@ -704,13 +704,19 @@ fn drive(invoke: &Native<'_>, delivery: Option<(f32, f32)>) -> Drive {
         speed,
     })
 }
-pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invoke: &Native<'_>) {
+pub(crate) fn sample(
+    bridge: &Bridge,
+    playing: bool,
+    game_focused: bool,
+    ring_transition: bool,
+    invoke: &Native<'_>,
+) {
     let now = Instant::now();
     #[cfg(unix)]
     if !playing {
         bridge.trap_route.clear();
     }
-    bridge.gps.tick(bridge, playing, now, invoke);
+    bridge.gps.tick(bridge, playing, game_focused, now, invoke);
     let ring_id = active_ring().handle;
     let tracking = bridge.events.tracking_call();
     let observing = bridge.status_tx.receiver_count() != 0;

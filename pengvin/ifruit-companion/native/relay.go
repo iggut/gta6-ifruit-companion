@@ -470,6 +470,10 @@ func (s *relay) connect(network, address string) {
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.Header.Del(cameraPacingHeader)
 			p.Out.Header.Del(cameraPackHeader)
+			p.Out.Header.Del(cameraRecoveryHeader)
+			if wantsCameraRecovery(p.In) {
+				p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), recoveryKey{}, true))
+			}
 			host := p.In.Host
 			if host == "" {
 				host = s.public
@@ -492,6 +496,9 @@ func (s *relay) connect(network, address string) {
 				if c, _ := resp.Request.Context().Value(clientKey{}).(*client); c != nil {
 					if camera {
 						flow = newCameraFlow()
+						if flow != nil && flow.adaptive {
+							flow.recovery, _ = resp.Request.Context().Value(recoveryKey{}).(bool)
+						}
 						if capture, ok := resp.Request.Context().Value(captureKey{}).(*captureStream); ok {
 							if flow == nil {
 								flow = &cameraFlow{started: time.Now()}

@@ -3,15 +3,54 @@ package com.gta6.ifruit;
 /** Keep the revision with its east/north selection. MapView converts from
  * the current screen rotation and pan before submitting an offset. */
 final class GpsPlan {
+    private static final long HOLD_MS = 6000;
     private final long revision, received, expires;
+    private volatile long invalidated = Long.MAX_VALUE;
+    final boolean readOnly;
+
     GpsPlan(long revision, long received, long lifetime) {
-        this.revision = revision;
-        this.received = received;
-        expires = received + Math.min(1600, lifetime);
+        this(revision, received, lifetime, false);
     }
 
+    GpsPlan(long revision, long received, long lifetime, boolean readOnly) {
+        this.readOnly = readOnly;
+        this.revision = revision;
+        this.received = received;
+        expires = received + (lifetime > 0 && lifetime <= 1600 ? lifetime : 0);
+    }
+
+    private boolean valid(long now) {
+        return revision > 0 && revision <= 0xffffffffL && expires > received && now >= received;
+    }
+
+    private long deadline() { return Math.min(expires, invalidated); }
+
     boolean fresh(long now) {
-        return revision > 0 && revision <= 0xffffffffL && now >= received && now < expires;
+        return valid(now) && now < deadline();
+    }
+
+    boolean writable(long now) {
+        return !readOnly && fresh(now);
+    }
+
+    /** Keep the map legible through a brief dropout. This never extends authority to act. */
+    boolean visible(long now) {
+        return valid(now) && now < deadline() + HOLD_MS;
+    }
+
+    /** Milliseconds left to the next change in presentation, or zero once hidden. */
+    long nextTransition(long now) {
+        if (!visible(now)) return 0;
+        return deadline() - now + (fresh(now) ? 0 : HOLD_MS);
+    }
+
+    /** A missing response and a negative server response use the same lifecycle. */
+    static GpsPlan receive(GpsPlan previous, GpsPlan sample, long now) {
+        boolean current = sample != null && sample.fresh(now);
+        if (previous != null && (!current || sample.readOnly || !previous.fresh(now)))
+            previous.invalidated = Math.min(previous.invalidated, now);
+        if (current) return sample;
+        return previous != null && previous.visible(now) ? previous : null;
     }
 
     Change pick(float x, float y, int width, int height, float scale, long now) {
@@ -22,18 +61,18 @@ final class GpsPlan {
 
     Change select(int east, int north, long now) {
         if (east < -20000 || east > 20000 || north < -20000 || north > 20000
-                || !fresh(now)) return null;
+                || !writable(now)) return null;
         return new Change("set", false, east, north);
     }
 
     Change teleport(int east, int north, long now) {
         if (east < -20000 || east > 20000 || north < -20000 || north > 20000
-                || !fresh(now)) return null;
+                || !writable(now)) return null;
         return new Change("teleport", false, east, north);
     }
 
     Change clear(long now) {
-        return fresh(now) ? new Change("clear", true, 0, 0) : null;
+        return writable(now) ? new Change("clear", true, 0, 0) : null;
     }
 
     final class Change {
@@ -52,7 +91,7 @@ final class GpsPlan {
         boolean isTeleport() { return "teleport".equals(action); }
         long remaining(long now) {
             // Leave margin for the original sample age and wire delay (host limit 6 s).
-            return now < received ? 0 : Math.max(0, 4000 - (now - received));
+            return now < received || now >= invalidated ? 0 : Math.max(0, 4000 - (now - received));
         }
         String json(long now) {
             if (remaining(now) == 0) return null;

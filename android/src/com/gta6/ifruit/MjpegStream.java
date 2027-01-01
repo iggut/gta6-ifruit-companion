@@ -364,6 +364,7 @@ public final class MjpegStream implements Runnable {
                 + (client.authHeader == null ? "" : "Authorization: " + client.authHeader + "\r\n")
                 + (endpoint.pinned() ? "X-iFruit-Viewer: " + viewer + "\r\n" : "")
                 + "X-iFruit-Camera-Timing: 1\r\n"
+                + "X-iFruit-Camera-Recovery: 1\r\n"
                 + (endpoint.pinned() ? "X-iFruit-Camera-Pack: zeros-v1\r\n" : "")
                 + pacingHeader(endpoint.pinned(), pacing)
                 + "Accept: multipart/x-mixed-replace\r\n"

@@ -182,6 +182,9 @@ final class GpsVoice {
         }
     }
 
+    // Retain the spoken-turn history so a brief outage does not replay an instruction.
+    void interrupt() { stop("stale"); }
+
     void close() {
         closed = true;
         stop("disabled");
