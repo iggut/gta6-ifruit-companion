@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
@@ -13,13 +14,17 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 
 final class SettingsFoldMotion implements SensorEventListener {
     private static final PathInterpolator EASE = new PathInterpolator(.3f, .15f, .25f, 1f);
     private static final float HALFWAY = .5f;
     private static final int HALF_DURATION_MS = 220;
+    private static final int INNER_REVEAL_MS = 165;
+    private static final int CLOSE_TO_BLACK_MS = 72;
     private static final int COVER_REVEAL_MS = 160;
+    private static final int COVER_FALLBACK_MS = 450;
     private static final long QUICK_SAMPLE_GAP_NS = 150_000_000L;
     private static final int MAX_BLUR_LEVEL = 20;
 
@@ -27,7 +32,10 @@ final class SettingsFoldMotion implements SensorEventListener {
     private final SensorManager sensors;
     private final Sensor hinge;
     private final ColorDrawable blackout = new ColorDrawable(Color.BLACK);
+    private final Runnable revealCover = () -> animateTo(0f, COVER_REVEAL_MS, null);
     private boolean listening, blackoutShown;
+    private boolean awaitingInner, revealingInner, closingToBlack;
+    private int panelShortEdge, panelLongEdge;
     private float previousAngle = Float.NaN;
     private long previousSample;
     private float progress, blurDensity;
@@ -67,35 +75,32 @@ final class SettingsFoldMotion implements SensorEventListener {
         previousAngle = angle;
         previousSample = event.timestamp;
 
-        boolean openingFromClosed = previous <= 5f && angle > 5f;
-        if (openingFromClosed) {
-            // Keep the closed display clear at rest. Start the reverse handoff
-            // at black when Android first reports that the hinge has opened.
-            stopAnimation();
-            apply(1f);
-        }
-
         if (angle <= 5f) {
-            if (!Float.isNaN(previous) && previous > 5f) {
-                if (progress < HALFWAY) {
-                    animateTo(HALFWAY, Math.min(100, segmentDuration(HALFWAY)), this::finishClosing);
-                } else {
-                    finishClosing();
-                }
+            boolean wasClosing = !awaitingInner && !Float.isNaN(previous) && previous > 5f;
+            awaitingInner = true;
+            revealingInner = false;
+            if (wasClosing) {
+                finishClosing();
+                if (transition == null) scheduleCoverFallback();
             }
-        } else if (angle >= 175f) {
-            if (openingFromClosed) {
-                animateTo(HALFWAY, segmentDuration(HALFWAY), this::finishOpening);
-            } else if (progress > 0f || transition != null) {
-                finishOpening();
-            }
+            return;
+        }
+        if (awaitingInner || revealingInner) return;
+
+        if (angle >= 175f) {
+            closingToBlack = false;
+            if (progress > 0f || transition != null) finishOpening();
+        } else if (angle < 88f && angle < previous) {
+            finishClosing();
         } else if (Math.abs(angle - 90f) <= 2f) {
+            closingToBlack = false;
             int duration = segmentDuration(HALFWAY);
             if (!Float.isNaN(previous) && sampleGap > 0 && sampleGap <= QUICK_SAMPLE_GAP_NS) {
                 duration = Math.min(100, duration);
             }
             animateTo(HALFWAY, duration, null);
         } else {
+            closingToBlack = false;
             float target = 1f - angle / 180f;
             animateTo(target, Math.min(95, segmentDuration(target)), null);
         }
@@ -104,8 +109,53 @@ final class SettingsFoldMotion implements SensorEventListener {
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     private void finishClosing() {
-        // Black is the handoff frame. Reveal the cover once the closing segment finishes.
-        animateTo(1f, segmentDuration(1f), () -> animateTo(0f, COVER_REVEAL_MS, null));
+        if (closingToBlack) return;
+        closingToBlack = true;
+        animateTo(1f, CLOSE_TO_BLACK_MS, () -> {
+            if (awaitingInner) scheduleCoverFallback();
+        });
+    }
+
+    private void scheduleCoverFallback() {
+        // A missing resize callback must never leave Settings black.
+        settings.removeCallbacks(revealCover);
+        settings.postDelayed(revealCover, COVER_FALLBACK_MS);
+    }
+
+    void onViewportChanged() {
+        resize();
+        if (hinge == null || Build.VERSION.SDK_INT < 30) return;
+        WindowManager windows = settings.getContext().getSystemService(WindowManager.class);
+        Rect bounds = windows.getMaximumWindowMetrics().getBounds();
+        int shortEdge = Math.min(bounds.width(), bounds.height());
+        int longEdge = Math.max(bounds.width(), bounds.height());
+        int oldShortEdge = panelShortEdge;
+        int oldLongEdge = panelLongEdge;
+        panelShortEdge = shortEdge;
+        panelLongEdge = longEdge;
+        if (!settings.isShown() || !ValueAnimator.areAnimatorsEnabled() || Float.isNaN(previousAngle)
+                || oldShortEdge == 0 || longEdge < oldLongEdge * .72f || longEdge > oldLongEdge * 1.38f) return;
+
+        // The cover and inner panel can share one logical display ID. Compare
+        // maximum bounds so rotation, split-screen and the keyboard do not trigger a fade.
+        if (shortEdge > oldShortEdge * 1.25f) {
+            awaitingInner = false;
+            revealingInner = true;
+            closingToBlack = false;
+            settings.removeCallbacks(revealCover);
+            apply(1f);
+            animateTo(HALFWAY, INNER_REVEAL_MS, () -> {
+                revealingInner = false;
+                if (previousAngle >= 175f) finishOpening();
+            });
+        } else if (oldShortEdge > shortEdge * 1.25f) {
+            awaitingInner = true;
+            revealingInner = false;
+            closingToBlack = false;
+            settings.removeCallbacks(revealCover);
+            apply(1f);
+            revealCover.run();
+        }
     }
 
     private void finishOpening() {
@@ -171,6 +221,10 @@ final class SettingsFoldMotion implements SensorEventListener {
 
     void cancel() {
         stopAnimation();
+        settings.removeCallbacks(revealCover);
+        awaitingInner = false;
+        revealingInner = false;
+        closingToBlack = false;
         previousAngle = Float.NaN;
         previousSample = 0;
         apply(0f);

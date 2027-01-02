@@ -76,7 +76,7 @@ public final class SettingsView extends ScrollView {
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        motion.resize();
+        motion.onViewportChanged();
     }
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
