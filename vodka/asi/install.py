@@ -67,9 +67,18 @@ def is_standalone_folder(root):
         return False
 
 
+def standalone_dll_dir(root):
+    """Return where the game process actually loads version.dll from."""
+    if plain(member(root, "suspect-native.exe")):
+        native = member(root, "native")
+        if plain(native, directory=True) and plain(member(native, "suspect-native.exe")):
+            return native
+    return root
+
+
 def standalone_locations(root):
     check(plain(root, directory=True), f"Missing runner folder {root}")
-    target = member(root, STANDALONE_DLL)
+    target = member(standalone_dll_dir(root), STANDALONE_DLL)
     vault = member(root, ".ifruit-companion")
     receipt = member(vault, "receipt.json") if plain(vault, directory=True) else vault / "receipt.json"
     return target, vault, receipt
@@ -92,11 +101,23 @@ def standalone_preflight(root):
 
 def standalone_diagnose(root, target=None):
     print("Standalone mode (version.dll)")
-    candidates = [member(root, "ifruit-companion-standalone.log")]
+    candidates = []
+    if target is not None:
+        candidates.append(target.parent / "ifruit-companion-standalone.log")
+    dll_dir = standalone_dll_dir(root)
+    candidates.append(member(dll_dir, "ifruit-companion-standalone.log"))
+    candidates.append(member(root, "ifruit-companion-standalone.log"))
     local = os.environ.get("LOCALAPPDATA")
     if local:
         candidates.append(Path(local) / "larp" / "ifruit-companion-standalone.log")
-    log_path = next((p for p in candidates if plain(p)), None)
+    seen = set()
+    unique = []
+    for p in candidates:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    log_path = next((p for p in unique if plain(p)), None)
     if log_path is None:
         print("No ifruit-companion-standalone.log found yet. Launch the game once to verify startup.")
         return

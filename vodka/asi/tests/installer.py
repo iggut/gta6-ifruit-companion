@@ -1378,6 +1378,34 @@ runpy.run_path(script, run_name='__main__')
         self.assertIn("VISE detected", self._invoke_path("install", self.root, False, ("--standalone",)))
         self.assertFalse((self.root / "version.dll").exists())
 
+    def test_standalone_suspect_native_subdir(self):
+        root = self._standalone_root("suspect-native.exe")
+        native = root / "native"
+        native.mkdir()
+        (native / "suspect-native.exe").write_bytes(PE)
+        self.package(b"suspect-v1")
+        out = self._invoke_path("install", root)
+        self.assertIn("WINEDLLOVERRIDES", out)
+        self.assertFalse((root / "version.dll").exists())
+        dll = native / "version.dll"
+        self.assertEqual(dll.read_bytes(), b"suspect-v1")
+        receipt = json.loads((root / ".ifruit-companion" / "receipt.json").read_text())
+        self.assertEqual(receipt["mode"], "standalone")
+        log = native / "ifruit-companion-standalone.log"
+        log.write_text("iFruit host: suspect-native.exe\n"
+                       "verified 16/16 retail 1.0.2.1 natives\n"
+                       "iFruit 1.1.1 ready (standalone)\n")
+        diag = self._invoke_path("diagnose", root)
+        self.assertIn(str(log), diag)
+        self.assertIn("Standalone runtime ready.", diag)
+        self.package(b"suspect-v2")
+        self._invoke_path("install", root)
+        self.assertEqual(dll.read_bytes(), b"suspect-v2")
+        self._invoke_path("rollback", root)
+        self.assertEqual(dll.read_bytes(), b"suspect-v1")
+        self._invoke_path("remove", root)
+        self.assertFalse(dll.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

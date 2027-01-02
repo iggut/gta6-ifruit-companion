@@ -69,11 +69,26 @@ bool viseCorePresentOnDisk() {
     if (!base)
         return false;
     const size_t prefix = static_cast<size_t>(base + 1 - path);
-    if (prefix + 14 >= MAX_PATH)
-        return false;
-    wcscpy_s(base + 1, MAX_PATH - prefix, L"vise_core.dll");
-    const DWORD attrs = GetFileAttributesW(path);
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    const auto existsAt = [](const wchar_t *candidate) {
+        const DWORD attrs = GetFileAttributesW(candidate);
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    if (prefix + 14 < MAX_PATH) {
+        wchar_t sibling[MAX_PATH]{};
+        int len = std::swprintf(sibling, MAX_PATH, L"%.*lsvise_core.dll",
+                                static_cast<int>(prefix), path);
+        if (len > 0 && static_cast<size_t>(len) < MAX_PATH && existsAt(sibling))
+            return true;
+    }
+    // Suspect Native runs the game from <root>\native\suspect-native.exe while VISE lives in <root>.
+    if (prefix + 17 < MAX_PATH) {
+        wchar_t parent[MAX_PATH]{};
+        int len = std::swprintf(parent, MAX_PATH, L"%.*ls..\\vise_core.dll",
+                                static_cast<int>(prefix), path);
+        if (len > 0 && static_cast<size_t>(len) < MAX_PATH && existsAt(parent))
+            return true;
+    }
+    return false;
 }
 
 bool isReadableProtection(DWORD protect) noexcept {
@@ -113,10 +128,14 @@ bool findRetail1021Image(uintptr_t &outBase, size_t &outSize) {
     MEMORY_BASIC_INFORMATION mbi{};
     while (VirtualQuery(reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) == sizeof(mbi)) {
         const uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        if (mbi.RegionSize == 0 || regionBase > UINTPTR_MAX - mbi.RegionSize)
+            break;
         const uintptr_t next = regionBase + mbi.RegionSize;
         if (next <= address)
             break;
-        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE &&
+        // Runners manually map the retail 1.0.2.1 PE image into private/mapped memory,
+        // not necessarily MEM_IMAGE. Match VISE's process_scanner.cpp.
+        if (mbi.State == MEM_COMMIT &&
             isReadableProtection(mbi.Protect) && mbi.RegionSize >= sizeof(header) &&
             readCurrentProcess(regionBase, header, sizeof(header), nullptr) &&
             validateRetailPeHeader(header, sizeof(header))) {
@@ -158,6 +177,27 @@ size_t resolveStandaloneNatives(uintptr_t base, size_t imageSize) {
 }
 
 bool openLogPath(wchar_t *out, size_t cap) {
+    // Prefer <exe_dir>\ifruit-companion-standalone.log to match vise.log and install.py diagnose.
+    wchar_t exePath[MAX_PATH]{};
+    DWORD en = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (en > 0 && en < MAX_PATH) {
+        if (wchar_t *base = std::wcsrchr(exePath, L'\\')) {
+            const size_t prefix = static_cast<size_t>(base + 1 - exePath);
+            if (prefix + 32 < MAX_PATH) {
+                int fn = std::swprintf(out, cap, L"%.*lsifruit-companion-standalone.log",
+                                       static_cast<int>(prefix), exePath);
+                if (fn > 0 && static_cast<size_t>(fn) < cap) {
+                    HANDLE probe = CreateFileW(out, FILE_APPEND_DATA,
+                                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (probe != INVALID_HANDLE_VALUE) {
+                        CloseHandle(probe);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     wchar_t local[MAX_PATH]{};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
     if (!n || n >= MAX_PATH)
