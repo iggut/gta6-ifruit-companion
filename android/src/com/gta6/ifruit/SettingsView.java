@@ -39,12 +39,10 @@ public final class SettingsView extends ScrollView {
                 && configuration.screenHeightDp < 480;
         if (nextWide != wide || nextShortLandscape != shortLandscape
                 || configuration.densityDpi != densityDpi) {
-            boolean animate = densityDpi != 0 && nextWide != wide;
             wide = nextWide;
             shortLandscape = nextShortLandscape;
             densityDpi = configuration.densityDpi;
             updateLayout();
-            if (animate) motion.play(wide);
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
@@ -74,6 +72,11 @@ public final class SettingsView extends ScrollView {
 
     private int pixels(int dimension) {
         return getResources().getDimensionPixelSize(dimension);
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        motion.resize();
     }
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
