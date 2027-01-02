@@ -4,6 +4,9 @@
 
     <dimen name="settingsArtworkPhoneHeight">128dp</dimen>
     <dimen name="settingsArtworkTabletHeight">164dp</dimen>
+    <dimen name="settingsArtworkLandscapeHeight">88dp</dimen>
+    <dimen name="settingsTopPadding">40dp</dimen>
+    <dimen name="settingsLandscapeTopPadding">20dp</dimen>
     <dimen name="settingsColumnGap">20dp</dimen>
 
     <style name="SettingsColumn">

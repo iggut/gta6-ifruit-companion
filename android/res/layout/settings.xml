@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<com.gta6.ifruit.SettingsView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/setup" style="@style/Full" android:visibility="gone"
     android:background="@color/settingsCanvas" android:fillViewport="true" android:clickable="true">
     <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content">
         <LinearLayout android:id="@+id/form" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_gravity="center_horizontal"
             android:orientation="vertical" android:paddingHorizontal="20dp"
-            android:paddingTop="40dp" android:paddingBottom="32dp">
+            android:paddingTop="@dimen/settingsTopPadding" android:paddingBottom="32dp">
             <TextView style="@style/Label" android:text="iFruit Settings"
                 android:fontFamily="sans-serif" android:textStyle="bold"
                 android:letterSpacing="-0.04" android:textSize="34sp" android:accessibilityHeading="true"/>
@@ -144,4 +144,4 @@
             </LinearLayout>
         </LinearLayout>
     </FrameLayout>
-</ScrollView>
+</com.gta6.ifruit.SettingsView>
