@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,24 +32,27 @@ type usbConfig struct {
 }
 
 type usbInfo struct {
-	Enabled      bool        `json:"enabled"`
-	Active       bool        `json:"active"`
-	Locked       bool        `json:"locked"`
-	ADBAvailable bool        `json:"adbAvailable"`
-	Serial       string      `json:"serial,omitempty"`
-	RemotePort   int         `json:"remotePort,omitempty"`
-	Reason       string      `json:"reason"`
-	Devices      []adbDevice `json:"devices,omitempty"`
-	TetherAddrs  []string    `json:"tetherAddrs,omitempty"`
+	SelectedSerial string      `json:"selectedSerial,omitempty"`
+	Enabled        bool        `json:"enabled"`
+	Active         bool        `json:"active"`
+	Locked         bool        `json:"locked"`
+	ADBAvailable   bool        `json:"adbAvailable"`
+	Serial         string      `json:"serial,omitempty"`
+	RemotePort     int         `json:"remotePort,omitempty"`
+	Reason         string      `json:"reason"`
+	Devices        []adbDevice `json:"devices,omitempty"`
+	TetherAddrs    []string    `json:"tetherAddrs,omitempty"`
 }
 
 type usbState struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	enabled bool
-	locked  bool
-	serial  string
-	watcher *usbWatcher
+	// Serialize watcher replacement with shutdown without blocking status callbacks.
+	lifecycle sync.Mutex
+	mu        sync.Mutex
+	ctx       context.Context
+	enabled   bool
+	locked    bool
+	serial    string
+	watcher   *usbWatcher
 }
 
 func usbConfigPath(configPath string) string {
@@ -144,6 +148,7 @@ type usbTarget struct {
 }
 
 type loopbackBridge struct {
+	cancel context.CancelFunc
 	ln     net.Listener
 	target string
 	done   chan struct{}
@@ -154,27 +159,40 @@ func startLoopbackBridge(target string) (*loopbackBridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &loopbackBridge{ln: ln, target: target, done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &loopbackBridge{cancel: cancel, ln: ln, target: target, done: make(chan struct{})}
 	go func() {
 		defer close(b.done)
+		var streams sync.WaitGroup
+		defer streams.Wait()
 		for {
 			client, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go spliceTCP(client, target)
+			streams.Add(1)
+			go func() {
+				defer streams.Done()
+				spliceTCP(ctx, client, target)
+			}()
 		}
 	}()
 	return b, nil
 }
 
-func spliceTCP(client net.Conn, target string) {
+func spliceTCP(ctx context.Context, client net.Conn, target string) {
 	defer client.Close()
-	upstream, err := net.DialTimeout("tcp4", target, 2*time.Second)
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	upstream, err := dialer.DialContext(ctx, "tcp4", target)
 	if err != nil {
 		return
 	}
 	defer upstream.Close()
+	stop := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer stop()
 	if tc, ok := client.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
@@ -211,6 +229,7 @@ func (b *loopbackBridge) close() {
 	if b == nil {
 		return
 	}
+	b.cancel()
 	_ = b.ln.Close()
 	<-b.done
 }
@@ -231,14 +250,13 @@ type usbWatcher struct {
 	done   chan struct{}
 	once   sync.Once
 
-	mu            sync.Mutex
-	bridge        *loopbackBridge
-	mappedSerial  string
-	mappedRemote  int
-	mappedLocal   int
-	prevTether    []string
-	status        usbInfo
-	hasActiveTerm bool
+	mu           sync.Mutex
+	bridge       *loopbackBridge
+	mappedSerial string
+	mappedRemote int
+	mappedLocal  int
+	prevTether   []string
+	status       usbInfo
 }
 
 func newUSBWatcher(targetFn func() usbTarget, preferredSerial string, adbPath string, runADB adbRunnerFunc) *usbWatcher {
@@ -316,8 +334,30 @@ func (w *usbWatcher) loop(ctx context.Context) {
 	}
 }
 
-func (w *usbWatcher) removeMapping(ctx context.Context, serial string, remotePort int) {
-	if serial == "" || remotePort < 1 || w.runADB == nil {
+// A device can reconnect or another ADB client can replace a reverse between
+// polls. The ephemeral bridge port is part of the identity of our mapping.
+func (w *usbWatcher) ownsMapping(ctx context.Context, serial string, remotePort, localPort int) bool {
+	if !validSerial(serial) || remotePort < 1 || localPort < 1 || w.runADB == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := w.runADB(ctx, "-s", serial, "reverse", "--list")
+	if err != nil {
+		return false
+	}
+	remote, local := "tcp:"+strconv.Itoa(remotePort), "tcp:"+strconv.Itoa(localPort)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[1] == remote && fields[2] == local {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *usbWatcher) removeMapping(ctx context.Context, serial string, remotePort, localPort int) {
+	if !w.ownsMapping(ctx, serial, remotePort, localPort) {
 		return
 	}
 	args, err := AdbReverseRemoveArgs(serial, remotePort)
@@ -350,25 +390,25 @@ func (w *usbWatcher) reconcile(ctx context.Context) {
 		defer cb()
 	}
 	if !w.adbAvailable || w.runADB == nil {
-		w.clearMapping(ctx, nil, tetherStrs, "adb_missing")
+		w.clearMapping(nil, tetherStrs, "adb_missing")
 		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	out, err := w.runADB(dctx, "devices")
 	cancel()
 	if err != nil {
-		w.clearMapping(ctx, nil, tetherStrs, "adb_error")
+		w.clearMapping(nil, tetherStrs, "adb_error")
 		return
 	}
 	devs := ParseAdbDevices(string(out))
 	plan := SelectUsbTransport(devs, w.preferredSerial, tethers)
 	if !plan.UseADB {
-		w.clearMapping(ctx, devs, tetherStrs, plan.Reason)
+		w.clearMapping(devs, tetherStrs, plan.Reason)
 		return
 	}
 	target := w.targetFn()
 	if target.addr == "" || target.remotePort < 1 || target.remotePort > 65535 {
-		w.clearMapping(ctx, devs, tetherStrs, "no_listener")
+		w.clearMapping(devs, tetherStrs, "no_listener")
 		return
 	}
 
@@ -380,7 +420,7 @@ func (w *usbWatcher) reconcile(ctx context.Context) {
 	if curBridge == nil || curBridge.target != target.addr {
 		newBridge, berr := startLoopbackBridge(target.addr)
 		if berr != nil {
-			w.clearMapping(ctx, devs, tetherStrs, "bridge_error")
+			w.clearMapping(devs, tetherStrs, "bridge_error")
 			return
 		}
 		if curBridge != nil {
@@ -392,42 +432,29 @@ func (w *usbWatcher) reconcile(ctx context.Context) {
 		w.mu.Unlock()
 	}
 	localPort := curBridge.port()
-	if oldSerial == plan.Serial && oldRemote == target.remotePort && oldLocal == localPort {
-		w.mu.Lock()
-		w.status = usbInfo{
-			Enabled:      true,
-			Active:       true,
-			ADBAvailable: true,
-			Serial:       plan.Serial,
-			RemotePort:   target.remotePort,
-			Reason:       plan.Reason,
-			Devices:      devs,
-			TetherAddrs:  tetherStrs,
+	same := oldSerial == plan.Serial && oldRemote == target.remotePort && oldLocal == localPort
+	if !same || !w.ownsMapping(ctx, oldSerial, oldRemote, oldLocal) {
+		if !same {
+			w.removeMapping(ctx, oldSerial, oldRemote, oldLocal)
 		}
-		w.mu.Unlock()
-		return
+		args, err := AdbReverseArgs(plan.Serial, localPort, target.remotePort)
+		if err != nil {
+			w.clearMapping(devs, tetherStrs, "invalid_args")
+			return
+		}
+		rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err = w.runADB(rctx, args...)
+		rcancel()
+		if err != nil {
+			w.clearMapping(devs, tetherStrs, "reverse_failed")
+			return
+		}
+		log.Printf("USB ADB tunnel active: %s tcp:%d -> %s (via 127.0.0.1:%d)", plan.Serial, target.remotePort, target.addr, localPort)
 	}
-	if oldSerial != "" && oldRemote > 0 {
-		w.removeMapping(ctx, oldSerial, oldRemote)
-	}
-	args, err := AdbReverseArgs(plan.Serial, localPort, target.remotePort)
-	if err != nil {
-		w.clearMapping(ctx, devs, tetherStrs, "invalid_args")
-		return
-	}
-	rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err = w.runADB(rctx, args...)
-	rcancel()
-	if err != nil {
-		w.clearMapping(ctx, devs, tetherStrs, "reverse_failed")
-		return
-	}
-	log.Printf("USB ADB tunnel active: %s tcp:%d -> %s (via 127.0.0.1:%d)", plan.Serial, target.remotePort, target.addr, localPort)
 	w.mu.Lock()
 	w.mappedSerial = plan.Serial
 	w.mappedRemote = target.remotePort
 	w.mappedLocal = localPort
-	w.hasActiveTerm = true
 	w.status = usbInfo{
 		Enabled:      true,
 		Active:       true,
@@ -441,15 +468,14 @@ func (w *usbWatcher) reconcile(ctx context.Context) {
 	w.mu.Unlock()
 }
 
-func (w *usbWatcher) clearMapping(ctx context.Context, devs []adbDevice, tetherStrs []string, reason string) {
+func (w *usbWatcher) clearMapping(devs []adbDevice, tetherStrs []string, reason string) {
 	w.mu.Lock()
-	oldSerial, oldRemote := w.mappedSerial, w.mappedRemote
+	oldSerial, oldRemote, oldLocal := w.mappedSerial, w.mappedRemote, w.mappedLocal
 	oldBridge := w.bridge
 	w.mappedSerial = ""
 	w.mappedRemote = 0
 	w.mappedLocal = 0
 	w.bridge = nil
-	w.hasActiveTerm = false
 	w.mu.Unlock()
 	// Close the loopback splice before marking Active=false so in-flight USB
 	// sockets disconnect cleanly instead of receiving a spurious HTTP 403.
@@ -457,7 +483,7 @@ func (w *usbWatcher) clearMapping(ctx context.Context, devs []adbDevice, tetherS
 		oldBridge.close()
 	}
 	if oldSerial != "" && oldRemote > 0 {
-		w.removeMapping(ctx, oldSerial, oldRemote)
+		w.removeMapping(context.Background(), oldSerial, oldRemote, oldLocal)
 	}
 	w.mu.Lock()
 	w.status = usbInfo{
@@ -480,21 +506,7 @@ func (w *usbWatcher) close() {
 			w.cancel()
 		}
 		<-w.done
-		w.mu.Lock()
-		oldSerial, oldRemote := w.mappedSerial, w.mappedRemote
-		oldBridge := w.bridge
-		w.mappedSerial = ""
-		w.mappedRemote = 0
-		w.mappedLocal = 0
-		w.bridge = nil
-		w.status.Active = false
-		w.mu.Unlock()
-		if oldSerial != "" && oldRemote > 0 {
-			w.removeMapping(context.Background(), oldSerial, oldRemote)
-		}
-		if oldBridge != nil {
-			oldBridge.close()
-		}
+		w.clearMapping(nil, nil, "disabled")
 	})
 }
 
@@ -511,6 +523,8 @@ func (s *relay) usbTarget() usbTarget {
 }
 
 func (s *relay) initializeUSB(ctx context.Context, opts usbOptions) {
+	s.usb.lifecycle.Lock()
+	defer s.usb.lifecycle.Unlock()
 	cfg := loadUSBConfig(s.configPath)
 	enabled := cfg.Enabled
 	serial := cfg.Serial
@@ -556,6 +570,7 @@ func (s *relay) usbInfo() usbInfo {
 	s.usb.mu.Unlock()
 	if w != nil {
 		info := w.snapshot()
+		info.SelectedSerial = serial
 		info.Enabled = enabled
 		info.Locked = locked
 		if info.Serial == "" && serial != "" {
@@ -571,13 +586,14 @@ func (s *relay) usbInfo() usbInfo {
 	}
 	slices.Sort(tetherStrs)
 	return usbInfo{
-		Enabled:      enabled,
-		Active:       false,
-		Locked:       locked,
-		ADBAvailable: err == nil,
-		Serial:       serial,
-		Reason:       "disabled",
-		TetherAddrs:  tetherStrs,
+		Enabled:        enabled,
+		Active:         false,
+		Locked:         locked,
+		ADBAvailable:   err == nil,
+		Serial:         serial,
+		SelectedSerial: serial,
+		Reason:         "disabled",
+		TetherAddrs:    tetherStrs,
 	}
 }
 
@@ -627,6 +643,8 @@ func (s *relay) refreshUSB() {
 }
 
 func (s *relay) closeUSB() {
+	s.usb.lifecycle.Lock()
+	defer s.usb.lifecycle.Unlock()
 	s.usb.mu.Lock()
 	w := s.usb.watcher
 	s.usb.watcher = nil
@@ -637,6 +655,8 @@ func (s *relay) closeUSB() {
 }
 
 func (s *relay) changeUSB(w http.ResponseWriter, r *http.Request) {
+	s.usb.lifecycle.Lock()
+	defer s.usb.lifecycle.Unlock()
 	if !s.pairingCurrent() {
 		http.Error(w, "pairing unavailable", http.StatusServiceUnavailable)
 		return

@@ -59,7 +59,7 @@ func AdbReverseArgs(serial string, localPort, remotePort int) ([]string, error) 
 		return nil, errors.New("port out of range")
 	}
 	return []string{
-		"-s", serial, "reverse",
+		"-s", serial, "reverse", "--no-rebind",
 		fmt.Sprintf("tcp:%d", remotePort),
 		fmt.Sprintf("tcp:%d", localPort),
 	}, nil
@@ -106,6 +106,7 @@ func SelectUsbTransport(devices []adbDevice, preferredSerial string, tetherAddrs
 				return usbPlan{UseADB: true, Serial: d.Serial, TetherAddrs: tetherAddrs, Reason: "preferred_device"}
 			}
 		}
+		return usbPlan{TetherAddrs: tetherAddrs, Reason: "selected_unavailable"}
 	}
 	if len(ready) == 1 {
 		return usbPlan{UseADB: true, Serial: ready[0].Serial, TetherAddrs: tetherAddrs, Reason: "single_device"}

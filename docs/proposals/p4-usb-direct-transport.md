@@ -16,7 +16,7 @@ During Camera Pro filming, congested apartment Wi-Fi, or desktop desk-docked pla
 ## 3. Architecture, Wire & API Contracts
 
 ### Transport preference order (when already paired)
-1. `USB_LOOPBACK` — `https://127.0.0.1:<port>` (or `http://` only if pairing itself is HTTP) when active tunnel confirmed.
+1. `USB_LOOPBACK` — `https://127.0.0.1:<port>` after a successful pinned HTTPS status check. Automatic USB probing skips HTTP and unpinned pairings.
 2. `LAN_MDNS` — endpoint resolved by **P1** matching saved `cert_fp`.
 3. `LAN_SAVED` — last saved LAN address.
 4. `TAILSCALE` — `.ts.net` or `100.64.0.0/10` address.
@@ -42,15 +42,16 @@ During Camera Pro filming, congested apartment Wi-Fi, or desktop desk-docked pla
 1. **Go relay USB watcher (`native/usb_watcher.go`, commit `a6b7083`):**
    - Disabled by default; opt-in via `-usb` / `IFRUIT_USB=1`, optional `-usb-serial` / `IFRUIT_USB_SERIAL`, or desktop setup toggle **USB mode (ADB)** (`<details id="usb-transport">` in `native/assets/desktop.html`).
    - Polls `adb devices` every 5 s while enabled, exposes `usb` status on `GET /network`, persists opt-in state across restarts (`.usb`), and exposes CSRF-protected `POST /usb`.
-   - Because `mobile_port.go` binds Android HTTPS to the LAN IP rather than loopback, `usbWatcher` opens an ephemeral local TCP splice (`127.0.0.1:0` → `<lan-ip>:<port>`) and passes that ephemeral port to `adb reverse tcp:<androidPort> tcp:<localPort>`.
-   - Runs `adb reverse --remove tcp:<port>` on toggle-off, disconnect, and relay exit.
+   - Because `mobile_port.go` binds Android HTTPS to the LAN IP rather than loopback, `usbWatcher` opens an ephemeral local TCP splice (`127.0.0.1:0` → `<lan-ip>:<port>`) and passes that ephemeral port to `adb reverse --no-rebind tcp:<androidPort> tcp:<localPort>`.
+   - Uses `adb reverse --no-rebind` and checks both ports in `adb reverse --list` before removing a mapping. The watcher restores missing tunnels, closes connected streams on shutdown, and leaves replacement tunnels alone.
+   - Selecting a specific phone waits for that phone to return. Choose **Automatic** to use the only authorized phone again.
 2. **TLS SAN check (`native/tls.go`):**
    - Verified generated `lan_https` leaf certs already include `127.0.0.1` in `IPAddresses` SANs (`TestTLSCertIncludesLoopbackSAN`).
 3. **Android failover integration (`HttpWire.java`, `UsbEndpoint.java`, `Config.java`, `ShareLink.java`, `MainActivity.java`, commit `ae73acc`):**
    - `Config.java` adds `usb_transport` (default `true`, toggleable via `chkUsbTransport`).
    - `HttpWire.java` supports `Pin.usbOrigin` / `setUsbAlias` / `beginUsbProbe` / `endUsbProbe` and `Endpoint.isLoopback()` so pinned cert verification stays strict over `https://127.0.0.1:<port>`.
    - `MainActivity.java` runs a fast 400 ms USB loopback probe, prefixes stats with `"USB · "`, and falls back to Wi-Fi via `failoverFromUsb()` without re-pairing.
-   - `ShareLink.java` skips UDP probing when `endpoint.isLoopback()` because `adb reverse` tunnels TCP only.
+   - `ShareLink.java` checks for a pinned USB tunnel at share startup and uses TCP over ADB. If no tunnel is available it uses the saved endpoint. Unplugging during screen sharing ends that share. Start a new share to use Wi-Fi.
 4. **Live-hardware fixes (Step D3):**
    - **`native/android.go` (`allowedHost`):** Allows `Host: 127.0.0.1:<port>` on the Android HTTPS listener **only** while `a.parent.usbActive()` is true (still requiring TLS, empty `Origin`, pinned cert, and auth).
    - **`native/usb_watcher.go` (`clearMapping` + `usbActive`) & `MainActivity.java` (`failoverFromUsb`):** Reordered `clearMapping` to close `oldBridge` before clearing `Active` (avoiding spurious HTTP `403` during teardown), and wired `failoverFromUsb()` on USB HTTP `403` as well as `consecutivePollFailures >= 2`.
@@ -69,4 +70,4 @@ During Camera Pro filming, congested apartment Wi-Fi, or desktop desk-docked pla
 
 ## 7. Non-Goals & Rollback
 - **Non-goals:** Bundling `adb` binaries inside the mod package, auto-enabling USB debugging, or using root/kernel drivers (macOS RNDIS).
-- **Rollback:** Disable **USB mode** in desktop setup or unplug USB; clients immediately use normal LAN/mDNS/Tailscale paths.
+- **Rollback:** Disable **USB mode** in desktop setup or unplug USB to reconnect the viewer to the saved endpoint. Restart an interrupted screen share.

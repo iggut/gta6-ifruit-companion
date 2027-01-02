@@ -34,6 +34,9 @@ func TestParseAdbDevicesAndSelect(t *testing.T) {
 	}
 
 	multi := []adbDevice{{Serial: "A", State: "device"}, {Serial: "B", State: "device"}}
+	if p := SelectUsbTransport(multi[:1], "B", nil); p.UseADB || p.Reason != "selected_unavailable" {
+		t.Fatalf("must wait for selected device B, got %+v", p)
+	}
 	if p := SelectUsbTransport(multi, "", nil); p.UseADB || p.Reason != "multiple_devices" {
 		t.Fatalf("expected ambiguity refusal, got %+v", p)
 	}
@@ -50,7 +53,7 @@ func TestAdbReverseArgsAndTetherInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"-s", "R5CW123456", "reverse", "tcp:9768", "tcp:9768"}
+	want := []string{"-s", "R5CW123456", "reverse", "--no-rebind", "tcp:9768", "tcp:9768"}
 	if !slices.Equal(args, want) {
 		t.Fatalf("got %v, want %v", args, want)
 	}
@@ -119,6 +122,7 @@ func TestUSBWatcherLifecycleAndPortChange(t *testing.T) {
 	adbOut := "List of devices attached\nSER1\tdevice\n"
 	var cmds []string
 	var lastLocalPort int
+	var mapping string
 	runner := func(_ context.Context, args ...string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -126,9 +130,16 @@ func TestUSBWatcherLifecycleAndPortChange(t *testing.T) {
 		if len(args) == 1 && args[0] == "devices" {
 			return []byte(adbOut), nil
 		}
-		if len(args) == 5 && args[2] == "reverse" && strings.HasPrefix(args[4], "tcp:") {
-			p, _ := strconv.Atoi(strings.TrimPrefix(args[4], "tcp:"))
-			lastLocalPort = p
+		switch {
+		case len(args) == 4 && args[3] == "--list":
+			return []byte(mapping), nil
+		case len(args) == 5 && args[3] == "--remove":
+			mapping = ""
+		case len(args) == 6 && args[3] == "--no-rebind":
+			mapping = "UsbFfs " + args[4] + " " + args[5] + "\r\n"
+			lastLocalPort, _ = strconv.Atoi(strings.TrimPrefix(args[5], "tcp:"))
+		default:
+			t.Errorf("unexpected ADB command: %v", args)
 		}
 		return nil, nil
 	}
@@ -215,7 +226,7 @@ func TestUSBWatcherLifecycleAndPortChange(t *testing.T) {
 		if strings.Contains(c, "kill-server") {
 			t.Fatalf("must never invoke adb kill-server: %s", c)
 		}
-		if strings.Contains(c, "-s SER1 reverse tcp:53317 tcp:") {
+		if strings.Contains(c, "-s SER1 reverse --no-rebind tcp:53317 tcp:") {
 			sawAdd53317 = true
 		}
 		if c == "-s SER1 reverse --remove tcp:53317" {
@@ -231,6 +242,8 @@ func TestUSBWatcherLifecycleAndPortChange(t *testing.T) {
 }
 
 func TestUSBAdminEndpointCSRFAndPersistence(t *testing.T) {
+	// This test toggles a real watcher. Never touch a developer's ADB server.
+	t.Setenv("PATH", t.TempDir())
 	cfgPath := filepath.Join(t.TempDir(), "companion.json")
 	if err := os.WriteFile(cfgPath, []byte(`{"token":"0123456789abcdef","pin":"123456"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -322,5 +335,77 @@ func TestUSBTetherChangeNotifiesAndAdvertisesInAvailableIPs(t *testing.T) {
 	snap := w.snapshot()
 	if snap.Reason != "tether_only" || len(snap.TetherAddrs) != 1 || snap.TetherAddrs[0] != "192.168.42.10" {
 		t.Fatalf("unexpected tether-only snapshot: %+v", snap)
+	}
+}
+
+func TestBridgeCloseDisconnectsOpenStream(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	bridge, err := startLoopbackBridge(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	client, err := net.DialTimeout("tcp4", bridge.ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ln.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second))
+	host, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	bridge.close()
+	for _, c := range []net.Conn{client, host} {
+		c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("expected closed USB stream, got %v", err)
+		}
+	}
+}
+
+func TestUSBWatcherDoesNotRemoveReplacedTunnel(t *testing.T) {
+	var mapping string
+	runner := func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case args[0] == "devices":
+			return []byte("SER1\tdevice\n"), nil
+		case args[3] == "--list":
+			return []byte(mapping), nil
+		case args[3] == "--remove":
+			t.Error("removed another program's tunnel")
+		case args[3] == "--no-rebind":
+			if mapping != "" {
+				return nil, io.ErrClosedPipe
+			}
+			mapping = "UsbFfs " + args[4] + " " + args[5] + "\n"
+		default:
+			t.Errorf("unsafe reverse command: %v", args)
+		}
+		return nil, nil
+	}
+	w := newUSBWatcher(func() usbTarget { return usbTarget{"127.0.0.1:9768", 9768} }, "", "", runner)
+	w.tetherFn = nil
+	ctx := context.Background()
+	defer w.clearMapping(nil, nil, "disabled")
+	w.reconcile(ctx)
+	if !w.snapshot().Active {
+		t.Fatal("expected initial mapping")
+	}
+	// A brief unplug can drop the mapping between two device polls.
+	mapping = ""
+	w.reconcile(ctx)
+	if mapping == "" || !w.snapshot().Active {
+		t.Error("missing tunnel not restored")
+	}
+	mapping = "UsbFfs tcp:9768 tcp:1\n"
+	w.reconcile(ctx)
+	if w.snapshot().Active {
+		t.Error("claimed a replacement mapping")
 	}
 }
