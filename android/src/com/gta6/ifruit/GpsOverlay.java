@@ -57,6 +57,7 @@ final class GpsOverlay {
     private final CockpitView cockpitPane;
     private final ImageButton gpsMic;
     private final NavigationSheet sheet;
+    private final LiveGpsSplit split;
     private final android.widget.ImageButton followButton;
     private CompanionClient pairedClient;
     private long radioFetchedAt;
@@ -90,6 +91,7 @@ final class GpsOverlay {
     private float morphCorner;
     private ValueAnimator morphAnim;
     private boolean open, closing, liveMode, controlsOpen, reverseSharing;
+    private boolean offeredWideMap;
     private boolean hasInteractiveGps;
     private View lastSourcePill;
     private AlertDialog alert;
@@ -175,6 +177,10 @@ final class GpsOverlay {
         livePill = root.findViewById(R.id.liveNavPill);
         livePillText = root.findViewById(R.id.liveNavText);
         sheet = root.findViewById(R.id.gpsSheet);
+        split = new LiveGpsSplit(root, sheet);
+        root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) updatePillVisibility();
+        });
         gpsRoot = sheet.findViewById(R.id.gpsRoot);
         cockpitPane = sheet.findViewById(R.id.cockpitPane);
         gpsMic = sheet.findViewById(R.id.gpsMic);
@@ -299,6 +305,8 @@ final class GpsOverlay {
         return open && floatingCockpit && cockpitPane.hasAlert();
     }
 
+    boolean isSplit() { return split.isActive(); }
+
     void updateAlerts(StoryCallController.Snapshot story, PhonePrompt prompt) {
         storySnap = story;
         activePrompt = prompt;
@@ -332,7 +340,11 @@ final class GpsOverlay {
         int heightPx = gpsRoot.getHeight() > 0 ? gpsRoot.getHeight() : dm.heightPixels;
         int widthDp = Math.round(widthPx / dm.density);
         int heightDp = Math.round(heightPx / dm.density);
-        int controlsDp = CockpitLayout.controlsWidthDp(Config.cockpitSplitEnabled(context), widthDp, heightDp);
+        boolean cockpitEnabled = Config.cockpitSplitEnabled(context);
+        boolean stacked = split.isActive() && widthDp < 560;
+        int controlsDp = split.isActive() && cockpitEnabled
+                ? Math.min(240, Math.max(172, widthDp / 2))
+                : CockpitLayout.controlsWidthDp(cockpitEnabled, widthDp, heightDp);
         int controlsWidth = Math.round(controlsDp * dm.density);
         floatingCockpit = controlsWidth > 0;
 
@@ -344,7 +356,7 @@ final class GpsOverlay {
         boolean voiceEnabled = Config.voiceCommandsEnabled(context);
         cockpitPane.setVisibility(floatingCockpit ? View.VISIBLE : View.GONE);
         cockpitPane.updateControls(voiceEnabled);
-        places.reserveCockpitSpace(controlsWidth);
+        places.reserveCockpitSpace(controlsWidth, stacked);
         places.setMicVisible(voiceEnabled && !floatingCockpit);
 
         if (open && floatingCockpit && pairedClient != null) {
@@ -540,15 +552,31 @@ final class GpsOverlay {
             }
         }
         if (livePill != null) {
-            boolean standbyGone = standbyRoot == null || standbyRoot.getVisibility() != View.VISIBLE;
-            phoneScreen.frameRect(frameTmp);
-            boolean frameReady = !frameTmp.isEmpty() && frameTmp.width() >= 80 * density;
-            boolean showLive = hasInteractiveGps && liveMode && standbyGone
-                    && frameReady && !controlsOpen && !reverseSharing && !open;
+            boolean live = canShowLiveMap();
+            boolean wide = live && split.available();
+            boolean showLive = live && !controlsOpen && !open;
             livePill.setVisibility(showLive ? View.VISIBLE : View.GONE);
             if (showLive) positionLivePill();
+            if (!wide) {
+                offeredWideMap = false;
+                if (split.isActive()) closeImmediate();
+            } else if (split.isActive()) {
+                split.setActive(true);
+            } else if (!controlsOpen && !offeredWideMap && !closing) {
+                offeredWideMap = true;
+                if (open) showInSplit();
+                else openFrom(livePill);
+            }
         }
         syncPreview();
+    }
+
+    private boolean canShowLiveMap() {
+        if (!hasInteractiveGps || !liveMode || reverseSharing
+                || standbyRoot != null && standbyRoot.getVisibility() == View.VISIBLE
+                || sessionSocket == null || !sessionSocket.isOpen()) return false;
+        phoneScreen.frameRect(frameTmp);
+        return frameTmp.width() >= 80 * density;
     }
 
     void positionLivePill() {
@@ -745,14 +773,37 @@ final class GpsOverlay {
         lost();
         computeTargetRect(targetRect);
         sheet.setVisibility(View.VISIBLE);
-        applyCockpitLayout();
-        drawExpansion(0);
-        animateMorph(false);
+        if (canShowLiveMap() && split.available()) {
+            offeredWideMap = true;
+            showInSplit();
+        } else {
+            applyCockpitLayout();
+            drawExpansion(0);
+            animateMorph(false);
+        }
         poll.run();
+    }
+
+    private void showInSplit() {
+        if (morphAnim != null) {
+            morphAnim.cancel();
+            morphAnim = null;
+        }
+        drawExpansion(1);
+        morphRect.setEmpty();
+        sheet.invalidateOutline();
+        sheet.blockInput(false);
+        sheet.setEdgeReturn(false);
+        phoneScreen.setImportantForAccessibility(savedStreamA11y);
+        split.setActive(true);
     }
 
     void closeAnimated() {
         if (!open || closing) return;
+        if (split.isActive()) {
+            closeImmediate();
+            return;
+        }
         closing = true;
         if (onVoiceStop != null) onVoiceStop.run();
         if (lastSourcePill != null && lastSourcePill.isShown()) captureRect(lastSourcePill, sourceRect);
@@ -831,6 +882,8 @@ final class GpsOverlay {
             map = null;
         }
         sheet.setVisibility(View.GONE);
+        split.setActive(false);
+        sheet.setEdgeReturn(true);
         morphRect.setEmpty();
         sheet.invalidateOutline();
         if (standbyRoot != null) standbyRoot.setImportantForAccessibility(savedStandbyA11y);

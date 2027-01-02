@@ -2,9 +2,32 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Full"
     android:background="@color/fruitBackdrop">
 
-    <com.gta6.ifruit.PhoneScreen android:id="@+id/stream" style="@style/Full"
-        android:contentDescription="iFruit live screen"/>
-    <com.gta6.ifruit.TouchOverlayView android:id="@+id/touchOverlay" style="@style/Full"/>
+    <FrameLayout android:id="@+id/livePhonePane" style="@style/Full">
+        <com.gta6.ifruit.PhoneScreen android:id="@+id/stream" style="@style/Full"
+            android:contentDescription="iFruit live screen"/>
+        <com.gta6.ifruit.TouchOverlayView android:id="@+id/touchOverlay" style="@style/Full"/>
+        <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
+            android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
+            android:contentDescription="Phone controls" android:tooltipText="Phone controls" android:visibility="gone">
+            <LinearLayout android:id="@+id/previewHint" android:layout_width="wrap_content"
+                android:layout_height="28dp" android:layout_gravity="top|center_horizontal"
+                android:paddingHorizontal="10dp" android:gravity="center" android:background="@drawable/notice"
+                android:visibility="gone" android:importantForAccessibility="noHideDescendants">
+                <ImageView android:id="@+id/previewThumb" android:layout_width="40dp" android:layout_height="24dp"/>
+                <TextView style="@style/Label" android:text="Preview" android:textSize="13sp"
+                    android:layout_marginStart="6dp" android:maxLines="1"/>
+            </LinearLayout>
+            <TextView android:id="@+id/liveCompact" style="@style/Label"
+                android:layout_width="match_parent" android:layout_height="match_parent"
+                android:layout_marginBottom="16dp" android:background="@drawable/notice"
+                android:paddingHorizontal="9dp" android:gravity="center" android:includeFontPadding="false"
+                android:fontFamily="sans-serif-medium" android:textSize="11sp" android:maxLines="2"
+                android:ellipsize="end" android:visibility="gone" android:saveEnabled="false"/>
+            <View android:layout_width="112dp" android:layout_height="5dp" android:elevation="3dp"
+                android:layout_gravity="center_horizontal|bottom" android:layout_marginBottom="10dp"
+                android:background="@drawable/handle"/>
+        </FrameLayout>
+    </FrameLayout>
 
     <!-- Waiting for the game or intentionally asleep. No game inputs pass through. -->
     <FrameLayout android:id="@+id/standby" style="@style/Full" android:clickable="true">
@@ -195,33 +218,21 @@
             android:saveEnabled="false"/>
     </LinearLayout>
 
+
+    <ImageButton android:id="@+id/liveGpsDivider" android:layout_width="40dp"
+        android:layout_height="match_parent" android:layout_gravity="top|left"
+        android:background="@color/fruitBackdrop" android:src="@drawable/gps_ic_swap"
+        android:scaleType="center" android:contentDescription="Swap iFruit and map. Drag to resize."
+        android:clickable="true" android:focusable="true" android:visibility="gone"
+        android:elevation="13dp"/>
+
     <com.gta6.ifruit.NavigationSheet android:id="@+id/gpsSheet" style="@style/Full"
         android:visibility="gone" android:clickable="true" android:focusable="true"
         android:elevation="12dp" android:saveEnabled="false">
         <include layout="@layout/gps"/>
     </com.gta6.ifruit.NavigationSheet>
 
-    <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
-        android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
-        android:contentDescription="Phone controls" android:tooltipText="Phone controls" android:visibility="gone">
-        <LinearLayout android:id="@+id/previewHint" android:layout_width="wrap_content"
-            android:layout_height="28dp" android:layout_gravity="top|center_horizontal"
-            android:paddingHorizontal="10dp" android:gravity="center" android:background="@drawable/notice"
-            android:visibility="gone" android:importantForAccessibility="noHideDescendants">
-            <ImageView android:id="@+id/previewThumb" android:layout_width="40dp" android:layout_height="24dp"/>
-            <TextView style="@style/Label" android:text="Preview" android:textSize="13sp"
-                android:layout_marginStart="6dp" android:maxLines="1"/>
-        </LinearLayout>
-        <TextView android:id="@+id/liveCompact" style="@style/Label"
-            android:layout_width="match_parent" android:layout_height="match_parent"
-            android:layout_marginBottom="16dp" android:background="@drawable/notice"
-            android:paddingHorizontal="9dp" android:gravity="center" android:includeFontPadding="false"
-            android:fontFamily="sans-serif-medium" android:textSize="11sp" android:maxLines="2"
-            android:ellipsize="end" android:visibility="gone" android:saveEnabled="false"/>
-        <View android:layout_width="112dp" android:layout_height="5dp" android:elevation="3dp"
-            android:layout_gravity="center_horizontal|bottom" android:layout_marginBottom="10dp"
-            android:background="@drawable/handle"/>
-    </FrameLayout>
+
 
     <FrameLayout android:id="@+id/controls" style="@style/Full" android:visibility="gone"
         android:background="#66050510" android:clickable="true">

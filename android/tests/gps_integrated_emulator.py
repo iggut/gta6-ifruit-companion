@@ -36,76 +36,106 @@ def bounds_of(view):
     return tuple(map(int, re.findall(r'-?\d+', view.get('bounds'))))
 
 
+def verify_split_controls(f, label, expected_width=None, edge_gap=None):
+    ui = {}
+    def ready():
+        nonlocal ui
+        ui = views()
+        return all(key in ui for key in ('liveGpsDivider', 'livePhonePane', 'stream',
+                                         'gpsMap', 'cockpitExpand')) and ui['gpsMap'].get('enabled') == 'true'
+    try:
+        wait_for(ready, timeout=15)
+    except AssertionError as error:
+        capture('gps-split-not-ready-' + label)
+        relevant = {key: (ui[key].get('bounds'), ui[key].get('enabled'))
+                    for key in ('liveGpsDivider', 'livePhonePane', 'gpsMap', 'cockpitExpand')
+                    if key in ui}
+        raise AssertionError(f'{label} split did not become ready: {relevant}') from error
+    phone = bounds_of(ui['livePhonePane'])
+    divider = bounds_of(ui['liveGpsDivider'])
+    canvas = bounds_of(ui['gpsCanvas'])
+    assert bounds_of(ui['stream']) == phone
+    assert phone[2] == divider[0] and divider[2] == canvas[0], (phone, divider, canvas)
+    if expected_width is not None:
+        assert canvas[2] - phone[0] == expected_width, (phone, canvas)
+
+    def edges():
+        result = views()
+        cockpit = bounds_of(result['cockpitPane'])
+        rail = bounds_of(result['gpsMap'])
+        map_bounds = bounds_of(result['gpsCanvas'])
+        assert map_bounds[2] > rail[2] and cockpit[2] < rail[0], (cockpit, rail, map_bounds)
+        if edge_gap is not None:
+            assert map_bounds[2] - rail[2] == edge_gap, (rail, map_bounds, edge_gap)
+        return result
+
+    edges()
+    x, y = (divider[0] + divider[2]) // 2, (divider[1] + divider[3]) // 2
+    divider_width = divider[2] - divider[0]
+    delta = -divider_width if phone[2] - phone[0] > 5 * divider_width else divider_width
+    shell('input', 'swipe', x, y, x + delta, y, 500)
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[2] != phone[2])
+    tap(views()['liveGpsDivider'])
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[0] > phone[0])
+    swapped = edges()
+    assert bounds_of(swapped['gpsCanvas'])[0] == phone[0]
+    assert bounds_of(swapped['stream']) == bounds_of(swapped['livePhonePane'])
+    capture('gps-split-swapped-' + label)
+    tap(swapped['liveGpsDivider'])
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == phone[0])
+
+    ui = edges()
+    scale = ui['gpsScale'].get('text')
+    tap(ui['gpsOut'])
+    wait_for(lambda: views()['gpsScale'].get('text') != scale)
+    tap(views()['gpsMap'])
+    wait_for(lambda: 'gpsFullMap' in views())
+    tap(views()['gpsFullMap'])
+    wait_for(lambda: 'gpsRecenter' in views())
+
+    compact = {}
+    def shows_compact_telemetry():
+        nonlocal compact
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+        compact = views()
+        item = compact.get('cockpitExpand')
+        summary = item.get('content-desc', '') if item is not None else ''
+        return '54 km/h' in summary and 'Full map' in summary
+    wait_for(shows_compact_telemetry)
+    cockpit = bounds_of(compact['cockpitPane'])
+    guidance = bounds_of(compact['gpsGuidance'])
+    assert cockpit[3] - cockpit[1] <= guidance[3] - guidance[1]
+    assert cockpit[0] >= guidance[2] or cockpit[1] >= guidance[3]
+    assert 'cockpitUnits' not in compact
+    capture('gps-split-compact-' + label)
+    tap(compact['cockpitExpand'])
+    wait_for(lambda: 'cockpitCollapse' in views())
+    expanded = views()
+    assert 'cockpitExpand' not in expanded and 'cockpitUnits' in expanded
+    assert bounds_of(expanded['cockpitPane'])[3] > cockpit[3]
+    capture('gps-split-expanded-' + label)
+    tap(expanded['cockpitCollapse'])
+    wait_for(lambda: 'cockpitExpand' in views())
+    assert bounds_of(views()['cockpitPane'])[3] == cockpit[3]
+    tap(views()['gpsRecenter'])
+    wait_for(lambda: 'gpsRecenter' not in views())
+    print(f'{label}: split resize and swap, zoom and layers, cockpit expand and collapse passed', flush=True)
+
+
 def verify_wide_controls(f):
     portrait = views()
     edge_gap = bounds_of(portrait['gpsCanvas'])[2] - bounds_of(portrait['gpsMap'])[2]
-    assert 'cockpitPane' not in portrait and edge_gap > 0
-
-    def sized(width, has_cockpit):
-        ui = views()
-        canvas = ui.get('gpsCanvas')
-        return (canvas is not None and bounds_of(canvas)[2] - bounds_of(canvas)[0] == width
-                and ('cockpitPane' in ui) == has_cockpit)
+    assert 'liveGpsDivider' not in portrait and edge_gap > 0
 
     for width, height, label in ((2400, 1040, 'landscape'), (2160, 2350, 'expanded')):
         shell('wm size', f'{width}x{height}')
-        wait_for(lambda: sized(width, True), timeout=15)
-        ui = views()
-        canvas_right = bounds_of(ui['gpsCanvas'])[2]
-        cockpit_left, _, cockpit_right, _ = bounds_of(ui['cockpitPane'])
-        rail_left, _, rail_right, _ = bounds_of(ui['gpsMap'])
-        assert canvas_right - rail_right == edge_gap, (canvas_right, rail_right, edge_gap)
-        assert cockpit_right < rail_left, (cockpit_right, rail_left)
-        assert bounds_of(ui['gpsGuidance'])[2] < cockpit_left
-        assert bounds_of(ui['gpsDock'])[2] < cockpit_left
-
-        scale = ui['gpsScale'].get('text')
-        tap(ui['gpsOut'])
-        wait_for(lambda: views()['gpsScale'].get('text') != scale)
-        tap(views()['gpsMap'])
-        wait_for(lambda: 'gpsFullMap' in views())
-        tap(views()['gpsFullMap'])
-        wait_for(lambda: 'gpsRecenter' in views())
-        tracking = bounds_of(views()['gpsRecenter'])
-        if label == 'landscape':
-            assert tracking[2] < cockpit_left, (tracking, cockpit_left)
-        else:
-            assert tracking[2] == rail_right, (tracking, rail_right)
-
-        # Publish a fresh telemetry sample after resizing and opening Full Map.
-        compact = {}
-        def shows_compact_telemetry():
-            nonlocal compact
-            push_json(f, dict(e.Fixture.status(f), t='status'))
-            compact = views()
-            item = compact.get('cockpitExpand')
-            summary = item.get('content-desc', '') if item is not None else ''
-            return '54 km/h' in summary and 'Full map' in summary
-        wait_for(shows_compact_telemetry)
-        _, cockpit_top, _, cockpit_bottom = bounds_of(compact['cockpitPane'])
-        _, guidance_top, _, guidance_bottom = bounds_of(compact['gpsGuidance'])
-        assert cockpit_top == guidance_top and cockpit_bottom <= guidance_bottom
-        assert 'cockpitUnits' not in compact
-        capture('gps-controls-' + label)
-
-        tap(compact['cockpitExpand'])
-        wait_for(lambda: 'cockpitCollapse' in views())
-        expanded = views()
-        assert 'cockpitExpand' not in expanded and 'cockpitUnits' in expanded
-        assert bounds_of(expanded['cockpitPane'])[3] > cockpit_bottom
-        capture('gps-cockpit-open-' + label)
-        tap(expanded['cockpitCollapse'])
-        wait_for(lambda: 'cockpitExpand' in views())
-        assert bounds_of(views()['cockpitPane'])[3] == cockpit_bottom
-
-        tap(views()['gpsRecenter'])
-        wait_for(lambda: 'gpsRecenter' not in views())
-
-    shell('wm size 1080x2520')
-    wait_for(lambda: sized(1080, False), timeout=15)
-    ui = views()
-    assert bounds_of(ui['gpsCanvas'])[2] - bounds_of(ui['gpsMap'])[2] == edge_gap
-    print('Zoom and layers stayed at the map edge in landscape, expanded and portrait layouts', flush=True)
+        wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == 0
+                 and bounds_of(views()['gpsCanvas'])[2] == width, timeout=15)
+        verify_split_controls(f, label, width, edge_gap)
+        # Return to the unlocked phone so the next wide layout must open GPS
+        # on its own, just like an unfold while the phone is already visible.
+        shell('wm size 1080x2520')
+        wait_for(lambda: 'liveNavPill' in views() and 'gpsCanvas' not in views(), timeout=15)
 
 
 def exercise(f, port, code, local, apk):
@@ -424,7 +454,6 @@ def exercise(f, port, code, local, apk):
         f.drive = dict(vehicle=True, vehicle_mps=15, distance=516, bearing=30)
         verify_wide_controls(f)
         f.drive = None
-        tap(views()['gpsDone'])
         wait_for(lambda: 'liveNavPill' in views(), timeout=8)
         # The live phone polls HTTP as well as receiving status pushes.
         # Keep both channels on the same route throughout the UI transition.

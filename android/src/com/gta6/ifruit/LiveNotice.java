@@ -32,6 +32,7 @@ final class LiveNotice {
         body = root.findViewById(R.id.liveBody);
         compact = root.findViewById(R.id.liveCompact);
         sheet.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> position());
+        ((View) screen.getParent()).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> position());
     }
 
     void clear() {
@@ -95,9 +96,12 @@ final class LiveNotice {
         WindowInsets insets = screen.getRootWindowInsets();
         DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
         int top = cutout == null ? 0 : cutout.getSafeInsetTop();
-        int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
-        int right = screen.getWidth() - (cutout == null ? 0 : cutout.getSafeInsetRight());
         boolean expanded = controls.getVisibility() == View.VISIBLE;
+        int paneLeft = expanded ? 0 : ((View) screen.getParent()).getLeft();
+        int paneRight = expanded ? controls.getWidth() : paneLeft + screen.getWidth();
+        int displayWidth = ((View) screen.getParent().getParent()).getWidth();
+        int left = Math.max(paneLeft, cutout == null ? 0 : cutout.getSafeInsetLeft());
+        int right = Math.min(paneRight, displayWidth - (cutout == null ? 0 : cutout.getSafeInsetRight()));
         // The sheet and all video targets stay fixed. With the sheet open
         // the dimmed area above it is available for a longer preview.
         int bottom = expanded ? sheet.getTop() - dp(6) : screen.topEdge();

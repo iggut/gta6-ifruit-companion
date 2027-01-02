@@ -18,7 +18,7 @@ public final class NavigationSheet extends FrameLayout {
     private final int slop;
     private final float edge;
     private float startX, startY;
-    private boolean tracking, dragging, blocked;
+    private boolean tracking, dragging, blocked, edgeReturn = true;
 
     public NavigationSheet(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -27,6 +27,11 @@ public final class NavigationSheet extends FrameLayout {
     }
 
     void onReturn(ReturnGesture gesture) { this.gesture = gesture; }
+
+    void setEdgeReturn(boolean enabled) {
+        edgeReturn = enabled;
+        tracking = dragging = false;
+    }
 
     void blockInput(boolean block) {
         blocked = block;
@@ -43,7 +48,7 @@ public final class NavigationSheet extends FrameLayout {
         if (action == MotionEvent.ACTION_DOWN) {
             startX = e.getX();
             startY = e.getY();
-            tracking = gesture != null && startX <= edge;
+            tracking = edgeReturn && gesture != null && startX <= edge;
             dragging = false;
         } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
             tracking = false;

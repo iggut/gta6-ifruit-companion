@@ -49,6 +49,7 @@ public final class CockpitView extends ScrollView {
     private final View compact, collapseButton;
     private final TextView compactSpeed, compactDetail;
     private boolean expanded, alertExpanded, voiceEnabled;
+    private int heightLimit;
 
     // Telemetry card
     private final LinearLayout telemetryCard;
@@ -309,6 +310,22 @@ public final class CockpitView extends ScrollView {
 
     void setCallbacks(Callbacks callbacks) {
         this.callbacks = callbacks;
+    }
+
+    void setHeightLimit(int pixels) {
+        if (heightLimit == pixels) return;
+        heightLimit = pixels;
+        requestLayout();
+    }
+
+    @Override protected void onMeasure(int width, int height) {
+        if (heightLimit > 0) {
+            int size = MeasureSpec.getSize(height);
+            int limit = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED
+                    ? heightLimit : Math.min(size, heightLimit);
+            height = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST);
+        }
+        super.onMeasure(width, height);
     }
 
     boolean hasAlert() { return alertVisible; }
