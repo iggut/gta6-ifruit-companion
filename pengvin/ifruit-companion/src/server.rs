@@ -3402,10 +3402,11 @@ impl Bridge {
     }
 
     pub(crate) fn picture_current(&self, route: u32) -> Option<bool> {
-        self.latest
-            .borrow()
-            .as_ref()
-            .map(|_| self.published_route.load(Ordering::Acquire) == route)
+        // An IFV1-only viewer can receive a frame without a JPEG ever being
+        // encoded. Both publishers stamp the route and retire together.
+        let has_jpeg = self.latest.borrow().is_some();
+        (has_jpeg || self.latest_ifv1.borrow().is_some())
+            .then(|| self.published_route.load(Ordering::Acquire) == route)
     }
 
     // The caller already holds commands. A page can share the previous
@@ -6934,6 +6935,32 @@ mod tests {
         bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]);
         let fresh = apply_camera_action(&bridge, "exit", None, Some(next)).unwrap();
         assert_eq!(fresh.0["queued"], 1);
+    }
+
+    #[test]
+    fn avc_only_frames_authorize_scoped_input_until_retired() {
+        use crate::forward_video::{FLAG_ANNEX_B, FLAG_KEYFRAME, ForwardCodec, Ifv1Header};
+
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        bridge.set_camera_mode(true, &latest);
+        let route = bridge.status_snapshot().route_id;
+        let _viewer = bridge.latest_ifv1.subscribe();
+        let payload = [0, 0, 0, 1, 0x65, 0x80];
+        let header = Ifv1Header {
+            flags: FLAG_ANNEX_B | FLAG_KEYFRAME,
+            codec: ForwardCodec::H264,
+            route_id: route,
+            pts_us: 42,
+            payload_len: payload.len() as u32,
+        };
+        assert!(bridge.camera_request(Some(route)).is_err());
+        assert!(bridge.publish_ifv1_if(header, &payload, || true));
+        assert!(bridge.latest.borrow().is_none());
+        assert!(bridge.camera_request(Some(route)).is_ok());
+        assert!(bridge.camera_request(Some(route + 1)).is_err());
+        bridge.clear_frames();
+        assert!(bridge.camera_request(Some(route)).is_err());
     }
 
     #[test]
