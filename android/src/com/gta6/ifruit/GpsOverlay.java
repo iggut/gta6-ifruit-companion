@@ -16,6 +16,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
+import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -23,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.PathInterpolator;
+import android.view.WindowInsets;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -55,6 +57,7 @@ final class GpsOverlay {
     private final CockpitView cockpitPane;
     private final ImageButton gpsMic;
     private final NavigationSheet sheet;
+    private final LiveGpsSplit split;
     private final android.widget.ImageButton followButton;
     private CompanionClient pairedClient;
     private long radioFetchedAt;
@@ -88,6 +91,7 @@ final class GpsOverlay {
     private float morphCorner;
     private ValueAnimator morphAnim;
     private boolean open, closing, liveMode, controlsOpen, reverseSharing;
+    private boolean offeredWideMap;
     private boolean hasInteractiveGps;
     private View lastSourcePill;
     private AlertDialog alert;
@@ -173,6 +177,10 @@ final class GpsOverlay {
         livePill = root.findViewById(R.id.liveNavPill);
         livePillText = root.findViewById(R.id.liveNavText);
         sheet = root.findViewById(R.id.gpsSheet);
+        split = new LiveGpsSplit(root, sheet);
+        root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) updatePillVisibility();
+        });
         gpsRoot = sheet.findViewById(R.id.gpsRoot);
         cockpitPane = sheet.findViewById(R.id.cockpitPane);
         gpsMic = sheet.findViewById(R.id.gpsMic);
@@ -224,10 +232,7 @@ final class GpsOverlay {
         preview = new GpsPreview(previewHost, tiles);
         previewHost.addView(preview);
         previewHost.setOnClickListener(this::openFrom);
-        icons = new GpsIcons(() -> {
-            if (map != null) map.invalidate();
-            places.refresh();
-        });
+        icons = new GpsIcons(context);
 
         sheet.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
@@ -300,6 +305,8 @@ final class GpsOverlay {
         return open && floatingCockpit && cockpitPane.hasAlert();
     }
 
+    boolean isSplit() { return split.isActive(); }
+
     void updateAlerts(StoryCallController.Snapshot story, PhonePrompt prompt) {
         storySnap = story;
         activePrompt = prompt;
@@ -329,11 +336,16 @@ final class GpsOverlay {
 
     void applyCockpitLayout() {
         android.util.DisplayMetrics dm = gpsRoot.getResources().getDisplayMetrics();
-        int widthPx = gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels;
+        int splitWidth = split.isActive() ? sheet.getLayoutParams().width : 0;
+        int widthPx = splitWidth > 0 ? splitWidth : (gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels);
         int heightPx = gpsRoot.getHeight() > 0 ? gpsRoot.getHeight() : dm.heightPixels;
         int widthDp = Math.round(widthPx / dm.density);
         int heightDp = Math.round(heightPx / dm.density);
-        int controlsDp = CockpitLayout.controlsWidthDp(Config.cockpitSplitEnabled(context), widthDp, heightDp);
+        boolean cockpitEnabled = Config.cockpitSplitEnabled(context);
+        boolean stacked = split.isActive() && widthDp < 560;
+        int controlsDp = split.isActive() && cockpitEnabled
+                ? Math.min(240, Math.max(172, widthDp / 2))
+                : CockpitLayout.controlsWidthDp(cockpitEnabled, widthDp, heightDp);
         int controlsWidth = Math.round(controlsDp * dm.density);
         floatingCockpit = controlsWidth > 0;
 
@@ -345,7 +357,7 @@ final class GpsOverlay {
         boolean voiceEnabled = Config.voiceCommandsEnabled(context);
         cockpitPane.setVisibility(floatingCockpit ? View.VISIBLE : View.GONE);
         cockpitPane.updateControls(voiceEnabled);
-        places.reserveCockpitSpace(controlsWidth);
+        places.reserveCockpitSpace(controlsWidth, stacked);
         places.setMicVisible(voiceEnabled && !floatingCockpit);
 
         if (open && floatingCockpit && pairedClient != null) {
@@ -468,7 +480,6 @@ final class GpsOverlay {
         }
         background.pair(connection);
         tiles.pair(connection);
-        icons.pair(connection);
     }
 
     void setUiState(boolean controlsOpen, boolean reverseSharing) {
@@ -523,13 +534,11 @@ final class GpsOverlay {
 
     void trim() {
         tiles.trim(open);
-        icons.trim(open);
     }
 
     void shutdown() {
         stop();
         tiles.shutdown();
-        icons.shutdown();
     }
 
     void updatePillVisibility() {
@@ -544,15 +553,32 @@ final class GpsOverlay {
             }
         }
         if (livePill != null) {
-            boolean standbyGone = standbyRoot == null || standbyRoot.getVisibility() != View.VISIBLE;
-            phoneScreen.frameRect(frameTmp);
-            boolean frameReady = !frameTmp.isEmpty() && frameTmp.width() >= 80 * density;
-            boolean showLive = hasInteractiveGps && liveMode && standbyGone
-                    && frameReady && !controlsOpen && !reverseSharing && !open;
+            boolean live = canShowLiveMap();
+            boolean wide = live && split.available();
+            boolean showLive = live && !controlsOpen && !open;
             livePill.setVisibility(showLive ? View.VISIBLE : View.GONE);
             if (showLive) positionLivePill();
+            if (!wide) {
+                offeredWideMap = false;
+                if (split.isActive()) closeImmediate();
+            } else if (split.isActive()) {
+                split.setActive(true);
+        applyCockpitLayout();
+            } else if (!controlsOpen && !offeredWideMap && !closing) {
+                offeredWideMap = true;
+                if (open) showInSplit();
+                else openFrom(livePill);
+            }
         }
         syncPreview();
+    }
+
+    private boolean canShowLiveMap() {
+        if (!hasInteractiveGps || !liveMode || reverseSharing
+                || standbyRoot != null && standbyRoot.getVisibility() == View.VISIBLE
+                || sessionSocket == null || !sessionSocket.isOpen()) return false;
+        phoneScreen.frameRect(frameTmp);
+        return frameTmp.width() >= 80 * density;
     }
 
     void positionLivePill() {
@@ -562,24 +588,24 @@ final class GpsOverlay {
             livePill.setVisibility(View.GONE);
             return;
         }
-        float maxW = Math.min(frameTmp.width() * 0.36f, 136f * density);
+        int maxW = Math.round(Math.min(frameTmp.width(), 136f * density));
         int pillH = Math.round(Math.max(26f * density, Math.min(32f * density, frameTmp.height() * 0.046f)));
-        ViewGroup.LayoutParams lp = livePill.getLayoutParams();
-        if (lp instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
-            flp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-            flp.height = pillH;
-            livePill.setLayoutParams(flp);
-        }
         livePill.setMinimumWidth(Math.round(58f * density));
         livePill.measure(
-                View.MeasureSpec.makeMeasureSpec(Math.round(maxW), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(pillH, View.MeasureSpec.EXACTLY));
-        int w = Math.min(livePill.getMeasuredWidth(), Math.round(maxW));
-        float cx = phoneScreen.getLeft() + frameTmp.centerX();
-        float cy = phoneScreen.getTop() + frameTmp.top + frameTmp.height() * 0.056f;
-        livePill.setX(cx - w / 2f);
-        livePill.setY(Math.max(0f, cy - pillH / 2f));
+        int w = livePill.getMeasuredWidth();
+        ViewGroup.LayoutParams lp = livePill.getLayoutParams();
+        if (lp.width != w || lp.height != pillH) {
+            lp.width = w;
+            lp.height = pillH;
+            livePill.setLayoutParams(lp);
+        }
+        int top = context.getResources().getDimensionPixelSize(R.dimen.phoneTopPadding);
+        WindowInsets insets = root.getRootWindowInsets();
+        DisplayCutout cutout = insets != null ? insets.getDisplayCutout() : null;
+        if (cutout != null) top = Math.max(top, cutout.getSafeInsetTop());
+        livePill.setY(top);
     }
 
     private void updatePillLabels(Handset.Drive current) {
@@ -749,14 +775,38 @@ final class GpsOverlay {
         lost();
         computeTargetRect(targetRect);
         sheet.setVisibility(View.VISIBLE);
-        applyCockpitLayout();
-        drawExpansion(0);
-        animateMorph(false);
+        if (canShowLiveMap() && split.available()) {
+            offeredWideMap = true;
+            showInSplit();
+        } else {
+            applyCockpitLayout();
+            drawExpansion(0);
+            animateMorph(false);
+        }
         poll.run();
+    }
+
+    private void showInSplit() {
+        if (morphAnim != null) {
+            morphAnim.cancel();
+            morphAnim = null;
+        }
+        drawExpansion(1);
+        morphRect.setEmpty();
+        sheet.invalidateOutline();
+        sheet.blockInput(false);
+        sheet.setEdgeReturn(false);
+        phoneScreen.setImportantForAccessibility(savedStreamA11y);
+        split.setActive(true);
+        applyCockpitLayout();
     }
 
     void closeAnimated() {
         if (!open || closing) return;
+        if (split.isActive()) {
+            closeImmediate();
+            return;
+        }
         closing = true;
         if (onVoiceStop != null) onVoiceStop.run();
         if (lastSourcePill != null && lastSourcePill.isShown()) captureRect(lastSourcePill, sourceRect);
@@ -835,6 +885,8 @@ final class GpsOverlay {
             map = null;
         }
         sheet.setVisibility(View.GONE);
+        split.setActive(false);
+        sheet.setEdgeReturn(true);
         morphRect.setEmpty();
         sheet.invalidateOutline();
         if (standbyRoot != null) standbyRoot.setImportantForAccessibility(savedStandbyA11y);
@@ -1157,7 +1209,7 @@ final class GpsOverlay {
         }
 
         @Override public Drawable icon(int pixels) {
-            return icons.createRowIcon(context, sprite, plateColor, glyphColor, shape, pixels);
+            return icons.createRowIcon(title, sprite, plateColor, glyphColor, shape, pixels);
         }
 
         @Override public String subtitle() {
@@ -1184,7 +1236,7 @@ final class GpsOverlay {
         places.reset();
     }
 
-    /** Renders real in-game map tiles + real BC7 POI sprites with smooth pan, pinch zoom, and long-press teleport. */
+    /** Renders in-game map tiles and local POI glyphs with pan, pinch zoom, and long-press teleport. */
     private final class MapView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final DashPathEffect dash = new DashPathEffect(new float[]{5 * density, 5 * density}, 0);
@@ -1559,7 +1611,6 @@ final class GpsOverlay {
             String origin = value.optString("origin", "");
             long mapRev = value.optLong("map_rev", 0);
             tiles.update(origin, value.optLong("tile_rev", mapRev), value.optBoolean("has_tiles", false));
-            icons.update(origin, mapRev);
             roads.update(value, world);
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");
@@ -1728,7 +1779,7 @@ final class GpsOverlay {
 
         private void drawLocalPlaces(Canvas c, float scale, float w, float h) {
             // Keep all labels and POIs upright at every heading.
-            // Draw real in-game POI icons sorted by layer, with exact plates and zoom visibility.
+            // Draw bundled original POI icons sorted by layer, with exact plates and zoom visibility.
             for (Place item : sortedByLayer) {
                 float px = (item.x-panX)/scale, py = (panY-item.y)/scale;
                 float vx = course.x(px,py), vy = course.y(px,py);
@@ -1741,7 +1792,7 @@ final class GpsOverlay {
                     labels.dot(vx, vy, 5);
                 } else {
                     float iconSize = Math.max(18f, Math.min(34f, 24f * item.scale)) * unit;
-                    icons.drawBlip(c, sx, sy, iconSize, item.sprite, item.plateColor,
+                    icons.drawBlip(c, sx, sy, iconSize, item.title, item.sprite, item.plateColor,
                             item.glyphColor, item.shape, unit);
                     labels.dot(vx, vy, iconSize / (2f * unit) + 1);
                 }

@@ -32,6 +32,7 @@ final class LiveNotice {
         body = root.findViewById(R.id.liveBody);
         compact = root.findViewById(R.id.liveCompact);
         sheet.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> position());
+        ((View) screen.getParent()).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> position());
     }
 
     void clear() {
@@ -95,9 +96,12 @@ final class LiveNotice {
         WindowInsets insets = screen.getRootWindowInsets();
         DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
         int top = cutout == null ? 0 : cutout.getSafeInsetTop();
-        int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
-        int right = screen.getWidth() - (cutout == null ? 0 : cutout.getSafeInsetRight());
         boolean expanded = controls.getVisibility() == View.VISIBLE;
+        int paneLeft = expanded ? 0 : ((View) screen.getParent()).getLeft();
+        int paneRight = expanded ? controls.getWidth() : paneLeft + screen.getWidth();
+        int displayWidth = ((View) screen.getParent().getParent()).getWidth();
+        int left = Math.max(paneLeft, cutout == null ? 0 : cutout.getSafeInsetLeft());
+        int right = Math.min(paneRight, displayWidth - (cutout == null ? 0 : cutout.getSafeInsetRight()));
         // The sheet and all video targets stay fixed. With the sheet open
         // the dimmed area above it is available for a longer preview.
         int bottom = expanded ? sheet.getTop() - dp(6) : screen.topEdge();
@@ -108,17 +112,19 @@ final class LiveNotice {
             // For an off-centre cutout, use the wider uninterrupted gap.
             Rect hole = cutout.getBoundingRectTop();
             if (!hole.isEmpty()) {
-                int edge = Math.max(dp(6), (right - left - dp(420)) / 2);
-                if (hole.left - left - edge >= dp(132) && right - edge - hole.right >= dp(132))
-                    middle = hole;
-                else if (hole.left - left >= right - hole.right) right = hole.left;
-                else left = hole.right;
+                if (hole.right > left && hole.left < right) {
+                    int edge = Math.max(dp(6), (right - left - dp(420)) / 2);
+                    if (hole.left - left - edge >= dp(132) && right - edge - hole.right >= dp(132))
+                        middle = hole;
+                    else if (hole.left - left >= right - hole.right) right = Math.min(right, hole.left);
+                    else left = Math.max(left, hole.right);
+                }
                 top = 0;
             }
         }
         if (!expanded && bottom - top < first) {
             // A portrait frame on a wide display has space on its left.
-            right = (int) screen.leftEdge();
+            right = Math.min(right, paneLeft + (int) screen.leftEdge());
             bottom = screen.getHeight() / 2;
         }
         int width = Math.min(dp(420), right - left - dp(12));

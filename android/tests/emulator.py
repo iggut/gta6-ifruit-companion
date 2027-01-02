@@ -1986,7 +1986,7 @@ def test_standby_notices(f, launch, sounds):
     test_live_call_handoff(f)
 
 
-def test_relay(f, scratch, exercise, check_log=None):
+def test_relay(f, scratch, exercise, check_log=None, *, apk_path=None):
     """Run the complete device suite through the actual native proxy."""
     native = ROOT / 'pengvin/ifruit-companion/native'
     binary = scratch / 'relay'
@@ -2013,7 +2013,9 @@ def test_relay(f, scratch, exercise, check_log=None):
                 assert res.headers.get_content_type() == 'application/vnd.android.package-archive'
                 apk.write_bytes(res.read())
             assert apk.read_bytes() == (native / 'assets' / apk.name).read_bytes()
-            if os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
+            if apk_path is not None:
+                apk = apk_path
+            elif os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
                 apk = ROOT / 'android/iFruitCompanion.apk'
             exercise(f, phone, url.split('#')[1], local, apk)
         finally:
@@ -2037,9 +2039,11 @@ def dialog_item(label):
     wait_for(find, timeout=10)
 
 
-def pair_standby(f, local, apk):
+def pair_standby(f, local, apk, *, grant_notifications=False):
     """Install the signed test APK and pair it through the loopback TLS relay."""
     adb('install', '--no-incremental', apk)
+    if grant_notifications:
+        shell('pm grant', APP, 'android.permission.POST_NOTIFICATIONS')
     f.ws = f.drive_dashboard = f.viewer = True
     request = urllib.request.Request(local + '/secure-qr', method='POST',
                                      headers={'Origin': local, 'X-iFruit-Setup': '1'})
@@ -2479,9 +2483,9 @@ def fixture(handler=Fixture):
             f.shutdown()
 
 
-def main(exercise=test_app, *, profile='pixel_6', handler=Fixture, check_log=None):
+def main(exercise=test_app, *, profile='pixel_6', handler=Fixture, check_log=None, apk_path=None):
     with fixture(handler) as f, disposable_avd(profile) as scratch:
-        test_relay(f, scratch, exercise, check_log)
+        test_relay(f, scratch, exercise, check_log, apk_path=apk_path)
 
 
 if __name__ == '__main__':

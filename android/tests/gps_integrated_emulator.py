@@ -1,6 +1,5 @@
 """Verify integrated standby/live nav pills, real tile+icon rendering, and opt-in teleport."""
 import io
-import os
 import re
 import threading
 import time
@@ -31,6 +30,185 @@ def make_icon_png():
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     return buf.getvalue()
+
+
+def bounds_of(view):
+    return tuple(map(int, re.findall(r'-?\d+', view.get('bounds'))))
+
+
+def verify_split_controls(f, label, expected_width=None, edge_gap=None, notice_id=310):
+    ui = {}
+    def ready():
+        nonlocal ui
+        ui = views()
+        return all(key in ui for key in ('liveGpsDivider', 'livePhonePane', 'stream',
+                                         'gpsMap', 'cockpitExpand')) and ui['gpsMap'].get('enabled') == 'true'
+    try:
+        wait_for(ready, timeout=15)
+    except AssertionError as error:
+        capture('gps-split-not-ready-' + label)
+        relevant = {key: (ui[key].get('bounds'), ui[key].get('enabled'))
+                    for key in ('liveGpsDivider', 'livePhonePane', 'gpsMap', 'cockpitExpand')
+                    if key in ui}
+        raise AssertionError(f'{label} split did not become ready: {relevant}') from error
+    phone = bounds_of(ui['livePhonePane'])
+    divider = bounds_of(ui['liveGpsDivider'])
+    canvas = bounds_of(ui['gpsCanvas'])
+    assert bounds_of(ui['stream']) == phone
+    assert phone[2] == divider[0] and divider[2] == canvas[0], (phone, divider, canvas)
+    if expected_width is not None:
+        assert canvas[2] - phone[0] == expected_width, (phone, canvas)
+
+    def edges():
+        result = views()
+        cockpit = bounds_of(result['cockpitPane'])
+        rail = bounds_of(result['gpsMap'])
+        map_bounds = bounds_of(result['gpsCanvas'])
+        assert map_bounds[2] > rail[2] and cockpit[2] < rail[0], (cockpit, rail, map_bounds)
+        if edge_gap is not None:
+            assert map_bounds[2] - rail[2] == edge_gap, (rail, map_bounds, edge_gap)
+        return result
+
+    edges()
+    x, y = (divider[0] + divider[2]) // 2, (divider[1] + divider[3]) // 2
+    divider_width = divider[2] - divider[0]
+    delta = -divider_width if phone[2] - phone[0] > 5 * divider_width else divider_width
+    shell('input', 'swipe', x, y, x + delta, y, 500)
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[2] != phone[2])
+    tap(views()['liveGpsDivider'])
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[0] > phone[0])
+    swapped = edges()
+    assert bounds_of(swapped['gpsCanvas'])[0] == phone[0]
+    assert bounds_of(swapped['stream']) == bounds_of(swapped['livePhonePane'])
+    capture('gps-split-swapped-' + label)
+
+    # Verify liveNotice stays strictly inside livePhonePane when swapped.
+    def push_notice(nid):
+        f.standby_notices = True
+        # CompanionClient.Notice rejects remaining_ms > 10_000.
+        f.stow_notice = (time.monotonic() + 9.5,
+                         dict(id=nid, kind='notice', name='Marina', body='Meet by the pier'))
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
+
+    def notice_shown():
+        push_notice(notice_id)
+        res = views()
+        return 'liveCard' in res or 'liveCompact' in res
+    wait_for(notice_shown)
+    notice_ui = views()
+    swapped_pane = bounds_of(notice_ui['livePhonePane'])
+    if 'liveCard' in notice_ui:
+        card = bounds_of(notice_ui['liveCard'])
+        assert card[0] >= swapped_pane[0] and card[2] <= swapped_pane[2], (card, swapped_pane)
+    if 'liveCompact' in notice_ui:
+        compact_notice = bounds_of(notice_ui['liveCompact'])
+        assert compact_notice[0] >= swapped_pane[0] and compact_notice[2] <= swapped_pane[2], (compact_notice, swapped_pane)
+
+    tap(swapped['liveGpsDivider'])
+    wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == phone[0])
+
+    # Open phone controls from handle in split mode and confirm controls and liveCard
+    # render and accept touches above gpsSheet and liveGpsDivider.
+    tap(views()['handle'])
+    wait_for(lambda: 'closeControls' in views() and 'sheet' in views())
+    ctrl_ui = views()
+    ctrl_divider = bounds_of(ctrl_ui['liveGpsDivider'])
+    sheet_bounds = bounds_of(ctrl_ui['sheet'])
+    if label == 'expanded' or sheet_bounds[1] >= 160:
+        # Use a fresh notice ID after controls opens because NoticeState never extends
+        # an existing ID's deadline and UIAutomator dumps can consume the 10s TTL.
+        def expanded_notice_shown():
+            push_notice(notice_id + 10)
+            return 'liveCard' in views()
+        try:
+            wait_for(expanded_notice_shown)
+        except AssertionError as error:
+            capture('gps-split-expanded-controls')
+            snap = views()
+            raise AssertionError(
+                f'{label} liveCard missing above sheet {sheet_bounds}; visible={sorted(snap)}') from error
+        ctrl_ui = views()
+        assert bounds_of(ctrl_ui['liveCard'])[3] <= bounds_of(ctrl_ui['sheet'])[1], (
+            bounds_of(ctrl_ui['liveCard']), bounds_of(ctrl_ui['sheet']))
+    assert bounds_of(ctrl_ui['closeControls'])[0] >= ctrl_divider[2], (
+        bounds_of(ctrl_ui['closeControls']), ctrl_divider)
+    tap(ctrl_ui['closeControls'])
+    wait_for(lambda: 'closeControls' not in views())
+    tap(views()['handle'])
+    wait_for(lambda: 'closeControls' in views())
+    shell('input keyevent 4')
+    wait_for(lambda: 'closeControls' not in views()
+             and 'liveGpsDivider' in views() and 'gpsCanvas' in views())
+    f.stow_notice = None
+    f.standby_notices = False
+    push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
+    wait_for(lambda: 'liveCard' not in views() and 'liveCompact' not in views())
+
+    ui = edges()
+    scale = ui['gpsScale'].get('text')
+    tap(ui['gpsOut'])
+    wait_for(lambda: views()['gpsScale'].get('text') != scale)
+    tap(views()['gpsMap'])
+    wait_for(lambda: 'gpsFullMap' in views())
+    tap(views()['gpsFullMap'])
+    wait_for(lambda: 'gpsRecenter' in views())
+    rec_ui = views()
+    ro = bounds_of(rec_ui['gpsReadout'])
+    rc = bounds_of(rec_ui['gpsRecenter'])
+    assert (ro[2] <= rc[0] or rc[2] <= ro[0] or ro[3] <= rc[1] or rc[3] <= ro[1]), (ro, rc)
+
+    compact = {}
+    def shows_compact_telemetry():
+        nonlocal compact
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
+        compact = views()
+        item = compact.get('cockpitExpand')
+        summary = item.get('content-desc', '') if item is not None else ''
+        return '54 km/h' in summary and 'Full map' in summary
+    wait_for(shows_compact_telemetry)
+    cockpit = bounds_of(compact['cockpitPane'])
+    guidance = bounds_of(compact['gpsGuidance'])
+    assert cockpit[3] - cockpit[1] <= guidance[3] - guidance[1]
+    assert cockpit[0] >= guidance[2] or cockpit[1] >= guidance[3]
+    assert 'cockpitUnits' not in compact
+    capture('gps-split-compact-' + label)
+    tap(compact['cockpitExpand'])
+    wait_for(lambda: 'cockpitCollapse' in views())
+    expanded = views()
+    assert 'cockpitExpand' not in expanded and 'cockpitUnits' in expanded
+    assert bounds_of(expanded['cockpitPane'])[3] > cockpit[3]
+    capture('gps-split-expanded-' + label)
+    tap(expanded['cockpitCollapse'])
+    wait_for(lambda: 'cockpitExpand' in views())
+    assert bounds_of(views()['cockpitPane'])[3] == cockpit[3]
+    tap(views()['gpsRecenter'])
+    wait_for(lambda: 'gpsRecenter' not in views())
+
+    # Close and reopen split GPS at the same dimensions to confirm cockpit re-sync.
+    tap(views()['gpsDone'])
+    wait_for(lambda: 'gpsCanvas' not in views() and 'liveGpsDivider' not in views()
+             and 'liveNavPill' in views())
+    tap(views()['liveNavPill'])
+    wait_for(lambda: 'liveGpsDivider' in views() and 'gpsCanvas' in views()
+             and 'cockpitExpand' in views())
+    edges()
+    print(f'{label}: split resize and swap, liveNotice/controls, zoom and layers, cockpit expand/collapse and reopen passed', flush=True)
+
+
+def verify_wide_controls(f):
+    portrait = views()
+    edge_gap = bounds_of(portrait['gpsCanvas'])[2] - bounds_of(portrait['gpsMap'])[2]
+    assert 'liveGpsDivider' not in portrait and edge_gap > 0
+
+    for idx, (width, height, label) in enumerate(((2400, 1040, 'landscape'), (2160, 2350, 'expanded'))):
+        shell('wm size', f'{width}x{height}')
+        wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == 0
+                 and bounds_of(views()['gpsCanvas'])[2] == width, timeout=15)
+        verify_split_controls(f, label, width, edge_gap, notice_id=310 + idx)
+        # Return to the unlocked phone so the next wide layout must open GPS
+        # on its own, just like an unfold while the phone is already visible.
+        shell('wm size 1080x2520')
+        wait_for(lambda: 'liveNavPill' in views() and 'gpsCanvas' not in views(), timeout=15)
 
 
 def exercise(f, port, code, local, apk):
@@ -94,7 +272,7 @@ def exercise(f, port, code, local, apk):
 
     e.Fixture.do_GET = custom_get
 
-    e.pair_standby(f, local, apk)
+    e.pair_standby(f, local, apk, grant_notifications=True)
     # Complete the live phone to standby handoff before advertising GPS.
     e.push_json(f, dict(e.Fixture.status(f), t='status'))
     wait_for(lambda: 'standbySetup' in views(), timeout=15)
@@ -161,14 +339,15 @@ def exercise(f, port, code, local, apk):
     worker = threading.Thread(target=drive, daemon=True)
     worker.start()
     try:
-        # 1. Expand standby nav pill -> verify real tile & icon fetched and rendered.
+        # 1. Expand standby nav pill -> verify real tile fetched and local original icon rendered.
         tap(views()['standbyNavPill'])
-        wait_for(lambda: 'gpsCanvas' in views() and len(tile_hits) > 0 and len(icon_hits) > 0, timeout=12)
+        wait_for(lambda: 'gpsCanvas' in views() and len(tile_hits) > 0, timeout=12)
         time.sleep(0.5)
+        assert icon_hits == [], f'Expected no /api/gps/icon requests, got {icon_hits}'
         ui = views()
         assert 'gpsFollow' not in ui and 'gpsClear' not in ui
         assert ui['gpsHeading'].get('text') == 'Navigation'
-        bounds = tuple(map(int, re.findall(r'\d+', ui['gpsCanvas'].get('bounds'))))
+        bounds = bounds_of(ui['gpsCanvas'])
         # NW has no data, SW has only roads. Both should share the same neutral
         # underlay. Wait for a SW road so a wholly blank map can't pass.
         left, top, right, bottom = bounds
@@ -198,10 +377,13 @@ def exercise(f, port, code, local, apk):
         marker = img.crop((x - 45, y - 45, x + 45, y + 45))
         colors = marker.getcolors(marker.width * marker.height)
         assert sum(n for n, (r, g, b) in colors if r > 235 and 130 < g < 180 and b < 65) > 80
-        assert max(img.getpixel((x, y))) < 60, 'Missing dark glyph on the orange Food marker'
+        # Stay inside the plate outline. The centre can fall in the gap between the buns.
+        glyph = img.crop((x - 12, y - 12, x + 12, y + 12))
+        dark = sum(n for n, rgb in glyph.getcolors(glyph.width * glyph.height) if max(rgb) < 60)
+        assert dark >= 35, f'Missing dark glyph inside the orange Food marker: {dark} pixels'
         cx, cy = bounds[0] + x, bounds[1] + y
         capture('gps-tiles')
-        print(f'Map tiles ({len(tile_hits)}) and POI icons ({len(icon_hits)}) rendered visibly', flush=True)
+        print(f'Map tiles ({len(tile_hits)}) rendered and POIs use local original icons', flush=True)
 
         # 2. Teleport toggle defaults OFF -> long press sends NO teleport command.
         shell('input', 'swipe', cx, cy, cx, cy, 700)
@@ -261,21 +443,44 @@ def exercise(f, port, code, local, apk):
                        for path, c in f.events if path == '/api/ws')
         print('Full map, icon and tile revisions, recenter and route return passed', flush=True)
 
+        tap(views()['gpsPlaces'])
+        def food_row_visible():
+            rows = views()
+            return ('placeIcon' in rows and rows.get('placeName') is not None
+                    and rows['placeName'].get('text') == 'Food')
+        wait_for(food_row_visible)
+        row = e.screenshot().crop(bounds_of(views()['placeIcon']))
+        orange = sum(n for n, (r, g, b) in row.getcolors(row.width * row.height)
+                     if r > 220 and 115 < g < 190 and b < 105)
+        assert orange >= 60 and not icon_hits, (orange, icon_hits)
+        capture('gps-food-search-row')
+        tap(views()['gpsCollapsePlaces'])
+        wait_for(lambda: 'gpsCollapsePlaces' not in views())
+
         tap(views()['gpsDone'])
         wait_for(lambda: 'standbySetup' in views())
 
         # 3. Enable chkGpsTeleport in Setup (scroll inside Setup ScrollView), confirm checked="false" initially.
         tap(views()['standbySetup'])
         wait_for(lambda: 'setup' in views())
-        option = setup_control('chkGpsTeleport')
+        option = setup_control('chkGpsTeleport', max_swipes=12)
         assert option.get('checked') == 'false', 'Expected chkGpsTeleport default false'
         tap(option)
         assert views()['chkGpsTeleport'].get('checked') == 'true'
+        connect = setup_control('connectBtn', up=True, max_swipes=12)
         before = f.upgrades
-        tap(setup_control('connectBtn', up=True))
-        wait_for(lambda: f.upgrades > before and f.ws_connection not in f.ws_closed, timeout=15)
+        f.viewer = True
+        tap(connect)
+        wait_for(lambda: f.upgrades > before and 'handle' in views(), timeout=20)
+        # Saving Setup starts a viewing session. Close it from the fixture
+        # before exercising GPS and the next explicit wake from standby.
+        f.visible = f.viewer = False
         e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
-        wait_for(lambda: 'standbyNavPill' in views(), timeout=15)
+        def locked_with_navigation():
+            locked = views()
+            return ('standbyNavPill' in locked and locked.get('status') is not None
+                    and locked['status'].get('text') == 'Slide to unlock')
+        wait_for(locked_with_navigation, timeout=15)
 
         # 4. Open GPS, long-press POI -> confirmation popup -> Teleport sends exact WS frame.
         prior = revision[0]
@@ -290,41 +495,61 @@ def exercise(f, port, code, local, apk):
         assert teleports == [dict(t='gps', action='teleport', revision=selected, x=120, y=0)], teleports
         print('Opt-in long-press teleport confirmation popup sent exact WS frame', flush=True)
         tap(views()['gpsDone'])
-        wait_for(lambda: 'standbyNavPill' in views())
+        wait_for(locked_with_navigation)
 
         # 5. Live iFruit top Dynamic-Island nav pill + auto-hide in Camera Pro + zero stray phone touches.
         assert not f.visible
-        f.viewer = True
-        slider = views()['standbyUnlock']
-        left, top, right, bottom = map(int, re.findall(r'\d+', slider.get('bounds')))
+        standby = views()
+        _, standby_top, _, _ = bounds_of(standby['standbyBrand'])
+        capture('gps-standby-pill')
+        left, top, right, bottom = bounds_of(standby['standbyUnlock'])
         margin = (right - left) // 10
+        unlocks = sum(path == '/api/unlock' for path, _ in f.events)
         shell('input', 'swipe', left + margin, (top + bottom) // 2,
               right - margin, (top + bottom) // 2, 350)
+        f.viewer = True
         wait_for(lambda: f.visible and 'handle' in views(), timeout=15)
-        assert sum(path == '/api/unlock' for path, _ in f.events) == 1
+        assert sum(path == '/api/unlock' for path, _ in f.events) == unlocks + 1
+        assert not inputs(), f'Unlock gesture leaked touch to phone: {inputs()}'
         push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
-        wait_for(lambda: 'liveNavPill' in views(), timeout=15)
-        tap(views()['liveNavPill'])
+        wait_for(lambda: 'liveNavPill' in views() and 'liveNavText' in views(), timeout=15)
+        live = views()
+        left, top, right, bottom = bounds_of(live['liveNavPill'])
+        _, _, label_right, _ = bounds_of(live['liveNavText'])
+        assert abs((left + right) / 2 - 540) <= 2, (left, right)
+        assert abs(top - standby_top) <= 2, (top, standby_top)
+        assert right - label_right >= 0.42 * (bottom - top), (right, label_right, top, bottom)
+        capture('gps-live-pill')
+        tap(live['liveNavPill'])
         wait_for(lambda: 'gpsCanvas' in views(), timeout=8)
         time.sleep(0.3)
         assert not inputs(), f'Opening liveNavPill leaked touch to phone: {inputs()}'
-        tap(views()['gpsDone'])
+        f.drive = dict(vehicle=True, vehicle_mps=15, distance=516, bearing=30)
+        verify_wide_controls(f)
+        f.drive = None
         wait_for(lambda: 'liveNavPill' in views(), timeout=8)
         # The live phone polls HTTP as well as receiving status pushes.
         # Keep both channels on the same route throughout the UI transition.
         f.camera = True
         push_json(f, dict(e.Fixture.status(f), t='status'))
         wait_for(lambda: 'cameraBar' in (ui := views()) and 'liveNavPill' not in ui, timeout=8)
-        assert not f.bad_auth and not inputs() and len(teleports) == 1
+        assert not f.bad_auth and not inputs() and len(teleports) == 1 and not icon_hits
         print('Live top nav pill appeared, expanded with zero stray touches, and hid in Camera Pro', flush=True)
     finally:
         end.set()
         worker.join(timeout=3)
         e.Fixture.do_GET = orig_do_get
         e.Fixture.status = staticmethod(orig_status)
+        try:
+            shell('wm size reset')
+        except Exception:
+            pass
 
 
 if __name__ == '__main__':
-    if not __debug__ or os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
-        raise SystemExit('Run with assertions and IFRUIT_TEST_BUNDLED_APK=1')
-    e.main(exercise)
+    if not __debug__:
+        raise SystemExit('Run with Python assertions enabled')
+    apk = e.ROOT / 'android/iFruitCompanion.apk'
+    if not apk.is_file():
+        raise SystemExit('Build the APK with android/build.sh first')
+    e.main(exercise, apk_path=apk)

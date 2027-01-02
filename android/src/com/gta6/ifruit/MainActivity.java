@@ -887,6 +887,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
+        if (gpsOverlay != null && gpsOverlay.isSplit() && controls.getVisibility() == View.VISIBLE) {
+            closeControls();
+            return;
+        }
         if (gpsOverlay != null && gpsOverlay.isOpen()) {
             if (!gpsOverlay.dismissPlaces()) gpsOverlay.closeAnimated();
             return;
@@ -2091,6 +2095,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             standby.clearAnimation();
             screen.clearAnimation();
             standby.setVisibility(View.VISIBLE);
+            if (gpsOverlay != null) gpsOverlay.updatePillVisibility();
         }
         if (!text.contentEquals(statusText.getText())) statusText.setText(text);
     }

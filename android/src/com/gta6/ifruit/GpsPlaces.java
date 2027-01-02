@@ -7,12 +7,14 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
@@ -39,6 +41,7 @@ final class GpsPlaces {
 
     private final View root, body, backdrop, handle, voice, mic, clear, close, guidance, rail, recenter;
     private final View dock, actions, waypoint, readout, follow;
+    private final CockpitView cockpit;
     private final TextView open, empty, confirm, pointName, pointDetail;
     private final EditText search;
     private final ListView results;
@@ -49,6 +52,7 @@ final class GpsPlaces {
     private List<? extends Entry> entries = Collections.emptyList();
     private ValueAnimator transition;
     private int cockpitWidth;
+    private boolean stackedCockpit;
     private float downY;
     private boolean expanded, touchingList, confirming, micVisible;
     private static final PathInterpolator EASE = new PathInterpolator(.22f, 1f, .36f, 1f);
@@ -60,6 +64,7 @@ final class GpsPlaces {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         guidance = root.findViewById(R.id.gpsGuidance);
         rail = root.findViewById(R.id.gpsRail);
+        cockpit = root.findViewById(R.id.cockpitPane);
         recenter = root.findViewById(R.id.gpsRecenter);
         follow = root.findViewById(R.id.gpsFollow);
         readout = root.findViewById(R.id.gpsReadout);
@@ -144,30 +149,72 @@ final class GpsPlaces {
                 setHeight(maxHeight());
             }
         });
+        guidance.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (stackedCockpit && b - t != oldB - oldT) positionControls();
+        });
+        sheet.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (l != oldL || r != oldR) positionControls();
+        });
     }
 
-    void reserveCockpitSpace(int width) {
-        if (cockpitWidth == width) return;
+    void reserveCockpitSpace(int width, boolean stacked) {
+        stacked &= width > 0;
+        if (cockpitWidth == width && stackedCockpit == stacked) return;
         cockpitWidth = width;
+        stackedCockpit = stacked;
         positionControls();
     }
 
     private void positionControls() {
         int margin = dp(12);
-        int reserve = cockpitWidth == 0 ? 0 : cockpitWidth + margin;
-        int width = Math.max(1, Math.min(dp(560), root.getWidth() - 2 * margin - reserve));
+        WindowInsets insets = root.getRootWindowInsets();
+        DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
+        int edge = margin;
+        if (cutout != null) {
+            View sheet = (View) root.getParent();
+            View host = sheet != null && sheet.getParent() instanceof View ? (View) sheet.getParent() : null;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sheet.getLayoutParams();
+            int hostW = host == null ? 0 : host.getWidth();
+            boolean fullSpan = lp.width == ViewGroup.LayoutParams.MATCH_PARENT || hostW <= 0;
+            boolean touchesLeft = fullSpan || lp.leftMargin <= 0;
+            boolean touchesRight = fullSpan || lp.width <= 0 || lp.leftMargin + lp.width >= hostW;
+            boolean rtl = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            edge += rtl
+                    ? (touchesLeft ? cutout.getSafeInsetLeft() : 0)
+                    : (touchesRight ? cutout.getSafeInsetRight() : 0);
+        }
+        endMargin(rail, edge);
+        // Reserve the narrow edge lane before laying out the floating cards.
+        int cockpitInset = edge + rail.getLayoutParams().width + margin;
+        int reserve = cockpitWidth == 0 ? 0 : cockpitWidth + cockpitInset;
+        int width = Math.max(1, Math.min(dp(560),
+                root.getWidth() - 2 * margin - (stackedCockpit ? 0 : reserve)));
         positionCard(guidance, width, android.view.Gravity.TOP);
         positionCard(dock, width, android.view.Gravity.BOTTOM);
-        endMargin(rail, margin + reserve);
-        // Keep tracking clear of the rail and both controls clear of the cockpit.
-        int tracking = root.getHeight() < dp(560) ? dp(68) : margin;
-        endMargin(recenter, tracking + reserve);
-        endMargin(follow, tracking + reserve);
+        endMargin(cockpit, cockpitInset);
+        FrameLayout.LayoutParams cockpitParams = (FrameLayout.LayoutParams) cockpit.getLayoutParams();
+        int top = stackedCockpit ? guidance.getHeight() + 2 * margin : margin;
+        if (cockpitParams.topMargin != top) {
+            cockpitParams.topMargin = top;
+            cockpit.setLayoutParams(cockpitParams);
+        }
+        cockpit.setHeightLimit(stackedCockpit ? Math.max(dp(64), root.getHeight() - top - dp(92)) : 0);
+        // On short displays, tracking buttons share the rail's vertical space.
+        boolean shortMap = root.getHeight() < dp(560);
+        int tracking = !shortMap ? edge : cockpitWidth == 0 ? cockpitInset : margin + reserve;
+        endMargin(recenter, tracking);
+        endMargin(follow, tracking);
+        FrameLayout.LayoutParams readoutParams = (FrameLayout.LayoutParams) readout.getLayoutParams();
+        int readoutBottom = dp(shortMap && cockpitWidth > 0 ? 154 : 104);
+        if (readoutParams.bottomMargin != readoutBottom) {
+            readoutParams.bottomMargin = readoutBottom;
+            readout.setLayoutParams(readoutParams);
+        }
     }
 
     private void positionCard(View view, int width, int verticalGravity) {
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
-        int gravity = verticalGravity | (cockpitWidth == 0
+        int gravity = verticalGravity | (cockpitWidth == 0 || stackedCockpit
                 ? android.view.Gravity.CENTER_HORIZONTAL : android.view.Gravity.START);
         if (params.width == width && params.gravity == gravity) return;
         params.width = width;

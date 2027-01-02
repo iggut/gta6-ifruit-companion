@@ -830,7 +830,7 @@ public final class CompanionClient {
         } finally { conn.close(); }
     }
 
-    /** Header-only GET for authenticated GPS map tiles and BC7 blip icons. */
+    /** Header-only GET for authenticated GPS map tiles. */
     byte[] fetchGpsAsset(String path, String query, int maxBytes) throws IOException {
         if (authHeader == null || token == null || token.isEmpty())
             throw new IOException("GPS assets require secure pairing");

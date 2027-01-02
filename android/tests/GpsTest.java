@@ -1,5 +1,9 @@
 package com.gta6.ifruit;
 
+import java.io.File;
+import java.util.HashSet;
+import java.util.Set;
+
 public final class GpsTest {
     private static Handset.Drive drive(String turn, double metres, double speed) {
         return new Handset.Drive(600, 0, -1, 2000, speed, 680 + metres, turn, metres);
@@ -167,11 +171,29 @@ public final class GpsTest {
         check(GpsTiles.validTile(0, 5, -5) && !GpsTiles.validTile(9, 0, 0) && !GpsTiles.validTile(0, 300, 0));
         check(GpsTiles.key(0, 1, 2) != GpsTiles.key(0, 2, 1) && GpsTiles.key(0, -1, -2) != GpsTiles.key(1, -1, -2));
 
-        // Blip icon hex validation and zoom threshold rules.
-        check(GpsIcons.isValidSpriteHex("3b82b0c7"));
-        check(!GpsIcons.isValidSpriteHex("3B82B0C7"));
-        check(!GpsIcons.isValidSpriteHex("00000000"));
-        check(!GpsIcons.isValidSpriteHex("short"));
+        // Original map glyph mapping, drawable coverage and zoom threshold rules.
+        String[] pengvinLabels = {
+            "Food", "Clothing", "Weapons", "Garage", "Bank", "House",
+            "Boat workshop", "Vehicle respray", "Fuel", "Safehouse",
+            "Hospital", "Barber", "Tattoo", "Police", "Nightlife",
+            "Nightclub", "Bar", "Cinema", "Airfield", "Helipad",
+            "Marina", "Dock", "Pawnshop", "Jeweller", "Liquor store",
+            "Mod shop", "Gym", "Mission", "Shop or activity", "Landmark"
+        };
+        for (String label : pengvinLabels) {
+            check(!"poi".equals(GpsGlyph.key(label, "")));
+        }
+        check("poi".equals(GpsGlyph.key("Point of interest", "")));
+        check("favourite".equals(GpsGlyph.key("★ Home", "")));
+        check("mission".equals(GpsGlyph.key("◆ Mission", "")));
+        check("mission".equals(GpsGlyph.key("◆ Find the dock", "")));
+        check("poi".equals(GpsGlyph.key(null, null)));
+        check("poi".equals(GpsGlyph.key("", "")));
+        Set<String> seenKeys = new HashSet<>();
+        for (String key : GpsGlyph.KEYS) {
+            check(seenKeys.add(key));
+            check(new File("../res/drawable/map_glyph_" + key + ".xml").isFile());
+        }
         check(GpsIcons.lookAtZoom(0.5f, 0.4f, 0.1f) == 2);
         check(GpsIcons.lookAtZoom(5.0f, 0.4f, 0.1f) == 1);
         check(GpsIcons.lookAtZoom(25.0f, 0.4f, 0.1f) == 0);

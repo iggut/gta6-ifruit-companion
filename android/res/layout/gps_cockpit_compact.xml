@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cockpitExpand"
+    android:layout_width="match_parent" android:layout_height="64dp"
+    android:background="@drawable/gps_panel" android:foreground="?android:attr/selectableItemBackground"
+    android:clickable="true" android:focusable="true"
+    android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="14dp">
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="wrap_content" android:orientation="vertical">
+        <TextView android:id="@+id/cockpitCompactSpeed" style="@style/FruitHeadline"
+            android:layout_width="match_parent" android:layout_height="25dp"
+            android:gravity="center_vertical" android:includeFontPadding="false"
+            android:ellipsize="end" android:maxLines="1" android:text="Driving cockpit"
+            android:textColor="@color/fruitMint" android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="21sp"
+            android:autoSizeStepGranularity="1sp"/>
+        <TextView android:id="@+id/cockpitCompactDetail" style="@style/Label"
+            android:layout_width="match_parent" android:layout_height="19dp"
+            android:gravity="center_vertical" android:includeFontPadding="false"
+            android:ellipsize="end" android:maxLines="1" android:text="Navigation"
+            android:textColor="@color/fruitSecondary" android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="14sp"
+            android:autoSizeStepGranularity="1sp"/>
+    </LinearLayout>
+    <ImageView android:layout_width="22dp" android:layout_height="22dp" android:layout_marginStart="8dp"
+        android:importantForAccessibility="no" android:rotation="90"
+        android:src="@drawable/gps_ic_chevron"/>
+</LinearLayout>
