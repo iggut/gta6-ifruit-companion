@@ -29,7 +29,7 @@ Strict closed enum — **never** forwards raw transcripts or arbitrary keys to t
 
 ### Privacy & platform invariants
 - **Push-to-talk only** (explicit tap or headset media button) — zero always-on hotword listening or background mic capture.
-- Require Android’s on-device speech recognizer (API 31+) and a local English model. Try the provider’s default English first. If that model is unavailable, the next push-to-talk attempt uses English (US). When neither is available, show an explanation and leave touch controls available.
+- Require Android’s on-device speech recognizer (API 31+) and a local English model. Try the provider’s default English first. If that model is unavailable, the next push-to-talk attempt uses English (US). When neither is available, show an explanation and leave touch controls available. If the recognizer misses speech or reports an audio error on Android 13 or later, the next attempt sends foreground microphone audio to the same on-device recognizer.
 - Voice commands affecting calls only execute when the host still confirms the same active call and phase captured at the start of recognition (same safety guard as touch buttons).
 
 ## 4. Scaffolding Already Provided
