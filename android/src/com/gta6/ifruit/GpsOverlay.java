@@ -336,7 +336,8 @@ final class GpsOverlay {
 
     void applyCockpitLayout() {
         android.util.DisplayMetrics dm = gpsRoot.getResources().getDisplayMetrics();
-        int widthPx = gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels;
+        int splitWidth = split.isActive() ? sheet.getLayoutParams().width : 0;
+        int widthPx = splitWidth > 0 ? splitWidth : (gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels);
         int heightPx = gpsRoot.getHeight() > 0 ? gpsRoot.getHeight() : dm.heightPixels;
         int widthDp = Math.round(widthPx / dm.density);
         int heightDp = Math.round(heightPx / dm.density);
@@ -562,6 +563,7 @@ final class GpsOverlay {
                 if (split.isActive()) closeImmediate();
             } else if (split.isActive()) {
                 split.setActive(true);
+        applyCockpitLayout();
             } else if (!controlsOpen && !offeredWideMap && !closing) {
                 offeredWideMap = true;
                 if (open) showInSplit();
@@ -796,6 +798,7 @@ final class GpsOverlay {
         sheet.setEdgeReturn(false);
         phoneScreen.setImportantForAccessibility(savedStreamA11y);
         split.setActive(true);
+        applyCockpitLayout();
     }
 
     void closeAnimated() {

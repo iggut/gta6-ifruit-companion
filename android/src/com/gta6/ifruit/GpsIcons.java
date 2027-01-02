@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -35,6 +36,9 @@ final class GpsIcons {
     private final Paint outlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF rect = new RectF();
+    private final Matrix shaderMatrix = new Matrix();
+    private final LinearGradient glossShader;
+    private final Map<Integer, LinearGradient> plateShaders = new HashMap<>();
     private final Map<String, Drawable> glyphs = new HashMap<>();
 
     GpsIcons(Context context) {
@@ -43,10 +47,24 @@ final class GpsIcons {
         shadowPaint.setColor(0xff000000);
         platePaint.setStyle(Paint.Style.FILL);
         glossPaint.setStyle(Paint.Style.FILL);
+        glossShader = new LinearGradient(0f, 0f, 0f, 1f, 0x40ffffff, 0x00ffffff, Shader.TileMode.CLAMP);
+        glossPaint.setShader(glossShader);
         innerEdgePaint.setStyle(Paint.Style.STROKE);
         innerEdgePaint.setColor(0x30ffffff);
         outlinePaint.setStyle(Paint.Style.STROKE);
         outlinePaint.setColor(0xcc0d0c1a);
+    }
+
+    private LinearGradient plateShader(int plateColor) {
+        LinearGradient shader = plateShaders.get(plateColor);
+        if (shader == null) {
+            if (plateShaders.size() >= 128) plateShaders.clear();
+            int topColor = blend(plateColor, Color.WHITE, 0.16f);
+            int botColor = blend(plateColor, Color.BLACK, 0.10f);
+            shader = new LinearGradient(0f, 0f, 0f, 1f, topColor, botColor, Shader.TileMode.CLAMP);
+            plateShaders.put(plateColor, shader);
+        }
+        return shader;
     }
 
     /** Returns 0 = hidden, 1 = small dot, 2 = full icon plate. */
@@ -88,8 +106,10 @@ final class GpsIcons {
         c.drawRoundRect(rect, corner, corner, platePaint);
 
         // Subtle top glass highlight.
-        glossPaint.setShader(new LinearGradient(cx, rect.top, cx, cy + unit * 0.6f,
-                0x40ffffff, 0x00ffffff, Shader.TileMode.CLAMP));
+        float glossSpan = Math.max(1f, (cy + unit * 0.6f) - rect.top);
+        shaderMatrix.setScale(1f, glossSpan);
+        shaderMatrix.postTranslate(0f, rect.top);
+        glossShader.setLocalMatrix(shaderMatrix);
         c.save();
         path.reset();
         path.addRoundRect(rect, corner, corner, Path.Direction.CW);
@@ -112,17 +132,20 @@ final class GpsIcons {
             shadowPaint.clearShadowLayer();
 
             // b. Vertical plate gradient: lightened 16% at top -> darkened 10% at bottom.
-            int topColor = blend(plateColor, Color.WHITE, 0.16f);
-            int botColor = blend(plateColor, Color.BLACK, 0.10f);
-            platePaint.setShader(new LinearGradient(cx, cy - r, cx, cy + r,
-                    topColor, botColor, Shader.TileMode.CLAMP));
+            LinearGradient plate = plateShader(plateColor);
+            shaderMatrix.setScale(1f, Math.max(1f, size));
+            shaderMatrix.postTranslate(0f, cy - r);
+            plate.setLocalMatrix(shaderMatrix);
+            platePaint.setShader(plate);
             c.drawPath(path, platePaint);
             platePaint.setShader(null);
 
             // c. Clipped top glass highlight (~48% height).
             float glossBottom = cy - r + size * 0.48f;
-            glossPaint.setShader(new LinearGradient(cx, cy - r, cx, glossBottom,
-                    0x40ffffff, 0x00ffffff, Shader.TileMode.CLAMP));
+            float glossSpan = Math.max(1f, glossBottom - (cy - r));
+            shaderMatrix.setScale(1f, glossSpan);
+            shaderMatrix.postTranslate(0f, cy - r);
+            glossShader.setLocalMatrix(shaderMatrix);
             c.save();
             c.clipPath(path);
             c.drawRect(cx - r, cy - r, cx + r, glossBottom, glossPaint);

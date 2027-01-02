@@ -152,6 +152,9 @@ final class GpsPlaces {
         guidance.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (stackedCockpit && b - t != oldB - oldT) positionControls();
         });
+        sheet.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (l != oldL || r != oldR) positionControls();
+        });
     }
 
     void reserveCockpitSpace(int width, boolean stacked) {
@@ -168,8 +171,17 @@ final class GpsPlaces {
         DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
         int edge = margin;
         if (cutout != null) {
-            edge += root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
-                    ? cutout.getSafeInsetLeft() : cutout.getSafeInsetRight();
+            View sheet = (View) root.getParent();
+            View host = sheet != null && sheet.getParent() instanceof View ? (View) sheet.getParent() : null;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sheet.getLayoutParams();
+            int hostW = host == null ? 0 : host.getWidth();
+            boolean fullSpan = lp.width == ViewGroup.LayoutParams.MATCH_PARENT || hostW <= 0;
+            boolean touchesLeft = fullSpan || lp.leftMargin <= 0;
+            boolean touchesRight = fullSpan || lp.width <= 0 || lp.leftMargin + lp.width >= hostW;
+            boolean rtl = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            edge += rtl
+                    ? (touchesLeft ? cutout.getSafeInsetLeft() : 0)
+                    : (touchesRight ? cutout.getSafeInsetRight() : 0);
         }
         endMargin(rail, edge);
         // Reserve the narrow edge lane before laying out the floating cards.
@@ -193,7 +205,7 @@ final class GpsPlaces {
         endMargin(recenter, tracking);
         endMargin(follow, tracking);
         FrameLayout.LayoutParams readoutParams = (FrameLayout.LayoutParams) readout.getLayoutParams();
-        int readoutBottom = dp(stackedCockpit && shortMap ? 154 : 104);
+        int readoutBottom = dp(shortMap && cockpitWidth > 0 ? 154 : 104);
         if (readoutParams.bottomMargin != readoutBottom) {
             readoutParams.bottomMargin = readoutBottom;
             readout.setLayoutParams(readoutParams);

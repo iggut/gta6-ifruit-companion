@@ -36,7 +36,7 @@ def bounds_of(view):
     return tuple(map(int, re.findall(r'-?\d+', view.get('bounds'))))
 
 
-def verify_split_controls(f, label, expected_width=None, edge_gap=None):
+def verify_split_controls(f, label, expected_width=None, edge_gap=None, notice_id=310):
     ui = {}
     def ready():
         nonlocal ui
@@ -81,8 +81,68 @@ def verify_split_controls(f, label, expected_width=None, edge_gap=None):
     assert bounds_of(swapped['gpsCanvas'])[0] == phone[0]
     assert bounds_of(swapped['stream']) == bounds_of(swapped['livePhonePane'])
     capture('gps-split-swapped-' + label)
+
+    # Verify liveNotice stays strictly inside livePhonePane when swapped.
+    def push_notice(nid):
+        f.standby_notices = True
+        # CompanionClient.Notice rejects remaining_ms > 10_000.
+        f.stow_notice = (time.monotonic() + 9.5,
+                         dict(id=nid, kind='notice', name='Marina', body='Meet by the pier'))
+        push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
+
+    def notice_shown():
+        push_notice(notice_id)
+        res = views()
+        return 'liveCard' in res or 'liveCompact' in res
+    wait_for(notice_shown)
+    notice_ui = views()
+    swapped_pane = bounds_of(notice_ui['livePhonePane'])
+    if 'liveCard' in notice_ui:
+        card = bounds_of(notice_ui['liveCard'])
+        assert card[0] >= swapped_pane[0] and card[2] <= swapped_pane[2], (card, swapped_pane)
+    if 'liveCompact' in notice_ui:
+        compact_notice = bounds_of(notice_ui['liveCompact'])
+        assert compact_notice[0] >= swapped_pane[0] and compact_notice[2] <= swapped_pane[2], (compact_notice, swapped_pane)
+
     tap(swapped['liveGpsDivider'])
     wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == phone[0])
+
+    # Open phone controls from handle in split mode and confirm controls and liveCard
+    # render and accept touches above gpsSheet and liveGpsDivider.
+    tap(views()['handle'])
+    wait_for(lambda: 'closeControls' in views() and 'sheet' in views())
+    ctrl_ui = views()
+    ctrl_divider = bounds_of(ctrl_ui['liveGpsDivider'])
+    sheet_bounds = bounds_of(ctrl_ui['sheet'])
+    if label == 'expanded' or sheet_bounds[1] >= 160:
+        # Use a fresh notice ID after controls opens because NoticeState never extends
+        # an existing ID's deadline and UIAutomator dumps can consume the 10s TTL.
+        def expanded_notice_shown():
+            push_notice(notice_id + 10)
+            return 'liveCard' in views()
+        try:
+            wait_for(expanded_notice_shown)
+        except AssertionError as error:
+            capture('gps-split-expanded-controls')
+            snap = views()
+            raise AssertionError(
+                f'{label} liveCard missing above sheet {sheet_bounds}; visible={sorted(snap)}') from error
+        ctrl_ui = views()
+        assert bounds_of(ctrl_ui['liveCard'])[3] <= bounds_of(ctrl_ui['sheet'])[1], (
+            bounds_of(ctrl_ui['liveCard']), bounds_of(ctrl_ui['sheet']))
+    assert bounds_of(ctrl_ui['closeControls'])[0] >= ctrl_divider[2], (
+        bounds_of(ctrl_ui['closeControls']), ctrl_divider)
+    tap(ctrl_ui['closeControls'])
+    wait_for(lambda: 'closeControls' not in views())
+    tap(views()['handle'])
+    wait_for(lambda: 'closeControls' in views())
+    shell('input keyevent 4')
+    wait_for(lambda: 'closeControls' not in views()
+             and 'liveGpsDivider' in views() and 'gpsCanvas' in views())
+    f.stow_notice = None
+    f.standby_notices = False
+    push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
+    wait_for(lambda: 'liveCard' not in views() and 'liveCompact' not in views())
 
     ui = edges()
     scale = ui['gpsScale'].get('text')
@@ -92,6 +152,10 @@ def verify_split_controls(f, label, expected_width=None, edge_gap=None):
     wait_for(lambda: 'gpsFullMap' in views())
     tap(views()['gpsFullMap'])
     wait_for(lambda: 'gpsRecenter' in views())
+    rec_ui = views()
+    ro = bounds_of(rec_ui['gpsReadout'])
+    rc = bounds_of(rec_ui['gpsRecenter'])
+    assert (ro[2] <= rc[0] or rc[2] <= ro[0] or ro[3] <= rc[1] or rc[3] <= ro[1]), (ro, rc)
 
     compact = {}
     def shows_compact_telemetry():
@@ -119,7 +183,16 @@ def verify_split_controls(f, label, expected_width=None, edge_gap=None):
     assert bounds_of(views()['cockpitPane'])[3] == cockpit[3]
     tap(views()['gpsRecenter'])
     wait_for(lambda: 'gpsRecenter' not in views())
-    print(f'{label}: split resize and swap, zoom and layers, cockpit expand and collapse passed', flush=True)
+
+    # Close and reopen split GPS at the same dimensions to confirm cockpit re-sync.
+    tap(views()['gpsDone'])
+    wait_for(lambda: 'gpsCanvas' not in views() and 'liveGpsDivider' not in views()
+             and 'liveNavPill' in views())
+    tap(views()['liveNavPill'])
+    wait_for(lambda: 'liveGpsDivider' in views() and 'gpsCanvas' in views()
+             and 'cockpitExpand' in views())
+    edges()
+    print(f'{label}: split resize and swap, liveNotice/controls, zoom and layers, cockpit expand/collapse and reopen passed', flush=True)
 
 
 def verify_wide_controls(f):
@@ -127,11 +200,11 @@ def verify_wide_controls(f):
     edge_gap = bounds_of(portrait['gpsCanvas'])[2] - bounds_of(portrait['gpsMap'])[2]
     assert 'liveGpsDivider' not in portrait and edge_gap > 0
 
-    for width, height, label in ((2400, 1040, 'landscape'), (2160, 2350, 'expanded')):
+    for idx, (width, height, label) in enumerate(((2400, 1040, 'landscape'), (2160, 2350, 'expanded'))):
         shell('wm size', f'{width}x{height}')
         wait_for(lambda: bounds_of(views()['livePhonePane'])[0] == 0
                  and bounds_of(views()['gpsCanvas'])[2] == width, timeout=15)
-        verify_split_controls(f, label, width, edge_gap)
+        verify_split_controls(f, label, width, edge_gap, notice_id=310 + idx)
         # Return to the unlocked phone so the next wide layout must open GPS
         # on its own, just like an unfold while the phone is already visible.
         shell('wm size 1080x2520')
@@ -467,6 +540,10 @@ def exercise(f, port, code, local, apk):
         worker.join(timeout=3)
         e.Fixture.do_GET = orig_do_get
         e.Fixture.status = staticmethod(orig_status)
+        try:
+            shell('wm size reset')
+        except Exception:
+            pass
 
 
 if __name__ == '__main__':

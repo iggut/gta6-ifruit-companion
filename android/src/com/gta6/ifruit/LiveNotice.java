@@ -112,17 +112,19 @@ final class LiveNotice {
             // For an off-centre cutout, use the wider uninterrupted gap.
             Rect hole = cutout.getBoundingRectTop();
             if (!hole.isEmpty()) {
-                int edge = Math.max(dp(6), (right - left - dp(420)) / 2);
-                if (hole.left - left - edge >= dp(132) && right - edge - hole.right >= dp(132))
-                    middle = hole;
-                else if (hole.left - left >= right - hole.right) right = hole.left;
-                else left = hole.right;
+                if (hole.right > left && hole.left < right) {
+                    int edge = Math.max(dp(6), (right - left - dp(420)) / 2);
+                    if (hole.left - left - edge >= dp(132) && right - edge - hole.right >= dp(132))
+                        middle = hole;
+                    else if (hole.left - left >= right - hole.right) right = Math.min(right, hole.left);
+                    else left = Math.max(left, hole.right);
+                }
                 top = 0;
             }
         }
         if (!expanded && bottom - top < first) {
             // A portrait frame on a wide display has space on its left.
-            right = (int) screen.leftEdge();
+            right = Math.min(right, paneLeft + (int) screen.leftEdge());
             bottom = screen.getHeight() / 2;
         }
         int width = Math.min(dp(420), right - left - dp(12));
