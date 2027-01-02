@@ -2,6 +2,17 @@
     <color name="settingsCanvas">#100F16</color>
     <color name="settingsSurface">#211F29</color>
 
+    <dimen name="settingsArtworkPhoneHeight">128dp</dimen>
+    <dimen name="settingsArtworkTabletHeight">164dp</dimen>
+    <dimen name="settingsColumnGap">20dp</dimen>
+
+    <style name="SettingsColumn">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:baselineAligned">false</item>
+    </style>
+
     <style name="SettingsHeading" parent="Label">
         <item name="android:textColor">@color/fruitSecondary</item>
         <item name="android:textSize">13sp</item>

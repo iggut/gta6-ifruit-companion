@@ -655,11 +655,40 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         touch.setDensity(density);
         notices.resize();
         int width = getResources().getDisplayMetrics().widthPixels;
-        for (View panel : new View[]{sheet, findViewById(R.id.form)}) {
-            ViewGroup.LayoutParams params = panel.getLayoutParams();
-            params.width = width > 550*density ? (int)(520*density) : ViewGroup.LayoutParams.MATCH_PARENT;
-            panel.setLayoutParams(params);
-        }
+        int phonePanelWidth = width > 550 * density
+                ? (int) (520 * density) : ViewGroup.LayoutParams.MATCH_PARENT;
+        ViewGroup.LayoutParams sheetParams = sheet.getLayoutParams();
+        sheetParams.width = phonePanelWidth;
+        sheet.setLayoutParams(sheetParams);
+        sizeSettings(width, phonePanelWidth);
+    }
+
+    private void sizeSettings(int width, int phonePanelWidth) {
+        Configuration config = getResources().getConfiguration();
+        // A wide but short phone window still uses the single-column layout.
+        boolean tablet = config.screenWidthDp >= 600 && config.screenHeightDp >= 480;
+        View form = findViewById(R.id.form);
+        ViewGroup.LayoutParams formParams = form.getLayoutParams();
+        formParams.width = tablet ? Math.min(width, Math.round(960 * density)) : phonePanelWidth;
+        form.setLayoutParams(formParams);
+
+        LinearLayout columns = findViewById(R.id.settingsColumns);
+        columns.setOrientation(tablet ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        int columnWidth = tablet ? 0 : ViewGroup.LayoutParams.MATCH_PARENT;
+        float weight = tablet ? 1 : 0;
+        findViewById(R.id.settingsPrimary).setLayoutParams(new LinearLayout.LayoutParams(
+                columnWidth, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
+        LinearLayout.LayoutParams secondary = new LinearLayout.LayoutParams(
+                columnWidth, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+        secondary.setMarginStart(tablet ? getResources().getDimensionPixelSize(R.dimen.settingsColumnGap) : 0);
+        findViewById(R.id.settingsSecondary).setLayoutParams(secondary);
+
+        Wallpaper art = findViewById(R.id.settingsArtwork);
+        ViewGroup.LayoutParams artParams = art.getLayoutParams();
+        artParams.height = getResources().getDimensionPixelSize(
+                tablet ? R.dimen.settingsArtworkTabletHeight : R.dimen.settingsArtworkPhoneHeight);
+        art.setLayoutParams(artParams);
+        art.setDefaultVerticalAnchor(tablet ? .675f : Wallpaper.DEFAULT_VERTICAL_ANCHOR);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {

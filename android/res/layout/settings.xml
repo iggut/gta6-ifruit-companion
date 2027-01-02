@@ -10,7 +10,8 @@
             <TextView style="@style/Label" android:text="iFruit Settings"
                 android:fontFamily="sans-serif" android:textStyle="bold"
                 android:letterSpacing="-0.04" android:textSize="34sp" android:accessibilityHeading="true"/>
-            <com.gta6.ifruit.Wallpaper android:layout_width="match_parent" android:layout_height="128dp"
+            <com.gta6.ifruit.Wallpaper android:id="@+id/settingsArtwork"
+                android:layout_width="match_parent" android:layout_height="@dimen/settingsArtworkPhoneHeight"
                 android:layout_marginTop="12dp" android:background="@drawable/settings_group"
                 android:clipToOutline="true" android:importantForAccessibility="no"/>
 
@@ -18,123 +19,129 @@
                 android:text="Recover interrupted recording" android:visibility="gone"
                 android:layout_marginTop="12dp"/>
 
-            <TextView style="@style/SettingsHeading" android:text="PC connection"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Button android:id="@+id/savedPcs" style="@style/Action.Full"
-                    android:layout_marginTop="0dp" android:layout_marginBottom="8dp"
-                    android:visibility="gone" android:saveEnabled="false" android:text="Saved PCs"/>
-                <LinearLayout android:id="@+id/nearbyPcsBox" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:orientation="vertical"
-                    android:layout_marginBottom="8dp" android:visibility="gone">
-                    <TextView style="@style/SettingsHint" android:text="Nearby PCs on LAN"
-                        android:layout_marginBottom="4dp"/>
-                    <LinearLayout android:id="@+id/nearbyPcsList" android:layout_width="match_parent"
-                        android:layout_height="wrap_content" android:orientation="vertical"/>
+            <LinearLayout android:id="@+id/settingsColumns" style="@style/SettingsColumn">
+                <LinearLayout android:id="@+id/settingsPrimary" style="@style/SettingsColumn">
+                    <TextView style="@style/SettingsHeading" android:text="PC connection"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Button android:id="@+id/savedPcs" style="@style/Action.Full"
+                            android:layout_marginTop="0dp" android:layout_marginBottom="8dp"
+                            android:visibility="gone" android:saveEnabled="false" android:text="Saved PCs"/>
+                        <LinearLayout android:id="@+id/nearbyPcsBox" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:orientation="vertical"
+                            android:layout_marginBottom="8dp" android:visibility="gone">
+                            <TextView style="@style/SettingsHint" android:text="Nearby PCs on LAN"
+                                android:layout_marginBottom="4dp"/>
+                            <LinearLayout android:id="@+id/nearbyPcsList" android:layout_width="match_parent"
+                                android:layout_height="wrap_content" android:orientation="vertical"/>
+                        </LinearLayout>
+                        <Button android:id="@+id/scanQrBtn" style="@style/Primary.Full"
+                            android:layout_marginTop="0dp" android:text="Scan QR code" android:textSize="16sp"/>
+                        <TextView android:id="@+id/manualHint" style="@style/SettingsHint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
+                            android:text="On your PC choose Pair Android securely, then tap Scan QR code or paste its link below. Check the PC address before pairing."/>
+                        <EditText android:id="@+id/hostInput" style="@style/Field" android:saveEnabled="false" android:hint="PC address or pairing link"
+                            android:inputType="textUri|textNoSuggestions" android:imeOptions="actionNext"/>
+                        <LinearLayout android:id="@+id/credentials" style="@style/Row">
+                            <EditText android:id="@+id/tokenInput" style="@style/Field" android:layout_width="0dp"
+                                android:layout_weight="2" android:inputType="textPassword" android:hint="Token" android:imeOptions="actionNext"/>
+                            <EditText android:id="@+id/pinInput" style="@style/Field" android:layout_width="0dp"
+                                android:layout_weight="1" android:layout_marginStart="10dp" android:hint="PIN"
+                                android:inputType="numberPassword" android:imeOptions="actionDone"/>
+                        </LinearLayout>
+                        <TextView android:id="@+id/portHint" style="@style/SettingsHint" android:layout_marginTop="10dp" android:textSize="13sp"
+                            android:text="Manual connection · Relay 8768 or FruitBowl 8765"/>
+                        <Switch android:id="@+id/chkLegacy" style="@style/SettingsSwitch"
+                            android:text="Legacy FruitBowl only · Send credentials in URLs"/>
+                        <TextView android:id="@+id/setupMsg" style="@style/SettingsHint" android:visibility="gone"
+                            android:layout_marginTop="10dp" android:textColor="@color/fruitDangerInk" android:accessibilityLiveRegion="polite"/>
+                        <Button android:id="@+id/connectBtn" style="@style/Primary.Full"
+                            android:text="Save and connect" android:textSize="16sp"/>
+                        <Button android:id="@+id/manualSetup" style="@style/Action.Full"
+                            android:visibility="gone" android:text="Use manual setup"/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHeading" android:text="Touch, sound and display"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Switch android:id="@+id/chkNaturalScroll" style="@style/SettingsSwitch" android:text="Invert vertical swipes (controller mode)"/>
+                        <Switch android:id="@+id/chkHaptics" style="@style/SettingsSwitch" android:text="Haptic feedback"/>
+                        <Switch android:id="@+id/chkAudioHaptics" style="@style/SettingsSwitch" android:text="Vibrate with story call audio"/>
+                        <Switch android:id="@+id/chkSounds" style="@style/SettingsSwitch" android:text="Phone sounds"/>
+                        <Switch android:id="@+id/chkFollow" style="@style/SettingsSwitch" android:text="Follow the in-game phone from standby"/>
+                        <Switch android:id="@+id/chkOverlay" style="@style/SettingsSwitch" android:text="Show touch hints"/>
+                        <Switch android:id="@+id/chkLockPortrait" style="@style/SettingsSwitch" android:text="Lock portrait orientation"/>
+                        <Switch android:id="@+id/chkPhoneWeapon" style="@style/SettingsSwitch" android:text="Phone weapon gyro/swing"/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHeading" android:text="Calls and alerts"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Switch android:id="@+id/chkStoryCallPhone" style="@style/SettingsSwitch" android:text="Story calls on phone (audio + answer)"/>
+                        <Switch android:id="@+id/chkStoryCallSpeaker" style="@style/SettingsSwitch" android:text="Start story calls on speakerphone"/>
+                        <TextView style="@style/SettingsHint" android:text="Answers story phone calls from this phone and routes only the call voices to earpiece or speakerphone. Automatically restores PC audio on disconnect or hangup."/>
+                        <Switch android:id="@+id/chkHandset" style="@style/SettingsSwitch" android:text="Lock screen calls, texts and driving directions"/>
+                        <TextView android:id="@+id/handsetHint" style="@style/SettingsHint" android:accessibilityLiveRegion="polite"/>
+                        <Button android:id="@+id/btnCallScreen" style="@style/Action.Full"
+                            android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
+                        <Switch android:id="@+id/chkLiveUpdates" style="@style/SettingsSwitch" android:text="Live updates on lock screen &amp; watch"/>
+                        <Button android:id="@+id/btnLiveChipPerm" style="@style/Action.Full"
+                            android:visibility="gone" android:text="Allow status-bar Live Update chips"/>
+                    </LinearLayout>
                 </LinearLayout>
-                <Button android:id="@+id/scanQrBtn" style="@style/Primary.Full"
-                    android:layout_marginTop="0dp" android:text="Scan QR code" android:textSize="16sp"/>
-                <TextView android:id="@+id/manualHint" style="@style/SettingsHint" android:layout_marginTop="6dp" android:layout_marginBottom="8dp"
-                    android:text="On your PC choose Pair Android securely, then tap Scan QR code or paste its link below. Check the PC address before pairing."/>
-                <EditText android:id="@+id/hostInput" style="@style/Field" android:saveEnabled="false" android:hint="PC address or pairing link"
-                    android:inputType="textUri|textNoSuggestions" android:imeOptions="actionNext"/>
-                <LinearLayout android:id="@+id/credentials" style="@style/Row">
-                    <EditText android:id="@+id/tokenInput" style="@style/Field" android:layout_width="0dp"
-                        android:layout_weight="2" android:inputType="textPassword" android:hint="Token" android:imeOptions="actionNext"/>
-                    <EditText android:id="@+id/pinInput" style="@style/Field" android:layout_width="0dp"
-                        android:layout_weight="1" android:layout_marginStart="10dp" android:hint="PIN"
-                        android:inputType="numberPassword" android:imeOptions="actionDone"/>
+
+                <LinearLayout android:id="@+id/settingsSecondary" style="@style/SettingsColumn">
+                    <TextView style="@style/SettingsHeading" android:text="Driving and GPS"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Switch android:id="@+id/chkDashboard" style="@style/SettingsSwitch" android:text="Driving dashboard on standby"/>
+                        <TextView style="@style/SettingsHint" android:text="See speed and turns while iFruit is open. No notification or location access needed."/>
+                        <Switch android:id="@+id/chkGpsTeleport" style="@style/SettingsSwitch" android:text="Allow GPS long-press teleport"/>
+                        <TextView style="@style/SettingsHint" android:text="Long-press a point or place on the GPS map to open a teleport confirmation popup. Off by default."/>
+                        <Switch android:id="@+id/chkCockpitSplit" style="@style/SettingsSwitch" android:text="Floating cockpit controls on wide screens"/>
+                        <TextView style="@style/SettingsHint" android:text="Shows GPS beside speed, active calls and radio stations in landscape or on unfolded displays. Portrait phones stay unchanged."/>
+                        <Switch android:id="@+id/chkVoiceCommands" style="@style/SettingsSwitch" android:text="Hands-free voice commands (push-to-talk)"/>
+                        <TextView style="@style/SettingsHint" android:text="Push-to-talk only — never listens in the background. Uses on-device speech recognition for allowlisted navigation, call and radio commands."/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHeading" android:text="Camera"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Switch android:id="@+id/chkSmooth" style="@style/SettingsSwitch" android:text="Stabilize gyro camera"/>
+                        <Switch android:id="@+id/chkVolumeShutter" style="@style/SettingsSwitch" android:text="Use volume buttons for photos"/>
+                        <Switch android:id="@+id/chkVolumeRecord" style="@style/SettingsSwitch" android:text="Use volume down for video instead"/>
+                        <TextView style="@style/SettingsHint" android:layout_width="match_parent" android:text="Record silent game camera clips to Movies/iFruit. Tap Last clip in the camera to play one back."/>
+                        <TextView style="@style/Label" android:labelFor="@+id/cameraPacing" android:layout_marginTop="12dp"
+                            android:text="@string/camera_pacing"/>
+                        <Spinner android:id="@id/cameraPacing" style="@style/FruitSpinner"
+                            android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp" android:spinnerMode="dialog" android:prompt="@string/camera_pacing"
+                            android:entries="@array/camera_pacing_modes"/>
+                        <TextView style="@style/SettingsHint" android:layout_marginBottom="8dp"
+                            android:text="Try Early pacing if turns freeze on Wi-Fi. It can skip frames. Standard pacing waits for a slowdown. Requires secure pairing and a compatible PC."/>
+                        <Switch android:id="@+id/chkSourceCopy" style="@style/SettingsSwitch" android:text="Also save a copy from the PC"/>
+                        <Switch android:id="@+id/chkLongCopy" style="@style/SettingsSwitch" android:visibility="gone" android:text="Extend PC copies to 60 seconds"/>
+                        <TextView style="@style/SettingsHint" android:layout_width="match_parent" android:text="Secure pairing required. The PC keeps camera frames in memory for up to 35 seconds, or 65 when extended. Tap Stop within 30 seconds (60 when extended) and stay in the camera while copying. Large clips may save fewer frames."/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHeading" android:text="Connection preferences"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Switch android:id="@+id/chkLanDiscovery" style="@style/SettingsSwitch" android:text="Auto-find PC on LAN (mDNS)"/>
+                        <Switch android:id="@+id/chkUsbTransport" style="@style/SettingsSwitch" android:text="Prefer USB cable when plugged in (ADB)"/>
+                        <Switch android:id="@+id/chkForwardAvc" style="@style/SettingsSwitch" android:text="Fast low-bandwidth H.264 video"/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHeading" android:text="Permissions and devices"/>
+                    <LinearLayout style="@style/SettingsGroup">
+                        <Button android:id="@+id/btnPermissions" style="@style/Action.Full"
+                            android:layout_marginTop="0dp" android:text="Review app permissions"/>
+                        <Button android:id="@+id/btnResetWallpaper" style="@style/Action.Full"
+                            android:text="Reset standby wallpaper"/>
+                        <Button android:id="@+id/btnForget" style="@style/Action.Full"
+                            android:text="Forget this PC"/>
+                        <Button android:id="@+id/btnUnpair" style="@style/Action.Full"
+                            android:textColor="@color/fruitDangerInk"
+                            android:backgroundTint="@color/fruitDanger" android:text="Unpair all devices"/>
+                    </LinearLayout>
+
+                    <TextView style="@style/SettingsHint" android:layout_marginTop="14dp"
+                        android:text="Tap or swipe up on the bottom handle for controls, setup and stow. Leaving the app puts the phone away unless you opened it from the game with Follow enabled."/>
                 </LinearLayout>
-                <TextView android:id="@+id/portHint" style="@style/SettingsHint" android:layout_marginTop="10dp" android:textSize="13sp"
-                    android:text="Manual connection · Relay 8768 or FruitBowl 8765"/>
-                <Switch android:id="@+id/chkLegacy" style="@style/SettingsSwitch"
-                    android:text="Legacy FruitBowl only · Send credentials in URLs"/>
-                <TextView android:id="@+id/setupMsg" style="@style/SettingsHint" android:visibility="gone"
-                    android:layout_marginTop="10dp" android:textColor="@color/fruitDangerInk" android:accessibilityLiveRegion="polite"/>
-                <Button android:id="@+id/connectBtn" style="@style/Primary.Full"
-                    android:text="Save and connect" android:textSize="16sp"/>
-                <Button android:id="@+id/manualSetup" style="@style/Action.Full"
-                    android:visibility="gone" android:text="Use manual setup"/>
             </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Touch, sound and display"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Switch android:id="@+id/chkNaturalScroll" style="@style/SettingsSwitch" android:text="Invert vertical swipes (controller mode)"/>
-                <Switch android:id="@+id/chkHaptics" style="@style/SettingsSwitch" android:text="Haptic feedback"/>
-                <Switch android:id="@+id/chkAudioHaptics" style="@style/SettingsSwitch" android:text="Vibrate with story call audio"/>
-                <Switch android:id="@+id/chkSounds" style="@style/SettingsSwitch" android:text="Phone sounds"/>
-                <Switch android:id="@+id/chkFollow" style="@style/SettingsSwitch" android:text="Follow the in-game phone from standby"/>
-                <Switch android:id="@+id/chkOverlay" style="@style/SettingsSwitch" android:text="Show touch hints"/>
-                <Switch android:id="@+id/chkLockPortrait" style="@style/SettingsSwitch" android:text="Lock portrait orientation"/>
-                <Switch android:id="@+id/chkPhoneWeapon" style="@style/SettingsSwitch" android:text="Phone weapon gyro/swing"/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Calls and alerts"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Switch android:id="@+id/chkStoryCallPhone" style="@style/SettingsSwitch" android:text="Story calls on phone (audio + answer)"/>
-                <Switch android:id="@+id/chkStoryCallSpeaker" style="@style/SettingsSwitch" android:text="Start story calls on speakerphone"/>
-                <TextView style="@style/SettingsHint" android:text="Answers story phone calls from this phone and routes only the call voices to earpiece or speakerphone. Automatically restores PC audio on disconnect or hangup."/>
-                <Switch android:id="@+id/chkHandset" style="@style/SettingsSwitch" android:text="Lock screen calls, texts and driving directions"/>
-                <TextView android:id="@+id/handsetHint" style="@style/SettingsHint" android:accessibilityLiveRegion="polite"/>
-                <Button android:id="@+id/btnCallScreen" style="@style/Action.Full"
-                    android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
-                <Switch android:id="@+id/chkLiveUpdates" style="@style/SettingsSwitch" android:text="Live updates on lock screen &amp; watch"/>
-                <Button android:id="@+id/btnLiveChipPerm" style="@style/Action.Full"
-                    android:visibility="gone" android:text="Allow status-bar Live Update chips"/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Driving and GPS"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Switch android:id="@+id/chkDashboard" style="@style/SettingsSwitch" android:text="Driving dashboard on standby"/>
-                <TextView style="@style/SettingsHint" android:text="See speed and turns while iFruit is open. No notification or location access needed."/>
-                <Switch android:id="@+id/chkGpsTeleport" style="@style/SettingsSwitch" android:text="Allow GPS long-press teleport"/>
-                <TextView style="@style/SettingsHint" android:text="Long-press a point or place on the GPS map to open a teleport confirmation popup. Off by default."/>
-                <Switch android:id="@+id/chkCockpitSplit" style="@style/SettingsSwitch" android:text="Floating cockpit controls on wide screens"/>
-                <TextView style="@style/SettingsHint" android:text="Shows GPS beside speed, active calls and radio stations in landscape or on unfolded displays. Portrait phones stay unchanged."/>
-                <Switch android:id="@+id/chkVoiceCommands" style="@style/SettingsSwitch" android:text="Hands-free voice commands (push-to-talk)"/>
-                <TextView style="@style/SettingsHint" android:text="Push-to-talk only — never listens in the background. Uses on-device speech recognition for allowlisted navigation, call and radio commands."/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Camera"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Switch android:id="@+id/chkSmooth" style="@style/SettingsSwitch" android:text="Stabilize gyro camera"/>
-                <Switch android:id="@+id/chkVolumeShutter" style="@style/SettingsSwitch" android:text="Use volume buttons for photos"/>
-                <Switch android:id="@+id/chkVolumeRecord" style="@style/SettingsSwitch" android:text="Use volume down for video instead"/>
-                <TextView style="@style/SettingsHint" android:layout_width="match_parent" android:text="Record silent game camera clips to Movies/iFruit. Tap Last clip in the camera to play one back."/>
-                <TextView style="@style/Label" android:labelFor="@+id/cameraPacing" android:layout_marginTop="12dp"
-                    android:text="@string/camera_pacing"/>
-                <Spinner android:id="@id/cameraPacing" style="@style/FruitSpinner"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp" android:spinnerMode="dialog" android:prompt="@string/camera_pacing"
-                    android:entries="@array/camera_pacing_modes"/>
-                <TextView style="@style/SettingsHint" android:layout_marginBottom="8dp"
-                    android:text="Try Early pacing if turns freeze on Wi-Fi. It can skip frames. Standard pacing waits for a slowdown. Requires secure pairing and a compatible PC."/>
-                <Switch android:id="@+id/chkSourceCopy" style="@style/SettingsSwitch" android:text="Also save a copy from the PC"/>
-                <Switch android:id="@+id/chkLongCopy" style="@style/SettingsSwitch" android:visibility="gone" android:text="Extend PC copies to 60 seconds"/>
-                <TextView style="@style/SettingsHint" android:layout_width="match_parent" android:text="Secure pairing required. The PC keeps camera frames in memory for up to 35 seconds, or 65 when extended. Tap Stop within 30 seconds (60 when extended) and stay in the camera while copying. Large clips may save fewer frames."/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Connection preferences"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Switch android:id="@+id/chkLanDiscovery" style="@style/SettingsSwitch" android:text="Auto-find PC on LAN (mDNS)"/>
-                <Switch android:id="@+id/chkUsbTransport" style="@style/SettingsSwitch" android:text="Prefer USB cable when plugged in (ADB)"/>
-                <Switch android:id="@+id/chkForwardAvc" style="@style/SettingsSwitch" android:text="Fast low-bandwidth H.264 video"/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHeading" android:text="Permissions and devices"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <Button android:id="@+id/btnPermissions" style="@style/Action.Full"
-                    android:layout_marginTop="0dp" android:text="Review app permissions"/>
-                <Button android:id="@+id/btnResetWallpaper" style="@style/Action.Full"
-                    android:text="Reset standby wallpaper"/>
-                <Button android:id="@+id/btnForget" style="@style/Action.Full"
-                    android:text="Forget this PC"/>
-                <Button android:id="@+id/btnUnpair" style="@style/Action.Full"
-                    android:textColor="@color/fruitDangerInk"
-                    android:backgroundTint="@color/fruitDanger" android:text="Unpair all devices"/>
-            </LinearLayout>
-
-            <TextView style="@style/SettingsHint" android:layout_marginTop="14dp"
-                android:text="Tap or swipe up on the bottom handle for controls, setup and stow. Leaving the app puts the phone away unless you opened it from the game with Follow enabled."/>
         </LinearLayout>
     </FrameLayout>
 </ScrollView>
