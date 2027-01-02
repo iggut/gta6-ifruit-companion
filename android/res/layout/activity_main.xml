@@ -10,7 +10,7 @@
     <FrameLayout android:id="@+id/standby" style="@style/Full" android:clickable="true">
         <com.gta6.ifruit.Wallpaper android:id="@+id/standbyWallpaper" style="@style/Full"/>
         <LinearLayout android:id="@+id/standbyColumn" style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
-            android:paddingHorizontal="26dp" android:paddingVertical="24dp">
+            android:paddingHorizontal="26dp" android:paddingTop="@dimen/phoneTopPadding" android:paddingBottom="24dp">
             <LinearLayout android:id="@+id/standbyTop" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:gravity="center_vertical" android:layoutDirection="ltr">
                 <TextView android:id="@+id/standbyBattery" style="@style/FruitHeadline"
@@ -180,7 +180,7 @@
 
     <LinearLayout android:id="@+id/liveNavPill"
         android:layout_width="wrap_content" android:layout_height="30dp"
-        android:layout_gravity="top|start" android:paddingHorizontal="10dp"
+        android:layout_gravity="top|center_horizontal" android:paddingStart="10dp" android:paddingEnd="15dp"
         android:gravity="center" android:orientation="horizontal"
         android:background="@drawable/nav_pill_bg" android:elevation="6dp"
         android:clickable="true" android:focusable="true"

@@ -16,6 +16,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
+import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -23,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.PathInterpolator;
+import android.view.WindowInsets;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -224,10 +226,7 @@ final class GpsOverlay {
         preview = new GpsPreview(previewHost, tiles);
         previewHost.addView(preview);
         previewHost.setOnClickListener(this::openFrom);
-        icons = new GpsIcons(() -> {
-            if (map != null) map.invalidate();
-            places.refresh();
-        });
+        icons = new GpsIcons(context);
 
         sheet.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
@@ -468,7 +467,6 @@ final class GpsOverlay {
         }
         background.pair(connection);
         tiles.pair(connection);
-        icons.pair(connection);
     }
 
     void setUiState(boolean controlsOpen, boolean reverseSharing) {
@@ -523,13 +521,11 @@ final class GpsOverlay {
 
     void trim() {
         tiles.trim(open);
-        icons.trim(open);
     }
 
     void shutdown() {
         stop();
         tiles.shutdown();
-        icons.shutdown();
     }
 
     void updatePillVisibility() {
@@ -562,24 +558,24 @@ final class GpsOverlay {
             livePill.setVisibility(View.GONE);
             return;
         }
-        float maxW = Math.min(frameTmp.width() * 0.36f, 136f * density);
+        int maxW = Math.round(Math.min(frameTmp.width(), 136f * density));
         int pillH = Math.round(Math.max(26f * density, Math.min(32f * density, frameTmp.height() * 0.046f)));
-        ViewGroup.LayoutParams lp = livePill.getLayoutParams();
-        if (lp instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
-            flp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-            flp.height = pillH;
-            livePill.setLayoutParams(flp);
-        }
         livePill.setMinimumWidth(Math.round(58f * density));
         livePill.measure(
-                View.MeasureSpec.makeMeasureSpec(Math.round(maxW), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(pillH, View.MeasureSpec.EXACTLY));
-        int w = Math.min(livePill.getMeasuredWidth(), Math.round(maxW));
-        float cx = phoneScreen.getLeft() + frameTmp.centerX();
-        float cy = phoneScreen.getTop() + frameTmp.top + frameTmp.height() * 0.056f;
-        livePill.setX(cx - w / 2f);
-        livePill.setY(Math.max(0f, cy - pillH / 2f));
+        int w = livePill.getMeasuredWidth();
+        ViewGroup.LayoutParams lp = livePill.getLayoutParams();
+        if (lp.width != w || lp.height != pillH) {
+            lp.width = w;
+            lp.height = pillH;
+            livePill.setLayoutParams(lp);
+        }
+        int top = context.getResources().getDimensionPixelSize(R.dimen.phoneTopPadding);
+        WindowInsets insets = root.getRootWindowInsets();
+        DisplayCutout cutout = insets != null ? insets.getDisplayCutout() : null;
+        if (cutout != null) top = Math.max(top, cutout.getSafeInsetTop());
+        livePill.setY(top);
     }
 
     private void updatePillLabels(Handset.Drive current) {
@@ -1157,7 +1153,7 @@ final class GpsOverlay {
         }
 
         @Override public Drawable icon(int pixels) {
-            return icons.createRowIcon(context, sprite, plateColor, glyphColor, shape, pixels);
+            return icons.createRowIcon(title, sprite, plateColor, glyphColor, shape, pixels);
         }
 
         @Override public String subtitle() {
@@ -1184,7 +1180,7 @@ final class GpsOverlay {
         places.reset();
     }
 
-    /** Renders real in-game map tiles + real BC7 POI sprites with smooth pan, pinch zoom, and long-press teleport. */
+    /** Renders in-game map tiles and local POI glyphs with pan, pinch zoom, and long-press teleport. */
     private final class MapView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final DashPathEffect dash = new DashPathEffect(new float[]{5 * density, 5 * density}, 0);
@@ -1559,7 +1555,6 @@ final class GpsOverlay {
             String origin = value.optString("origin", "");
             long mapRev = value.optLong("map_rev", 0);
             tiles.update(origin, value.optLong("tile_rev", mapRev), value.optBoolean("has_tiles", false));
-            icons.update(origin, mapRev);
             roads.update(value, world);
             heading = value.optInt("heading", 0);
             JSONArray target = value.optJSONArray("pin");
@@ -1728,7 +1723,7 @@ final class GpsOverlay {
 
         private void drawLocalPlaces(Canvas c, float scale, float w, float h) {
             // Keep all labels and POIs upright at every heading.
-            // Draw real in-game POI icons sorted by layer, with exact plates and zoom visibility.
+            // Draw bundled original POI icons sorted by layer, with exact plates and zoom visibility.
             for (Place item : sortedByLayer) {
                 float px = (item.x-panX)/scale, py = (panY-item.y)/scale;
                 float vx = course.x(px,py), vy = course.y(px,py);
@@ -1741,7 +1736,7 @@ final class GpsOverlay {
                     labels.dot(vx, vy, 5);
                 } else {
                     float iconSize = Math.max(18f, Math.min(34f, 24f * item.scale)) * unit;
-                    icons.drawBlip(c, sx, sy, iconSize, item.sprite, item.plateColor,
+                    icons.drawBlip(c, sx, sy, iconSize, item.title, item.sprite, item.plateColor,
                             item.glyphColor, item.shape, unit);
                     labels.dot(vx, vy, iconSize / (2f * unit) + 1);
                 }

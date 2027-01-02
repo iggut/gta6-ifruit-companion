@@ -1,6 +1,5 @@
 """Verify integrated standby/live nav pills, real tile+icon rendering, and opt-in teleport."""
 import io
-import os
 import re
 import threading
 import time
@@ -31,6 +30,10 @@ def make_icon_png():
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     return buf.getvalue()
+
+
+def bounds_of(view):
+    return tuple(map(int, re.findall(r'-?\d+', view.get('bounds'))))
 
 
 def exercise(f, port, code, local, apk):
@@ -94,7 +97,7 @@ def exercise(f, port, code, local, apk):
 
     e.Fixture.do_GET = custom_get
 
-    e.pair_standby(f, local, apk)
+    e.pair_standby(f, local, apk, grant_notifications=True)
     # Complete the live phone to standby handoff before advertising GPS.
     e.push_json(f, dict(e.Fixture.status(f), t='status'))
     wait_for(lambda: 'standbySetup' in views(), timeout=15)
@@ -161,14 +164,15 @@ def exercise(f, port, code, local, apk):
     worker = threading.Thread(target=drive, daemon=True)
     worker.start()
     try:
-        # 1. Expand standby nav pill -> verify real tile & icon fetched and rendered.
+        # 1. Expand standby nav pill -> verify real tile fetched and local original icon rendered.
         tap(views()['standbyNavPill'])
-        wait_for(lambda: 'gpsCanvas' in views() and len(tile_hits) > 0 and len(icon_hits) > 0, timeout=12)
+        wait_for(lambda: 'gpsCanvas' in views() and len(tile_hits) > 0, timeout=12)
         time.sleep(0.5)
+        assert icon_hits == [], f'Expected no /api/gps/icon requests, got {icon_hits}'
         ui = views()
         assert 'gpsFollow' not in ui and 'gpsClear' not in ui
         assert ui['gpsHeading'].get('text') == 'Navigation'
-        bounds = tuple(map(int, re.findall(r'\d+', ui['gpsCanvas'].get('bounds'))))
+        bounds = bounds_of(ui['gpsCanvas'])
         # NW has no data, SW has only roads. Both should share the same neutral
         # underlay. Wait for a SW road so a wholly blank map can't pass.
         left, top, right, bottom = bounds
@@ -198,10 +202,13 @@ def exercise(f, port, code, local, apk):
         marker = img.crop((x - 45, y - 45, x + 45, y + 45))
         colors = marker.getcolors(marker.width * marker.height)
         assert sum(n for n, (r, g, b) in colors if r > 235 and 130 < g < 180 and b < 65) > 80
-        assert max(img.getpixel((x, y))) < 60, 'Missing dark glyph on the orange Food marker'
+        # Stay inside the plate outline. The centre can fall in the gap between the buns.
+        glyph = img.crop((x - 12, y - 12, x + 12, y + 12))
+        dark = sum(n for n, rgb in glyph.getcolors(glyph.width * glyph.height) if max(rgb) < 60)
+        assert dark >= 35, f'Missing dark glyph inside the orange Food marker: {dark} pixels'
         cx, cy = bounds[0] + x, bounds[1] + y
         capture('gps-tiles')
-        print(f'Map tiles ({len(tile_hits)}) and POI icons ({len(icon_hits)}) rendered visibly', flush=True)
+        print(f'Map tiles ({len(tile_hits)}) rendered and POIs use local original icons', flush=True)
 
         # 2. Teleport toggle defaults OFF -> long press sends NO teleport command.
         shell('input', 'swipe', cx, cy, cx, cy, 700)
@@ -261,21 +268,44 @@ def exercise(f, port, code, local, apk):
                        for path, c in f.events if path == '/api/ws')
         print('Full map, icon and tile revisions, recenter and route return passed', flush=True)
 
+        tap(views()['gpsPlaces'])
+        def food_row_visible():
+            rows = views()
+            return ('placeIcon' in rows and rows.get('placeName') is not None
+                    and rows['placeName'].get('text') == 'Food')
+        wait_for(food_row_visible)
+        row = e.screenshot().crop(bounds_of(views()['placeIcon']))
+        orange = sum(n for n, (r, g, b) in row.getcolors(row.width * row.height)
+                     if r > 220 and 115 < g < 190 and b < 105)
+        assert orange >= 60 and not icon_hits, (orange, icon_hits)
+        capture('gps-food-search-row')
+        tap(views()['gpsCollapsePlaces'])
+        wait_for(lambda: 'gpsCollapsePlaces' not in views())
+
         tap(views()['gpsDone'])
         wait_for(lambda: 'standbySetup' in views())
 
         # 3. Enable chkGpsTeleport in Setup (scroll inside Setup ScrollView), confirm checked="false" initially.
         tap(views()['standbySetup'])
         wait_for(lambda: 'setup' in views())
-        option = setup_control('chkGpsTeleport')
+        option = setup_control('chkGpsTeleport', max_swipes=12)
         assert option.get('checked') == 'false', 'Expected chkGpsTeleport default false'
         tap(option)
         assert views()['chkGpsTeleport'].get('checked') == 'true'
+        connect = setup_control('connectBtn', up=True, max_swipes=12)
         before = f.upgrades
-        tap(setup_control('connectBtn', up=True))
-        wait_for(lambda: f.upgrades > before and f.ws_connection not in f.ws_closed, timeout=15)
+        f.viewer = True
+        tap(connect)
+        wait_for(lambda: f.upgrades > before and 'handle' in views(), timeout=20)
+        # Saving Setup starts a viewing session. Close it from the fixture
+        # before exercising GPS and the next explicit wake from standby.
+        f.visible = f.viewer = False
         e.push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True))
-        wait_for(lambda: 'standbyNavPill' in views(), timeout=15)
+        def locked_with_navigation():
+            locked = views()
+            return ('standbyNavPill' in locked and locked.get('status') is not None
+                    and locked['status'].get('text') == 'Slide to unlock')
+        wait_for(locked_with_navigation, timeout=15)
 
         # 4. Open GPS, long-press POI -> confirmation popup -> Teleport sends exact WS frame.
         prior = revision[0]
@@ -290,21 +320,32 @@ def exercise(f, port, code, local, apk):
         assert teleports == [dict(t='gps', action='teleport', revision=selected, x=120, y=0)], teleports
         print('Opt-in long-press teleport confirmation popup sent exact WS frame', flush=True)
         tap(views()['gpsDone'])
-        wait_for(lambda: 'standbyNavPill' in views())
+        wait_for(locked_with_navigation)
 
         # 5. Live iFruit top Dynamic-Island nav pill + auto-hide in Camera Pro + zero stray phone touches.
         assert not f.visible
-        f.viewer = True
-        slider = views()['standbyUnlock']
-        left, top, right, bottom = map(int, re.findall(r'\d+', slider.get('bounds')))
+        standby = views()
+        _, standby_top, _, _ = bounds_of(standby['standbyBrand'])
+        capture('gps-standby-pill')
+        left, top, right, bottom = bounds_of(standby['standbyUnlock'])
         margin = (right - left) // 10
+        unlocks = sum(path == '/api/unlock' for path, _ in f.events)
         shell('input', 'swipe', left + margin, (top + bottom) // 2,
               right - margin, (top + bottom) // 2, 350)
+        f.viewer = True
         wait_for(lambda: f.visible and 'handle' in views(), timeout=15)
-        assert sum(path == '/api/unlock' for path, _ in f.events) == 1
+        assert sum(path == '/api/unlock' for path, _ in f.events) == unlocks + 1
+        assert not inputs(), f'Unlock gesture leaked touch to phone: {inputs()}'
         push_json(f, dict(e.Fixture.status(f), t='status', interactive_gps=True, phone_visible=True))
-        wait_for(lambda: 'liveNavPill' in views(), timeout=15)
-        tap(views()['liveNavPill'])
+        wait_for(lambda: 'liveNavPill' in views() and 'liveNavText' in views(), timeout=15)
+        live = views()
+        left, top, right, bottom = bounds_of(live['liveNavPill'])
+        _, _, label_right, _ = bounds_of(live['liveNavText'])
+        assert abs((left + right) / 2 - 540) <= 2, (left, right)
+        assert abs(top - standby_top) <= 2, (top, standby_top)
+        assert right - label_right >= 0.42 * (bottom - top), (right, label_right, top, bottom)
+        capture('gps-live-pill')
+        tap(live['liveNavPill'])
         wait_for(lambda: 'gpsCanvas' in views(), timeout=8)
         time.sleep(0.3)
         assert not inputs(), f'Opening liveNavPill leaked touch to phone: {inputs()}'
@@ -315,7 +356,7 @@ def exercise(f, port, code, local, apk):
         f.camera = True
         push_json(f, dict(e.Fixture.status(f), t='status'))
         wait_for(lambda: 'cameraBar' in (ui := views()) and 'liveNavPill' not in ui, timeout=8)
-        assert not f.bad_auth and not inputs() and len(teleports) == 1
+        assert not f.bad_auth and not inputs() and len(teleports) == 1 and not icon_hits
         print('Live top nav pill appeared, expanded with zero stray touches, and hid in Camera Pro', flush=True)
     finally:
         end.set()
@@ -325,6 +366,9 @@ def exercise(f, port, code, local, apk):
 
 
 if __name__ == '__main__':
-    if not __debug__ or os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
-        raise SystemExit('Run with assertions and IFRUIT_TEST_BUNDLED_APK=1')
-    e.main(exercise)
+    if not __debug__:
+        raise SystemExit('Run with Python assertions enabled')
+    apk = e.ROOT / 'android/iFruitCompanion.apk'
+    if not apk.is_file():
+        raise SystemExit('Build the APK with android/build.sh first')
+    e.main(exercise, apk_path=apk)

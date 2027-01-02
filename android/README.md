@@ -181,6 +181,8 @@ After building the APK, run `python3 android/tests/follow.py` from the repositor
 
 The disposable emulator test needs Go 1.23+ and `zbarimg` for QR decoding. It runs the native helper on loopback and pairs through a forwarded port.
 
+After building the APK, run `python3 android/tests/gps_integrated_emulator.py` from the repository root to check the navigation pills, local map and list glyphs, and GPS interactions on a disposable emulator.
+
 Run `python3 android/tests/share_emulator.py` from the repository root to check the signed APK bundled in the relay. The test creates a temporary Android 16 emulator, pairs using a secure QR payload and grants single-app capture of a generated test grid twice. The first run connects power briefly during the stream. The second checks that its report replaces the first. It uses a local JPEG receiver and a reverse mapping on the disposable emulator only. To exercise an upgrade, set `IFRUIT_UPGRADE_FROM` to an older APK signed with the same key. The test pairs before upgrading and checks the new app without pairing again. It also [replays a restored QR launch](../docs/compatibility.md#android-reconnect-after-an-update--build-40) and verifies that fresh links still require confirmation. See the [physical tests](../docs/stream-report.md#battery-report-in-build-39) for Wi-Fi checks.
 
 Run `./android/tests/run.sh` for JVM tests including battery calculations, phone sound validation and the local-socket transport tests. Run `python3 android/phone_sounds.py --check` to verify the bundled effects against their generator.
@@ -225,7 +227,7 @@ Review the proposed address on the phone and tap **Save and connect**. Values su
 
 ### Local navigation and photo controls in 1.1.0
 
-Tap a GPS destination and choose **Save** to assign Home, Garage, Work or one of three favourites on this handset. Saving does not move the game pin. Search for a saved name, a place or “mission” to find available game markers. Select a result and confirm **Set pin**. Following adapts to speed until you zoom manually. Recenter to resume. ETA uses road distance and current speed with a 12 m/s estimate below 3 m/s. It uses the handset clock and does not predict traffic.
+Tap a GPS destination and choose **Save** to assign Home, Garage, Work or one of three favourites on this handset. Saving does not move the game pin. Search for a saved name, a place or “mission” to find available game markers. Select a result and confirm **Set pin**. Map markers and list rows draw bundled original vector icons on the game’s plate colours and shapes without fetching game blip sprites. Following adapts to speed until you zoom manually. Recenter to resume. ETA uses road distance and current speed with a 12 m/s estimate below 3 m/s. It uses the handset clock and does not predict traffic.
 
 In Camera Pro, tap the picture to meter brightness and drag the gold slider. **± EV** freezes a local preview with exposure and Natural, Warm, Cool and Mono controls. **Save copy** writes the adjusted 512 × 512 frame to Pictures/iFruit. **Done** keeps the look in the viewfinder and **Reset** clears it. The game shutter and video recorder still receive the original image. Metering works on the displayed pixels and does not change game focus.
 

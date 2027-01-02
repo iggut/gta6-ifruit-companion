@@ -24,6 +24,7 @@
     <dimen name="pillRadius">28dp</dimen>
     <dimen name="sheetRadius">29dp</dimen>
     <dimen name="touchHeight">48dp</dimen>
+    <dimen name="phoneTopPadding">24dp</dimen>
     <style name="FruitHeadline" parent="Label">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">17sp</item>

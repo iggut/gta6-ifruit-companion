@@ -92,13 +92,13 @@ def background(f):
     print('Private message ordering, independent dismissal and fresh sender history passed')
 
 
-def setup_control(name, *, up=False):
+def setup_control(name, *, up=False, max_swipes=3):
     # Setup scrolls. UIAutomator only returns controls within the viewport.
-    for attempt in range(4):
+    for attempt in range(max_swipes + 1):
         ui = views()
         if name in ui:
             return ui[name]
-        if attempt < 3:
+        if attempt < max_swipes:
             shell('input swipe 540 920 540 1620 500' if up else 'input swipe 540 1620 540 920 500')
     raise AssertionError(f'Missing {name} in setup, visible controls {sorted(ui)}')
 
