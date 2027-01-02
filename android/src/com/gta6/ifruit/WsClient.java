@@ -26,6 +26,7 @@ final class WsClient implements Runnable {
 
     interface Listener {
         default boolean wantsPreview() { return true; }
+        default void onConnectFailed(WsClient owner) {}
         default void onError(WsClient owner, String reason) {}
         default void onGps(WsClient owner, JSONObject map, long startedMs) {}
         default void onStaleTouch(WsClient owner) {}
@@ -539,7 +540,10 @@ final class WsClient implements Runnable {
                 storyConnection = null;
                 synchronized (writeLock) { activeOut = touchOut = null; }
                 activeSocket = null;
-                if (announced && running) listener.onState(this, false);
+                if (running) {
+                    if (announced) listener.onState(this, false);
+                    else listener.onConnectFailed(this);
+                }
             }
             if (!running) return;
             backoffMs = reconnectDelay(backoffMs, announced ? PhoneSound.nowMs() - connectedAt : 0);

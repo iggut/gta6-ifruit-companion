@@ -15,24 +15,10 @@ final class LanRecovery {
         boolean confirm(String hostUrl, String leafCertSha256, String spkiSha256);
     }
 
-    static final class Outcome {
-        final String newHost;
-        final String newCert;
-        final String spki;
-        final String hostId;
-
-        Outcome(String newHost, String newCert, String spki, String hostId) {
-            this.newHost = newHost;
-            this.newCert = newCert;
-            this.spki = spki;
-            this.hostId = hostId;
-        }
-    }
-
     private final AtomicBoolean inFlight = new AtomicBoolean();
     private volatile long lastAttemptMs = -MIN_INTERVAL_MS;
 
-    Outcome attempt(String currentHost, LanDiscovery.SavedEndpoint saved, long nowMs,
+    LanDiscovery.Resolution attempt(String currentHost, LanDiscovery.SavedEndpoint saved, long nowMs,
             DiscoverySource source, Probe probe) {
         if (!LanDiscovery.isLanAutoDiscoverable(currentHost) || saved == null || !saved.https) {
             return null;
@@ -46,7 +32,7 @@ final class LanRecovery {
             if (res == null) return null;
             if (res.hostUrl.equals(currentHost) && !res.requiresCertRotation) return null;
             if (!probe.confirm(res.hostUrl, res.leafCertSha256, res.spkiSha256)) return null;
-            return new Outcome(res.hostUrl, res.leafCertSha256, res.spkiSha256, res.hostId);
+            return res;
         } finally {
             inFlight.set(false);
         }

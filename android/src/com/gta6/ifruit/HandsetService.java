@@ -76,7 +76,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
     // One in-memory portrait for a quick call transition. Never persist it.
     private String recentKey = "";
     private Bitmap recentPicture;
-    private final LanRecovery lanRecovery = new LanRecovery();
+    private final LanReconnect lanReconnect = new LanReconnect();
     private final LiveUpdatePublisher liveUpdates = new LiveUpdatePublisher();
     private volatile PhonePrompt offerTarget;
     private int offerId;
@@ -220,10 +220,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
             }
             // A killed service can leave private notifications from the previous PC.
             clearMessages();
-            client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
-            socket = new WsClient(client.base, client.token, client.pin, this);
-            StoryCallController.get().watch(socket, client, true);
-            new Thread(socket, "ifruit-events").start();
+            startSocket();
         }
         return START_NOT_STICKY;
     }
@@ -381,13 +378,33 @@ public final class HandsetService extends Service implements WsClient.Listener {
             refreshLiveUpdate();
         });
     }
+    private void startSocket() {
+        disconnectCount = 0;
+        client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
+        socket = new WsClient(client.base, client.token, client.pin, this);
+        StoryCallController.get().watch(socket, client, true);
+        new Thread(socket, "ifruit-events").start();
+    }
+
+    @Override
+    public void onConnectFailed(WsClient owner) {
+        ui.post(() -> {
+            if (socket != owner || ++disconnectCount < 2) return;
+            lanReconnect.attempt(this, client, () -> socket == owner && !owner.isOpen() && disconnectCount >= 2,
+                    () -> {
+                        owner.stop();
+                        startSocket();
+                    });
+        });
+    }
+
     @Override
     public void onState(WsClient owner, boolean open) {
         ui.post(() -> {
             if (owner != socket)
                 return;
             if (!open) {
-                disconnectCount++;
+                disconnectCount = 1;
                 recentPicture = null;
                 recentKey = "";
                 endCall();
@@ -395,45 +412,6 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 driveUntil = 0;
                 clearDrive.run();
                 liveUpdates.clear(manager);
-                if (disconnectCount >= 2 && Config.lanDiscoveryEnabled(this)) {
-                    String oldHost = client == null ? "" : client.base;
-                    String tok = client == null ? "" : client.token;
-                    String pin = client == null ? "" : client.pin;
-                    String cert = Config.certificate(this, oldHost);
-                    String spki = Config.spki(this);
-                    String hostId = Config.hostId(this);
-                    if (LanDiscovery.isLanAutoDiscoverable(oldHost)) {
-                        LanDiscovery.SavedEndpoint se = new LanDiscovery.SavedEndpoint(true, cert, spki, hostId);
-                        writer.execute(() -> {
-                            LanRecovery.Outcome out = lanRecovery.attempt(oldHost, se, now(),
-                                    () -> NsdDiscovery.discoverOnce(getApplicationContext(), 2800L),
-                                    (url, leaf, keyFp) -> {
-                                        HttpWire.beginRecovery(url, leaf, keyFp);
-                                        try {
-                                            new CompanionClient(url, tok, pin, false).confirmPairing();
-                                            return true;
-                                        } catch (Exception ignored) {
-                                            return false;
-                                        } finally {
-                                            HttpWire.endRecovery();
-                                        }
-                                    });
-                            if (out == null) return;
-                            ui.post(() -> {
-                                if (socket != owner) return;
-                                if (Config.updateRecoveredHost(this, oldHost, tok,
-                                        out.newHost, out.newCert, out.spki, out.hostId)) {
-                                    disconnectCount = 0;
-                                    owner.stop();
-                                    client = new CompanionClient(out.newHost, tok, pin, false);
-                                    socket = new WsClient(client.base, client.token, client.pin, this);
-                                    StoryCallController.get().watch(socket, client, true);
-                                    new Thread(socket, "ifruit-events").start();
-                                }
-                            });
-                        });
-                    }
-                }
             } else {
                 disconnectCount = 0;
                 if (client != null) {
@@ -960,6 +938,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
         liveUpdates.clear(manager);
         clearMessages();
         ui.removeCallbacksAndMessages(null);
+        lanReconnect.close();
         writer.shutdownNow();
         media.shutdownNow();
         super.onDestroy();

@@ -45,10 +45,10 @@ public final class LanRecoveryTest {
                 (u, l, s) -> false) == null, "rejected probe must fail recovery");
 
         // Successful SPKI-verified probe returns rotated outcome.
-        LanRecovery.Outcome out = recovery.attempt("https://192.168.1.20:9768", saved, 30_000,
+        LanDiscovery.Resolution out = recovery.attempt("https://192.168.1.20:9768", saved, 30_000,
                 () -> Collections.singletonList(moved),
                 (u, l, s) -> "https://192.168.1.77:9768".equals(u) && newLeaf.equals(l) && spki.equals(s));
-        require(out != null && "https://192.168.1.77:9768".equals(out.newHost)
-                && newLeaf.equals(out.newCert) && spki.equals(out.spki), "expected verified recovery outcome");
+        require(out != null && "https://192.168.1.77:9768".equals(out.hostUrl)
+                && newLeaf.equals(out.leafCertSha256) && spki.equals(out.spkiSha256), "expected verified recovery outcome");
     }
 }

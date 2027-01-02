@@ -96,6 +96,26 @@ public final class SavedPcTest {
         check(CompanionClient.modelHeader("SM-F966B").equals("X-iFruit-Device: SM-F966B\r\n"));
         check(CompanionClient.modelHeader("Value\r\nBad: header").isEmpty());
         check(CompanionClient.modelHeader(null).isEmpty());
+        // A verified nearby PC can be inactive and have both a new IP and a rotated leaf.
+        SharedPreferences moved = storage();
+        String leaf = "a".repeat(64), key = "b".repeat(64), nextLeaf = "c".repeat(64);
+        Config.Pc.activate(moved, address, "desk", "1234", false, leaf, "123abc");
+        moved.edit().putString("spki", key).putString("pc_name", "Desk").apply();
+        Config.Pc.activate(moved, address, "other", "4321", false, "other-cert", "");
+        Config.Pc desk = Config.Pc.list(moved).get(1);
+        String newAddress = "https://192.168.2.10:9768";
+        LanDiscovery.Resolution candidate = new LanDiscovery.Resolution(
+                newAddress, nextLeaf, key, "desk-id", true);
+        check(!desk.activateRecovered(moved, candidate, "d".repeat(64)));
+        check(Config.Pc.list(moved).get(0).token.equals("other"));
+        check(desk.activateRecovered(moved, candidate, key));
+        check(Config.Pc.list(moved).size() == 2);
+        Config.Pc selected = Config.Pc.list(moved).get(0);
+        check(selected.token.equals("desk") && selected.host.equals(newAddress) && selected.cert.equals(nextLeaf));
+        check(selected.name.equals("Desk") && selected.reference.equals("123abc")
+                && selected.spki.equals(key) && selected.hostId.equals("desk-id"));
+        check(Config.Pc.list(moved).get(1).token.equals("other"));
+        check(!desk.activateRecovered(moved, candidate, key)); // stale selection
         System.out.println("Saved PC tests passed");
     }
 }

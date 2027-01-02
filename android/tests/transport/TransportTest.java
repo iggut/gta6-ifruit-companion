@@ -220,9 +220,11 @@ public final class TransportTest {
                 try (Socket wrong = server.accept()) {
                     try { readRequest(wrong); } catch (IOException expected) {}
                 }
-                try (Socket right = server.accept()) {
-                    readRequest(right);
-                    right.getOutputStream().write(OK.getBytes(US_ASCII));
+                for (int i = 0; i < 2; i++) {
+                    try (Socket right = server.accept()) {
+                        readRequest(right);
+                        right.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
                 }
                 return null;
             });
@@ -239,7 +241,17 @@ public final class TransportTest {
             HttpWire.paired("https://192.168.2.37:53317", pin, spki);
             HttpWire.setUsbAlias(usbUrl);
             try {
+                // Reading Config.host() in the handset service re-publishes the LAN pin.
+                HttpWire.paired("https://192.168.2.37:53317", pin, spki);
+                assert new HttpWire.Endpoint(usbUrl).pinned() : "config refresh lost the USB pin";
                 assert HttpWire.probeStatus(usbUrl, "Bearer token:pin", 1000) : "matching USB alias rejected";
+                assert HttpWire.probeUsb(usbUrl, "", "", "Bearer token:pin") == null;
+                HttpWire.Endpoint share = HttpWire.probeUsb(usbUrl, pin, spki, "Bearer token:pin");
+                assert share != null && share.pinned() : "matching USB share rejected";
+                HttpWire.paired("https://192.168.2.37:53317", "0".repeat(64), "");
+                assert !new HttpWire.Endpoint(usbUrl).pinned() : "alias carried over to a different PC";
+                assert HttpWire.lastVerifiedSpki(usbUrl).isEmpty();
+                assert share.pinned() : "independent share lost its pin";
             } finally {
                 HttpWire.paired("", "");
             }
@@ -1475,6 +1487,35 @@ public final class TransportTest {
         }
     }
 
+    private static void failedWebSocketHandshake() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(2000);
+            CountDownLatch failures = new CountDownLatch(2);
+            WsClient ws = new WsClient("http://127.0.0.1:" + server.getLocalPort(), "tok", "1234",
+                    new WsClient.Listener() {
+                        public void onStatus(WsClient owner, CompanionClient.Status status) {}
+                        public void onState(WsClient owner, boolean open) {
+                            throw new AssertionError("failed upgrade announced as a state transition");
+                        }
+                        public void onConnectFailed(WsClient owner) { failures.countDown(); }
+                    });
+            Thread thread = new Thread(ws);
+            thread.start();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket peer = server.accept()) {
+                        readRequest(peer);
+                        peer.getOutputStream().write("HTTP/1.1 503 Unavailable\r\n\r\n".getBytes(US_ASCII));
+                    }
+                }
+                assert failures.await(1, TimeUnit.SECONDS) : "handset recovery never saw failed upgrades";
+            } finally {
+                ws.stop();
+                thread.join(1000);
+            }
+        }
+    }
+
     private static void upgrade(Socket peer) throws Exception {
         Map<String, String> h = new HashMap<>();
         readRequest(peer, h);
@@ -2211,6 +2252,7 @@ public final class TransportTest {
         // USB loopback alias keeps strict pinned TLS verification on 127.0.0.1.
         assert new HttpWire.Endpoint("https://127.0.0.1:53317/api/status").isLoopback();
         assert !new HttpWire.Endpoint("https://192.168.2.37:53317/api/status").isLoopback();
+        failedWebSocketHandshake();
         usbLoopbackPin();
         System.out.println("Transport tests passed");
     }

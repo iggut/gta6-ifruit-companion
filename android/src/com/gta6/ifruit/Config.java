@@ -72,25 +72,13 @@ public final class Config {
         HttpWire.paired(origin, cert, spki);
     }
 
-    static synchronized boolean updateRecoveredHost(Context c, String expectedOldHost, String expectedToken,
-            String newHost, String newCert, String spki, String hostId) {
-        if (!LanDiscovery.isLanAutoDiscoverable(newHost) || !LanDiscovery.isValidSha256Hex(newCert)) {
-            return false;
-        }
-        SharedPreferences p = prefs(c);
-        if (!expectedOldHost.equals(p.getString("host", ""))
-                || !expectedToken.equals(p.getString("token", ""))) {
-            return false;
-        }
-        SharedPreferences.Editor e = p.edit()
-                .putString("host", newHost)
-                .putString("cert", newCert);
-        if (LanDiscovery.isValidSha256Hex(spki)) e.putString("spki", spki);
-        if (hostId != null && !hostId.isEmpty() && hostId.length() <= 32) e.putString("host_id", hostId);
-        e.apply();
-        HttpWire.paired(newHost, newCert, p.getString("spki", spki == null ? "" : spki));
-        return true;
+    static Pc activePc(Context c) { return new Pc(prefs(c), ""); }
+
+    static boolean applyRecovery(Context c, Pc pc, LanDiscovery.Resolution match) {
+        return pc.active() && pc.activateRecovered(prefs(c), match,
+                HttpWire.verifiedKeyForLeaf(match.leafCertSha256));
     }
+
     public static String token(Context c) { return prefs(c).getString("token", ""); }
     public static String pin(Context c) { return prefs(c).getString("pin", ""); }
 
@@ -144,6 +132,14 @@ public final class Config {
 
         boolean active() { return prefix.isEmpty(); }
 
+        boolean matchesAccount(CompanionClient client) {
+            return !legacy && !token.isEmpty() && token.equals(client.token) && pin.equals(client.pin);
+        }
+
+        LanDiscovery.SavedEndpoint identity() {
+            return new LanDiscovery.SavedEndpoint(host.startsWith("https://"), cert, spki, hostId);
+        }
+
         String title() {
             return (name.isEmpty() ? host : name) + (reference.isEmpty() ? "" : " · " + reference);
         }
@@ -188,6 +184,32 @@ public final class Config {
             return true;
         }
 
+        // Called only after status succeeds under the proposed leaf and key pins.
+        boolean activateRecovered(SharedPreferences p, LanDiscovery.Resolution match, String verifiedKey) {
+            if (!current(p) || !LanDiscovery.isLanAutoDiscoverable(match.hostUrl)
+                    || !LanDiscovery.isValidSha256Hex(match.leafCertSha256)
+                    || !LanDiscovery.isValidSha256Hex(verifiedKey)
+                    || (!spki.isEmpty() && !spki.equals(verifiedKey))
+                    || (!cert.equals(match.leafCertSha256) && !verifiedKey.equals(spki))) return false;
+            Pc selected = new Pc(p, prefix);
+            SharedPreferences.Editor e = p.edit();
+            if (!active()) {
+                Pc old = new Pc(p, "");
+                if (!old.token.isEmpty()) old.archive(e);
+                selected.remove(e);
+            }
+            put(e, "", match.hostUrl, token, pin, false, match.leafCertSha256,
+                    verifiedKey, match.hostId, selected.name, selected.reference);
+            e.apply();
+            HttpWire.paired(match.hostUrl, match.leafCertSha256, verifiedKey);
+            return true;
+        }
+
+        private void archive(SharedPreferences.Editor e) {
+            put(e, "pc." + java.util.UUID.randomUUID() + ".", host, token, pin,
+                    legacy, cert, spki, hostId, name, reference);
+        }
+
         private static void put(SharedPreferences.Editor e, String prefix, String host, String token,
                                 String pin, boolean legacy, String cert, String spki, String hostId,
                                 String name, String reference) {
@@ -211,8 +233,7 @@ public final class Config {
                     if (reference.isEmpty()) reference = pc.reference;
                     if (!pc.active()) pc.remove(e);
                 } else if (pc.active()) {
-                    put(e, "pc." + java.util.UUID.randomUUID() + ".", pc.host, pc.token,
-                            pc.pin, pc.legacy, pc.cert, pc.spki, pc.hostId, pc.name, pc.reference);
+                    pc.archive(e);
                 }
             }
             put(e, "", host, token, pin, legacy, cert, spki, hostId, name, reference);

@@ -51,16 +51,26 @@ final class ShareLink {
 
     ShareLink(Context c, ShareStats stats) throws IOException {
         if (!ready(c)) throw new IOException("Pair using the Android tile first");
-        endpoint = new HttpWire.Endpoint(Config.host(c));
+        Config.Pc pc = Config.activePc(c);
+        String auth = CompanionClient.bearerHeader(pc.token, pc.pin);
+        HttpWire.Endpoint usb = null;
+        if (Config.usbTransportEnabled(c)) {
+            String url = UsbEndpoint.rewriteForUsbLoopback(pc.host, UsbEndpoint.extractPort(pc.host), true);
+            usb = HttpWire.probeUsb(url, pc.cert, pc.spki, auth);
+        }
+        endpoint = usb != null ? usb : new HttpWire.Endpoint(pc.host);
+        if (!endpoint.pinned() || !pc.current(c.getSharedPreferences("ifruit", Context.MODE_PRIVATE)))
+            throw new IOException("Pairing changed during share setup");
         headers = " HTTP/1.1\r\nHost: " + endpoint.authority + "\r\nAuthorization: "
-                + CompanionClient.bearerHeader(Config.token(c), Config.pin(c))
+                + auth
                 + "\r\nX-iFruit-Share: " + session + "\r\nContent-Type: ";
         try {
             Socket connected = endpoint.connect(raw);
             // Coalesce request headers and typical access units in one TLS write.
             wire = new ShareWire(headers, new BufferedInputStream(connected.getInputStream()),
                     new BufferedOutputStream(connected.getOutputStream(), 64 * 1024), stats);
-            transport = new ShareTransport(mode(c.getSharedPreferences("ifruit", Context.MODE_PRIVATE)));
+            transport = new ShareTransport(endpoint.isLoopback() ? ShareTransport.TCP
+                    : mode(c.getSharedPreferences("ifruit", Context.MODE_PRIVATE)));
             avc = wire.post("start", null, android.os.SystemClock.elapsedRealtime()).avc
                     && c.getSharedPreferences("ifruit", Context.MODE_PRIVATE).getBoolean("share_avc", true);
         } catch (IOException | RuntimeException e) {
@@ -72,11 +82,6 @@ final class ShareLink {
     // Open lazily after motion detection. Old relays answer a heartbeat
     // without an offer, so the normal pinned connection remains usable.
     void beginMotion() throws IOException {
-        if (endpoint.isLoopback()) {
-            // ADB reverse tunnels TCP only; skip UDP probe on USB loopback.
-            disableUdp(false);
-            return;
-        }
         if (!transport.probe(SystemClock.elapsedRealtime())) return;
         String keys = wire.offer();
         try {

@@ -53,8 +53,14 @@ final class HttpWire {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     static void paired(String origin, String digest) { paired(origin, digest, ""); }
-    static void paired(String origin, String digest, String spki) { saved = new Pin(origin, digest, spki); }
-    static void setUsbAlias(String usbOrigin) {
+    static synchronized void paired(String origin, String digest, String spki) {
+        // Config.host() is also read by background services during a USB session.
+        Pin current = saved;
+        String alias = !digest.isEmpty() && current.origin.equals(origin) && current.digest.equals(digest)
+                ? current.usbOrigin : "";
+        saved = new Pin(origin, digest, spki, alias);
+    }
+    static synchronized void setUsbAlias(String usbOrigin) {
         Pin cur = saved;
         saved = new Pin(cur.origin, cur.digest, cur.spki, usbOrigin);
     }
@@ -69,8 +75,13 @@ final class HttpWire {
         proposal.set(new Pin(origin, newLeafDigest, pinnedSpki));
     }
     static void endRecovery() { proposal.remove(); }
+    static String verifiedKeyForLeaf(String digest) {
+        return VERIFIED_SPKI.getOrDefault(digest, "");
+    }
     static String lastVerifiedSpki(String origin) {
-        return origin == null ? "" : VERIFIED_SPKI.getOrDefault(origin, "");
+        Pin pin = proposal.get();
+        if (pin == null) pin = saved;
+        return origin != null && pin.matches(origin) ? verifiedKeyForLeaf(pin.digest) : "";
     }
 
     static String sha256Hex(byte[] data) throws java.security.NoSuchAlgorithmException {
@@ -85,7 +96,7 @@ final class HttpWire {
         return encoded == null ? "" : sha256Hex(encoded);
     }
 
-    private static SSLSocketFactory pinned(String originKey, String host, String digest, String spki) throws IOException {
+    private static SSLSocketFactory pinned(String host, String digest, String spki) throws IOException {
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[]{new X509TrustManager() {
@@ -116,7 +127,7 @@ final class HttpWire {
                     if (leaf.getSubjectAlternativeNames() != null)
                         for (java.util.List<?> san : leaf.getSubjectAlternativeNames())
                             if (Integer.valueOf(7).equals(san.get(0)) && host.equals(san.get(1))) {
-                                if (!actualSpki.isEmpty()) VERIFIED_SPKI.put(originKey, actualSpki);
+                                if (!actualSpki.isEmpty()) VERIFIED_SPKI.put(digest, actualSpki);
                                 return;
                             }
                     throw new CertificateException("Unexpected relay address");
@@ -174,7 +185,8 @@ final class HttpWire {
 
         boolean pinned() { return tls && !digest.isEmpty(); }
         boolean isLoopback() {
-            return "127.0.0.1".equals(host) || "::1".equals(host) || "localhost".equalsIgnoreCase(host);
+            return host.startsWith("127.") && host.matches("127(\\.[0-9]{1,3}){3}")
+                    || "::1".equals(host) || "localhost".equalsIgnoreCase(host);
         }
 
         Socket connect(Socket raw) throws IOException {
@@ -197,7 +209,7 @@ final class HttpWire {
             }
             if (!tls) return raw;
             SSLSocketFactory factory = digest.isEmpty() ? (SSLSocketFactory) SSLSocketFactory.getDefault()
-                    : HttpWire.pinned(key, host, digest, spki);
+                    : HttpWire.pinned(host, digest, spki);
             SSLSocket socket = (SSLSocket) factory.createSocket(raw, host, port, true);
             socket.setSoTimeout(readMs);
             SSLParameters parameters = socket.getSSLParameters();
@@ -208,9 +220,26 @@ final class HttpWire {
         }
     }
 
+    // Capture the verified pin in the endpoint so a share can use it without
+    // changing the viewer's global USB alias.
+    static Endpoint probeUsb(String usbUrl, String digest, String spki, String authHeader) {
+        if (usbUrl == null || digest == null || digest.isEmpty()) return null;
+        beginUsbProbe(usbUrl, digest, spki);
+        try {
+            Endpoint candidate = new Endpoint(usbUrl);
+            if (!candidate.pinned() || !candidate.isLoopback()) return null;
+            return probeStatus(usbUrl, authHeader, 400) ? candidate : null;
+        } catch (IOException invalid) {
+            return null;
+        } finally {
+            endUsbProbe();
+        }
+    }
+
     static boolean probeStatus(String baseUrl, String authHeader, int timeoutMs) {
         try (Socket raw = new Socket()) {
             Endpoint ep = new Endpoint(baseUrl + "/api/status");
+            if (!ep.pinned()) return false;
             Socket conn = ep.probeConnect(raw, timeoutMs);
             String req = "GET " + ep.path + " HTTP/1.1\r\n"
                     + "Host: " + ep.authority + "\r\n"

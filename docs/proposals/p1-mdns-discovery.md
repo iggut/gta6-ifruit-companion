@@ -47,13 +47,14 @@ When a gaming PC’s DHCP lease changes on home Wi-Fi, paired Android/iOS Compan
 - **Android (`android/src/com/gta6/ifruit/`):**
   - `LanDiscovery.java` + `LanDiscoveryTest.java`: two-pass constant-time resolution (`cert_fp` first, `pub_fp` continuity second), `isLanAutoDiscoverable` excluding HTTP/loopback/Tailscale.
   - `HttpWire.java` + `TransportTest.java`: `spkiDigest`, `beginRecovery`/`endRecovery` thread-local SPKI+leaf pinning, `lastVerifiedSpki` cache (verified against real TLS loopback sockets).
-  - `Config.java`: persists `spki`, `host_id`, and `lan_discovery` (default `true`); `recordVerifiedSpki` auto-upgrades v1.1.0 pairings; atomic `updateRecoveredHost`.
+  - `Config.java` saves `spki`, `host_id`, and `lan_discovery` (default `true`). `recordVerifiedSpki` upgrades v1.1.0 pairings. `Pc.activateRecovered` preserves the selected profile’s name and reference when switching PCs.
+  - `LanReconnect.java` handles failed status polls and WebSocket handshakes off the command queue. Both automatic recovery and the Nearby PCs picker confirm the candidate with the saved pairing before replacing a profile.
   - `LanRecovery.java` + `LanRecoveryTest.java`: single-flight, 8 s cooldown coordinator requiring verified `/api/status` probe before persisting a new host.
   - `NsdDiscovery.java`: API 29–35+ safe `NsdManager` browser (`registerServiceInfoCallback` on API 34+, `resolveService` on API 29–33) using a shared idle-reaping `ThreadPoolExecutor` with `DiscardPolicy` and an `active`-gated executor wrapper so late Android 14–16 `ConnectivityThread` unregister callbacks never throw `RejectedExecutionException`.
   - `MainActivity.java`, `HandsetService.java`, `activity_main.xml`: **Nearby PCs on LAN** picker in Setup, **Auto-find PC on LAN (mDNS)** checkbox, automatic foreground & background IP recovery on repeated failures.
 - **iOS (`ios/`):**
   - `LanDiscovery.swift` + `LanDiscoveryTests.swift`: matching two-pass resolver + `isLanAutoDiscoverable`.
-  - `Protocol.swift`, `SavedPCs.swift` + `SavedPCsTests.swift`: optional `spkiFingerprint` / `hostID` fields + `recordSPKI` / `updateRecoveredHost`.
+  - `Protocol.swift` and `SavedPCs.swift` store the optional `spkiFingerprint` and `hostID` fields. `SavedPCsTests.swift` checks that recovery can use a key learned during the current session.
   - `Transport.swift`: P-256 SPKI SHA-256 extraction & recovery pin verification.
   - `LanBrowser.swift` (excluded from portable `Package.swift`), `Companion.swift` reconnect wiring, `project.yml` `NSBonjourServices: [_ifruit._tcp]`.
 

@@ -94,7 +94,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private volatile boolean skipUsbOnce;
     private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
     private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
-    private final LanRecovery lanRecovery = new LanRecovery();
+    private final LanReconnect lanReconnect = new LanReconnect();
     private int consecutivePollFailures;
     private android.widget.LinearLayout storyCallBar;
     private android.widget.TextView storyCallBarText;
@@ -866,6 +866,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.dismiss();
         if (galleryOverlay != null) galleryOverlay.destroy();
+        lanReconnect.close();
         polls.shutdownNow();
         promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
@@ -1165,16 +1166,22 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void connectPc(Config.Pc pc) {
+        connectPc(pc, null);
+    }
+
+    private void connectPc(Config.Pc pc, LanDiscovery.Resolution nearby) {
         Config.Parsed p = pc == null ? Config.parseInput(host.getText().toString(),
                 token.getText().toString(), pin.getText().toString()) : new Config.Parsed();
         if (pc != null) {
-            p.host = pc.host;
+            p.host = nearby != null ? nearby.hostUrl : pc.host;
             p.token = pc.token;
             p.pin = pc.pin;
         }
         setupMsg.setVisibility(View.VISIBLE);
         String code = pc == null ? pairingCode : "";
-        String cert = pc != null ? pc.cert : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        String cert = nearby != null ? nearby.leafCertSha256 : pc != null ? pc.cert
+                : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        String key = nearby != null ? nearby.spkiSha256 : pc != null ? pc.spki : "";
         final boolean askSaveChoice = pc == null && fromQrScan;
         if (p.host.isEmpty() || (code.isEmpty() && (p.token.isEmpty() || p.pin.isEmpty()))) {
             setupMsg.setText("Enter a valid address, token and PIN.");
@@ -1191,7 +1198,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         hideKeyboard();
         // A previous session may still be completing stow and closing its sockets.
         commands.execute(() -> {
-            HttpWire.beginPair(p.host, cert);
+            HttpWire.beginPair(p.host, cert, key);
             try {
                 if (!code.isEmpty()) {
                     org.json.JSONObject reply = CompanionClient.redeem(p.host, code);
@@ -1210,11 +1217,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 String observedSpki = HttpWire.lastVerifiedSpki(p.host);
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
-                    ShareService.clearReport();
-                    Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
-                    if (!cert.isEmpty() && !observedSpki.isEmpty()) {
-                        Config.recordVerifiedSpki(this, p.host, observedSpki);
+                    if (nearby != null) {
+                        if (!pc.activateRecovered(prefs, nearby, observedSpki)) {
+                            setupBusy(false);
+                            setupMessage("Saved PC changed. Select it again.");
+                            refreshPcs();
+                            return;
+                        }
+                    } else {
+                        Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
+                        if (!cert.isEmpty() && !observedSpki.isEmpty()) {
+                            Config.recordVerifiedSpki(this, p.host, observedSpki);
+                        }
                     }
+                    ShareService.clearReport();
                     Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
                     Config.setUsbTransportEnabled(this, usbTransportChk.isChecked());
                     Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
@@ -1876,7 +1892,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         nearbyPcsBox.setVisibility(View.VISIBLE);
-        List<Config.Pc> savedPcs = Config.Pc.list(prefs);
         for (LanDiscovery.DiscoveredHost item : hosts) {
             String url = item.tlsPort > 0
                     ? "https://" + item.hostIp + ":" + item.tlsPort
@@ -1890,15 +1905,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             btn.setText(runnerLabel + " · " + item.hostIp + ":"
                     + (item.tlsPort > 0 ? item.tlsPort : item.httpPort));
             btn.setOnClickListener(v -> {
-                for (Config.Pc pc : savedPcs) {
-                    LanDiscovery.SavedEndpoint se = new LanDiscovery.SavedEndpoint(
-                            pc.host.startsWith("https://"), pc.cert, pc.spki, pc.hostId);
+                if (!editing || unpairing || !connect.isEnabled()) return;
+                for (Config.Pc pc : Config.Pc.list(prefs)) {
+                    if (!LanDiscovery.isLanAutoDiscoverable(pc.host)) continue;
                     LanDiscovery.Resolution match = LanDiscovery.resolve(
-                            se, java.util.Collections.singletonList(item));
+                            pc.identity(), Collections.singletonList(item));
                     if (match != null) {
-                        Config.updateRecoveredHost(this, pc.host, pc.token,
-                                match.hostUrl, match.leafCertSha256, match.spkiSha256, match.hostId);
-                        beginViewing();
+                        // The advertisement is a hint. Verify the selected profile before swapping it in.
+                        connectPc(pc, match);
                         return;
                     }
                 }
@@ -1915,42 +1929,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             lp.bottomMargin = Math.round(8 * density);
             nearbyPcsList.addView(btn, lp);
         }
-    }
-
-    private void tryLanRecovery(String expectedHost, String expectedToken, String expectedPin,
-            String savedCert, String savedSpki, String savedHostId) {
-        if (!Config.lanDiscoveryEnabled(this) || !LanDiscovery.isLanAutoDiscoverable(expectedHost)) {
-            return;
-        }
-        LanDiscovery.SavedEndpoint saved = new LanDiscovery.SavedEndpoint(
-                true, savedCert, savedSpki, savedHostId);
-        commands.execute(() -> {
-            LanRecovery.Outcome outcome = lanRecovery.attempt(
-                    expectedHost, saved, now(),
-                    () -> NsdDiscovery.discoverOnce(getApplicationContext(), 2800L),
-                    (url, leafCert, spki) -> {
-                        HttpWire.beginRecovery(url, leafCert, spki);
-                        try {
-                            new CompanionClient(url, expectedToken, expectedPin, false).confirmPairing();
-                            return true;
-                        } catch (Exception ignored) {
-                            return false;
-                        } finally {
-                            HttpWire.endRecovery();
-                        }
-                    });
-            if (outcome == null) return;
-            main.post(() -> {
-                if (!resumed || editing) return;
-                if (Config.updateRecoveredHost(this, expectedHost, expectedToken,
-                        outcome.newHost, outcome.newCert, outcome.spki, outcome.hostId)) {
-                    consecutivePollFailures = 0;
-                    Toast.makeText(this, "Found PC at " + outcome.newHost, Toast.LENGTH_SHORT).show();
-                    endSession(false);
-                    beginViewing();
-                }
-            });
-        });
     }
 
     private void beginViewing() {
@@ -1979,11 +1957,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         boolean legacyMode = Config.legacyQuery(this);
         String savedCert = Config.certificate(this, savedHost);
         String savedSpki = Config.spki(this);
-        boolean tryUsb = Config.usbTransportEnabled(this) && !legacyMode && !skipUsbOnce;
+        boolean tryUsb = Config.usbTransportEnabled(this) && !legacyMode && !skipUsbOnce
+                && LanDiscovery.isValidSha256Hex(savedCert);
         skipUsbOnce = false;
         String usbUrl = tryUsb
-                ? UsbEndpoint.rewriteForUsbLoopback(savedHost, UsbEndpoint.extractPort(savedHost),
-                        savedHost.toLowerCase(java.util.Locale.ROOT).startsWith("https://"))
+                ? UsbEndpoint.rewriteForUsbLoopback(savedHost, UsbEndpoint.extractPort(savedHost), true)
                 : null;
         if (usbUrl == null || usbUrl.equals(savedHost)) {
             HttpWire.setUsbAlias("");
@@ -1994,16 +1972,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         String authHdr = CompanionClient.bearerHeader(savedToken, savedPin);
         int myAttempt = ++pairingAttempt;
         commands.execute(() -> {
-            boolean usbOk = false;
-            HttpWire.beginUsbProbe(usbUrl, savedCert, savedSpki);
-            try {
-                usbOk = HttpWire.probeStatus(usbUrl, authHdr, 400);
-            } finally {
-                HttpWire.endUsbProbe();
-            }
-            final boolean useLoopback = usbOk;
+            boolean useLoopback = HttpWire.probeUsb(usbUrl, savedCert, savedSpki, authHdr) != null;
             main.post(() -> {
                 if (myAttempt != pairingAttempt || !resumed || editing || session != null) return;
+                if (!savedHost.equals(Config.host(this)) || !savedToken.equals(Config.token(this))
+                        || !savedCert.equals(Config.certificate(this, savedHost))) {
+                    beginViewing(origin);
+                    return;
+                }
                 if (useLoopback) {
                     HttpWire.setUsbAlias(usbUrl);
                     usingUsb = true;
@@ -2033,6 +2009,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!resumed || session != null || requestingShare || ShareService.sharing()) return;
         PhoneSession next = new PhoneSession(new CompanionClient(activeHost, token, pin, legacyMode), origin);
         session = next;
+        consecutivePollFailures = 0;
         commands.execute(() -> main.post(() -> {
             if (next != session) return;
             MjpegStream reader = new MjpegStream(next.client, this,
@@ -2585,11 +2562,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     return;
                 }
                 if (consecutivePollFailures >= 2) {
-                    tryLanRecovery(current.client.base, current.client.token, current.client.pin,
-                            Config.certificate(this, current.client.base),
-                            Config.spki(this), Config.hostId(this));
+                    lanReconnect.attempt(this, current.client,
+                            () -> resumed && !editing && session == current && consecutivePollFailures >= 2,
+                            () -> {
+                                consecutivePollFailures = 0;
+                                endSession(false);
+                                beginViewing(current.origin);
+                            });
                 }
-                if (!current.live(now())) showStandby(errorMessage(error));
+                if (session == current && !current.live(now())) showStandby(errorMessage(error));
             }
         }
         current.polling = false;
