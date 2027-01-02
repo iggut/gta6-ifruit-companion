@@ -6,9 +6,11 @@ import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -44,7 +46,9 @@ public final class CockpitView extends ScrollView {
             "Say \u201cNavigate to garage\u201d, \u201cClear pin\u201d or \u201cAnswer call\u201d";
 
     private final float density;
-    private final LinearLayout container;
+    private final View compact, collapseButton;
+    private final TextView compactSpeed, compactDetail;
+    private boolean expanded, alertExpanded, voiceEnabled;
 
     // Telemetry card
     private final LinearLayout telemetryCard;
@@ -83,9 +87,15 @@ public final class CockpitView extends ScrollView {
         density = context.getResources().getDisplayMetrics().density;
         setVerticalScrollBarEnabled(false);
 
-        container = new LinearLayout(context);
+        LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
         addView(container, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        compact = LayoutInflater.from(context).inflate(R.layout.gps_cockpit_compact, container, false);
+        compactSpeed = compact.findViewById(R.id.cockpitCompactSpeed);
+        compactDetail = compact.findViewById(R.id.cockpitCompactDetail);
+        compact.setOnClickListener(v -> setExpanded(true));
+        container.addView(compact);
 
         // 1. Telemetry card
         telemetryCard = makeCard(context, R.drawable.gps_panel);
@@ -96,6 +106,7 @@ public final class CockpitView extends ScrollView {
         topRow.addView(eyebrow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         unitsButton = new Button(context, null, 0, R.style.FruitAction);
+        unitsButton.setId(R.id.cockpitUnits);
         unitsButton.setText("km/h");
         unitsButton.setAllCaps(false);
         unitsButton.setBackgroundResource(R.drawable.gps_button);
@@ -111,6 +122,18 @@ public final class CockpitView extends ScrollView {
             if (callbacks != null) callbacks.onToggleUnits();
         });
         topRow.addView(unitsButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+        ImageButton collapse = new ImageButton(context);
+        collapse.setId(R.id.cockpitCollapse);
+        collapse.setImageResource(R.drawable.gps_ic_chevron);
+        collapse.setScaleType(ImageView.ScaleType.CENTER);
+        collapse.setRotation(-90f);
+        collapse.setBackgroundResource(R.drawable.gps_button);
+        collapse.setContentDescription("Collapse driving cockpit");
+        collapse.setOnClickListener(v -> setExpanded(false));
+        collapseButton = collapse;
+        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        collapseLp.setMarginStart(dp(6));
+        topRow.addView(collapse, collapseLp);
         telemetryCard.addView(topRow);
 
         speedText = new TextView(context, null, 0, R.style.FruitHeadline);
@@ -279,7 +302,9 @@ public final class CockpitView extends ScrollView {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vsLp.topMargin = dp(8);
         voiceCard.addView(voiceStatus, vsLp);
-        container.addView(voiceCard, 0, cardParams(false));
+        container.addView(voiceCard, 3, cardParams(true));
+        updateCompact();
+        updateCards();
     }
 
     void setCallbacks(Callbacks callbacks) {
@@ -290,15 +315,44 @@ public final class CockpitView extends ScrollView {
     boolean hasStations() { return !stations.isEmpty(); }
 
     void updateControls(boolean voiceEnabled) {
-        radioCard.setVisibility(hasStations() ? View.VISIBLE : View.GONE);
-        voiceCard.setVisibility(voiceEnabled ? View.VISIBLE : View.GONE);
-        LinearLayout.LayoutParams spacing = (LinearLayout.LayoutParams) telemetryCard.getLayoutParams();
-        int top = voiceEnabled ? dp(10) : 0;
-        if (spacing.topMargin != top) {
-            spacing.topMargin = top;
-            telemetryCard.setLayoutParams(spacing);
+        this.voiceEnabled = voiceEnabled;
+        updateCards();
+    }
+
+    private void setExpanded(boolean show) {
+        boolean transferFocus = hasFocus();
+        expanded = show;
+        alertExpanded = false;
+        updateCards();
+        if (transferFocus) (show ? collapseButton : compact).requestFocus();
+    }
+
+    private void updateCards() {
+        boolean show = expanded || alertExpanded;
+        int compactVisibility = show ? View.GONE : View.VISIBLE;
+        if (compact.getVisibility() != compactVisibility) scrollTo(0, 0);
+        compact.setVisibility(compactVisibility);
+        telemetryCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        alertCard.setVisibility(show && alertVisible ? View.VISIBLE : View.GONE);
+        radioCard.setVisibility(show && hasStations() ? View.VISIBLE : View.GONE);
+        voiceCard.setVisibility(show && voiceEnabled ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateCompact() {
+        CharSequence detail = alertVisible ? alertTitle.getText() : maneuverTitle.getText();
+        setTextIfChanged(compactDetail, detail.toString());
+        String description = compactSpeed.getText() + ", " + detail + ". Expand driving cockpit";
+        if (!description.equals(compact.getContentDescription())) {
+            compact.setContentDescription(description);
         }
-        alertCard.setVisibility(alertVisible ? View.VISIBLE : View.GONE);
+    }
+
+    private void showAlert(boolean visible) {
+        // Open the actions on arrival. A manual collapse still applies until the alert clears.
+        if (!visible || !alertVisible) alertExpanded = visible;
+        alertVisible = visible;
+        updateCompact();
+        updateCards();
     }
 
     void updateTelemetry(Handset.Drive reading, boolean miles, String heading, String detail,
@@ -306,17 +360,20 @@ public final class CockpitView extends ScrollView {
         String unitLabel = miles ? "mph" : "km/h";
         if (!unitLabel.contentEquals(unitsButton.getText())) unitsButton.setText(unitLabel);
         String speedLabel;
-        if (reading == null || reading.speed < 0) {
+        boolean hasSpeed = reading != null && reading.speed >= 0;
+        if (!hasSpeed) {
             speedLabel = "\u2014";
         } else {
             int value = (int) Math.round(reading.speed * (miles ? 2.23694 : 3.6));
             speedLabel = value + " " + unitLabel;
         }
         if (!speedLabel.contentEquals(speedText.getText())) speedText.setText(speedLabel);
+        setTextIfChanged(compactSpeed, hasSpeed ? speedLabel : "Driving cockpit");
         String h = heading == null ? "" : heading;
         String d = detail == null ? "" : detail;
         if (!h.contentEquals(maneuverTitle.getText())) maneuverTitle.setText(h);
         if (!d.contentEquals(maneuverDetail.getText())) maneuverDetail.setText(d);
+        updateCompact();
         if (iconRes != 0 && iconRes != lastIconRes) {
             lastIconRes = iconRes;
             maneuverIcon.setImageResource(iconRes);
@@ -329,7 +386,6 @@ public final class CockpitView extends ScrollView {
         Context ctx = getContext();
         if (story != null && story.call != null && Config.storyCallPhoneEnabled(ctx)) {
             CompanionClient.StoryCall sc = story.call;
-            alertVisible = true;
             setTextIfChanged(alertTitle, sc.name);
             setTextIfChanged(alertSubtitle, story.route);
             StoryCallController controller = StoryCallController.get();
@@ -350,11 +406,10 @@ public final class CockpitView extends ScrollView {
                 configureButton(alertBtnC, "End", R.color.callDecline, !story.busy && sc.canHangup,
                         () -> controller.end(story.ticket, false));
             }
-            alertCard.setVisibility(View.VISIBLE);
+            showAlert(true);
             return;
         }
         if (prompt != null) {
-            alertVisible = true;
             if (prompt.isOffer()) {
                 setTextIfChanged(alertTitle, prompt.name);
                 setTextIfChanged(alertSubtitle, prompt.app + " \u00b7 " + prompt.seconds() + "s left\n" + prompt.body);
@@ -385,11 +440,10 @@ public final class CockpitView extends ScrollView {
                     alertBtnC.setVisibility(View.GONE);
                 }
             }
-            alertCard.setVisibility(View.VISIBLE);
+            showAlert(true);
             return;
         }
-        alertVisible = false;
-        alertCard.setVisibility(View.GONE);
+        showAlert(false);
     }
 
     private void firePrompt(PhonePrompt.Action action) {

@@ -7,12 +7,14 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
@@ -38,7 +40,7 @@ final class GpsPlaces {
     }
 
     private final View root, body, backdrop, handle, voice, mic, clear, close, guidance, rail, recenter;
-    private final View dock, actions, waypoint, readout, follow;
+    private final View dock, actions, waypoint, readout, follow, cockpit;
     private final TextView open, empty, confirm, pointName, pointDetail;
     private final EditText search;
     private final ListView results;
@@ -60,6 +62,7 @@ final class GpsPlaces {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         guidance = root.findViewById(R.id.gpsGuidance);
         rail = root.findViewById(R.id.gpsRail);
+        cockpit = root.findViewById(R.id.cockpitPane);
         recenter = root.findViewById(R.id.gpsRecenter);
         follow = root.findViewById(R.id.gpsFollow);
         readout = root.findViewById(R.id.gpsReadout);
@@ -154,15 +157,28 @@ final class GpsPlaces {
 
     private void positionControls() {
         int margin = dp(12);
-        int reserve = cockpitWidth == 0 ? 0 : cockpitWidth + margin;
+        WindowInsets insets = root.getRootWindowInsets();
+        DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
+        int edge = margin;
+        if (cutout != null) {
+            edge += root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                    ? cutout.getSafeInsetLeft() : cutout.getSafeInsetRight();
+        }
+        endMargin(rail, edge);
+        // Reserve the narrow edge lane before laying out the floating cards.
+        int cockpitInset = edge + rail.getLayoutParams().width + margin;
+        int reserve = cockpitWidth == 0 ? 0 : cockpitWidth + cockpitInset;
         int width = Math.max(1, Math.min(dp(560), root.getWidth() - 2 * margin - reserve));
         positionCard(guidance, width, android.view.Gravity.TOP);
         positionCard(dock, width, android.view.Gravity.BOTTOM);
-        endMargin(rail, margin + reserve);
-        // Keep tracking clear of the rail and both controls clear of the cockpit.
-        int tracking = root.getHeight() < dp(560) ? dp(68) : margin;
-        endMargin(recenter, tracking + reserve);
-        endMargin(follow, tracking + reserve);
+        endMargin(cockpit, cockpitInset);
+        // On short displays, tracking buttons share the rail's vertical space.
+        int tracking = edge;
+        if (root.getHeight() < dp(560)) {
+            tracking = cockpitWidth == 0 ? cockpitInset : margin + reserve;
+        }
+        endMargin(recenter, tracking);
+        endMargin(follow, tracking);
     }
 
     private void positionCard(View view, int width, int verticalGravity) {

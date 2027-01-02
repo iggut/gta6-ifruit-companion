@@ -25,6 +25,8 @@
     <dimen name="sheetRadius">29dp</dimen>
     <dimen name="touchHeight">48dp</dimen>
     <dimen name="phoneTopPadding">24dp</dimen>
+    <item type="id" name="cockpitCollapse"/>
+    <item type="id" name="cockpitUnits"/>
     <style name="FruitHeadline" parent="Label">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">17sp</item>
