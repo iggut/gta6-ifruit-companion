@@ -51,7 +51,7 @@ final class GpsOverlay {
     private static final PathInterpolator MORPH_EASE = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     private final View root, link, standbyPill, livePill, recenterBtn;
-    private final View gpsContainer, gpsRoot, cockpitGutter;
+    private final View gpsRoot;
     private final CockpitView cockpitPane;
     private final ImageButton gpsMic;
     private final NavigationSheet sheet;
@@ -59,8 +59,7 @@ final class GpsOverlay {
     private CompanionClient pairedClient;
     private long radioFetchedAt;
     private boolean radioFetching;
-    private CockpitLayout.Plan cockpitPlan =
-            CockpitLayout.compute(false, 0, 0, false, false, false);
+    private boolean floatingCockpit;
     private StoryCallController.Snapshot storySnap;
     private PhonePrompt activePrompt;
     private boolean lastCockpitAlertShown;
@@ -174,9 +173,7 @@ final class GpsOverlay {
         livePill = root.findViewById(R.id.liveNavPill);
         livePillText = root.findViewById(R.id.liveNavText);
         sheet = root.findViewById(R.id.gpsSheet);
-        gpsContainer = sheet.findViewById(R.id.gpsContainer);
         gpsRoot = sheet.findViewById(R.id.gpsRoot);
-        cockpitGutter = sheet.findViewById(R.id.cockpitGutter);
         cockpitPane = sheet.findViewById(R.id.cockpitPane);
         gpsMic = sheet.findViewById(R.id.gpsMic);
         places = new GpsPlaces(sheet);
@@ -203,7 +200,7 @@ final class GpsOverlay {
                 if (onVoiceTap != null) onVoiceTap.run();
             }
         });
-        gpsContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+        gpsRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) applyCockpitLayout();
         });
         heading = sheet.findViewById(R.id.gpsHeading);
@@ -300,7 +297,7 @@ final class GpsOverlay {
     }
 
     boolean showsCockpitAlert() {
-        return open && cockpitPlan.mode != CockpitLayout.Mode.SINGLE_PANE && cockpitPane.hasAlert();
+        return open && floatingCockpit && cockpitPane.hasAlert();
     }
 
     void updateAlerts(StoryCallController.Snapshot story, PhonePrompt prompt) {
@@ -331,37 +328,27 @@ final class GpsOverlay {
     }
 
     void applyCockpitLayout() {
-        int widthPx = gpsContainer.getWidth();
-        int heightPx = gpsContainer.getHeight();
-        if (widthPx <= 0 || heightPx <= 0) {
-            android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
-            widthPx = dm.widthPixels;
-            heightPx = dm.heightPixels;
+        android.util.DisplayMetrics dm = gpsRoot.getResources().getDisplayMetrics();
+        int widthPx = gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels;
+        int heightPx = gpsRoot.getHeight() > 0 ? gpsRoot.getHeight() : dm.heightPixels;
+        int widthDp = Math.round(widthPx / dm.density);
+        int heightDp = Math.round(heightPx / dm.density);
+        int controlsDp = CockpitLayout.controlsWidthDp(Config.cockpitSplitEnabled(context), widthDp, heightDp);
+        int controlsWidth = Math.round(controlsDp * dm.density);
+        floatingCockpit = controlsWidth > 0;
+
+        ViewGroup.LayoutParams params = cockpitPane.getLayoutParams();
+        if (floatingCockpit && params.width != controlsWidth) {
+            params.width = controlsWidth;
+            cockpitPane.setLayoutParams(params);
         }
-        float displayDensity = gpsContainer.getResources().getDisplayMetrics().density;
-        int widthDp = Math.round(widthPx / displayDensity);
-        int heightDp = Math.round(heightPx / displayDensity);
-        boolean unfolded = CockpitLayout.isUnfoldedOrTablet(widthDp, heightDp);
-        boolean splitEnabled = Config.cockpitSplitEnabled(context);
         boolean voiceEnabled = Config.voiceCommandsEnabled(context);
-        cockpitPlan = CockpitLayout.compute(splitEnabled, widthDp, heightDp, unfolded,
-                cockpitPane.hasAlert(), cockpitPane.hasStations());
-        boolean split = cockpitPlan.mode != CockpitLayout.Mode.SINGLE_PANE;
+        cockpitPane.setVisibility(floatingCockpit ? View.VISIBLE : View.GONE);
+        cockpitPane.updateControls(voiceEnabled);
+        places.reserveCockpitSpace(controlsWidth);
+        places.setMicVisible(voiceEnabled && !floatingCockpit);
 
-        LinearLayout.LayoutParams mapLp = (LinearLayout.LayoutParams) gpsRoot.getLayoutParams();
-        LinearLayout.LayoutParams sideLp = (LinearLayout.LayoutParams) cockpitPane.getLayoutParams();
-        if (mapLp.weight != cockpitPlan.mapWeight || sideLp.weight != cockpitPlan.sideWeight) {
-            mapLp.weight = cockpitPlan.mapWeight;
-            sideLp.weight = cockpitPlan.sideWeight;
-            gpsRoot.setLayoutParams(mapLp);
-            cockpitPane.setLayoutParams(sideLp);
-        }
-        cockpitGutter.setVisibility(cockpitPlan.preserveCenterGutter ? View.VISIBLE : View.GONE);
-        cockpitPane.setVisibility(split ? View.VISIBLE : View.GONE);
-        places.setMicVisible(voiceEnabled && !split);
-        cockpitPane.applyPlan(cockpitPlan, voiceEnabled);
-
-        if (open && split && pairedClient != null) {
+        if (open && floatingCockpit && pairedClient != null) {
             fetchRadioStationsIfNeeded();
         }
         notifyAlertHostIfChanged();
@@ -499,10 +486,10 @@ final class GpsOverlay {
     }
 
     void status(WsClient socket, CompanionClient.Status status) {
-        boolean splitOpen = open && cockpitPlan.mode != CockpitLayout.Mode.SINGLE_PANE;
+        boolean cockpitOpen = open && floatingCockpit;
         if (!status.interactiveGps || status.stowing || status.camera
                 || status.callHandoff || reverseSharing
-                || (!splitOpen && (status.promptPresent || status.gameCall != null
+                || (!cockpitOpen && (status.promptPresent || status.gameCall != null
                     || (status.notice != null && status.notice.call)))) {
             stop();
             return;
@@ -704,7 +691,8 @@ final class GpsOverlay {
     private boolean cardPinPreview;
 
     private boolean dockReady() {
-        return hasInteractiveGps && !liveMode && !reverseSharing
+        // The game can have its handset open while this companion is on standby.
+        return hasInteractiveGps && !reverseSharing
                 && sessionSocket != null && sessionSocket.isOpen();
     }
 

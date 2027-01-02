@@ -47,6 +47,7 @@ public final class CockpitView extends ScrollView {
     private final LinearLayout container;
 
     // Telemetry card
+    private final LinearLayout telemetryCard;
     private final TextView unitsButton;
     private final TextView speedText;
     private final ImageView maneuverIcon;
@@ -80,17 +81,14 @@ public final class CockpitView extends ScrollView {
     public CockpitView(Context context, AttributeSet attrs) {
         super(context, attrs);
         density = context.getResources().getDisplayMetrics().density;
-        setFillViewport(true);
         setVerticalScrollBarEnabled(false);
-        setBackgroundColor(0xff111925);
 
         container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(10), dp(12), dp(12), dp(12));
         addView(container, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 1. Telemetry card
-        LinearLayout telemetryCard = makeCard(context, R.drawable.gps_panel);
+        telemetryCard = makeCard(context, R.drawable.gps_panel);
         LinearLayout topRow = new LinearLayout(context);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -281,7 +279,7 @@ public final class CockpitView extends ScrollView {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vsLp.topMargin = dp(8);
         voiceCard.addView(voiceStatus, vsLp);
-        container.addView(voiceCard, cardParams(true));
+        container.addView(voiceCard, 0, cardParams(false));
     }
 
     void setCallbacks(Callbacks callbacks) {
@@ -291,10 +289,16 @@ public final class CockpitView extends ScrollView {
     boolean hasAlert() { return alertVisible; }
     boolean hasStations() { return !stations.isEmpty(); }
 
-    void applyPlan(CockpitLayout.Plan plan, boolean voiceEnabled) {
-        radioCard.setVisibility(plan.showStationStrip && !stations.isEmpty() ? View.VISIBLE : View.GONE);
+    void updateControls(boolean voiceEnabled) {
+        radioCard.setVisibility(hasStations() ? View.VISIBLE : View.GONE);
         voiceCard.setVisibility(voiceEnabled ? View.VISIBLE : View.GONE);
-        alertCard.setVisibility(plan.showAlertCard && alertVisible ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams spacing = (LinearLayout.LayoutParams) telemetryCard.getLayoutParams();
+        int top = voiceEnabled ? dp(10) : 0;
+        if (spacing.topMargin != top) {
+            spacing.topMargin = top;
+            telemetryCard.setLayoutParams(spacing);
+        }
+        alertCard.setVisibility(alertVisible ? View.VISIBLE : View.GONE);
     }
 
     void updateTelemetry(Handset.Drive reading, boolean miles, String heading, String detail,

@@ -139,13 +139,12 @@ final class StandbyNotices implements WsClient.Listener {
         int available = width - 2 * horizontal;
         float room = (height - column.getPaddingTop() - column.getPaddingBottom()) / density;
         boolean largeText = config.fontScale > 1.3f;
-        int barHeight = shortWindow ? 64 : 97;
+        int barHeight = shortWindow ? 86 : 96;
         int promptHeight = (prompts.hasCall() ? 150 : 190) + (largeText ? 45 : 0);
         boolean focusPrompt = prompts.visible() && room < promptHeight + barHeight + 12;
         actions.setVisibility(focusPrompt ? View.GONE : View.VISIBLE);
         // A full prompt owns the controls. Keep the wallpaper tap as a fallback on short screens.
         slider.setVisibility(prompts.visible() || (driving && room < 290) ? View.GONE : View.VISIBLE);
-        limit(actions, available, density, 720);
         limit(slider, available, density, 324);
         limit(route, available, density, 720);
         boolean grouped = route.getBackground() != null;
