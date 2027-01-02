@@ -130,6 +130,19 @@ final class LiveUpdatePublisher {
             PendingIntent openGps,
             PendingIntent offerAccept,
             PendingIntent offerLater) {
+        publish(ctx, nm, snap, nowMs, openApp, openGps, offerAccept, offerLater, null);
+    }
+
+    void publish(
+            Context ctx,
+            NotificationManager nm,
+            LiveActivityState.Snapshot snap,
+            long nowMs,
+            PendingIntent openApp,
+            PendingIntent openGps,
+            PendingIntent offerAccept,
+            PendingIntent offerLater,
+            PendingIntent clearPin) {
         if (ctx == null || nm == null || snap == null) return;
         if (!throttle.shouldPublish(snap, nowMs)) return;
 
@@ -165,10 +178,17 @@ final class LiveUpdatePublisher {
                 b.addAction(later);
                 wear.addAction(later);
             }
-        } else if (isDrive && openGps != null && snap.actionIds.contains("open_gps")) {
-            Notification.Action gps = new Notification.Action.Builder((Icon) null, "Open GPS", openGps).build();
-            b.addAction(gps);
-            wear.addAction(gps);
+        } else if (isDrive) {
+            if (openGps != null && snap.actionIds.contains("open_gps")) {
+                Notification.Action gps = new Notification.Action.Builder((Icon) null, "Open GPS", openGps).build();
+                b.addAction(gps);
+                wear.addAction(gps);
+            }
+            if (clearPin != null && snap.actionIds.contains("clear_pin")) {
+                Notification.Action clear = new Notification.Action.Builder((Icon) null, "Clear pin", clearPin).build();
+                b.addAction(clear);
+                wear.addAction(clear);
+            }
         }
         b.extend(wear);
 

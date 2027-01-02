@@ -132,7 +132,7 @@ fn frames(bridge: Arc<Bridge>) {
             && bridge.visible.load(Relaxed)
             && last_push.elapsed() >= KEEPALIVE_INTERVAL
         {
-            bridge.latest.send_if_modified(|frame| frame.is_some());
+            bridge.replay_frames();
             last_push = Instant::now();
         }
     }
@@ -199,7 +199,7 @@ pub(crate) fn poll_with_native_call(
     let camera = visible && viewfinder;
     let previously_visible = bridge.visible.swap(visible, Relaxed);
     if previously_visible && !visible {
-        bridge.latest.send_replace(None);
+        bridge.clear_frames();
         bridge.suppress_latch.store(false, Relaxed);
         bridge.suppress_until_ms.store(now_ms + 450, Relaxed);
     } else if visible && bridge.has_viewer() {

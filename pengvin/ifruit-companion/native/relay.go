@@ -252,14 +252,14 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	case r.Method == "GET" && r.URL.Path == "/interfaces":
-		json.NewEncoder(w).Encode(s.ips)
+		json.NewEncoder(w).Encode(s.availableIPs())
 	case r.Method == "GET" && r.URL.Path == "/network":
 		mode := s.tlsMode
 		if mode == "" {
 			mode = tlsModeHTTP
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"ips":       s.ips,
+			"ips":       s.availableIPs(),
 			"android":   mobile,
 			"address":   b.address,
 			"web":       s.webInfo(b),

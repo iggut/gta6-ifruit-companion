@@ -80,5 +80,12 @@ public final class LiveActivityStateTest {
         require(throttle.shouldPublish(o0, 22_600L), "OFFER resumes after CALL");
         require(throttle.shouldPublish(s4, 23_000L), "first NONE clears");
         require(!throttle.shouldPublish(s4, 24_000L), "repeat NONE suppressed");
+
+        // Revision-guarded clear_pin command builder.
+        require("{\"t\":\"gps\",\"action\":\"clear\",\"revision\":42}".equals(
+                LiveActivityState.clearPinCommand(42, true)), "valid clear_pin command");
+        require(LiveActivityState.clearPinCommand(0, true) == null, "reject unverified revision 0");
+        require(LiveActivityState.clearPinCommand(-1, true) == null, "reject negative revision");
+        require(LiveActivityState.clearPinCommand(42, false) == null, "reject when no pin active");
     }
 }

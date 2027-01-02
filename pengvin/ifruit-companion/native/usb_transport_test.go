@@ -293,3 +293,34 @@ func TestAndroidAllowedHostForUSB(t *testing.T) {
 		t.Fatal("must reject mismatched loopback port even when USB is active")
 	}
 }
+
+func TestUSBTetherChangeNotifiesAndAdvertisesInAvailableIPs(t *testing.T) {
+	notified := 0
+	tetherIP := net.ParseIP("192.168.42.10")
+	w := newUSBWatcher(func() usbTarget { return usbTarget{} }, "", "", func(ctx context.Context, args ...string) ([]byte, error) {
+		return []byte("List of devices attached\n"), nil
+	})
+	w.tetherFn = func() []net.IP { return []net.IP{tetherIP} }
+	w.onTetherChange = func() { notified++ }
+
+	w.reconcile(context.Background())
+	if notified != 1 {
+		t.Fatalf("expected 1 tether notification, got %d", notified)
+	}
+	// Repeating identical tether list must not spam refresh.
+	w.reconcile(context.Background())
+	if notified != 1 {
+		t.Fatalf("expected unchanged tether list to not notify, got %d", notified)
+	}
+
+	r := &relay{ips: []string{"192.168.1.50"}}
+	r.usb.watcher = w
+	avail := r.availableIPs()
+	if len(avail) != 2 || avail[0] != "192.168.1.50" || avail[1] != "192.168.42.10" {
+		t.Fatalf("unexpected availableIPs: %v", avail)
+	}
+	snap := w.snapshot()
+	if snap.Reason != "tether_only" || len(snap.TetherAddrs) != 1 || snap.TetherAddrs[0] != "192.168.42.10" {
+		t.Fatalf("unexpected tether-only snapshot: %+v", snap)
+	}
+}

@@ -1,6 +1,6 @@
 # P6 — Declarative Companion Card Manifest for Third-Party Mods
 
-**Rank:** 6 of 8 (Medium-High Impact) · **Effort / Risk:** Medium / Low · **Status:** Implemented for PengVIn + Android
+**Rank:** 6 of 8 (Medium-High Impact) · **Effort / Risk:** Medium / Low · **Status:** Implemented for PengVIn + Vodka ASI + Android
 
 ## 1. Goal, Impact & Prior Art
 Right now, every new third-party mod that wants to appear in **Control Centre → Game apps** (`mod_cards.rs` / `ModHub.java`) requires editing Companion’s own Rust and Java source code (currently hardcoded to Contractor, Real Garages VI, and ViceDrive). Shipping a tiny, strict, read-only JSON manifest (`ifruit-card.v1`) lets **VISE**, **`phone-kit`**, **`FruitBasket`-style**, and **native PengVIn** mod authors publish companion stats, listings, map pins, and safe route actions independently of Companion releases.
@@ -51,7 +51,7 @@ Right now, every new third-party mod that wants to appear in **Control Centre �
 
 ## 4. Implementation
 
-- PengVIn reads at most 16 eligible manifests per request and adds `cards` to the existing paired endpoint when at least one file is valid.
+- PengVIn (`openat`/`O_NOFOLLOW`) and Vodka ASI (`std::fs` symlink-refusing Windows loader, reading `%LOCALAPPDATA%\larp\ifruit-cards\`) read at most 16 eligible manifests per request and add `cards` to the existing paired `/api/mods` endpoint when at least one file is valid.
 - Android displays valid cards after the built-in sections. Map actions preview a local marker with no waypoint or teleport command. The current bridge's route ID scopes input to an already open screen. Android has no launch button until a scoped third-party launch capability exists.
 - Web and iOS rendering remain optional follow-up work.
 

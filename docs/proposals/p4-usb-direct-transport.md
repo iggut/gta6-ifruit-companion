@@ -55,8 +55,8 @@ During Camera Pro filming, congested apartment Wi-Fi, or desktop desk-docked pla
    - **`native/android.go` (`allowedHost`):** Allows `Host: 127.0.0.1:<port>` on the Android HTTPS listener **only** while `a.parent.usbActive()` is true (still requiring TLS, empty `Origin`, pinned cert, and auth).
    - **`native/usb_watcher.go` (`clearMapping` + `usbActive`) & `MainActivity.java` (`failoverFromUsb`):** Reordered `clearMapping` to close `oldBridge` before clearing `Active` (avoiding spurious HTTP `403` during teardown), and wired `failoverFromUsb()` on USB HTTP `403` as well as `consecutivePollFailures >= 2`.
    - **`native/main.go` (`signal.NotifyContext`):** Handled `os.Interrupt` and `syscall.SIGTERM` so relay shutdown unwinds `defer s.closeUSB()` and removes the `adb reverse` mapping cleanly.
-5. **USB tethering / RNDIS path & iOS USB (phase 2):**
-   - Still pending: use `IsUsbTetherInterface` to advertise USB tether IPs in mDNS announcements (P1) and desktop setup candidate addresses for driverless Android/iOS USB networking.
+5. **USB tethering / RNDIS path (implemented for relay + mDNS + desktop setup):**
+   - `usb_watcher.go`, `mdns_broadcaster.go`, `relay.go`, `mobile_port.go`, and `assets/desktop.html` expose detected `TetherAddrs` even when ADB mode is off, advertise them alongside LAN IPv4s in `_ifruit._tcp.local.` mDNS records (`mergeMulticastIPv4s`) and self-signed TLS SANs, refresh mDNS automatically when a tether interface appears/disappears, and show one-click **"Use USB tether IP"** buttons in desktop setup (`POST /interface?address=<ip>`).
 
 ## 6. Verification & Live Results
 - **Unit & race tests:** `go test -race ./...` (including `TestAndroidAllowedHostForUSB` and `TestUSBAdminEndpointCSRFAndPersistence`), `bash android/tests/run.sh` (`UsbEndpointTest`, `TransportTest#usbLoopbackPin`), `bash scripts/check.sh`, and `./android/build.sh` all pass.

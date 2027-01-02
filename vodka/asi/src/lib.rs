@@ -9,6 +9,10 @@ use std::sync::{
 use std::time::Instant;
 #[path = "../../standalone/camera.rs"]
 mod camera;
+#[path = "../../../pengvin/ifruit-companion/src/forward_video.rs"]
+mod forward_video;
+#[path = "../../../pengvin/ifruit-companion/src/forward_video_enc.rs"]
+mod forward_video_enc;
 #[cfg(feature = "gallery")]
 mod gallery;
 #[path = "../../standalone/host.rs"]
@@ -17,6 +21,8 @@ mod ifruit_host;
 mod ifruit_view;
 #[path = "../../../pengvin/ifruit-companion/src/input_queue.rs"]
 mod input_queue;
+#[path = "../../../pengvin/ifruit-companion/src/mod_manifest.rs"]
+mod mod_manifest;
 #[path = "../../../pengvin/ifruit-companion/src/phone_touch.rs"]
 mod phone_touch;
 #[path = "../../../pengvin/ifruit-companion/src/server.rs"]
@@ -445,7 +451,9 @@ unsafe extern "C" fn companion_take_canvas(
 }
 
 fn suspect_wake_allowed(invoke: &impl Fn(u64, &[u64]) -> Option<[u64; 2]>) -> bool {
-    let Some(ped) = invoke(0x6471_f11f_f69d_8a77, &[]) else { return false }; // PLAYER_PED_ID
+    let Some(ped) = invoke(0x6471_f11f_f69d_8a77, &[]) else {
+        return false;
+    }; // PLAYER_PED_ID
     ped != [0, 0]
         && invoke(0xc8fc_a87a_cd4a_3fa2, &ped) // _CAN_PED_USE_MOBILE_PHONE
             .is_some_and(|result| result[0] as u8 != 0)
@@ -474,8 +482,8 @@ extern "C" fn companion_tick(menu: bool, suspect_native: bool) -> State {
         }
         phone_touch::observer::sample(bridge, play && !private, focused, false, &invoke);
     }
-    let direct_wake = suspect_native && play && focused && !private && !phone
-        && suspect_wake_allowed(&invoke);
+    let direct_wake =
+        suspect_native && play && focused && !private && !phone && suspect_wake_allowed(&invoke);
     if suspect_native {
         ifruit::WAKE.publish_direct(direct_wake);
     } else {
@@ -498,7 +506,10 @@ extern "C" fn companion_tick(menu: bool, suspect_native: bool) -> State {
                 // Suspect's controller need not bind D-pad Up to the phone.
                 // Keep the entire wake pulse off the gamepad, including once
                 // the handset appears and Up would move within its grid.
-                invoke(0x045c_4fa1_175d_a798, &[0, 0x4cf8_71d0, u64::from(1.0_f32.to_bits())]);
+                invoke(
+                    0x045c_4fa1_175d_a798,
+                    &[0, 0x4cf8_71d0, u64::from(1.0_f32.to_bits())],
+                );
             }
         }
     }

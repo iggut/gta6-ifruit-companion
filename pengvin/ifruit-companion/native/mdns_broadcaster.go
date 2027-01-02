@@ -102,23 +102,35 @@ func sanitizeLocalHostLabel(raw string) string {
 }
 
 func lanMulticastIPv4s(ips []string) []net.IP {
+	return mergeMulticastIPv4s(ips, nil)
+}
+
+func mergeMulticastIPv4s(ips []string, extra []net.IP) []net.IP {
 	var out []net.IP
 	seen := make(map[netip.Addr]bool)
-	for _, s := range ips {
-		addr, err := netip.ParseAddr(strings.TrimSpace(s))
-		if err != nil {
-			continue
-		}
+	add := func(addr netip.Addr) {
 		addr = addr.Unmap()
 		if !addr.Is4() || tailnet.Contains(addr) || addr.IsLoopback() {
-			continue
+			return
 		}
 		if !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
-			continue
+			return
 		}
 		if !seen[addr] {
 			seen[addr] = true
 			out = append(out, net.IP(addr.AsSlice()))
+		}
+	}
+	for _, s := range ips {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+			add(addr)
+		}
+	}
+	for _, ip := range extra {
+		if v4 := ip.To4(); v4 != nil {
+			if addr, ok := netip.AddrFromSlice(v4); ok {
+				add(addr)
+			}
 		}
 	}
 	return out
@@ -356,7 +368,7 @@ func (s *relay) mdnsSnapshot() (mdnsAdvertisement, bool) {
 		return mdnsAdvertisement{}, false
 	}
 
-	addrs := lanMulticastIPv4s(s.ips)
+	addrs := mergeMulticastIPv4s(s.ips, s.usbTetherIPs())
 	if len(addrs) == 0 {
 		return mdnsAdvertisement{}, false
 	}

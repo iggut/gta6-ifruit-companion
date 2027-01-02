@@ -1,8 +1,12 @@
-# Companion cards for PengVIn mods
+# Companion cards for PengVIn and Vodka mods
 
 Publish a JSON snapshot to show a card in Android **Control Centre → Game apps**. Tap **Refresh** to pick up a new snapshot. The host reads the card on demand through the paired `GET /api/mods` endpoint.
 
-Create `ifruit-cards/<mod_id>.json` under Companion's data root. For a standard PengVIn mod directory this is `.pengvin/data/ifruit-cards/` next to the `ifruit-companion/` data directory that contains `companion.json`. Create an ordinary directory and write a temporary file beside the destination, then atomically rename it over the previous snapshot. Remove the JSON file to remove the card.
+Create `ifruit-cards/<mod_id>.json` under Companion's data root:
+- **PengVIn:** `.pengvin/data/ifruit-cards/` next to the `ifruit-companion/` data directory that contains `companion.json`.
+- **Vodka (VISE ASI):** `%LOCALAPPDATA%\larp\ifruit-cards\` next to `ifruit_companion.json`.
+
+Create an ordinary directory and write a temporary file beside the destination, then atomically rename it over the previous snapshot. Remove the JSON file to remove the card.
 
 ## Schema `ifruit-card.v1`
 

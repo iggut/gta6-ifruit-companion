@@ -93,6 +93,12 @@ final class LiveActivityState {
         return sdkInt >= 36;
     }
 
+    /** Formats a revision-guarded GPS clear command, or null when no verified pin is active. */
+    static String clearPinCommand(int revision, boolean pin) {
+        if (revision <= 0 || !pin) return null;
+        return "{\"t\":\"gps\",\"action\":\"clear\",\"revision\":" + revision + "}";
+    }
+
     private static float clamp01(float v) {
         if (Float.isNaN(v) || v < 0f) return 0f;
         return Math.min(1f, v);

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -222,6 +223,7 @@ type usbWatcher struct {
 	adbAvailable    bool
 	runADB          adbRunnerFunc
 	tetherFn        func() []net.IP
+	onTetherChange  func()
 	pollInterval    time.Duration
 
 	wake   chan struct{}
@@ -234,6 +236,7 @@ type usbWatcher struct {
 	mappedSerial  string
 	mappedRemote  int
 	mappedLocal   int
+	prevTether    []string
 	status        usbInfo
 	hasActiveTerm bool
 }
@@ -334,6 +337,17 @@ func (w *usbWatcher) reconcile(ctx context.Context) {
 	tetherStrs := make([]string, 0, len(tethers))
 	for _, ip := range tethers {
 		tetherStrs = append(tetherStrs, ip.String())
+	}
+	slices.Sort(tetherStrs)
+	w.mu.Lock()
+	tetherChanged := !slices.Equal(w.prevTether, tetherStrs)
+	if tetherChanged {
+		w.prevTether = append([]string(nil), tetherStrs...)
+	}
+	cb := w.onTetherChange
+	w.mu.Unlock()
+	if tetherChanged && cb != nil {
+		defer cb()
 	}
 	if !w.adbAvailable || w.runADB == nil {
 		w.clearMapping(ctx, nil, tetherStrs, "adb_missing")
@@ -517,6 +531,7 @@ func (s *relay) initializeUSB(ctx context.Context, opts usbOptions) {
 	if enabled {
 		adbPath, _ := exec.LookPath("adb")
 		w = newUSBWatcher(s.usbTarget, serial, adbPath, nil)
+		w.onTetherChange = s.refreshMDNS
 		s.usb.watcher = w
 	}
 	s.usb.mu.Unlock()
@@ -549,6 +564,12 @@ func (s *relay) usbInfo() usbInfo {
 		return info
 	}
 	_, err := exec.LookPath("adb")
+	tethers := collectUSBTetherAddrs()
+	tetherStrs := make([]string, 0, len(tethers))
+	for _, ip := range tethers {
+		tetherStrs = append(tetherStrs, ip.String())
+	}
+	slices.Sort(tetherStrs)
 	return usbInfo{
 		Enabled:      enabled,
 		Active:       false,
@@ -556,7 +577,44 @@ func (s *relay) usbInfo() usbInfo {
 		ADBAvailable: err == nil,
 		Serial:       serial,
 		Reason:       "disabled",
+		TetherAddrs:  tetherStrs,
 	}
+}
+
+func (s *relay) usbTetherIPs() []net.IP {
+	s.usb.mu.Lock()
+	w := s.usb.watcher
+	s.usb.mu.Unlock()
+	if w != nil {
+		snap := w.snapshot()
+		out := make([]net.IP, 0, len(snap.TetherAddrs))
+		for _, raw := range snap.TetherAddrs {
+			if ip := net.ParseIP(raw); ip != nil {
+				out = append(out, ip)
+			}
+		}
+		return out
+	}
+	return collectUSBTetherAddrs()
+}
+
+func (s *relay) availableIPs() []string {
+	out := make([]string, 0, len(s.ips)+2)
+	seen := make(map[string]bool, len(s.ips)+2)
+	for _, raw := range s.ips {
+		if raw != "" && !seen[raw] {
+			seen[raw] = true
+			out = append(out, raw)
+		}
+	}
+	for _, ip := range s.usbTetherIPs() {
+		addr := ip.String()
+		if addr != "" && !seen[addr] {
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 func (s *relay) refreshUSB() {
@@ -620,6 +678,7 @@ func (s *relay) changeUSB(w http.ResponseWriter, r *http.Request) {
 	if enabled && ctx != nil {
 		adbPath, _ := exec.LookPath("adb")
 		next = newUSBWatcher(s.usbTarget, serial, adbPath, nil)
+		next.onTetherChange = s.refreshMDNS
 		s.usb.watcher = next
 	}
 	s.usb.mu.Unlock()

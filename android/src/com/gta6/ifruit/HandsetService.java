@@ -84,6 +84,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
     private long offerStartedMs, offerCountdownEndMs, offerHeartbeatUntil;
     private boolean offerActed;
     private int drivePeakMeters;
+    private String driveNonce = "";
+    private long pendingClearPinUntil;
     private final Runnable expireOffer = () -> {
         if (now() >= offerHeartbeatUntil || now() >= offerCountdownEndMs) {
             clearOffer();
@@ -113,6 +115,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
             manager.cancel(DRIVE);
             drive = null;
             drivePeakMeters = 0;
+            driveNonce = "";
+            pendingClearPinUntil = 0L;
             lastDrive = "";
             refreshLiveUpdate();
         }
@@ -180,6 +184,15 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 if ("STORY_DECLINE".equals(cmd)) controller.end(id, true);
                 else if ("STORY_HANGUP".equals(cmd)) controller.end(id, false);
                 else if ("STORY_SPEAKER".equals(cmd)) controller.toggleSpeaker(id);
+            }
+            if (socket == null) stopSelf();
+        } else if ("DRIVE_CLEAR_PIN".equals(cmd)) {
+            String tok = intent.getData() == null ? null : intent.getData().getLastPathSegment();
+            if (socket != null && socket.isOpen() && directions() != null
+                    && !driveNonce.isEmpty() && driveNonce.equals(tok)) {
+                pendingClearPinUntil = now() + 3000L;
+                WsClient owner = socket;
+                writer.execute(() -> owner.sendText("{\"t\":\"gps\",\"action\":\"map\"}"));
             }
             if (socket == null) stopSelf();
         } else if (cmd != null && (cmd.equals("OFFER_ACCEPT") || cmd.equals("OFFER_LATER"))) {
@@ -280,6 +293,13 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 intent, PendingIntent.FLAG_IMMUTABLE);
     }
 
+    private PendingIntent clearPinAction() {
+        Intent intent = new Intent(this, HandsetService.class)
+                .setAction("DRIVE_CLEAR_PIN")
+                .setData(Uri.parse("ifruit-action://drive/" + driveNonce));
+        return PendingIntent.getService(this, 854, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
     private void refreshLiveUpdate() {
         if (manager == null) return;
         if (socket == null || !socket.isOpen() || !Config.liveUpdatesEnabled(this)) {
@@ -321,7 +341,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 PendingIntent.FLAG_IMMUTABLE);
         liveUpdates.publish(this, manager, snap, t, openApp, openGps,
                 offerTarget != null ? offerAction("OFFER_ACCEPT") : null,
-                offerTarget != null ? offerAction("OFFER_LATER") : null);
+                offerTarget != null ? offerAction("OFFER_LATER") : null,
+                d != null && !driveNonce.isEmpty() ? clearPinAction() : null);
     }
 
     private void reply(String cmd) {
@@ -346,6 +367,19 @@ public final class HandsetService extends Service implements WsClient.Listener {
     @Override
     public boolean wantsPreview() {
         return false;
+    }
+
+    @Override
+    public void onGps(WsClient owner, org.json.JSONObject map, long startedMs) {
+        ui.post(() -> {
+            if (owner != socket || map == null || now() >= pendingClearPinUntil) return;
+            pendingClearPinUntil = 0L;
+            String cmd = LiveActivityState.clearPinCommand(
+                    map.optInt("revision", 0), map.optBoolean("pin", false));
+            if (cmd == null) return;
+            writer.execute(() -> owner.sendText(cmd));
+            refreshLiveUpdate();
+        });
     }
     @Override
     public void onState(WsClient owner, boolean open) {
@@ -463,6 +497,9 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 clearDrive.run();
             }
             return;
+        }
+        if (drive == null || driveNonce.isEmpty()) {
+            driveNonce = UUID.randomUUID().toString();
         }
         drive = reading;
         int curMeters = (int) Math.round(reading.road > 0 ? reading.road : reading.direct);

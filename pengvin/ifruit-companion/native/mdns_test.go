@@ -119,3 +119,21 @@ func TestMDNSQuestionDecoderAndMatcher(t *testing.T) {
 		t.Fatalf("expected empty questions for response, got %v err=%v", rqs, err)
 	}
 }
+
+func TestMergeMulticastIPv4sWithTether(t *testing.T) {
+	merged := mergeMulticastIPv4s(
+		[]string{"192.168.1.42", "100.64.0.10", "127.0.0.1"},
+		[]net.IP{
+			net.ParseIP("192.168.1.42"),  // duplicate LAN
+			net.ParseIP("192.168.42.10"), // USB tether
+			net.ParseIP("8.8.8.8"),       // public -> rejected
+			net.ParseIP("100.77.1.2"),    // tailnet -> rejected
+		},
+	)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged private IPv4s, got %v", merged)
+	}
+	if !merged[0].Equal(net.ParseIP("192.168.1.42")) || !merged[1].Equal(net.ParseIP("192.168.42.10")) {
+		t.Fatalf("unexpected merged IPs: %v", merged)
+	}
+}

@@ -188,7 +188,7 @@ func (s *relay) activateMobile(port int, persist bool) error {
 	}()
 	cfg := m.tlsConfig
 	if cfg == nil {
-		certIPs := append(append([]string(nil), s.ips...), m.ip)
+		certIPs := append(append([]string(nil), s.availableIPs()...), m.ip)
 		cfg, err = ensureSelfSignedTLS(certDirForConfig(s.configPath), certIPs)
 		if err != nil {
 			return err
