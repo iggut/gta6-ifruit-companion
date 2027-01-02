@@ -28,7 +28,238 @@ MANUAL_RELEASES = {
     MANUAL_RC1: "1.0.0-rc.1 (prerelease)",
 }
 PLUGIN = "ifruit-companion.asi"
+STANDALONE_DLL = "version.dll"
 RUNNERS = ("vodka.exe", "victory-amd.exe", "suspect-native.exe")
+
+
+def is_vise_present(root):
+    return any((
+        plain(member(root, "vise-bundle.json")),
+        plain(member(root, "vise_core.dll")),
+        plain(member(root, "plugins"), directory=True),
+    ))
+
+
+def has_standalone_receipt(root):
+    try:
+        vault = member(root, ".ifruit-companion")
+        if not plain(vault, directory=True):
+            return False
+        receipt = member(vault, "receipt.json")
+        if not plain(receipt):
+            return False
+        record = json.loads(read(receipt))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("mode") == "standalone"
+
+
+def is_standalone_folder(root):
+    try:
+        if not plain(root, directory=True):
+            return False
+        if has_standalone_receipt(root):
+            return True
+        if is_vise_present(root) or plain(member(root, "victory.exe")):
+            return False
+        return any(plain(member(root, name)) for name in RUNNERS)
+    except (OSError, ValueError):
+        return False
+
+
+def standalone_locations(root):
+    check(plain(root, directory=True), f"Missing runner folder {root}")
+    target = member(root, STANDALONE_DLL)
+    vault = member(root, ".ifruit-companion")
+    receipt = member(vault, "receipt.json") if plain(vault, directory=True) else vault / "receipt.json"
+    return target, vault, receipt
+
+
+def standalone_preflight(root):
+    check(not plain(member(root, "victory.exe")),
+          "Unsupported victory.exe. VIvidia hit a GPU timeout in testing. See INSTALL.md.")
+    check(not is_vise_present(root),
+          "VISE detected in this folder. Install in VISE mode (without --standalone) "
+          "to keep full VISE mod compatibility.")
+    matches = [path for path in (member(root, name) for name in RUNNERS) if plain(path)]
+    check(len(matches) == 1, "Choose a folder containing exactly one of " + ", ".join(RUNNERS))
+    x64(matches[0])
+    if matches[0].name.casefold() == "victory-amd.exe":
+        print("Experimental Bogdy profile. See INSTALL.md for tested build and limits.")
+    print(f"Found {matches[0].name} (standalone mode via {STANDALONE_DLL}, no VISE required). "
+          "Runtime compatibility requires a game test.")
+
+
+def standalone_diagnose(root, target=None):
+    print("Standalone mode (version.dll)")
+    candidates = [member(root, "ifruit-companion-standalone.log")]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(Path(local) / "larp" / "ifruit-companion-standalone.log")
+    log_path = next((p for p in candidates if plain(p)), None)
+    if log_path is None:
+        print("No ifruit-companion-standalone.log found yet. Launch the game once to verify startup.")
+        return
+    try:
+        data = read(log_path)
+        print(f"Standalone log: {log_path} ({len(data)} bytes)")
+        if target is not None and plain(target):
+            if log_path.lstat().st_mtime_ns < target.lstat().st_mtime_ns:
+                print("This log predates the installed version.dll. Launch again to check the current build.")
+        for marker, label in (
+            (b"ready (standalone)", "Standalone runtime ready."),
+            (b"verified ", "Retail 1.0.2.1 native table verified."),
+            (b"iFruit virtual gamepad ready (", "Virtual gamepad ready."),
+            (b"VISE detected", "Standalone version.dll yielded to VISE."),
+            (b"D3D12 initialization failed", "D3D12 initialization failed."),
+            (b"startup failed", "Standalone startup failed."),
+        ):
+            if marker in data:
+                print(label)
+    except (OSError, ValueError):
+        print("Could not read standalone log.")
+
+
+def standalone_state(receipt, current):
+    if not plain(receipt):
+        check(current is None, f"Unmanaged {STANDALONE_DLL} found. Back it up or remove it before installing.")
+        return Receipt(None, None)
+    record = json.loads(read(receipt))
+    check(isinstance(record, dict) and record.get("mode") == "standalone",
+          "Invalid standalone installer receipt.")
+    stripped = {k: v for k, v in record.items() if k != "mode"}
+    check(set(stripped) in (
+        {"installed", "previous"}, {"installed", "previous", "pending"},
+        {"installed", "previous", "pending", "operation"}
+    ) and all(v is None or isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+              for key, v in stripped.items() if key != "operation"), "Invalid installer receipt.")
+    if "pending" in stripped:
+        dest = stripped["pending"]
+        if "operation" not in stripped:
+            stripped["operation"] = ("remove" if dest is None else
+                                     "rollback" if dest == stripped["previous"] else "install")
+        action = stripped["operation"]
+        check(dest != stripped["installed"] and action in ("install", "remove", "rollback")
+              and (dest is None) == (action == "remove")
+              and (action != "rollback" or dest == stripped["previous"]), "Invalid pending action.")
+        if current == dest:
+            return Receipt(**stripped)
+    check(current == stripped["installed"], f"{STANDALONE_DLL} changed outside the installer. No files replaced.")
+    return Receipt(**stripped)
+
+
+def replace_standalone(target, receipt, current, previous, payload, action):
+    new = digest(payload) if payload is not None else None
+
+    def save(**fields):
+        fields["mode"] = "standalone"
+        write(receipt, json.dumps(fields).encode())
+
+    save(installed=current, previous=previous, pending=new, operation=action)
+    if payload is None:
+        target.unlink()
+    else:
+        write(target, payload)
+        check(read(target) == payload, f"Installed {STANDALONE_DLL} verification failed.")
+    save(installed=new, previous=None if action == "rollback" else current)
+
+
+def manage_standalone(action, root):
+    if action in ADAPTERS:
+        raise ValueError("Script touch adapters require VISE. Install VISE and re-run without --standalone.")
+    if action == "upgrade-manual":
+        raise ValueError("upgrade-manual applies only to unmanaged VISE plugins.")
+    if action == "diagnose":
+        target, _, _ = standalone_locations(root)
+        standalone_diagnose(root, target)
+        return
+    check(action in ("status", "setup", "install", "remove", "rollback"), "Unknown action.")
+    target, vault, receipt = standalone_locations(root)
+    old = read(target) if plain(target) else None
+    current = digest(old) if old is not None else None
+    record = standalone_state(receipt, current)
+
+    def recheck():
+        check(standalone_locations(root) == (target, vault, receipt)
+              and (read(target) if plain(target) else None) == old
+              and standalone_state(receipt, current) == record,
+              "Installation changed. Try again.")
+
+    applied = record.operation is not None and current == record.pending
+    previous = record.previous
+    if applied:
+        previous = None if record.operation == "rollback" else record.installed
+    resume = record.operation if applied else None
+    if resume == "install" and current != EXPECTED:
+        resume = None
+    if action != "remove":
+        standalone_preflight(root)
+    if action in ("install", "status", "setup"):
+        payload = verified_package()
+    if action in ("status", "setup"):
+        if record.operation:
+            phase = "file change complete" if applied else "file change pending"
+            print(f"Interrupted {record.operation} ({phase}). Repeat that command with the same package.")
+        if previous:
+            verified_backup(vault, previous)
+        print("Standalone DLL:", "absent" if current is None else
+              "matches this package" if current == EXPECTED else "different managed build")
+        standalone_diagnose(root, target)
+        if action == "status":
+            print("Managed SHA-256:", current or "absent")
+            print("Package SHA-256:", EXPECTED)
+            print("Verified backup SHA-256:", previous or "none")
+            return
+        action = guide(target, current, previous, resume)
+        if not action:
+            print("No files changed.")
+            return
+        recheck()
+        if action != "remove":
+            standalone_preflight(root)
+
+    finish = action == resume
+    if action == "install":
+        if current == EXPECTED and not finish:
+            print("Already installed.")
+            return
+    elif action == "rollback":
+        if not finish:
+            payload = verified_backup(vault, previous)
+    else:
+        if current is None and not finish:
+            print("Already removed.")
+            return
+        payload = None
+
+    vault.mkdir(exist_ok=True)
+    lock = member(vault, "setup.lock")
+    plain(lock)
+    with lock.open("a+b") as guard:
+        if os.name == "nt":
+            import msvcrt
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recheck()
+        if finish and previous:
+            verified_backup(vault, previous)
+        if not finish and old is not None:
+            backup = member(vault, current + ".bak")
+            if not plain(backup):
+                write(backup, old)
+            check(read(backup) == old, "Backup verification failed. No files replaced.")
+        if finish:
+            write(receipt, json.dumps(dict(mode="standalone", installed=current, previous=previous)).encode())
+            print(f"Completed interrupted {action}. {STANDALONE_DLL} already matched the requested state.")
+            return
+        replace_standalone(target, receipt, current, previous, payload, action)
+    print(f"Verified standalone {action} at {target}. Backups and receipt in {vault}.")
+    if action == "install":
+        print('Proton note: set WINEDLLOVERRIDES="version=n,b" when launching under Wine/Proton. '
+              "Native Windows needs no override.")
 
 
 def digest(data):
@@ -756,9 +987,20 @@ def plan_adapter(root, vault, action, *, optional=False):
     return apply
 
 
-def manage(action, root):
+def manage(action, root, force_standalone=False):
+    if force_standalone:
+        manage_standalone(action, root)
+        return
     if action == "diagnose":
+        if has_standalone_receipt(root) or (
+            is_standalone_folder(root) and not plain(member(root, "vise.log"))
+        ):
+            manage_standalone(action, root)
+            return
         diagnose(root)
+        return
+    if is_standalone_folder(root) and not is_vise_present(root):
+        manage_standalone(action, root)
         return
     check(action in ("status", "setup", "install", "upgrade-manual", "remove", "rollback", *ADAPTERS), "Unknown action.")
     target, vault, receipt = locations(root)
@@ -972,13 +1214,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, epilog="Run with no arguments for guided setup.")
     parser.add_argument("action", choices=("status", "diagnose", "install", "upgrade-manual", "rollback", "remove", *ADAPTERS),
                         help="diagnose reads the last VISE log, including for manual installs")
+    parser.add_argument("--standalone", action="store_true",
+                        help="install or manage version.dll standalone mode without VISE")
     parser.add_argument("--check-setup", action="store_true",
                         help="with diagnose, also verify the APK served on local port 18767")
-    parser.add_argument("folder", type=Path, help="Folder containing the runner EXE and VISE")
+    parser.add_argument("folder", type=Path, help="Folder containing the runner EXE (and VISE for VISE mode)")
     try:
         if len(sys.argv) == 1:
-            print("iFruit Companion for VISE")
-            print("Close the game. Choose the folder containing vodka.exe or victory-amd.exe.")
+            print("iFruit Companion for VISE and standalone Windows runners")
+            print("Close the game. Choose the folder containing vodka.exe, victory-amd.exe or suspect-native.exe.")
             folder = input("Runner folder (Enter to quit): ").strip()
             if len(folder) >= 2 and folder[0] == folder[-1] and folder[0] in ("'", '"'):
                 folder = folder[1:-1]
@@ -988,7 +1232,7 @@ if __name__ == "__main__":
             args = parser.parse_args()
             if args.check_setup and args.action != "diagnose":
                 parser.error("--check-setup requires diagnose")
-            manage(args.action, args.folder.absolute())
+            manage(args.action, args.folder.absolute(), force_standalone=args.standalone)
             if args.check_setup:
                 check_setup()
     except EOFError:

@@ -28,11 +28,19 @@ pe = subprocess.check_output(
 )
 if not all(
     symbol in pe
-    for symbol in ("pei-x86-64", "vise_plugin_init", "vise_plugin_shutdown")
+    for symbol in (
+        "pei-x86-64",
+        "vise_plugin_init",
+        "vise_plugin_shutdown",
+        "GetFileVersionInfoW",
+        "VerQueryValueW",
+    )
 ):
-    raise SystemExit("Missing x64 VISE plugin exports")
+    raise SystemExit("Missing x64 VISE plugin or version.dll proxy exports")
 if any(dll in pe.lower() for dll in ("libstdc++", "libwinpthread", "libgcc_s")):
     raise SystemExit("ASI depends on the build machine's MinGW runtime")
+if "dll name: version.dll" in pe.lower():
+    raise SystemExit("ASI must not statically import version.dll")
 apk = (root / "pengvin/ifruit-companion/native/assets/iFruitCompanion.apk").read_bytes()
 if apk not in asi:
     raise SystemExit("Plugin does not contain the pinned Android app")

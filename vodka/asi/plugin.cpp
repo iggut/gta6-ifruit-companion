@@ -3,6 +3,7 @@
 #include <xinput.h>
 #include <vise.h>
 #include "phone_events.hpp"
+#include "standalone_host.hpp"
 #include <MinHook.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_init.h>
@@ -36,8 +37,11 @@ void capture_enabled(bool);
 namespace {
 
 enum class PadMode : int { None = 0, SdlVirtual = 1, SdlHook = 2, XInputHook = 3 };
+enum class RuntimeMode : int { None = 0, Vise = 1, Standalone = 2 };
 
 std::atomic<const vise_host_api_v1 *> api{};
+std::atomic<RuntimeMode> gRuntimeMode{RuntimeMode::None};
+std::atomic<bool> gMinHookReady{false};
 vise_handle_t tickHandle{};
 vise_handle_t pauseHandle{};
 vise_handle_t keyHandle{};
@@ -125,6 +129,8 @@ WORD keyToXInputMask(unsigned key) {
 void logInfo(const char *msg) {
     if (auto h = api.load())
         h->log(h->ctx, VISE_LOG_INFO, {msg, std::strlen(msg)});
+    else
+        standaloneLog(msg);
 }
 
 bool hasCapability(const vise_host_api_v1 *h, const char *name) {
@@ -403,6 +409,57 @@ void tick(void *, double) {
     auto h = api.load();
     if (!h)
         return;
+    int menu = 0;
+    h->is_menu_open(h->ctx, &menu);
+    runCompanionTick(menu != 0, h);
+}
+
+void logHostName() {
+    wchar_t path[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return;
+    const wchar_t *base = std::wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    suspectNative = _wcsicmp(base, L"suspect-native.exe") == 0;
+    char utf8[128]{};
+    int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8, static_cast<int>(sizeof(utf8) - 1), nullptr, nullptr);
+    if (len > 0) {
+        char msg[192]{};
+        std::snprintf(msg, sizeof(msg), "iFruit host: %s", utf8);
+        logInfo(msg);
+    }
+}
+
+} // namespace
+
+bool tryClaimStandaloneMode() {
+    RuntimeMode expected = RuntimeMode::None;
+    return gRuntimeMode.compare_exchange_strong(expected, RuntimeMode::Standalone,
+                                                std::memory_order_acq_rel);
+}
+
+bool isViseActive() {
+    return gRuntimeMode.load(std::memory_order_acquire) == RuntimeMode::Vise ||
+           api.load(std::memory_order_acquire) != nullptr;
+}
+
+bool ensureMinHookInit() {
+    if (gMinHookReady.load(std::memory_order_acquire))
+        return true;
+    const MH_STATUS status = MH_Initialize();
+    if (status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED) {
+        gMinHookReady.store(true, std::memory_order_release);
+        return true;
+    }
+    return false;
+}
+
+void initHostProcessName() {
+    logHostName();
+}
+
+void runCompanionTick(bool menu, const vise_host_api_v1 *h) {
     PadMode mode = padMode.load(std::memory_order_acquire);
     if (mode == PadMode::None) {
         ++connectAttempts;
@@ -422,29 +479,29 @@ void tick(void *, double) {
             return;
         }
     }
-    int menu = 0;
-    h->is_menu_open(h->ctx, &menu);
-    State input = companion_tick(menu != 0, suspectNative);
-    if (input.phoneAlert && !menu) phoneEvents.sendAlert(h);
-    // Deliver on the game thread after polling focus. Never synthesize a key
-    // or retry a press if the owning script has gone away.
-    char payload[2048];
-    for (int i = 0; i < 8; ++i) {
-        auto len = companion_kit_message(payload, sizeof payload);
-        if (!len) break;
-        phoneEvents.sendKit(h, payload, len, true);
-    }
-    if (auto len = companion_take_call(payload, sizeof payload))
-        phoneEvents.sendCall(h, payload, len);
-    uint8_t channel{};
-    if (auto len = companion_take_canvas(payload, sizeof payload, &channel)) {
-        // Matches canvas_input::Channel. Never forward an unknown channel.
-        switch (channel) {
-        case 0: phoneEvents.sendWallpaper(h, payload, len); break;
-        case 1: phoneEvents.sendTrap(h, payload, len); break;
-        case 2: phoneEvents.sendFolder(h, payload, len); break;
-        case 3: phoneEvents.sendPalmshift(h, payload, len); break;
-        case 4: phoneEvents.sendKit(h, payload, len, false); break;
+    State input = companion_tick(menu, suspectNative);
+    if (h) {
+        if (input.phoneAlert && !menu) phoneEvents.sendAlert(h);
+        // Deliver on the game thread after polling focus. Never synthesize a key
+        // or retry a press if the owning script has gone away.
+        char payload[2048];
+        for (int i = 0; i < 8; ++i) {
+            auto len = companion_kit_message(payload, sizeof payload);
+            if (!len) break;
+            phoneEvents.sendKit(h, payload, len, true);
+        }
+        if (auto len = companion_take_call(payload, sizeof payload))
+            phoneEvents.sendCall(h, payload, len);
+        uint8_t channel{};
+        if (auto len = companion_take_canvas(payload, sizeof payload, &channel)) {
+            // Matches canvas_input::Channel. Never forward an unknown channel.
+            switch (channel) {
+            case 0: phoneEvents.sendWallpaper(h, payload, len); break;
+            case 1: phoneEvents.sendTrap(h, payload, len); break;
+            case 2: phoneEvents.sendFolder(h, payload, len); break;
+            case 3: phoneEvents.sendPalmshift(h, payload, len); break;
+            case 4: phoneEvents.sendKit(h, payload, len, false); break;
+            }
         }
     }
     int16_t rx = static_cast<int16_t>(std::clamp(input.x, -1.0f, 1.0f) * 32767.0f);
@@ -467,24 +524,23 @@ void tick(void *, double) {
     }
 }
 
-void logHostName() {
-    wchar_t path[MAX_PATH]{};
-    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (!n || n >= MAX_PATH)
-        return;
-    const wchar_t *base = std::wcsrchr(path, L'\\');
-    base = base ? base + 1 : path;
-    suspectNative = _wcsicmp(base, L"suspect-native.exe") == 0;
-    char utf8[128]{};
-    int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8, static_cast<int>(sizeof(utf8) - 1), nullptr, nullptr);
-    if (len > 0) {
-        char msg[192]{};
-        std::snprintf(msg, sizeof(msg), "iFruit host: %s", utf8);
-        logInfo(msg);
+void releaseCompanionRuntime(bool wasAttached) {
+    capture_enabled(false);
+    gKey.store(0, std::memory_order_relaxed);
+    gRx.store(0, std::memory_order_relaxed);
+    gRy.store(0, std::memory_order_relaxed);
+    gRt.store(0, std::memory_order_relaxed);
+    padMode.store(PadMode::None, std::memory_order_release);
+    if (virtualPad) {
+        CloseJoystick(virtualPad);
+        DetachVirtualJoystick(virtualId);
+        virtualPad = nullptr;
+        virtualId = 0;
     }
+    if (wasAttached)
+        companion_stop();
+    MH_DisableHook(MH_ALL_HOOKS);
 }
-
-} // namespace
 
 extern "C" const vise_host_api_v1 *android_host() { return api.load(); }
 
@@ -492,17 +548,20 @@ extern "C" void report(const char *msg) {
     logInfo(msg);
 }
 
-// Called only on the VISE script tick. The title can publish a phone
+// Called only on the script tick. The title can publish a phone
 // binding before the load screen has released player input.
 extern "C" bool gameplay_visible() {
     auto h = api.load();
-    if (!h)
-        return false;
     auto check = [h](uint64_t hash, bool expected) {
-        vise_native_ctx_v1 call{};
-        call.size = sizeof(call);
-        return h->invoke_native(h->ctx, hash, &call) == VISE_OK && call.return_count > 0 &&
-               ((call.returns[0] & 1) != 0) == expected;
+        if (h) {
+            vise_native_ctx_v1 call{};
+            call.size = sizeof(call);
+            return h->invoke_native(h->ctx, hash, &call) == VISE_OK && call.return_count > 0 &&
+                   ((call.returns[0] & 1) != 0) == expected;
+        }
+        uint64_t out[2]{};
+        return standaloneInvokeNative(hash, nullptr, 0, out) &&
+               ((out[0] & 1) != 0) == expected;
     };
     return check(0x6F9A64F38E2B40A7ULL, false) && // GET_IS_LOADING_SCREEN_ACTIVE
            check(0x0430B50DC8065BD9ULL, true);    // IS_SCREEN_FADED_IN
@@ -536,13 +595,20 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         std::memcmp(image.build.data, "1.0.2.1", 7) != 0 || !image.base_address ||
         image.coff_timestamp != 0x6af783d4 || image.image_size != 184995840)
         return VISE_ERR_NOT_SUPPORTED;
-    const vise_host_api_v1 *empty = nullptr;
-    if (!api.compare_exchange_strong(empty, h))
+    RuntimeMode expectedMode = RuntimeMode::None;
+    if (!gRuntimeMode.compare_exchange_strong(expectedMode, RuntimeMode::Vise,
+                                              std::memory_order_acq_rel))
         return VISE_ERR_ALREADY_REGISTERED;
+    const vise_host_api_v1 *empty = nullptr;
+    if (!api.compare_exchange_strong(empty, h)) {
+        gRuntimeMode.store(RuntimeMode::None, std::memory_order_release);
+        return VISE_ERR_ALREADY_REGISTERED;
+    }
     logHostName();
-    if (MH_Initialize() != MH_OK || !graphics()) {
+    if (!ensureMinHookInit() || !graphics()) {
         report("iFruit D3D12 initialization failed");
         api = nullptr;
+        gRuntimeMode.store(RuntimeMode::None, std::memory_order_release);
         return VISE_ERR_UNAVAILABLE;
     }
     attached = companion_start(image.base_address, static_cast<size_t>(image.image_size));
@@ -552,7 +618,9 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         MH_DisableHook(MH_ALL_HOOKS);
         if (attached)
             companion_stop();
+        attached = false;
         api = nullptr;
+        gRuntimeMode.store(RuntimeMode::None, std::memory_order_release);
         return VISE_ERR_UNAVAILABLE;
     }
     const bool notices = hasCapability(h, "events") && phoneEvents.start(h);
@@ -594,26 +662,16 @@ extern "C" __declspec(dllexport) void vise_plugin_shutdown(const vise_host_api_v
         h->unregister_key(h->ctx, keyHandle);
         keyHandle = {};
     }
-    capture_enabled(false);
-    gKey.store(0, std::memory_order_relaxed);
-    gRx.store(0, std::memory_order_relaxed);
-    gRy.store(0, std::memory_order_relaxed);
-    gRt.store(0, std::memory_order_relaxed);
-    padMode.store(PadMode::None, std::memory_order_release);
-    if (virtualPad) {
-        CloseJoystick(virtualPad);
-        DetachVirtualJoystick(virtualId);
-        virtualPad = nullptr;
-        virtualId = 0;
-    }
-    if (attached)
-        companion_stop();
-    MH_DisableHook(MH_ALL_HOOKS);
+    releaseCompanionRuntime(attached);
+    attached = false;
+    gRuntimeMode.store(RuntimeMode::None, std::memory_order_release);
 }
 
 extern "C" bool companion_read_native(uint64_t hash, const uint64_t* args, size_t n, uint64_t* out) {
     const auto h = api.load();
-    if (!h || n > VISE_NATIVE_MAX_ARGS)
+    if (!h)
+        return standaloneInvokeNative(hash, args, n, out);
+    if (n > VISE_NATIVE_MAX_ARGS)
         return false;
     vise_native_ctx_v1 ctx{};
     ctx.size = sizeof(ctx);

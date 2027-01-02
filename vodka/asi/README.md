@@ -1,6 +1,6 @@
-# iFruit Companion for VISE
+# iFruit Companion for Windows Runners (VISE & Standalone)
 
-For installation and upgrading, see [INSTALL.md](INSTALL.md). This Windows x64 plugin targets stock Vodka and has [experimental Suspect Native support](INSTALL.md#suspect-native). See the [runner matrix](../../docs/compatibility.md) for test coverage. The Android client, relay and PengVIn mod share the version in [VERSION](../../VERSION).
+For installation and upgrading, see [INSTALL.md](INSTALL.md). This single dual-mode Windows x64 DLL supports stock Vodka, Bogdy (`victory-amd.exe`), and [experimental Suspect Native](INSTALL.md#suspect-native) either as a **VISE plugin** (`plugins/ifruit-companion.asi`) or **standalone without VISE** (`version.dll` proxy forwarding all 17 exports to `System32\version.dll`). See the [runner matrix](../../docs/compatibility.md) for test coverage. The Android client, relay and PengVIn mod share the version in [VERSION](../../VERSION).
 
 ## Build from a Linux checkout
 

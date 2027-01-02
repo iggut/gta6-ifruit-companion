@@ -1325,6 +1325,59 @@ runpy.run_path(script, run_name='__main__')
         self.invoke("install", False)
         self.assertFalse(self.target.exists())
 
+    def _standalone_root(self, exe="vodka.exe"):
+        root = self.base / ("standalone-" + exe)
+        root.mkdir(exist_ok=True)
+        (root / exe).write_bytes(PE)
+        return root
+
+    def _invoke_path(self, action, target_root, success=True, extra=()):
+        result = subprocess.run([sys.executable, self.script, *extra, action, target_root],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0 if success else 1, result.stderr + result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stdout if success else result.stderr
+
+    def test_standalone_lifecycle_all_runners(self):
+        for exe in ("vodka.exe", "victory-amd.exe", "suspect-native.exe"):
+            root = self._standalone_root(exe)
+            dll = root / "version.dll"
+            self.package(b"standalone-v1")
+            out = self._invoke_path("install", root)
+            self.assertIn("WINEDLLOVERRIDES", out)
+            self.assertEqual(dll.read_bytes(), b"standalone-v1")
+            receipt = json.loads((root / ".ifruit-companion" / "receipt.json").read_text())
+            self.assertEqual(receipt["mode"], "standalone")
+            status = self._invoke_path("status", root)
+            self.assertIn("matches this package", status)
+            self.assertIn("Standalone mode (version.dll)", status)
+            # Upgrade
+            self.package(b"standalone-v2")
+            self._invoke_path("install", root)
+            self.assertEqual(dll.read_bytes(), b"standalone-v2")
+            # Rollback
+            self._invoke_path("rollback", root)
+            self.assertEqual(dll.read_bytes(), b"standalone-v1")
+            # Remove
+            self._invoke_path("remove", root)
+            self.assertFalse(dll.exists())
+
+    def test_standalone_refusals_and_vise_coexistence(self):
+        # Refuse foreign version.dll without receipt.
+        root = self._standalone_root("vodka.exe")
+        (root / "version.dll").write_bytes(b"foreign")
+        self.assertIn("Unmanaged version.dll", self._invoke_path("install", root, False))
+        self.assertEqual((root / "version.dll").read_bytes(), b"foreign")
+        (root / "version.dll").unlink()
+        # Refuse VISE-only script adapters in standalone mode.
+        self.assertIn("require VISE", self._invoke_path("enable-apps", root, False))
+        # Refuse victory.exe (VIvidia).
+        vividia = self._standalone_root("victory.exe")
+        self.assertIn("Unsupported victory.exe", self._invoke_path("install", vividia, False, ("--standalone",)))
+        # Refuse --standalone when VISE is present.
+        self.assertIn("VISE detected", self._invoke_path("install", self.root, False, ("--standalone",)))
+        self.assertFalse((self.root / "version.dll").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
