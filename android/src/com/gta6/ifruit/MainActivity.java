@@ -808,7 +808,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!editing && !sleeping) beginViewing();
         else if (!editing) listenOnStandby(null);
         immersive();
-        if (!Config.onboardingComplete(this) && editing && pairingCode.isEmpty()
+        if (!Config.configured(this) && !Config.onboardingComplete(this) && editing && pairingCode.isEmpty()
                 && onboardingQueue == null && onboardingDialog == null) {
             startPermissionOnboarding(false);
         }

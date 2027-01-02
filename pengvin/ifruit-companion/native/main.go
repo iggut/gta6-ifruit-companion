@@ -286,7 +286,7 @@ func serveWithTLS(l net.Listener, tlsCfg *tls.Config, h http.Handler) error {
 	return srv.Serve(ln)
 }
 
-const companionVersion = "1.1.1"
+const companionVersion = "1.2.0"
 
 func main() {
 	version := flag.Bool("version", false, "print the iFruit Companion version")

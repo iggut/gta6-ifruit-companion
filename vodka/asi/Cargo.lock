@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "ifruit-asi"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "axum",
  "bcdec_rs",

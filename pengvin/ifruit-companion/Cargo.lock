@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "pengvin-ifruit-companion"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "axum",
  "bcdec_rs",

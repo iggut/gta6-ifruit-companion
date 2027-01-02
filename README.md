@@ -21,7 +21,7 @@
 | :---: | :---: | :---: |
 | [![Twilight wallpaper with the unlock slider and GPS in the dock](docs/images/showcase/first-dock.webp)](docs/images/showcase/first-dock.webp) | [![In-game home screen with Reminders and touchable app icons](docs/images/showcase/finalhome.webp)](docs/images/showcase/finalhome.webp) | [![Quick toggles, brightness, theme colours and Game apps](docs/images/showcase/panel.webp)](docs/images/showcase/panel.webp) |
 
-**On Android (v1.1.0, build 103)**, tap a dock shortcut without waking iFruit, or slide the lock to bring the game phone into your hand. Open **Control Centre** to change brightness, sounds, haptics, gyro smoothing, distance units and accent colour. Use a Gallery photo as your standby wallpaper.
+**On Android (v1.2.0, build 105)**, tap a dock shortcut without waking iFruit, or slide the lock to bring the game phone into your hand. Open **Control Centre** to change brightness, sounds, haptics, gyro smoothing, distance units and accent colour. Use a Gallery photo as your standby wallpaper.
 
 **On the web**, pair a browser to use the live screen, touch controls, map and driving dashboard without installing an app. The [native iPhone app](docs/ios.md) and [ARCore preview](android/arcore/README.md) are experimental source builds.
 
@@ -38,6 +38,8 @@ Use **Setup** to choose [background alerts](docs/android-phone-alerts.md) and [d
 | [![North-up PengVIn map with the mainland and islands visible](docs/images/showcase/full.webp)](docs/images/showcase/full.webp) | [![Garage location selected on the street map before confirmation](docs/images/showcase/lot.webp)](docs/images/showcase/lot.webp) | [![Active waypoint with a Clear pin button](docs/images/showcase/pin.webp)](docs/images/showcase/pin.webp) |
 
 Tap **Navigation** or **GPS** to expand the map. Search for nearby places or missions, or tap a street and confirm the pin. Save Home, Garage, Work and three more favourites for quick return trips. The waypoint appears in the game. GPS uses your character’s position and needs no handset location permission.
+
+With iFruit unlocked on a wide Android display, open GPS to put the map beside the phone. Drag the divider to resize the map or use its swap control to move it to the other side. Tap the driving cockpit heading to collapse it to essential information or expand it again.
 
 On **PengVIn**, [cache the full region](docs/interactive-gps.md#full-map-on-pengvin) by zooming out on the in-game map and panning from north to south once. You can explore it without driving every road. Android can also [download a map screenshot](docs/interactive-gps.md#download-the-game-map-on-android).
 

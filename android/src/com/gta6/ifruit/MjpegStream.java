@@ -443,7 +443,8 @@ public final class MjpegStream implements Runnable {
         HttpWire.Response response = HttpWire.readResponse(in);
         if (response.code != 200) throw new CompanionClient.HttpException(response.code);
         if (!"ifv1".equalsIgnoreCase(response.framing)) {
-            // Host does not speak IFV1 — drain this connection via the normal MJPEG reader.
+            // This host selected MJPEG. Keep the same stream across Camera Pro transitions.
+            avcFailed = true;
             Reader reader = new Reader(response.content(in), viewer,
                     pacingLabel(endpoint.pinned(), response),
                     endpoint.pinned() && "zeros-v1".equals(response.cameraPack));

@@ -24,7 +24,7 @@ pub struct ForwardH264Encoder {
 
 impl ForwardH264Encoder {
     pub fn new(width: usize, height: usize) -> Option<Self> {
-        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return None;
         }
         let config = EncoderConfig::new()

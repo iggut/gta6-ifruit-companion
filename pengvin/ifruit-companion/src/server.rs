@@ -64,7 +64,7 @@ use crate::{HEIGHT, WIDTH};
 #[cfg(windows)]
 pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "1.1.1",
+    None => "1.2.0",
 };
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1443,6 +1443,7 @@ impl Bridge {
         self.viewer_count() > 0
     }
 
+    #[cfg(not(feature = "standalone"))]
     pub(crate) fn has_avc_viewer(&self) -> bool {
         self.avc_viewers.load(Ordering::Acquire) > 0 || self.latest_ifv1.receiver_count() > 0
     }
@@ -2069,6 +2070,7 @@ impl Bridge {
         })
     }
 
+    #[cfg(not(feature = "standalone"))]
     pub(crate) fn publish_ifv1_if(
         &self,
         header: crate::forward_video::Ifv1Header,
@@ -2922,7 +2924,7 @@ async fn stream(
     if !bridge.authorized(&headers, &req) {
         return rejected();
     }
-    if wants_avc_stream(&headers) {
+    if !cfg!(feature = "standalone") && wants_avc_stream(&headers) {
         let frames =
             Ifv1ViewerStream::new(bridge).filter_map(|frame| frame.map(Ok::<_, Infallible>));
         return (
@@ -6937,6 +6939,7 @@ mod tests {
         assert_eq!(fresh.0["queued"], 1);
     }
 
+    #[cfg(not(feature = "standalone"))]
     #[test]
     fn avc_only_frames_authorize_scoped_input_until_retired() {
         use crate::forward_video::{FLAG_ANNEX_B, FLAG_KEYFRAME, ForwardCodec, Ifv1Header};
@@ -7449,6 +7452,7 @@ mod tests {
         assert_eq!(*viewer.borrow(), Some(shown));
     }
 
+    #[cfg(not(feature = "standalone"))]
     #[tokio::test(flavor = "current_thread")]
     async fn stream_negotiates_ifv1_only_on_explicit_opt_in() {
         let (bridge, query) = paired();

@@ -137,7 +137,7 @@ entry = {
             "install": [{"from": manifest["files"][0], "to": "{exe}/plugins/"}],
             "keep_on_update": [],
             "changelog": {
-                "en": "Driving directions, Camera Pro and VISE Apps support. Suspect Native has experimental support for the companion phone on Proton. Install the bundled Android update. The manager installs only the plugin. The optional Apps, Palmshift and TRAP touch helpers require the separate checked installer."
+                "en": "Adds wide-screen Android GPS beside the unlocked phone, a collapsible driving cockpit, LAN rediscovery and H.264 forwarding with MJPEG fallback. Update Android alongside the host. The manager installs the plugin. Optional phone app touch helpers use the checked installer in the full release."
             },
         }
     ],

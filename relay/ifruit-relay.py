@@ -3587,7 +3587,7 @@ def load_qr_credentials(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="1.1.1")
+    parser.add_argument("--version", action="version", version="1.2.0")
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--vodka-port", type=int, default=8769)
