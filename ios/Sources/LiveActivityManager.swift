@@ -54,8 +54,10 @@ public struct iFruitActivityAttributes: ActivityAttributes {
     func endAll() {
         throttle.reset()
         activity = nil
+        // A reconnect can start a new activity before the task runs.
+        let retiring = Activity<iFruitActivityAttributes>.activities
         Task {
-            for item in Activity<iFruitActivityAttributes>.activities {
+            for item in retiring {
                 await item.end(nil, dismissalPolicy: .immediate)
             }
         }

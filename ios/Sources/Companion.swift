@@ -150,10 +150,11 @@ import UIKit
         guard foreground, let p = pairing else { return }
         lifecycle.requestConnection()
         suspendTransport()
+        let id = connectionID
         let selectedID = saved.selected
         let a = API(p) { [weak self] spki in
             Task { @MainActor in
-                guard let self, let selectedID, self.saved.selected == selectedID else { return }
+                guard let self, self.connectionID == id, let selectedID, self.saved.selected == selectedID else { return }
                 if self.saved.entries.first(where: { $0.id == selectedID })?.pairing.spkiFingerprint != spki {
                     self.saved.recordSPKI(selectedID, spki: spki)
                     try? self.vault.save(self.saved)
@@ -161,7 +162,6 @@ import UIKit
             }
         }
         api=a;connected=true;message="Connecting…";consecutivePollFailures=0
-        let id=connectionID
         poll=Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -190,30 +190,24 @@ import UIKit
                        LanDiscovery.isLanAutoDiscoverable(p.base),
                        ProcessInfo.processInfo.systemUptime - self.lastLanRecovery >= 8 {
                         self.lastLanRecovery = ProcessInfo.processInfo.systemUptime
-                        let identity = SavedEndpointIdentity(
-                            isHTTPS: true,
-                            certFingerprintSHA256: p.certificate ?? "",
-                            spkiFingerprintSHA256: p.spkiFingerprint ?? "",
-                            hostID: p.hostID ?? ""
-                        )
                         let candidates = await LanBrowser.discoverOnce()
-                        if let resolved = LanDiscovery.resolve(saved: identity, candidates: candidates),
-                           (resolved.url != p.base || resolved.requiresCertRotation) {
-                            var candidate = p
-                            candidate.base = resolved.url
-                            candidate.certificate = resolved.leafCertFingerprint
-                            if !resolved.spkiFingerprint.isEmpty { candidate.spkiFingerprint = resolved.spkiFingerprint }
-                            if !resolved.hostID.isEmpty { candidate.hostID = resolved.hostID }
-                            if (try? await API(candidate).status()) != nil,
-                               self.connectionID == id, self.saved.selected == activeID {
-                                try? self.saved.updateRecoveredHost(
-                                    activeID, newBase: resolved.url,
-                                    newCertificate: resolved.leafCertFingerprint,
-                                    spki: resolved.spkiFingerprint, hostID: resolved.hostID
+                        guard self.connectionID == id, !Task.isCancelled else { return }
+                        if let candidate = self.saved.recoveryCandidate(for: activeID, among: candidates),
+                           let certificate = candidate.certificate,
+                           (try? await API(candidate).status()) != nil,
+                           self.connectionID == id, self.saved.selected == activeID {
+                            var next = self.saved
+                            do {
+                                try next.updateRecoveredHost(
+                                    activeID, newBase: candidate.base, newCertificate: certificate,
+                                    spki: candidate.spkiFingerprint ?? "", hostID: candidate.hostID ?? ""
                                 )
-                                try? self.vault.save(self.saved)
+                                try self.vault.save(next)
+                                self.saved = next
                                 self.connect()
                                 return
+                            } catch {
+                                self.message = "Could not save the new PC address. Retrying…"
                             }
                         }
                     }

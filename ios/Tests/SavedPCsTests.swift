@@ -43,6 +43,30 @@ final class SavedPCsTests: XCTestCase {
         XCTAssertThrowsError(try SavedPCs.read(orphan))
     }
 
+    func testRecoveryUsesKeyLearnedAfterConnectionAndOnlyForSelectedPC() throws {
+        let original = Pairing(base: try Pairing.endpoint("https://192.168.1.20:9768"),
+                               token: String(repeating: "t", count: 32), pin: "1234",
+                               certificate: String(repeating: "a", count: 64))
+        var saved = SavedPCs()
+        try saved.select(original)
+        let id = try XCTUnwrap(saved.selected)
+        let key = String(repeating: "c", count: 64)
+        let moved = DiscoveredHost(hostIP: "192.168.1.88", runner: "pengvin", tlsPort: 9768,
+                                   httpPort: 0, certFingerprintSHA256: String(repeating: "b", count: 64),
+                                   pubFingerprintSHA256: key, hostID: "pc-one")
+        XCTAssertNil(saved.recoveryCandidate(for: id, among: [moved]))
+        saved.recordSPKI(id, spki: key)
+        let candidate = try XCTUnwrap(saved.recoveryCandidate(for: id, among: [moved]))
+        XCTAssertEqual(candidate.base.absoluteString, "https://192.168.1.88:9768")
+        XCTAssertEqual(candidate.spkiFingerprint, key)
+        XCTAssertEqual(candidate.certificate, moved.certFingerprintSHA256)
+        XCTAssertEqual(saved.current?.base, original.base)
+        var other = original
+        other.token = String(repeating: "u", count: 32)
+        try saved.select(other)
+        XCTAssertNil(saved.recoveryCandidate(for: id, among: [moved]))
+    }
+
     func testRecoveredHostUpdatesSelectedPairing() throws {
         let leaf1 = String(repeating: "a", count: 64)
         let leaf2 = String(repeating: "b", count: 64)

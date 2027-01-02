@@ -55,6 +55,24 @@ struct SavedPCs: Codable {
         entries[index].pairing.spkiFingerprint = spki
     }
 
+    // A connection may learn the relay key after its initial Pairing snapshot.
+    // Build a candidate from the current profile without committing it before the probe.
+    func recoveryCandidate(for id: UUID, among hosts: [DiscoveredHost]) -> Pairing? {
+        guard selected == id, var candidate = current,
+              LanDiscovery.isLanAutoDiscoverable(candidate.base) else { return nil }
+        let identity = SavedEndpointIdentity(
+            isHTTPS: true, certFingerprintSHA256: candidate.certificate ?? "",
+            spkiFingerprintSHA256: candidate.spkiFingerprint ?? "", hostID: candidate.hostID ?? ""
+        )
+        guard let match = LanDiscovery.resolve(saved: identity, candidates: hosts),
+              match.url != candidate.base || match.requiresCertRotation else { return nil }
+        candidate.base = match.url
+        candidate.certificate = match.leafCertFingerprint
+        if !match.spkiFingerprint.isEmpty { candidate.spkiFingerprint = match.spkiFingerprint }
+        if !match.hostID.isEmpty { candidate.hostID = match.hostID }
+        return candidate
+    }
+
     mutating func updateRecoveredHost(_ id: UUID, newBase: URL, newCertificate: String,
                                       spki: String, hostID: String) throws {
         guard let index = entries.firstIndex(where: { $0.id == id }),
