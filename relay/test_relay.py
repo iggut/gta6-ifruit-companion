@@ -111,6 +111,34 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"multipart/", reply)
         self.assertTrue(reply.endswith(JPEG + b"\r\n"))
 
+    async def test_stream_strips_ifv1_negotiation_header(self):
+        self.replies = [chunked(PART + JPEG + b"\r\n")]
+        req = (
+            b"GET /stream HTTP/1.1\r\n"
+            b"Authorization: Bearer tok:1234\r\n"
+            b"X-iFruit-Video: avc-v1\r\n"
+            b"Accept: application/octet-stream\r\n\r\n"
+        )
+        reply = await self.request(req)
+        self.assertIn(b"200 OK", reply)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn(b"x-ifruit-video", self.calls[0].lower())
+        self.assertIn(b"Authorization: Bearer tok:1234\r\n", self.calls[0])
+
+    async def test_stream_passes_through_ifv1_framing_without_mjpeg_parsing(self):
+        payload = b"IFV1" + b"\x00" * 20 + b"\x00\x00\x00\x01\x65"
+        resp = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/octet-stream\r\n"
+            b"X-iFruit-Framing: ifv1\r\n"
+            + f"Content-Length: {len(payload)}\r\n\r\n".encode("ascii")
+            + payload
+        )
+        self.replies = [resp]
+        reply = await self.request(b"GET /stream HTTP/1.1\r\nAccept: application/octet-stream\r\n\r\n")
+        self.assertIn(b"X-iFruit-Framing: ifv1\r\n", reply)
+        self.assertTrue(reply.endswith(payload))
+
     async def test_stow_needs_live_authenticated_status(self):
         self.replies = [b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"]
         self.assertIn(b"401", await self.request(LOCK))

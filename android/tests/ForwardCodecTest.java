@@ -54,6 +54,11 @@ public final class ForwardCodecTest {
         Map<String, String> jpegHeaders = ForwardCodec.requestHeaders(false);
         require("jpeg-v1".equals(jpegHeaders.get(ForwardCodec.VIDEO_HEADER)), "jpeg header");
 
+        require(ForwardCodec.shouldUseAvc(true, false, false), "avc enabled when healthy and not in camera");
+        require(!ForwardCodec.shouldUseAvc(false, false, false), "avc disabled when pref off");
+        require(!ForwardCodec.shouldUseAvc(true, true, false), "avc disabled after fallback");
+        require(!ForwardCodec.shouldUseAvc(true, false, true), "avc suspended during Camera Pro");
+
         // Pure-Java YUV420 -> ARGB conversion tests (I420 compact + NV12 interleaved/padded stride).
         int w = 4, h = 4;
         byte[] y = new byte[w * h];

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
-public enum LiveActivityKind: String, Codable, Equatable, Sendable {
+public enum LiveActivityKind: String, Codable, Equatable, Hashable, Sendable {
     case none
     case call
     case offer
     case drive
 }
 
-public struct LiveActivityContentState: Codable, Equatable, Sendable {
+public struct LiveActivityContentState: Codable, Equatable, Hashable, Sendable {
     public let kind: LiveActivityKind
     public let title: String
     public let subtitle: String

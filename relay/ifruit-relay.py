@@ -2376,6 +2376,23 @@ class ChunkedStreamReader:
         return data
 
 
+def _strip_request_header(raw_req, header_name):
+    """Remove all occurrences of an HTTP header (case-insensitive) from a raw request head."""
+    head, sep, tail = raw_req.partition(b"\r\n\r\n")
+    if not sep:
+        return raw_req
+    lines = head.split(b"\r\n")
+    if not lines:
+        return raw_req
+    target = header_name.lower().encode("ascii") + b":"
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if line.lower().startswith(target):
+            continue
+        kept.append(line)
+    return b"\r\n".join(kept) + sep + tail
+
+
 def format_mjpeg_response_head(raw_resp, *, binary=False):
     """Strip Transfer-Encoding / Content-Length / Connection and enforce Connection: close."""
     lines = raw_resp.decode("latin-1").split("\r\n")
@@ -2544,6 +2561,18 @@ async def proxy_mjpeg_latest(
     if on_response_start is not None:
         on_response_start()
     tune_stream_output(writer, client_sock)
+    if resp_headers.get("x-ifruit-framing", "").strip().lower() == "ifv1":
+        # Never feed binary IFV1 packets into the multipart MJPEG parser.
+        writer.write(raw_resp)
+        await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+        await copy(
+            source,
+            writer,
+            upstream_sock,
+            read_timeout=UPSTREAM_IO_TIMEOUT_S,
+            write_timeout=STREAM_WRITE_TIMEOUT_S,
+        )
+        return
     writer.write(format_mjpeg_response_head(raw_resp, binary=binary))
     await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
 
@@ -3234,13 +3263,15 @@ async def handle_http_keepalive(
                     break
 
             if path == "/stream":
+                # Python relay proxies MJPEG; strip X-iFruit-Video so upstream stays on jpeg-v1.
+                stream_req = _strip_request_header(raw_req, "X-iFruit-Video")
                 for attempt in range(2):
                     reused = upstream is not None and not upstream.is_closing()
                     await ensure_upstream()
                     try:
                         await proxy_mjpeg_latest(
                             source, upstream, reader, writer, client_sock, upstream_sock,
-                            raw_req, req_body, on_response_start=on_response_start,
+                            stream_req, req_body, on_response_start=on_response_start,
                             retryable=reused and attempt == 0,
                             binary=req_headers.get("accept") == "application/octet-stream",
                         )

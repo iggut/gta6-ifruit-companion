@@ -112,6 +112,10 @@ final class ForwardCodec {
         return new Header(flags, codec, routeId, ptsUs, (int) len);
     }
 
+    static boolean shouldUseAvc(boolean preferAvc, boolean avcFailed, boolean cameraSuspended) {
+        return preferAvc && !avcFailed && !cameraSuspended;
+    }
+
     static Map<String, String> requestHeaders(boolean preferAvc) {
         Map<String, String> headers = new LinkedHashMap<>();
         if (preferAvc) {

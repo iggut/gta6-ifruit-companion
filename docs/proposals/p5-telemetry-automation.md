@@ -59,7 +59,8 @@ Companion already extracts the hardest telemetry in the entire GTA VI PC ecosyst
      - `GET /telemetry/v1/snapshot` — sanitized `ifruit.telemetry.v1` JSON.
      - `GET /telemetry/v1/stream` — SSE stream (`event: telemetry`, initial frame, ≤ 10 Hz, 15 s `: keepalive`, `503` when subscriber cap reached).
      - `GET /telemetry/v1/home-assistant` — Home Assistant REST sensor JSON (`FormatHomeAssistantPayload`).
-     - `GET /telemetry/v1/overlay` — built-in same-origin OBS Browser Source HTML overlay.
+     - `GET /telemetry/v1/overlay` — built-in same-origin OBS Browser Source HTML overlay (uses `EventSource` when open on loopback, or `#token=<your-token>` Bearer `fetch` streaming when `-telemetry-token` is configured — tokens are never placed in query strings or `GET /network` URLs).
+   - Race-safe lifecycle: `stopTelemetryLocked()` cancels `runCtx` and clears `webhookCh` without closing it while concurrent publishers guard sends with `rctx.Done()`; all hub/runner/redaction reads take `st.mu`.
    - Projects PengVIn/Vodka `/api/status` via `ProjectStatusJSON` (driving `vehicle_mps`/`ground_mps`/`bearing`/`road_m`/`turn`, call priority `story_call` > `phone_call` > `game_call`, `phone_offer`, `notice`/`game_messages`/`game_message`, `radio`) using an internal read-only poller (`150 ms` active, `1000 ms` idle) — zero Rust/game-hook changes required and never exposes credentials.
    - Non-blocking discrete state-transition webhook forwarder (`call_ringing`, `call_connected`, `call_ended`, `offer_started`, `offer_ended`, `driving_started`, `driving_ended`, `notice_received`).
 2. **Relay & Desktop setup UI (`native/relay.go`, `native/assets/desktop.html`):**

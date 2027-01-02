@@ -382,3 +382,115 @@ func TestTelemetryAdminEndpointCSRFAndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted telemetry config, got ok=%v cfg=%+v", ok, saved)
 	}
 }
+
+func TestTelemetryConcurrentPublishAndToggleStop(t *testing.T) {
+	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer wh.Close()
+
+	s := &relay{
+		configPath: filepath.Join(t.TempDir(), "companion.json"),
+		local:      "127.0.0.1:18767",
+		creds:      credentials{Token: "0123456789abcdef", PIN: "1234"},
+	}
+	s.initializeTelemetry(context.Background(), "pengvin", telemetryOptions{
+		enabled:    true,
+		bindAddr:   "127.0.0.1:0",
+		webhookURL: wh.URL,
+		flagSet:    true,
+	})
+	defer s.closeTelemetry()
+
+	stop := make(chan struct{})
+	done := make(chan struct{}, 2)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		base := time.Now()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			active := i%2 == 0
+			s.publishTelemetryEnv(telemetryEnvelope{
+				Runner:  "pengvin",
+				Driving: telemetryDriving{Active: active, SpeedKPH: float64(i % 180)},
+				Call:    telemetryCall{Active: active, Phase: "ringing", Caller: "N"},
+			}, base.Add(time.Duration(i)*120*time.Millisecond))
+		}
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = s.freshTelemetrySnapshot(context.Background())
+		}
+	}()
+
+	for i := 0; i < 12; i++ {
+		en := "1"
+		redact := "0"
+		if i%2 == 1 {
+			en = "0"
+			redact = "1"
+		}
+		req := httptest.NewRequest(http.MethodPost, "/telemetry?enabled="+en+"&redact="+redact, nil)
+		req.Host = s.local
+		req.Header.Set("Origin", "http://"+s.local)
+		req.Header.Set("X-iFruit-Setup", "1")
+		w := httptest.NewRecorder()
+		s.admin(w, req)
+		if w.Code != http.StatusOK {
+			close(stop)
+			t.Fatalf("toggle %d failed: %d", i, w.Code)
+		}
+	}
+	close(stop)
+	<-done
+	<-done
+}
+
+func TestTelemetryOverlaySupportsBearerTokenHash(t *testing.T) {
+	secret := "super-secret-telemetry-tok"
+	s := &relay{
+		configPath: filepath.Join(t.TempDir(), "companion.json"),
+		local:      "127.0.0.1:18767",
+		creds:      credentials{Token: "0123456789abcdef", PIN: "1234"},
+	}
+	s.initializeTelemetry(context.Background(), "pengvin", telemetryOptions{
+		enabled:  true,
+		bindAddr: "127.0.0.1:0",
+		token:    secret,
+		flagSet:  true,
+	})
+	defer s.closeTelemetry()
+
+	info := s.telemetryInfo()
+	if strings.Contains(info.OverlayURL, secret) || strings.Contains(info.StreamURL, secret) {
+		t.Fatalf("telemetry URLs must never embed secret token: %+v", info)
+	}
+	resp, err := http.Get(info.OverlayURL)
+	if err != nil {
+		t.Fatalf("GET overlay failed: %v", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes := make([]byte, 0, 4096)
+	tmp := make([]byte, 1024)
+	for {
+		n, rerr := resp.Body.Read(tmp)
+		bodyBytes = append(bodyBytes, tmp[:n]...)
+		if rerr != nil {
+			break
+		}
+	}
+	body := string(bodyBytes)
+	if !strings.Contains(body, "location.hash") || !strings.Contains(body, "Authorization:'Bearer '+tok") {
+		t.Fatalf("overlay missing #token= Bearer fetch support")
+	}
+}

@@ -66,6 +66,9 @@ import UIKit
         }
     }
     private let liveActivity = LiveActivityManager()
+    private var liveOfferKey = ""
+    private var liveOfferStartedMs: Int64 = 0
+    private var liveDrivePeakMeters = 0
     private var lifecycle = CompanionLifecycle()
     private var foreground: Bool { lifecycle.foreground }
     private var tracker = CallTracker()
@@ -278,7 +281,64 @@ import UIKit
         } else {
             callIn = nil
         }
-        let state = LiveActivityReducer.reduce(call: callIn, offer: nil, drive: nil, nowMs: nowMs)
+        let offerIn: LiveOfferInput?
+        if let off = status?.phone_offer, let rem = off.remaining_ms, rem.isFinite, rem > 0 {
+            let appName = (off.app ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dealName = (off.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title: String
+            if appName.isEmpty { title = dealName }
+            else if dealName.isEmpty { title = appName }
+            else { title = "\(appName): \(dealName)" }
+            let key = "\(off.id ?? 0):\(title)"
+            if key != liveOfferKey {
+                liveOfferKey = key
+                liveOfferStartedMs = nowMs
+            }
+            offerIn = LiveOfferInput(
+                active: true,
+                title: title,
+                startedAtMs: liveOfferStartedMs,
+                expiresAtMs: nowMs + Int64(rem)
+            )
+        } else {
+            liveOfferKey = ""
+            liveOfferStartedMs = 0
+            offerIn = nil
+        }
+        let driveIn: LiveDriveInput?
+        if let dr = status?.drive, dr.vehicle == true, (dr.remaining_ms.map { $0 > 0 } ?? true) {
+            let rawDist: Double?
+            if let r = dr.road_m, r.isFinite, r >= 5, r < 100_000 { rawDist = r }
+            else if let d = dr.distance, d.isFinite, d >= 0, d < 100_000 { rawDist = d }
+            else { rawDist = nil }
+            if let dist = rawDist {
+                let etaMeters = Int(dist.rounded())
+                if etaMeters > liveDrivePeakMeters { liveDrivePeakMeters = etaMeters }
+                let turnText: String
+                switch (dr.turn ?? "").lowercased() {
+                case "left": turnText = "Turn left"
+                case "right": turnText = "Turn right"
+                case "keep_left": turnText = "Keep left"
+                case "keep_right": turnText = "Keep right"
+                case "u_turn": turnText = "U-turn"
+                default: turnText = (dr.turn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                driveIn = LiveDriveInput(
+                    active: true,
+                    maneuver: turnText,
+                    etaMeters: etaMeters,
+                    totalMeters: liveDrivePeakMeters,
+                    etaSeconds: -1
+                )
+            } else {
+                liveDrivePeakMeters = 0
+                driveIn = nil
+            }
+        } else {
+            liveDrivePeakMeters = 0
+            driveIn = nil
+        }
+        let state = LiveActivityReducer.reduce(call: callIn, offer: offerIn, drive: driveIn, nowMs: nowMs)
         let pcName = saved.entries.first(where: { $0.id == saved.selected })?.name ?? "iFruit PC"
         liveActivity.update(state: state, pcName: pcName, nowMs: nowMs)
     }
@@ -438,6 +498,9 @@ import UIKit
         message = "Disconnected"
         notice = nil
         lastNotice = 0
+        liveOfferKey = ""
+        liveOfferStartedMs = 0
+        liveDrivePeakMeters = 0
         liveActivity.endAll()
     }
     func editPC(_ id: UUID, name: String?) {

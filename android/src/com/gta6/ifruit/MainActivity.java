@@ -2037,6 +2037,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (next != session) return;
             MjpegStream reader = new MjpegStream(next.client, this,
                     prefs.getInt("camera_pacing", 0), Config.forwardAvcEnabled(this));
+            if (cameraMode || clip != null) reader.setCameraMode(true);
             stream = reader;
             new Thread(reader, "ifruit-video").start();
             poll();
@@ -3194,7 +3195,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         MjpegStream.Reader source = displayed == null ? null : displayed.owner.recordingSource();
         if (source == null || !recordable(displayed.route)) {
-            Toast.makeText(this, "Waiting for a verified camera frame · check the game plugin",
+            if (displayed != null && displayed.owner.isAvcActive() && recordable(displayed.route)) {
+                displayed.owner.setCameraMode(true);
+                Toast.makeText(this, "Switching to camera recorder\u2026 tap again",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "Waiting for a verified camera frame \u00b7 check the game plugin",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -3240,6 +3247,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         copying = false;
         draftPending = pending;
         preparing = saving = false;
+        MjpegStream activeStream = stream;
+        if (activeStream != null) activeStream.setCameraMode(cameraMode);
         main.removeCallbacks(clipTick);
         if (!isDestroyed()) updateRecorder();
         showRecordingResult(outcome);
@@ -3423,6 +3432,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         finishClip();
         cameraRoute = route;
         cameraMode = on;
+        MjpegStream activeStream = stream;
+        if (activeStream != null) activeStream.setCameraMode(on || clip != null);
         camTouching = camPinching = false;
         if (cameraBar == null) return;
         cameraTools.route(on);

@@ -181,10 +181,25 @@ struct Status: Decodable {
     let standby_notices, ws, call_handoff, confirm_touch: Bool?
     let story_call_audio_supported: Bool?
     let story_call: StoryCall?
+    let phone_offer: PhoneOffer?
+    let drive: DriveStatus?
     let ended_call_id: Int?
     let route_id: UInt32?
     let notice: Notice?
     struct Notice: Decodable { let id: Int; let kind: String; let name: String; let body: String? }
+    struct PhoneOffer: Decodable {
+        let id: Int?
+        let app: String?
+        let name: String?
+        let remaining_ms: Double?
+    }
+    struct DriveStatus: Decodable {
+        let vehicle: Bool?
+        let remaining_ms: Double?
+        let road_m: Double?
+        let distance: Double?
+        let turn: String?
+    }
     var route: UInt32 { route_id ?? 0 }
     var ready: Bool { phone_visible == true && game_hooked == true && viewer != false && stowing != true && view_only != true && scoped_input == true && frame_routes == true && route > 0 }
     var canPage: Bool { swipe_pages == true || (menu_touch == true && tap_select != true && (app_controls ?? 0) == 0) }

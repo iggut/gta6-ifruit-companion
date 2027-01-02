@@ -25,6 +25,10 @@ final class LiveActivityStateTests: XCTestCase {
         let idle = LiveActivityReducer.reduce(call: nil, offer: nil, drive: nil, nowMs: 45_000)
         XCTAssertEqual(idle.kind, .none)
         XCTAssertTrue(idle.actionIDs.isEmpty)
+
+        // ActivityKit.ActivityAttributes.ContentState requires Codable & Hashable.
+        let unique: Set<LiveActivityContentState> = [duringCall, afterCall, afterOffer, idle]
+        XCTAssertEqual(unique.count, 4)
     }
 
     func testCodableRoundTripAndThrottle() throws {

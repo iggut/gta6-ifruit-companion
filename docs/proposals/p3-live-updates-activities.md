@@ -41,8 +41,8 @@ Companion already maintains live driving telemetry/ETA, timed TRAP mod offers wi
   - `HandsetService.java`: feeds live call, `PhonePrompt` offer (with `OFFER_ACCEPT` / `OFFER_LATER` nonce-checked actions), and `Handset.Drive` into `LiveActivityState.reduce(...)`, decorates `CALL = 802` (`postCall`/`postStoryCall`) with promoted extras, suppresses duplicate `804` `DRIVE` cards when Live Updates are enabled, and clears `805` on `CALL`, `NONE`, disconnect, and `onDestroy()`.
   - `AndroidManifest.xml`, `Config.java`, `activity_main.xml`, `MainActivity.java`: adds `POST_PROMOTED_NOTIFICATIONS`, opt-out preference `live_updates` (default `true`), Setup toggle `Live updates on lock screen & watch`, conditional `Allow status-bar Live Update chips` settings shortcut on API 36+, and `open_gps` intent deep link.
 - **iOS (`ios/`):**
-  - `Sources/LiveActivityState.swift` + `Tests/LiveActivityStateTests.swift`: portable Foundation-only `LiveActivityContentState`, `LiveActivityReducer`, and matching `LiveActivityThrottle` (including `Codable` JSON round-trip tests).
-  - `Sources/LiveActivityManager.swift` (`#if canImport(ActivityKit)`, excluded from `Package.swift`) wired into `Sources/Companion.swift` (`liveActivityEnabled` default `true`, `endAll()` on disconnect/unpair).
+  - `Sources/LiveActivityState.swift` + `Tests/LiveActivityStateTests.swift`: portable Foundation-only `LiveActivityContentState` (`Codable`, `Equatable`, `Hashable`, `Sendable` as required by `ActivityKit`), `LiveActivityReducer`, and matching `LiveActivityThrottle` (including `Codable` JSON round-trip and `Hashable` tests).
+  - `Sources/Protocol.swift`, `Sources/LiveActivityManager.swift` (`#if canImport(ActivityKit)`, excluded from `Package.swift`) wired into `Sources/Companion.swift` (`liveActivityEnabled` default `true`, live call + `phone_offer` + `drive` status wiring, `endAll()` on disconnect/unpair).
   - `LiveActivity/iFruitLiveActivityWidget.swift` (Dynamic Island compact/minimal/expanded + Lock Screen banner) and `project.yml` (`NSSupportsLiveActivities: true` + `iFruitLiveActivity` widget extension target).
 
 ## 5. Ordered Implementation Plan for Resuming Agents

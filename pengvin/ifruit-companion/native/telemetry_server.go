@@ -72,6 +72,7 @@ type telemetryState struct {
 	hub          *telemetryHub
 	ln           net.Listener
 	srv          *http.Server
+	runCtx       context.Context
 	cancelRun    context.CancelFunc
 	lastSnap     telemetryEnvelope
 	hasLastSnap  bool
@@ -424,6 +425,7 @@ func (s *relay) stopTelemetryLocked() {
 		st.cancelRun()
 		st.cancelRun = nil
 	}
+	s.telemetry.runCtx = nil
 	if s.telemetry.srv != nil {
 		_ = s.telemetry.srv.Close()
 		s.telemetry.srv = nil
@@ -432,10 +434,9 @@ func (s *relay) stopTelemetryLocked() {
 		_ = s.telemetry.ln.Close()
 		s.telemetry.ln = nil
 	}
-	if s.telemetry.webhookCh != nil {
-		close(s.telemetry.webhookCh)
-		s.telemetry.webhookCh = nil
-	}
+	// Do not close webhookCh here: concurrent publishers may hold a copy of ch
+	// after releasing st.mu. runTelemetryWebhook exits via runCtx cancellation.
+	s.telemetry.webhookCh = nil
 	if !s.telemetry.enabled {
 		s.telemetry.reason = "disabled"
 	}
@@ -464,6 +465,7 @@ func (s *relay) startTelemetryLocked() {
 		baseCtx = context.Background()
 	}
 	runCtx, cancel := context.WithCancel(baseCtx)
+	st.runCtx = runCtx
 	st.cancelRun = cancel
 	st.ln = ln
 	st.reason = "active"
@@ -684,9 +686,14 @@ func (s *relay) serveTelemetrySSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *relay) freshTelemetrySnapshot(ctx context.Context) telemetryEnvelope {
-	hub := s.telemetry.hub
+	st := &s.telemetry
+	st.mu.Lock()
+	hub := st.hub
+	runner := st.runner
+	redact := st.redactBodies
+	st.mu.Unlock()
 	if hub == nil {
-		return SanitizeTelemetry(telemetryEnvelope{Runner: s.telemetry.runner}, true)
+		return SanitizeTelemetry(telemetryEnvelope{Runner: runner}, true)
 	}
 	last := hub.LastPublishTime()
 	if last.IsZero() || time.Since(last) > 250*time.Millisecond {
@@ -696,7 +703,7 @@ func (s *relay) freshTelemetrySnapshot(ctx context.Context) telemetryEnvelope {
 	}
 	cur := hub.Latest()
 	if cur.Schema == "" {
-		return SanitizeTelemetry(telemetryEnvelope{Runner: s.telemetry.runner}, s.telemetry.redactBodies)
+		return SanitizeTelemetry(telemetryEnvelope{Runner: runner}, redact)
 	}
 	return cur
 }
@@ -705,6 +712,9 @@ func (s *relay) pollUpstreamStatus(ctx context.Context) (telemetryEnvelope, bool
 	if s.proxy == nil || s.proxy.Transport == nil {
 		return telemetryEnvelope{}, false
 	}
+	s.telemetry.mu.Lock()
+	runner := s.telemetry.runner
+	s.telemetry.mu.Unlock()
 	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://game/api/status", nil)
@@ -724,7 +734,7 @@ func (s *relay) pollUpstreamStatus(ctx context.Context) (telemetryEnvelope, bool
 	if err != nil {
 		return telemetryEnvelope{}, false
 	}
-	env, err := ProjectStatusJSON(body, s.telemetry.runner, time.Now())
+	env, err := ProjectStatusJSON(body, runner, time.Now())
 	if err != nil {
 		return telemetryEnvelope{}, false
 	}
@@ -733,13 +743,16 @@ func (s *relay) pollUpstreamStatus(ctx context.Context) (telemetryEnvelope, bool
 
 func (s *relay) publishTelemetryEnv(env telemetryEnvelope, now time.Time) {
 	st := &s.telemetry
-	if st.hub == nil {
+	st.mu.Lock()
+	hub := st.hub
+	st.mu.Unlock()
+	if hub == nil {
 		return
 	}
-	if !st.hub.Publish(env, now) {
+	if !hub.Publish(env, now) {
 		return
 	}
-	sanitized := st.hub.Latest()
+	sanitized := hub.Latest()
 	st.mu.Lock()
 	var events []string
 	if st.hasLastSnap {
@@ -748,9 +761,10 @@ func (s *relay) publishTelemetryEnv(env telemetryEnvelope, now time.Time) {
 	st.lastSnap = sanitized
 	st.hasLastSnap = true
 	ch := st.webhookCh
+	rctx := st.runCtx
 	st.mu.Unlock()
 
-	if ch != nil && len(events) > 0 {
+	if ch != nil && rctx != nil && len(events) > 0 {
 		for _, ev := range events {
 			payload := telemetryWebhookEvent{
 				Event:       ev,
@@ -759,13 +773,19 @@ func (s *relay) publishTelemetryEnv(env telemetryEnvelope, now time.Time) {
 				Telemetry:   sanitized,
 			}
 			select {
+			case <-rctx.Done():
+				return
 			case ch <- payload:
 			default:
 				select {
+				case <-rctx.Done():
+					return
 				case <-ch:
 				default:
 				}
 				select {
+				case <-rctx.Done():
+					return
 				case ch <- payload:
 				default:
 				}
@@ -776,8 +796,11 @@ func (s *relay) publishTelemetryEnv(env telemetryEnvelope, now time.Time) {
 
 func (s *relay) runTelemetryPoller(ctx context.Context) {
 	for {
+		s.telemetry.mu.Lock()
+		hub := s.telemetry.hub
+		s.telemetry.mu.Unlock()
 		interval := telemetryPollIdleInterval
-		if s.telemetry.hub != nil && s.telemetry.hub.SubscriberCount() > 0 {
+		if hub != nil && hub.SubscriberCount() > 0 {
 			interval = telemetryPollActiveInterval
 		}
 		timer := time.NewTimer(interval)
@@ -856,6 +879,26 @@ function render(d){
  const n=d.notice||{};el('notice').hidden=!n.active;el('notice').textContent=n.active?((n.source||'Notice')+(n.body?' · '+n.body:'')):'';
  const r=d.radio||{};el('radio').hidden=!r.station;el('radio').textContent=r.station?('♪ '+r.station+(r.genre?' · '+r.genre:'')):'';
 }
-const es=new EventSource('/telemetry/v1/stream');
-es.addEventListener('telemetry',e=>{try{render(JSON.parse(e.data));}catch{}});
+const tok=new URLSearchParams(location.hash.slice(1)).get('token')||'';
+async function streamWithBearer(){
+ while(true){
+  try{
+   const res=await fetch('/telemetry/v1/stream',{headers:{Authorization:'Bearer '+tok},cache:'no-store'});
+   if(!res.ok||!res.body)throw new Error('HTTP '+res.status);
+   const reader=res.body.getReader(),dec=new TextDecoder();let buf='';
+   while(true){
+    const {done,value}=await reader.read();if(done)break;
+    buf+=dec.decode(value,{stream:true});
+    const parts=buf.split('\n\n');buf=parts.pop()||'';
+    for(const part of parts){
+     for(const line of part.split('\n')){
+      if(line.startsWith('data: ')){try{render(JSON.parse(line.slice(6)));}catch{}}
+     }
+    }
+   }
+  }catch{}
+  await new Promise(r=>setTimeout(r,1500));
+ }
+}
+if(tok){streamWithBearer();}else{const es=new EventSource('/telemetry/v1/stream');es.addEventListener('telemetry',e=>{try{render(JSON.parse(e.data));}catch{}});}
 </script></html>`

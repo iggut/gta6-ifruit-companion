@@ -36,12 +36,35 @@ public final class MjpegStream implements Runnable {
     private final int pacing;
     private final boolean preferAvc;
     private volatile boolean avcFailed;
+    private volatile boolean cameraSuspended;
+    private volatile boolean avcActive;
+    private volatile boolean modeSwitching;
     private int avcErrors;
     private volatile boolean running = true;
     private volatile Socket activeSocket;
     private volatile Reader connection;
 
     Reader recordingSource() { return connection; }
+
+    boolean isAvcActive() { return avcActive; }
+
+    /**
+     * Camera Pro recording and pacing require the MJPEG {@link Reader}.
+     * Switch cleanly off/back onto IFV1 without permanently disabling AVC.
+     */
+    void setCameraMode(boolean cameraActive) {
+        cameraSuspended = cameraActive;
+        if (!preferAvc || avcFailed) return;
+        boolean needSwitch = (cameraActive && avcActive)
+                || (!cameraActive && !avcActive && connection != null);
+        if (!needSwitch) return;
+        modeSwitching = true;
+        Socket s = activeSocket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+        synchronized (this) { notifyAll(); }
+    }
 
     private final Bitmap[] slots = new Bitmap[SLOT_COUNT];
     private final boolean[] slotInUse = new boolean[SLOT_COUNT];
@@ -290,14 +313,15 @@ public final class MjpegStream implements Runnable {
                 activeSocket = raw;
                 if (!running) return;
                 String viewer = java.util.UUID.randomUUID().toString().replace("-", "");
-                if (preferAvc && !avcFailed) {
+                modeSwitching = false;
+                if (ForwardCodec.shouldUseAvc(preferAvc, avcFailed, cameraSuspended)) {
                     boolean fallback = runIfv1(raw, viewer, opts);
                     if (fallback) {
                         avcFailed = true;
                         backoffMs = 150;
                         continue;
                     }
-                    backoffMs = 300;
+                    backoffMs = modeSwitching ? 0 : 300;
                     continue;
                 }
                 Reader reader = openStream(raw, viewer);
@@ -339,13 +363,20 @@ public final class MjpegStream implements Runnable {
                     }
                 }
             } catch (IOException e) {
-                if (running) {
+                if (running && modeSwitching) {
+                    backoffMs = 0;
+                } else if (running) {
                     String message = e instanceof SocketTimeoutException ? "Waiting for a frame" : e.getMessage();
                     listener.onState(this, message == null ? "Stream unavailable" : message, false);
                 }
             } finally {
+                avcActive = false;
                 connection = null;
                 activeSocket = null;
+            }
+            if (modeSwitching) {
+                modeSwitching = false;
+                continue;
             }
             synchronized (this) {
                 if (!running) return;
@@ -462,11 +493,19 @@ public final class MjpegStream implements Runnable {
         int avcNullStreak = 0;
         long fpsWindowStart = System.nanoTime();
         long lastIdrMs = 0L;
+        avcActive = true;
+        if (cameraSuspended) {
+            avcActive = false;
+            avc.close();
+            modeSwitching = true;
+            return false;
+        }
         try {
-            while (running) {
+            while (running && !cameraSuspended) {
                 HttpWire.readFully(body, hdrBuf, ForwardCodec.HEADER_LEN);
                 ForwardCodec.Header hdr = ForwardCodec.parseHeader(hdrBuf);
                 if (hdr == null) {
+                    if (cameraSuspended || modeSwitching) return false;
                     avc.state.onDecodeError();
                     if (avc.isFellBackToJpeg() || ++avcErrors >= 3) return true;
                     throw new IOException("Invalid IFV1 header");
@@ -497,12 +536,13 @@ public final class MjpegStream implements Runnable {
                     if (hdr.codec == ForwardCodec.CODEC_H264) {
                         bmp = avc.decodeH264(payload, hdr.payloadLen, hdr.ptsUs,
                                 hdr.isKeyframe(), slots[slot]);
+                        if (cameraSuspended || modeSwitching) return false;
                         if (avc.isFellBackToJpeg()) return true;
                         if (bmp != null) avcErrors = 0;
                     } else {
                         bmp = decode(payload, hdr.payloadLen, opts, slots[slot]);
                     }
-                    if (!running) return false;
+                    if (!running || cameraSuspended || modeSwitching) return false;
                     if (bmp == null) {
                         if (hdr.codec == ForwardCodec.CODEC_H264) {
                             if (++avcNullStreak >= 10) {
@@ -536,6 +576,8 @@ public final class MjpegStream implements Runnable {
             }
             return false;
         } finally {
+            avcActive = false;
+            connection = null;
             avc.close();
         }
     }
