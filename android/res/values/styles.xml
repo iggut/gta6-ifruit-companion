@@ -20,6 +20,15 @@
         <item name="android:windowEnterAnimation">@anim/fruit_in</item>
         <item name="android:windowExitAnimation">@anim/fruit_out</item>
     </style>
+    <style name="FruitSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out</item>
+    </style>
+    <style name="FruitSheetDialog" parent="@style/FruitAlert">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@style/FruitSheetMotion</item>
+        <item name="android:backgroundDimAmount">0.46</item>
+    </style>
     <style name="FruitDialogTitleText" parent="@android:style/TextAppearance.Material.DialogWindowTitle">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">20sp</item>

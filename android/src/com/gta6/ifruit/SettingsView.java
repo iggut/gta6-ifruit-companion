@@ -40,10 +40,28 @@ public final class SettingsView extends ScrollView {
                 && configuration.screenHeightDp < 480;
         if (nextWide != wide || nextShortLandscape != shortLandscape
                 || configuration.densityDpi != densityDpi) {
+            boolean widthClassChanged = nextWide != wide && primary != null && isShown();
             wide = nextWide;
             shortLandscape = nextShortLandscape;
             densityDpi = configuration.densityDpi;
             updateLayout();
+            if (widthClassChanged && FruitMotion.enabled()) {
+                float d = getResources().getDisplayMetrics().density;
+                secondary.animate().cancel();
+                primary.animate().cancel();
+                secondary.setAlpha(0f);
+                secondary.setTranslationX((nextWide ? 28f : -14f) * d);
+                primary.setAlpha(0.82f);
+                secondary.animate().alpha(1f).translationX(0f).setDuration(300)
+                        .setInterpolator(FruitMotion.FLUID_OUT)
+                        .withEndAction(() -> {
+                            secondary.setAlpha(1f);
+                            secondary.setTranslationX(0f);
+                        }).start();
+                primary.animate().alpha(1f).setDuration(220)
+                        .setInterpolator(FruitMotion.FLUID_OUT)
+                        .withEndAction(() -> primary.setAlpha(1f)).start();
+            }
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }

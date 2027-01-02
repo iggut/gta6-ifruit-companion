@@ -202,8 +202,8 @@ final class CameraTools {
         Spinner picker = new Spinner(box.getContext());
         picker.setContentDescription(label);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(box.getContext(),
-                android.R.layout.simple_spinner_item, items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                R.layout.fruit_spinner_item, items);
+        adapter.setDropDownViewResource(R.layout.fruit_spinner_dropdown_item);
         picker.setAdapter(adapter);
         picker.setSelection(value);
         picker.setMinimumHeight(Math.round(48 * d));

@@ -1,5 +1,10 @@
-<set xmlns:android="http://schemas.android.com/apk/res/android" android:interpolator="@android:interpolator/fast_out_slow_in">
-    <alpha android:fromAlpha="0" android:toAlpha="1" android:duration="245"/>
-    <scale android:fromXScale="0.95" android:toXScale="1.0" android:fromYScale="0.95" android:toYScale="1.0" android:pivotX="50%" android:pivotY="65%" android:duration="245"/>
-    <translate android:fromYDelta="8%p" android:toYDelta="0%p" android:duration="245"/>
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+    <alpha android:fromAlpha="0" android:toAlpha="1" android:duration="160"
+        android:interpolator="@interpolator/fruit_fluid_out"/>
+    <scale android:fromXScale="0.92" android:toXScale="1.0"
+        android:fromYScale="0.92" android:toYScale="1.0"
+        android:pivotX="50%" android:pivotY="60%" android:duration="280"
+        android:interpolator="@interpolator/fruit_spring_pop"/>
+    <translate android:fromYDelta="5%p" android:toYDelta="0%p" android:duration="280"
+        android:interpolator="@interpolator/fruit_spring_pop"/>
 </set>

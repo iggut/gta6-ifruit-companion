@@ -54,8 +54,9 @@ final class GpsPlaces {
     private int cockpitWidth;
     private boolean stackedCockpit;
     private float downY;
-    private boolean expanded, touchingList, confirming, micVisible;
-    private static final PathInterpolator EASE = new PathInterpolator(.22f, 1f, .36f, 1f);
+    private int dragStartHeight, lastDragHeight;
+    private boolean expanded, touchingList, confirming, micVisible, draggingHandle;
+    private static final android.view.animation.PathInterpolator EASE = FruitMotion.FLUID_OUT;
 
     GpsPlaces(View sheet) {
         root = sheet.findViewById(R.id.gpsRoot);
@@ -132,12 +133,63 @@ final class GpsPlaces {
         });
         handle.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: downY = event.getRawY(); break;
-                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_DOWN:
+                    downY = event.getRawY();
+                    dragStartHeight = body.getVisibility() == View.GONE ? 0 : Math.max(0, body.getLayoutParams().height);
+                    lastDragHeight = dragStartHeight;
+                    draggingHandle = false;
+                    if (!confirming && transition != null) {
+                        transition.cancel();
+                        transition = null;
+                    }
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (confirming) break;
                     float dy = event.getRawY() - downY;
-                    if (confirming || Math.abs(dy) < slop) v.performClick();
-                    else if (dy > 0) dismiss();
-                    else expand(false);
+                    if (!draggingHandle && Math.abs(dy) >= slop && (open.isEnabled() || expanded)) {
+                        draggingHandle = true;
+                        body.setVisibility(View.VISIBLE);
+                        backdrop.setVisibility(View.VISIBLE);
+                        if (!expanded) {
+                            refresh();
+                        }
+                    }
+                    if (draggingHandle) {
+                        int max = maxHeight();
+                        int raw = Math.round(dragStartHeight - dy);
+                        int clamped;
+                        if (raw <= 0) clamped = 0;
+                        else if (raw <= max) clamped = raw;
+                        else clamped = max + Math.round((raw - max) * 0.22f);
+                        lastDragHeight = clamped;
+                        setHeight(clamped);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (confirming || !draggingHandle) {
+                        float dyUp = event.getRawY() - downY;
+                        if (confirming || Math.abs(dyUp) < slop) v.performClick();
+                        else if (dyUp > 0) dismiss();
+                        else expand(false);
+                    } else {
+                        draggingHandle = false;
+                        int max = maxHeight();
+                        float dyEnd = event.getRawY() - downY;
+                        boolean openTarget = lastDragHeight > max * 0.35f || dyEnd < -dp(36);
+                        if (openTarget && open.isEnabled()) {
+                            transition(true);
+                            refresh();
+                        } else {
+                            hideKeyboard();
+                            transition(false);
+                        }
+                    }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    if (draggingHandle) {
+                        draggingHandle = false;
+                        transition(expanded);
+                    }
                     break;
             }
             return true;
@@ -253,13 +305,24 @@ final class GpsPlaces {
 
     private void transition(boolean show) {
         if (transition != null) transition.cancel();
-        int from = body.getVisibility() == View.GONE ? 0 : body.getLayoutParams().height;
+        int from = body.getVisibility() == View.GONE ? 0 : Math.max(0, body.getLayoutParams().height);
+        int to = show ? maxHeight() : 0;
         expanded = show;
         controls();
+        if (!FruitMotion.enabled()) {
+            if (show) {
+                body.setVisibility(View.VISIBLE);
+                backdrop.setVisibility(View.VISIBLE);
+                setHeight(to);
+            } else {
+                finishClose();
+            }
+            return;
+        }
         body.setVisibility(View.VISIBLE);
         backdrop.setVisibility(View.VISIBLE);
         setHeight(from);
-        transition = ValueAnimator.ofInt(from, show ? maxHeight() : 0);
+        transition = ValueAnimator.ofInt(from, to);
         transition.setDuration(show ? 300 : 210);
         transition.setInterpolator(EASE);
         transition.addUpdateListener(a -> setHeight((int) a.getAnimatedValue()));
@@ -346,17 +409,18 @@ final class GpsPlaces {
         handle.setContentDescription(show ? "Cancel waypoint" : "Browse nearby places");
         View incoming = show ? waypoint : actions;
         incoming.animate().cancel();
-        incoming.setAlpha(animate ? .24f : 1f);
-        incoming.setTranslationY(animate ? dp(8) : 0f);
         dock.animate().cancel();
-        dock.setTranslationY(animate ? (entering ? delta : show ? 0f : -delta) : 0f);
-        if (animate) {
+        boolean runAnim = animate && FruitMotion.enabled();
+        incoming.setAlpha(runAnim ? .24f : 1f);
+        incoming.setTranslationY(runAnim ? dp(8) : 0f);
+        dock.setTranslationY(runAnim ? (entering ? delta : show ? 0f : -delta) : 0f);
+        if (runAnim) {
             incoming.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(EASE).start();
             dock.animate().translationY(0f).setDuration(245).setInterpolator(EASE).start();
         }
         for (View control : new View[]{readout, follow, recenter}) {
             control.animate().cancel();
-            if (animate) control.animate().translationY(show ? -delta : 0f)
+            if (runAnim) control.animate().translationY(show ? -delta : 0f)
                     .setDuration(245).setInterpolator(EASE).start();
             else control.setTranslationY(show ? -delta : 0f);
         }

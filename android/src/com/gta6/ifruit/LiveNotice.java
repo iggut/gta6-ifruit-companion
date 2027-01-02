@@ -39,6 +39,11 @@ final class LiveNotice {
         if (shown == 0) return;
         shown = 0;
         card.removeCallbacks(expire);
+        card.animate().cancel();
+        card.setAlpha(1f);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        card.setTranslationY(0f);
         card.setVisibility(View.GONE);
         compact.setVisibility(View.GONE);
         name.setText("");
@@ -57,6 +62,8 @@ final class LiveNotice {
             clear();
             return;
         }
+        boolean wasVisible = card.getVisibility() == View.VISIBLE;
+        int prevShown = shown;
         if (shown != s.notice.id) {
             shown = s.notice.id;
             name.setText(s.notice.name);
@@ -64,6 +71,16 @@ final class LiveNotice {
             compact.setText(s.notice.name + " · " + s.notice.body);
         }
         position();
+        if (card.getVisibility() == View.VISIBLE && (!wasVisible || prevShown != shown) && FruitMotion.enabled()) {
+            boolean expanded = controls.getVisibility() == View.VISIBLE;
+            card.animate().cancel();
+            card.setTranslationY(dp(expanded ? 12 : -16));
+            card.setScaleX(0.94f);
+            card.setScaleY(0.94f);
+            card.setAlpha(0f);
+            card.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(270).setInterpolator(FruitMotion.SPRING_POP).start();
+        }
         if (feedback && s.notice.vibrate && change == NoticeState.Change.SHOW
                 && (card.isShown() || compact.isShown()))
             HapticPlayer.feedback(screen, HapticFeedbackConstants.CLOCK_TICK);

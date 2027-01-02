@@ -137,6 +137,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private long moveGeneration, pendingMoveAt;
     private boolean rawEdge;
     private float rawX, rawY, rawStartX, rawStartY;
+    private boolean controlsClosing;
+    private float sheetDragY;
+    private boolean sheetDragging;
     private static final float EDGE_BACK_DP = 24f;
 
     // Phone camera viewfinder: the mod streams the game frame's centre square and the app
@@ -397,6 +400,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         volumeShutter = findViewById(R.id.chkVolumeShutter);
         volumeRecord = findViewById(R.id.chkVolumeRecord);
         cameraPacing = findViewById(R.id.cameraPacing);
+        android.widget.ArrayAdapter<CharSequence> pacingAdapter =
+                android.widget.ArrayAdapter.createFromResource(
+                        this, R.array.camera_pacing_modes, R.layout.fruit_spinner_item);
+        pacingAdapter.setDropDownViewResource(R.layout.fruit_spinner_dropdown_item);
+        cameraPacing.setAdapter(pacingAdapter);
         sourceCopy = findViewById(R.id.chkSourceCopy);
         longCopy = findViewById(R.id.chkLongCopy);
         sourceCopy.setOnCheckedChangeListener((button, enabled) ->
@@ -484,6 +492,58 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         controls.setOnClickListener(v -> closeControls());
         findViewById(R.id.closeControls).setOnClickListener(v -> closeControls());
+        for (int id : new int[]{R.id.btnShare, R.id.btnGallery, R.id.closeControls,
+                R.id.btnSetup, R.id.btnFps, R.id.btnQuality}) {
+            FruitMotion.tactile(findViewById(id));
+        }
+        sheet.setOnTouchListener((v, e) -> {
+            if (controlsClosing || !controlsOpen()) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    sheetDragging = false;
+                    if (v.getScrollY() == 0 && e.getY() <= 52 * density) {
+                        sheetDragY = e.getRawY();
+                    } else {
+                        sheetDragY = Float.NaN;
+                    }
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!Float.isNaN(sheetDragY)) {
+                        float dy = e.getRawY() - sheetDragY;
+                        if (dy > 10 * density) sheetDragging = true;
+                        if (sheetDragging) {
+                            float clamped = Math.max(0f, dy);
+                            v.setTranslationY(clamped);
+                            controls.setAlpha(Math.max(0.35f, 1f - clamped / (280f * density)));
+                            return true;
+                        }
+                    }
+                    return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (sheetDragging) {
+                        float dy = e.getRawY() - sheetDragY;
+                        sheetDragging = false;
+                        sheetDragY = Float.NaN;
+                        if (e.getActionMasked() == MotionEvent.ACTION_UP && dy >= 56 * density) {
+                            closeControls();
+                        } else if (FruitMotion.enabled()) {
+                            v.animate().translationY(0f).setDuration(240)
+                                    .setInterpolator(FruitMotion.SPRING_POP).start();
+                            controls.animate().alpha(1f).setDuration(180)
+                                    .setInterpolator(FruitMotion.FLUID_OUT).start();
+                        } else {
+                            v.setTranslationY(0f);
+                            controls.setAlpha(1f);
+                        }
+                        return true;
+                    }
+                    sheetDragY = Float.NaN;
+                    return false;
+                default:
+                    return false;
+            }
+        });
         bindSheetAction(R.id.previewPrevious, () -> browsePreview(false));
         bindSheetAction(R.id.previewNext, () -> browsePreview(true));
         bindKey(R.id.btnBack, "B");
@@ -715,7 +775,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         appOrientation = orientation;
         if (!configChange || appDisplay != oldDisplay || oldOrientation == orientation
                 || ((appRotation ^ oldRotation) & 1) == 0
-                || controls.getVisibility() == View.VISIBLE || standby.getVisibility() == View.VISIBLE
+                || controlsOpen() || standby.getVisibility() == View.VISIBLE
                 || fingerDown || rawDown || rawEdge || now() - cancelledAt < 500) return;
         String key = orientation == Configuration.ORIENTATION_LANDSCAPE ? "APP_LANDSCAPE" : "APP_PORTRAIT";
         if (session.status.supportsAppKey(key)) send(key);
@@ -887,7 +947,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
-        if (gpsOverlay != null && gpsOverlay.isSplit() && controls.getVisibility() == View.VISIBLE) {
+        if (gpsOverlay != null && gpsOverlay.isSplit() && controlsOpen()) {
             closeControls();
             return;
         }
@@ -897,7 +957,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         if (cameraMode && cameraTools.restore()) return;
         if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.back();
-        else if (controls.getVisibility() == View.VISIBLE) closeControls();
+        else if (controlsOpen()) closeControls();
         else if (editing && Config.configured(this)) {
             pairingAttempt++;
             beginViewing();
@@ -2089,7 +2149,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (session != null && session.useGamePhone(now())) text = "Use the in-game phone";
         applyCameraMode(false);
         if (standby.getVisibility() != View.VISIBLE) {
-            closeControls();
+            closeControlsImmediate();
             cancelGesture();
             handle.setVisibility(View.GONE);
             standby.clearAnimation();
@@ -2105,7 +2165,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         preview.clear();
         liveNotice.clear();
         notices.stop(sleeping && session != null);
-        closeControls();
+        closeControlsImmediate();
         cancelGesture();
         finishClip();
         cameraMode = false;
@@ -2725,18 +2785,52 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
+    private boolean controlsOpen() {
+        return controls.getVisibility() == View.VISIBLE && !controlsClosing;
+    }
+
+    private void setControlsBlur(boolean active) {
+        FruitMotion.setBackdropBlur(findViewById(R.id.livePhonePane), active ? 10f : 0f);
+        if (gpsOverlay != null && gpsOverlay.isSplit()) {
+            FruitMotion.setBackdropBlur(findViewById(R.id.gpsSheet), active ? 10f : 0f);
+        } else {
+            FruitMotion.setBackdropBlur(findViewById(R.id.gpsSheet), 0f);
+        }
+    }
+
     private void openControls() {
         if (!liveScreen()) return;
         appGeneration++;
         cancelGesture();
         if (catalogPage == null) feedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        controlsClosing = false;
+        sheetDragging = false;
+        controls.animate().cancel();
+        sheet.animate().cancel();
+        controls.setClickable(true);
         controls.setVisibility(View.VISIBLE);
         if (gpsOverlay != null) gpsOverlay.setUiState(true, ShareService.sharing());
         controls.requestApplyInsets();
         liveNotice.position();
         updateStats();
-        sheet.setTranslationY(60*density);
-        sheet.animate().translationY(0).setDuration(170).start();
+        setControlsBlur(true);
+        if (FruitMotion.enabled()) {
+            controls.setAlpha(0f);
+            controls.animate().alpha(1f).setDuration(200)
+                    .setInterpolator(FruitMotion.FLUID_OUT).start();
+            sheet.setAlpha(1f);
+            sheet.setTranslationY(68 * density);
+            sheet.setScaleX(0.96f);
+            sheet.setScaleY(0.96f);
+            sheet.animate().translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(300).setInterpolator(FruitMotion.FLUID_OUT).start();
+        } else {
+            controls.setAlpha(1f);
+            sheet.setAlpha(1f);
+            sheet.setTranslationY(0f);
+            sheet.setScaleX(1f);
+            sheet.setScaleY(1f);
+        }
         // Only an explicit opening on this rendered field can summon the IME.
         // A page change while the sheet is open must never steal focus.
         if (catalogPage != null) {
@@ -2914,7 +3008,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
     }
 
-    private void closeControls() {
+    private void resetControlsState() {
         if (catalogPage != null) {
             catalogPage = null;
             clearDraft(catalogText);
@@ -2924,9 +3018,55 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             controls.requestApplyInsets();
         }
         clearDraft();
-        controls.setVisibility(View.GONE);
+        setControlsBlur(false);
         if (gpsOverlay != null) gpsOverlay.setUiState(false, ShareService.sharing());
         liveNotice.position();
+    }
+
+    private void closeControlsImmediate() {
+        controlsClosing = false;
+        sheetDragging = false;
+        controls.animate().cancel();
+        sheet.animate().cancel();
+        resetControlsState();
+        controls.setVisibility(View.GONE);
+        controls.setClickable(true);
+        controls.setAlpha(1f);
+        sheet.setAlpha(1f);
+        sheet.setTranslationY(0f);
+        sheet.setScaleX(1f);
+        sheet.setScaleY(1f);
+        liveNotice.position();
+    }
+
+    private void closeControls() {
+        if (controls.getVisibility() != View.VISIBLE || controlsClosing) return;
+        if (!FruitMotion.enabled()) {
+            closeControlsImmediate();
+            return;
+        }
+        controlsClosing = true;
+        sheetDragging = false;
+        controls.setClickable(false);
+        controls.animate().cancel();
+        sheet.animate().cancel();
+        resetControlsState();
+        controls.animate().alpha(0f).setDuration(185)
+                .setInterpolator(FruitMotion.EXIT_EASE).start();
+        sheet.animate().translationY(52 * density).scaleX(0.96f).scaleY(0.96f).alpha(0f)
+                .setDuration(185).setInterpolator(FruitMotion.EXIT_EASE)
+                .withEndAction(() -> {
+                    if (!controlsClosing) return;
+                    controlsClosing = false;
+                    controls.setVisibility(View.GONE);
+                    controls.setClickable(true);
+                    controls.setAlpha(1f);
+                    sheet.setAlpha(1f);
+                    sheet.setTranslationY(0f);
+                    sheet.setScaleX(1f);
+                    sheet.setScaleY(1f);
+                    liveNotice.position();
+                }).start();
     }
 
     private void browsePreview(boolean next) {
@@ -2967,9 +3107,29 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         View button = findViewById(id);
         button.setSoundEffectsEnabled(false);
         button.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
-                v.setTag(new SheetPress(event.getDownTime(), appGeneration));
-            else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) v.setTag(null);
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.setTag(new SheetPress(event.getDownTime(), appGeneration));
+                    v.animate().cancel();
+                    if (FruitMotion.enabled()) {
+                        v.animate().scaleX(0.93f).scaleY(0.93f).alpha(0.84f)
+                                .setDuration(85).setInterpolator(FruitMotion.PRESS_DOWN).start();
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) v.setTag(null);
+                    v.animate().cancel();
+                    if (FruitMotion.enabled()) {
+                        v.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                                .setDuration(250).setInterpolator(FruitMotion.SPRING_POP).start();
+                    } else {
+                        v.setScaleX(1f);
+                        v.setScaleY(1f);
+                        v.setAlpha(1f);
+                    }
+                    break;
+            }
             return false;
         });
         button.setOnKeyListener((v, code, event) -> {
@@ -2986,7 +3146,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             v.setTag(null);
             boolean allowed = field ? liveScreen() && session.canEdit(fieldRoute, now()) : canTouch();
             if (!allowed || !hasWindowFocus() || !v.isShown() || !v.isEnabled()
-                    || controls.getVisibility() != View.VISIBLE) return;
+                    || !controlsOpen()) return;
             // Accessibility clicks have no preceding touch or key event.
             if (down != null && (id == R.id.previewPrevious || id == R.id.previewNext)
                     && down.card != preview.current()) return;
@@ -3719,7 +3879,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
                 || !screen.contains(x, y) || !screen.acceptsContact(event.getDownTime())
                 || !liveScreen() || !hasWindowFocus() || !wsOpen || !session.canEdit(fieldRoute, now())
-                || !session.acceptsEdit(event.getDownTime()) || controls.isShown()) {
+                || !session.acceptsEdit(event.getDownTime()) || controlsOpen()) {
             cancelGesture();
             return;
         }
@@ -3760,14 +3920,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
         }
         if (cameraMode) {
-            if (!canTouch() || controls.getVisibility() == View.VISIBLE) {
+            if (!canTouch() || controlsOpen()) {
                 cancelGesture();
                 return true;
             }
             onCameraTouch(event);
             return true;
         }
-        if (!canTouch() || controls.getVisibility() == View.VISIBLE || now() < navigatingUntil) {
+        if (!canTouch() || controlsOpen() || now() < navigatingUntil) {
             cancelGesture();
             return true;
         }

@@ -27,6 +27,8 @@
     <dimen name="phoneTopPadding">24dp</dimen>
     <item type="id" name="cockpitCollapse"/>
     <item type="id" name="cockpitUnits"/>
+    <item type="id" name="fruitMotionTarget"/>
+    <item type="id" name="fruitMotionBlur"/>
     <style name="FruitHeadline" parent="Label">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">17sp</item>

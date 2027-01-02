@@ -7,13 +7,11 @@ import android.graphics.drawable.LayerDrawable;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.PathInterpolator;
 import android.widget.Button;
 
 /** Equal touch targets. An offer that becomes invisible keeps its original slot. */
 public final class StandbyDock extends ViewGroup {
     private static final float CORNER = .26f;
-    private static final PathInterpolator RELEASE = new PathInterpolator(.22f, 1f, .32f, 1f);
     private int tileSize;
     private int columns, rowHeight, inset, visibleCount;
 
@@ -23,18 +21,7 @@ public final class StandbyDock extends ViewGroup {
     }
 
     static void tactile(View view) {
-        view.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    v.animate().scaleX(.91f).scaleY(.91f).alpha(.78f).setDuration(90).start();
-                    break;
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    v.animate().scaleX(1).scaleY(1).alpha(1).setDuration(240).setInterpolator(RELEASE).start();
-                    break;
-            }
-            return false;
-        });
+        FruitMotion.tactile(view, .91f);
     }
 
     @Override protected void onFinishInflate() {

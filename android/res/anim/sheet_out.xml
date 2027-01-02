@@ -1,0 +1,8 @@
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@interpolator/fruit_exit">
+    <translate android:fromYDelta="0%p" android:toYDelta="14%p" android:duration="200"/>
+    <scale android:fromXScale="1.0" android:toXScale="0.97"
+        android:fromYScale="1.0" android:toYScale="0.97"
+        android:pivotX="50%" android:pivotY="100%" android:duration="200"/>
+    <alpha android:fromAlpha="1" android:toAlpha="0" android:duration="165"/>
+</set>

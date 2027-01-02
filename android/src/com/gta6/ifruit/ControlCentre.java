@@ -114,7 +114,7 @@ final class ControlCentre {
 
     private Button tile(LinearLayout row, String title) {
         Button b = new Button(activity,null,0,R.style.FruitAction);
-        b.setBackgroundResource(R.drawable.button);
+        b.setBackgroundResource(R.drawable.control_tile_off);
         b.setTextColor(activity.getColor(R.color.fruitInk));
         b.setText(title);
         b.setTextSize(15);
@@ -138,16 +138,25 @@ final class ControlCentre {
         Runnable refresh = () -> {
             boolean on = prefs.getBoolean(key,fallback);
             b.setText(title + (on ? " · On" : " · Off"));
+            b.setBackgroundResource(on ? R.drawable.control_tile_on : R.drawable.control_tile_off);
             b.setTextColor(activity.getColor(on ? R.color.fruitMint : R.color.fruitSecondary));
         };
         refresh.run();
         b.setOnClickListener(v -> {
             prefs.edit().putBoolean(key,!prefs.getBoolean(key,fallback)).apply();
+            HapticPlayer.feedback(v, HapticFeedbackConstants.CLOCK_TICK);
             if ("drive_miles".equals(key)) {
                 DriveDashboard dashboard = root.findViewById(R.id.driveInfo);
                 dashboard.refreshUnits();
             } else if ("phone_sounds".equals(key) || "haptics".equals(key)) updateSound.run();
             refresh.run();
+            if (FruitMotion.enabled()) {
+                v.animate().cancel();
+                v.setScaleX(0.93f);
+                v.setScaleY(0.93f);
+                v.animate().scaleX(1f).scaleY(1f).setDuration(240)
+                        .setInterpolator(FruitMotion.SPRING_POP).start();
+            }
         });
     }
 
@@ -170,8 +179,15 @@ final class ControlCentre {
         ScrollView scroll = new ScrollView(activity);
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(12),dp(20),dp(12),dp(12));
+        list.setPadding(dp(12),dp(12),dp(12),dp(12));
         scroll.addView(list);
+        View grabber = new View(activity);
+        grabber.setBackgroundResource(R.drawable.gps_handle);
+        grabber.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams grabLp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        grabLp.gravity = Gravity.CENTER_HORIZONTAL;
+        grabLp.bottomMargin = dp(10);
+        list.addView(grabber, grabLp);
         TextView heading = new TextView(activity,null,0,R.style.FruitHeadline);
         heading.setText("Control Centre");
         heading.setTextSize(23);
@@ -197,6 +213,10 @@ final class ControlCentre {
         SeekBar brightness = new SeekBar(activity);
         brightness.setContentDescription("iFruit brightness");
         brightness.setMax(100);
+        android.content.res.ColorStateList accent = android.content.res.ColorStateList.valueOf(
+                activity.getColor(R.color.fruitAccent));
+        brightness.setProgressTintList(accent);
+        brightness.setThumbTintList(accent);
         float current = activity.getWindow().getAttributes().screenBrightness;
         brightness.setProgress(current < 0 ? 50 : Math.round(current*100));
         light.addView(brightness,new LinearLayout.LayoutParams(0,dp(56),2));
@@ -204,11 +224,26 @@ final class ControlCentre {
             public void onStartTrackingTouch(SeekBar v) {}
             public void onStopTrackingTouch(SeekBar v) {}
             public void onProgressChanged(SeekBar v,int level,boolean user) {
-                if (user) { brightness(Math.max(.08f,level/100f)); system.setText("Auto"); }
+                if (user) {
+                    brightness(Math.max(.08f,level/100f));
+                    system.setText("Auto");
+                    system.setBackgroundResource(R.drawable.control_tile_off);
+                    system.setTextColor(activity.getColor(R.color.fruitSecondary));
+                }
             }
         });
-        system.setText(current < 0 ? "Auto ✓" : "Auto");
-        system.setOnClickListener(v -> { brightness(-1); system.setText("Auto ✓"); brightness.setProgress(50); });
+        boolean isAuto = current < 0;
+        system.setText(isAuto ? "Auto ✓" : "Auto");
+        system.setBackgroundResource(isAuto ? R.drawable.control_tile_on : R.drawable.control_tile_off);
+        system.setTextColor(activity.getColor(isAuto ? R.color.fruitMint : R.color.fruitSecondary));
+        system.setOnClickListener(v -> {
+            brightness(-1);
+            system.setText("Auto ✓");
+            system.setBackgroundResource(R.drawable.control_tile_on);
+            system.setTextColor(activity.getColor(R.color.fruitMint));
+            brightness.setProgress(50);
+            HapticPlayer.feedback(v, HapticFeedbackConstants.CLOCK_TICK);
+        });
         LinearLayout look = row(list);
         cycle(look,"Clock","lock_face",CLOCKS);
         cycle(look,"Shortcut","lock_shortcut",SHORTCUTS);
@@ -222,6 +257,7 @@ final class ControlCentre {
         launch(apps,"Setup",R.id.standbySetup);
         Button done = new Button(activity, null, 0, R.style.FruitAction);
         done.setText("Done");
+        StandbyDock.tactile(done);
         done.setOnClickListener(v -> close());
         LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(-1, -2);
         doneLp.topMargin = dp(4);
@@ -233,8 +269,10 @@ final class ControlCentre {
         win.setGravity(Gravity.TOP|Gravity.CENTER_HORIZONTAL);
         win.setWindowAnimations(R.style.IslandMotion);
         win.setBackgroundDrawableResource(R.drawable.sheet);
+        FruitMotion.polishDialogWindow(win, 22, 0.48f);
         win.setLayout(Math.min(dp(420),root.getWidth()-dp(24)),-2);
         dialog.show();
+        FruitMotion.revealChildrenStaggered(list, 2, 10f);
     }
 
     private void launch(LinearLayout row, String label, int id) {

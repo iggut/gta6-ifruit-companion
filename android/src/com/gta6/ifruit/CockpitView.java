@@ -46,10 +46,13 @@ public final class CockpitView extends ScrollView {
             "Say \u201cNavigate to garage\u201d, \u201cClear pin\u201d or \u201cAnswer call\u201d";
 
     private final float density;
+    private final LinearLayout container;
     private final View compact, collapseButton;
     private final TextView compactSpeed, compactDetail;
     private boolean expanded, alertExpanded, voiceEnabled;
     private int heightLimit;
+    private int heightOverride = -1;
+    private android.animation.ValueAnimator heightAnim;
 
     // Telemetry card
     private final LinearLayout telemetryCard;
@@ -88,13 +91,14 @@ public final class CockpitView extends ScrollView {
         density = context.getResources().getDisplayMetrics().density;
         setVerticalScrollBarEnabled(false);
 
-        LinearLayout container = new LinearLayout(context);
+        container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
         addView(container, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         compact = LayoutInflater.from(context).inflate(R.layout.gps_cockpit_compact, container, false);
         compactSpeed = compact.findViewById(R.id.cockpitCompactSpeed);
         compactDetail = compact.findViewById(R.id.cockpitCompactDetail);
+        FruitMotion.tactile(compact, 0.96f);
         compact.setOnClickListener(v -> setExpanded(true));
         container.addView(compact);
 
@@ -104,7 +108,39 @@ public final class CockpitView extends ScrollView {
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView eyebrow = makeEyebrow(context, "DRIVING COCKPIT");
+        eyebrow.setEllipsize(TextUtils.TruncateAt.END);
         topRow.addView(eyebrow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton collapse = new ImageButton(context);
+        collapse.setId(R.id.cockpitCollapse);
+        collapse.setImageResource(R.drawable.gps_ic_chevron);
+        collapse.setScaleType(ImageView.ScaleType.CENTER);
+        collapse.setRotation(-90f);
+        collapse.setBackgroundResource(R.drawable.gps_button);
+        collapse.setContentDescription("Collapse driving cockpit");
+        FruitMotion.tactile(collapse, 0.90f);
+        collapse.setOnClickListener(v -> setExpanded(false));
+        collapseButton = collapse;
+        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        collapseLp.setMarginStart(dp(6));
+        topRow.addView(collapse, collapseLp);
+        telemetryCard.addView(topRow);
+
+        LinearLayout speedRow = new LinearLayout(context);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams speedRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        speedRowLp.topMargin = dp(2);
+        speedRowLp.bottomMargin = dp(10);
+
+        speedText = new TextView(context, null, 0, R.style.FruitHeadline);
+        speedText.setText("\u2014");
+        speedText.setTextColor(context.getColor(R.color.fruitMint));
+        speedText.setTextSize(32f);
+        speedText.setMaxLines(1);
+        speedText.setAutoSizeTextTypeUniformWithConfiguration(20, 32, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        speedRow.addView(speedText, new LinearLayout.LayoutParams(0, dp(48), 1f));
 
         unitsButton = new Button(context, null, 0, R.style.FruitAction);
         unitsButton.setId(R.id.cockpitUnits);
@@ -115,38 +151,18 @@ public final class CockpitView extends ScrollView {
         unitsButton.setTextSize(13f);
         unitsButton.setMinHeight(dp(48));
         unitsButton.setMinimumHeight(dp(48));
-        unitsButton.setMinWidth(dp(64));
-        unitsButton.setPadding(dp(14), 0, dp(14), 0);
+        unitsButton.setMinWidth(dp(60));
+        unitsButton.setPadding(dp(12), 0, dp(12), 0);
         unitsButton.setContentDescription("Toggle speed units");
         StandbyDock.tactile(unitsButton);
         unitsButton.setOnClickListener(v -> {
             if (callbacks != null) callbacks.onToggleUnits();
         });
-        topRow.addView(unitsButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
-        ImageButton collapse = new ImageButton(context);
-        collapse.setId(R.id.cockpitCollapse);
-        collapse.setImageResource(R.drawable.gps_ic_chevron);
-        collapse.setScaleType(ImageView.ScaleType.CENTER);
-        collapse.setRotation(-90f);
-        collapse.setBackgroundResource(R.drawable.gps_button);
-        collapse.setContentDescription("Collapse driving cockpit");
-        collapse.setOnClickListener(v -> setExpanded(false));
-        collapseButton = collapse;
-        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        collapseLp.setMarginStart(dp(6));
-        topRow.addView(collapse, collapseLp);
-        telemetryCard.addView(topRow);
-
-        speedText = new TextView(context, null, 0, R.style.FruitHeadline);
-        speedText.setText("\u2014");
-        speedText.setTextColor(context.getColor(R.color.fruitMint));
-        speedText.setTextSize(34f);
-        speedText.setMaxLines(1);
-        LinearLayout.LayoutParams speedLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        speedLp.topMargin = dp(4);
-        speedLp.bottomMargin = dp(10);
-        telemetryCard.addView(speedText, speedLp);
+        LinearLayout.LayoutParams unitsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+        unitsLp.setMarginStart(dp(8));
+        speedRow.addView(unitsButton, unitsLp);
+        telemetryCard.addView(speedRow, speedRowLp);
 
         LinearLayout turnRow = new LinearLayout(context);
         turnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -319,6 +335,10 @@ public final class CockpitView extends ScrollView {
     }
 
     @Override protected void onMeasure(int width, int height) {
+        if (heightOverride >= 0) {
+            super.onMeasure(width, MeasureSpec.makeMeasureSpec(heightOverride, MeasureSpec.EXACTLY));
+            return;
+        }
         if (heightLimit > 0) {
             int size = MeasureSpec.getSize(height);
             int limit = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED
@@ -336,12 +356,79 @@ public final class CockpitView extends ScrollView {
         updateCards();
     }
 
+    private void cancelHeightAnim() {
+        android.animation.ValueAnimator anim = heightAnim;
+        heightAnim = null;
+        if (anim != null) anim.cancel();
+        heightOverride = -1;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            child.animate().cancel();
+            child.setAlpha(1f);
+            child.setTranslationY(0f);
+            child.setScaleX(1f);
+            child.setScaleY(1f);
+        }
+    }
+
     private void setExpanded(boolean show) {
         boolean transferFocus = hasFocus();
+        int fromHeight = getHeight();
+        boolean canAnimate = FruitMotion.enabled() && isLaidOut() && getWidth() > 0 && fromHeight > 0;
+        cancelHeightAnim();
         expanded = show;
         alertExpanded = false;
+        HapticPlayer.feedback(this, android.view.HapticFeedbackConstants.CLOCK_TICK);
         updateCards();
         if (transferFocus) (show ? collapseButton : compact).requestFocus();
+        if (!canAnimate) return;
+
+        int wSpec = MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.EXACTLY);
+        int hSpec = heightLimit > 0
+                ? MeasureSpec.makeMeasureSpec(heightLimit, MeasureSpec.AT_MOST)
+                : MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        measure(wSpec, hSpec);
+        int toHeight = getMeasuredHeight();
+        if (toHeight <= 0 || toHeight == fromHeight) return;
+
+        if (show) {
+            FruitMotion.revealChildrenStaggered(container, 1, 10f);
+        } else {
+            compact.setAlpha(0.3f);
+            compact.setScaleX(0.96f);
+            compact.setScaleY(0.96f);
+            compact.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(200).setInterpolator(FruitMotion.FLUID_OUT).start();
+        }
+
+        heightOverride = fromHeight;
+        android.animation.ValueAnimator anim = android.animation.ValueAnimator.ofInt(fromHeight, toHeight);
+        heightAnim = anim;
+        anim.setDuration(show ? 280 : 215);
+        anim.setInterpolator(FruitMotion.FLUID_OUT);
+        anim.addUpdateListener(a -> {
+            heightOverride = (int) a.getAnimatedValue();
+            requestLayout();
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled;
+            @Override public void onAnimationCancel(android.animation.Animator animation) { cancelled = true; }
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (heightAnim == animation) heightAnim = null;
+                if (!cancelled) {
+                    heightOverride = -1;
+                    for (int i = 0; i < container.getChildCount(); i++) {
+                        View child = container.getChildAt(i);
+                        child.setAlpha(1f);
+                        child.setTranslationY(0f);
+                        child.setScaleX(1f);
+                        child.setScaleY(1f);
+                    }
+                    requestLayout();
+                }
+            }
+        });
+        anim.start();
     }
 
     private void updateCards() {
@@ -479,7 +566,22 @@ public final class CockpitView extends ScrollView {
         if (stations.isEmpty()) return null;
         int n = stations.size();
         stationIndex = ((stationIndex + delta) % n + n) % n;
-        renderStation();
+        if (FruitMotion.enabled()) {
+            float slide = (delta >= 0 ? 12f : -12f) * density;
+            stationName.animate().cancel();
+            stationGenre.animate().cancel();
+            stationName.setTranslationX(slide);
+            stationName.setAlpha(0.25f);
+            stationGenre.setTranslationX(slide);
+            stationGenre.setAlpha(0.25f);
+            renderStation();
+            stationName.animate().translationX(0f).alpha(1f).setDuration(220)
+                    .setInterpolator(FruitMotion.FLUID_OUT).start();
+            stationGenre.animate().translationX(0f).alpha(1f).setDuration(220)
+                    .setInterpolator(FruitMotion.FLUID_OUT).start();
+        } else {
+            renderStation();
+        }
         return stations.get(stationIndex);
     }
 

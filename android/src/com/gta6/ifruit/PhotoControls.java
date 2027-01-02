@@ -147,7 +147,9 @@ final class PhotoControls {
         slider.setProgress(Math.round(ev*10)+20);
         body.addView(slider,-1,(int)(48*dp));
         Spinner looks = new Spinner(context);
-        looks.setAdapter(new ArrayAdapter<>(context,android.R.layout.simple_spinner_dropdown_item,styles));
+        ArrayAdapter<String> lookAdapter = new ArrayAdapter<>(context, R.layout.fruit_spinner_item, styles);
+        lookAdapter.setDropDownViewResource(R.layout.fruit_spinner_dropdown_item);
+        looks.setAdapter(lookAdapter);
         looks.setSelection(style);
         LinearLayout.LayoutParams looksLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (48 * dp));

@@ -1,0 +1,39 @@
+<resources>
+    <style name="FruitAlert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/sheet</item>
+        <item name="android:dialogCornerRadius">@dimen/sheetRadius</item>
+        <item name="android:windowElevation">22dp</item>
+        <item name="android:backgroundDimAmount">0.48</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">22dp</item>
+        <item name="android:windowBackgroundBlurRadius">32dp</item>
+        <item name="android:windowAnimationStyle">@style/FruitMotion</item>
+        <item name="android:windowTitleStyle">@style/FruitDialogTitle</item>
+        <item name="android:colorAccent">@color/fruitAccent</item>
+        <item name="android:textColorPrimary">@color/fruitInk</item>
+        <item name="android:textColorSecondary">@color/fruitSecondary</item>
+        <item name="android:buttonBarButtonStyle">@style/FruitAction</item>
+        <item name="android:checkboxStyle">@style/FruitCheckBox</item>
+        <item name="android:radioButtonStyle">@style/FruitRadioButton</item>
+        <item name="android:spinnerStyle">@style/FruitSpinner</item>
+        <item name="android:listDivider">@drawable/fruit_divider</item>
+    </style>
+    <style name="FruitSheetDialog" parent="@style/FruitAlert">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@style/FruitSheetMotion</item>
+        <item name="android:backgroundDimAmount">0.46</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">20dp</item>
+    </style>
+    <style name="CameraSettings" parent="FruitAlert">
+        <item name="android:colorAccent">@color/cameraGold</item>
+        <item name="android:buttonBarButtonStyle">@style/CameraAction</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">22dp</item>
+        <item name="android:windowBackgroundBlurRadius">32dp</item>
+    </style>
+    <style name="FruitMenu" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/sheet</item>
+        <item name="android:popupElevation">18dp</item>
+    </style>
+</resources>

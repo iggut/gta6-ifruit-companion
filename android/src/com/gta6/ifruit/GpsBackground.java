@@ -152,18 +152,23 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
             imageOptions();
             return;
         }
-        Dialog options = new Dialog(context, R.style.FruitAlert);
+        Dialog options = new Dialog(context, R.style.FruitSheetDialog);
         options.setContentView(R.layout.gps_layers);
         options.setCanceledOnTouchOutside(true);
-        options.findViewById(R.id.gpsLayersDone).setOnClickListener(v -> options.dismiss());
+        View doneBtn = options.findViewById(R.id.gpsLayersDone);
+        FruitMotion.tactile(doneBtn);
+        doneBtn.setOnClickListener(v -> options.dismiss());
         TextView hint = options.findViewById(R.id.gpsFullMapHint);
         if (setup) hint.setText(MAP_SETUP);
-        options.findViewById(R.id.gpsFullMap).setOnClickListener(v -> {
+        View fullMapBtn = options.findViewById(R.id.gpsFullMap);
+        FruitMotion.tactile(fullMapBtn, 0.97f);
+        fullMapBtn.setOnClickListener(v -> {
             options.dismiss();
             fullMap.run();
         });
         TextView still = options.findViewById(R.id.gpsStillMap);
         if (saved != null) still.setText("Saved map");
+        FruitMotion.tactile(still, 0.97f);
         still.setOnClickListener(v -> {
             options.dismiss();
             imageOptions();
@@ -171,8 +176,8 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
         Window window = options.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        window.setDimAmount(.42f);
-        window.setWindowAnimations(R.style.FruitMotion);
+        FruitMotion.polishDialogWindow(window, 20, 0.46f, false);
+        window.setWindowAnimations(R.style.FruitSheetMotion);
         int width = Math.round(460 * context.getResources().getDisplayMetrics().density);
         window.setLayout(Math.min(width, anchor.getRootView().getWidth()), ViewGroup.LayoutParams.WRAP_CONTENT);
         own(options);

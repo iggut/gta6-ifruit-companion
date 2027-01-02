@@ -32,11 +32,25 @@ final class ActivityIsland {
                 switch (event.getActionMasked()) {
                     case android.view.MotionEvent.ACTION_DOWN:
                         start = event.getRawY();
-                        chip.animate().scaleX(.94f).scaleY(.94f).setDuration(90).start();
+                        chip.animate().cancel();
+                        if (FruitMotion.enabled()) {
+                            chip.animate().scaleX(.93f).scaleY(.93f).setDuration(85)
+                                    .setInterpolator(FruitMotion.PRESS_DOWN).start();
+                        } else {
+                            chip.setScaleX(.93f);
+                            chip.setScaleY(.93f);
+                        }
                         break;
                     case android.view.MotionEvent.ACTION_UP:
                     case android.view.MotionEvent.ACTION_CANCEL:
-                        chip.animate().scaleX(1).scaleY(1).setDuration(220).start();
+                        chip.animate().cancel();
+                        if (FruitMotion.enabled()) {
+                            chip.animate().scaleX(1).scaleY(1).setDuration(260)
+                                    .setInterpolator(FruitMotion.SPRING_POP).start();
+                        } else {
+                            chip.setScaleX(1);
+                            chip.setScaleY(1);
+                        }
                         if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP
                                 && event.getRawY() - start > dp(36)) {
                             chip.setPressed(false);
@@ -63,10 +77,12 @@ final class ActivityIsland {
         chip.setContentDescription("Notification Centre, " + label);
         chip.setCompoundDrawablesRelativeWithIntrinsicBounds(ringing ? R.drawable.notice_call
                 : driving ? R.drawable.nav_arrow_badge : R.drawable.standby_fruit, 0, 0, 0);
-        if (chip.isShown()) {
-            chip.setScaleX(.89f);
-            chip.setScaleY(.89f);
-            chip.animate().scaleX(1).scaleY(1).setDuration(280).start();
+        if (chip.isShown() && FruitMotion.enabled()) {
+            chip.animate().cancel();
+            chip.setScaleX(.88f);
+            chip.setScaleY(.88f);
+            chip.animate().scaleX(1).scaleY(1).setDuration(300)
+                    .setInterpolator(FruitMotion.SPRING_POP).start();
         }
     }
 
@@ -96,6 +112,7 @@ final class ActivityIsland {
     private void action(LinearLayout parent, String label, Runnable run) {
         Button button = new Button(context, null, 0, R.style.FruitAction);
         button.setText(label);
+        FruitMotion.tactile(button);
         button.setOnClickListener(v -> { close(); run.run(); });
         parent.addView(button, -1, -2);
     }
@@ -107,8 +124,15 @@ final class ActivityIsland {
         ScrollView scroll = new ScrollView(context);
         LinearLayout list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(16), dp(18), dp(16), dp(8));
+        list.setPadding(dp(16), dp(12), dp(16), dp(10));
         scroll.addView(list);
+        View grabber = new View(context);
+        grabber.setBackgroundResource(R.drawable.gps_handle);
+        grabber.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams grabLp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        grabLp.gravity = Gravity.CENTER_HORIZONTAL;
+        grabLp.bottomMargin = dp(10);
+        list.addView(grabber, grabLp);
         TextView title = text(list, R.style.FruitHeadline, "Notification Centre");
         title.setTextSize(22);
         title.setGravity(Gravity.CENTER);
@@ -142,7 +166,9 @@ final class ActivityIsland {
         window.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         window.setWindowAnimations(R.style.IslandMotion);
         window.setBackgroundDrawableResource(R.drawable.sheet);
+        FruitMotion.polishDialogWindow(window, 22, 0.48f);
         window.setLayout(Math.min(dp(420), chip.getRootView().getWidth() - dp(32)), -2);
         panel.show();
+        FruitMotion.revealChildrenStaggered(list, 1, 10f);
     }
 }

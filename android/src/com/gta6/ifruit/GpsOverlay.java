@@ -237,7 +237,12 @@ final class GpsOverlay {
         sheet.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
                 if (morphRect.isEmpty()) {
-                    outline.setRect(0, 0, view.getWidth(), view.getHeight());
+                    if (split.isActive() && split.available()) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                                LiveGpsSplit.SPLIT_CORNER_DP * density);
+                    } else {
+                        outline.setRect(0, 0, view.getWidth(), view.getHeight());
+                    }
                 } else {
                     outline.setRoundRect(morphRect, morphCorner);
                 }
@@ -288,6 +293,12 @@ final class GpsOverlay {
         });
 
         phoneScreen.setOnFrameRectChanged(this::updatePillVisibility);
+        int[] tactileIds = {R.id.gpsDone, R.id.gpsMap, R.id.gpsIn, R.id.gpsOut,
+                R.id.gpsRecenter, R.id.gpsFollow, R.id.gpsVoice, R.id.gpsMic,
+                R.id.gpsClear, R.id.gpsCancel, R.id.gpsSave, R.id.gpsConfirm,
+                R.id.gpsPlaces, R.id.gpsCollapsePlaces};
+        for (int id : tactileIds) FruitMotion.tactile(sheet.findViewById(id));
+        if (livePill != null) FruitMotion.tactile(livePill);
     }
 
     boolean isOpen() { return open; }
@@ -344,7 +355,7 @@ final class GpsOverlay {
         boolean cockpitEnabled = Config.cockpitSplitEnabled(context);
         boolean stacked = split.isActive() && widthDp < 560;
         int controlsDp = split.isActive() && cockpitEnabled
-                ? Math.min(240, Math.max(172, widthDp / 2))
+                ? Math.min(280, Math.max(196, widthDp / 2 + (stacked ? 28 : 0)))
                 : CockpitLayout.controlsWidthDp(cockpitEnabled, widthDp, heightDp);
         int controlsWidth = Math.round(controlsDp * dm.density);
         floatingCockpit = controlsWidth > 0;
@@ -546,24 +557,39 @@ final class GpsOverlay {
         // The dock stays in place even while the navigation pill is offline.
         if (standbyPill != null && (standbyPill.getVisibility() == View.VISIBLE) != showStandby) {
             standbyPill.setVisibility(showStandby ? View.VISIBLE : View.GONE);
-            if (showStandby && standbyPill.isShown()) {
+            if (showStandby && standbyPill.isShown() && FruitMotion.enabled()) {
                 standbyPill.setAlpha(0f);
                 standbyPill.setTranslationY(-10 * density);
-                standbyPill.animate().alpha(1f).translationY(0).setDuration(330).setInterpolator(MORPH_EASE).start();
+                standbyPill.animate().alpha(1f).translationY(0).setDuration(330).setInterpolator(FruitMotion.SPRING_POP).start();
             }
         }
         if (livePill != null) {
             boolean live = canShowLiveMap();
             boolean wide = live && split.available();
             boolean showLive = live && !controlsOpen && !open;
+            boolean wasVisible = livePill.getVisibility() == View.VISIBLE;
             livePill.setVisibility(showLive ? View.VISIBLE : View.GONE);
-            if (showLive) positionLivePill();
+            if (showLive) {
+                positionLivePill();
+                if (!wasVisible && FruitMotion.enabled()) {
+                    livePill.animate().cancel();
+                    livePill.setScaleX(0.86f);
+                    livePill.setScaleY(0.86f);
+                    livePill.setAlpha(0f);
+                    livePill.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(280).setInterpolator(FruitMotion.SPRING_POP).start();
+                } else if (!wasVisible) {
+                    livePill.setScaleX(1f);
+                    livePill.setScaleY(1f);
+                    livePill.setAlpha(1f);
+                }
+            }
             if (!wide) {
                 offeredWideMap = false;
                 if (split.isActive()) closeImmediate();
             } else if (split.isActive()) {
                 split.setActive(true);
-        applyCockpitLayout();
+                applyCockpitLayout();
             } else if (!controlsOpen && !offeredWideMap && !closing) {
                 offeredWideMap = true;
                 if (open) showInSplit();
@@ -797,14 +823,16 @@ final class GpsOverlay {
         sheet.blockInput(false);
         sheet.setEdgeReturn(false);
         phoneScreen.setImportantForAccessibility(savedStreamA11y);
-        split.setActive(true);
+        split.setActiveAnimated(true);
         applyCockpitLayout();
     }
 
     void closeAnimated() {
         if (!open || closing) return;
         if (split.isActive()) {
-            closeImmediate();
+            closing = true;
+            if (onVoiceStop != null) onVoiceStop.run();
+            split.animateExit(this::closeImmediate);
             return;
         }
         closing = true;
@@ -1335,8 +1363,8 @@ final class GpsOverlay {
         private void followControls() {
             updateReadout();
             boolean offerFollow = pin && (!browsed || fullMap);
-            recenterBtn.setVisibility(browsed && !offerFollow && fresh() ? VISIBLE : GONE);
-            followButton.setVisibility(offerFollow && fresh() ? VISIBLE : GONE);
+            FruitMotion.animateVisibility(recenterBtn, browsed && !offerFollow && fresh(), 10f, 240, 160);
+            FruitMotion.animateVisibility(followButton, offerFollow && fresh(), 10f, 240, 160);
             followButton.setImageResource(following ? R.drawable.gps_ic_overview : R.drawable.gps_ic_follow);
             followButton.setContentDescription(following ? "Route overview" : "Follow route");
             View zoomOut = sheet.findViewById(R.id.gpsOut);

@@ -26,7 +26,7 @@ final class SettingsFoldMotion implements SensorEventListener {
     private static final int COVER_REVEAL_MS = 160;
     private static final int COVER_FALLBACK_MS = 450;
     private static final long QUICK_SAMPLE_GAP_NS = 150_000_000L;
-    private static final int MAX_BLUR_LEVEL = 20;
+    private static final int MAX_BLUR_LEVEL = 32;
 
     private final View settings;
     private final SensorManager sensors;
@@ -212,7 +212,7 @@ final class SettingsFoldMotion implements SensorEventListener {
             blurDensity = density;
         }
         if (blurLevels[level] == null) {
-            float radius = level * .9f * density;
+            float radius = level * .62f * density;
             blurLevels[level] = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
         }
         return blurLevels[level];
