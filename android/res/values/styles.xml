@@ -101,13 +101,6 @@
         <item name="android:importantForAutofill">no</item>
         <item name="android:saveEnabled">false</item>
     </style>
-    <style name="Preference" parent="FruitCheckBox">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layoutDirection">rtl</item>
-        <item name="android:gravity">left|center_vertical</item>
-        <item name="android:paddingStart">0dp</item>
-    </style>
     <style name="Action" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:letterSpacing">-0.01</item>

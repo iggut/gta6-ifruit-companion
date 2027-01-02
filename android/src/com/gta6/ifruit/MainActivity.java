@@ -27,13 +27,13 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -83,11 +83,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhonePreview preview;
     private PhoneAudio audio;
     private boolean standbyCapable;
-    private CheckBox followGame;
+    private Switch followGame;
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, audioHaptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
+    private Switch natural, haptics, audioHaptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
     private Button liveChipPermBtn;
     private boolean pendingOpenGps;
     private volatile boolean usingUsb;
@@ -144,7 +144,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private CameraBar cameraBar;
     private final VolumeShutter volumeKeys = new VolumeShutter();
     private Spinner cameraPacing;
-    private CheckBox volumeShutter, volumeRecord, sourceCopy, longCopy;
+    private Switch volumeShutter, volumeRecord, sourceCopy, longCopy;
     private boolean notifiedCopyLimit, notifiedWindow;
     private boolean copying, notifiedRetry;
     private TextView copyStatus;
@@ -201,7 +201,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     };
     private CameraTools cameraTools;
     private long lastSensor;
-    private CheckBox handset, dashboard, gpsTeleport, cockpitSplitChk, voiceCommandsChk, smooth;
+    private Switch handset, dashboard, gpsTeleport, cockpitSplitChk, voiceCommandsChk, smooth;
     private VoiceCommandController voiceCommands;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
