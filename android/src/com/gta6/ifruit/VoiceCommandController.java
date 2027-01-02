@@ -33,6 +33,7 @@ final class VoiceCommandController {
     private final Listener listener;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session active;
+    private boolean useUsEnglish;
 
     VoiceCommandController(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -61,16 +62,21 @@ final class VoiceCommandController {
             return;
         }
 
+        startSession(listener.captureCommandTarget(), useUsEnglish
+                || !Locale.ENGLISH.getLanguage().equals(Locale.getDefault().getLanguage()));
+    }
+
+    private void startSession(Consumer<VoiceCommand.Result> dispatch, boolean usEnglish) {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        // The allowlist is English, and local packs are keyed by language tag.
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag());
+        // Let the on-device provider use the phone's English model first.
+        if (usEnglish) intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag());
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
         try {
-            Consumer<VoiceCommand.Result> dispatch = listener.captureCommandTarget();
-            Session session = new Session(SpeechRecognizer.createOnDeviceSpeechRecognizer(context), dispatch);
+            Session session = new Session(SpeechRecognizer.createOnDeviceSpeechRecognizer(context),
+                    dispatch, usEnglish);
             active = session;
             session.recognizer.setRecognitionListener(session);
             listener.onListeningChanged(true);
@@ -109,13 +115,17 @@ final class VoiceCommandController {
     private final class Session implements RecognitionListener {
         final SpeechRecognizer recognizer;
         final Consumer<VoiceCommand.Result> dispatch;
+        final boolean usEnglish;
 
-        Session(SpeechRecognizer recognizer, Consumer<VoiceCommand.Result> dispatch) {
+        Session(SpeechRecognizer recognizer, Consumer<VoiceCommand.Result> dispatch, boolean usEnglish) {
             this.recognizer = recognizer;
             this.dispatch = dispatch;
+            this.usEnglish = usEnglish;
         }
 
-        @Override public void onReadyForSpeech(Bundle params) {}
+        @Override public void onReadyForSpeech(Bundle params) {
+            if (active == this) useUsEnglish = usEnglish;
+        }
         @Override public void onBeginningOfSpeech() {}
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
@@ -141,7 +151,13 @@ final class VoiceCommandController {
                     break;
                 case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
                 case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED:
-                    listener.onFeedback("On-device English (US) speech model unavailable");
+                    if (usEnglish) {
+                        listener.onFeedback("On-device English speech model unavailable");
+                    } else {
+                        // The provider may still be releasing the previous session.
+                        useUsEnglish = true;
+                        listener.onFeedback("Tap again to use on-device English (US)");
+                    }
                     break;
                 case SpeechRecognizer.ERROR_CLIENT:
                 case SpeechRecognizer.ERROR_NETWORK:
