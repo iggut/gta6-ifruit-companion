@@ -67,6 +67,14 @@ final class SettingsFoldMotion implements SensorEventListener {
         previousAngle = angle;
         previousSample = event.timestamp;
 
+        boolean openingFromClosed = previous <= 5f && angle > 5f;
+        if (openingFromClosed) {
+            // Keep the closed display clear at rest. Start the reverse handoff
+            // at black when Android first reports that the hinge has opened.
+            stopAnimation();
+            apply(1f);
+        }
+
         if (angle <= 5f) {
             if (!Float.isNaN(previous) && previous > 5f) {
                 if (progress < HALFWAY) {
@@ -76,7 +84,11 @@ final class SettingsFoldMotion implements SensorEventListener {
                 }
             }
         } else if (angle >= 175f) {
-            if (progress > 0f || transition != null) animateTo(0f, segmentDuration(0f), null);
+            if (openingFromClosed) {
+                animateTo(HALFWAY, segmentDuration(HALFWAY), this::finishOpening);
+            } else if (progress > 0f || transition != null) {
+                finishOpening();
+            }
         } else if (Math.abs(angle - 90f) <= 2f) {
             int duration = segmentDuration(HALFWAY);
             if (!Float.isNaN(previous) && sampleGap > 0 && sampleGap <= QUICK_SAMPLE_GAP_NS) {
@@ -94,6 +106,10 @@ final class SettingsFoldMotion implements SensorEventListener {
     private void finishClosing() {
         // Black is the handoff frame. Reveal the cover once the closing segment finishes.
         animateTo(1f, segmentDuration(1f), () -> animateTo(0f, COVER_REVEAL_MS, null));
+    }
+
+    private void finishOpening() {
+        animateTo(0f, segmentDuration(0f), null);
     }
 
     private int segmentDuration(float target) {
