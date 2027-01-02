@@ -2,7 +2,7 @@ name: iPhone simulator
 
 on:
   push:
-    branches: [feature/1.1.0]
+    branches: [feature/1.1.0, feature/1.2.0-proposals]
     paths:
       - 'ios/**'
       - 'android/res/raw/phone_*.wav'
