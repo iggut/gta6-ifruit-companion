@@ -7,6 +7,7 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 
 /** A standby action never opens a video session or sends a game key. */
 final class PromptControls {
@@ -123,12 +124,83 @@ final class PromptControls {
     boolean visible() { return shown != null; }
     boolean hasCall() { return shown != null && !shown.prompt.isOffer(); }
 
+    PhonePrompt activePrompt() {
+        Binding target = shown;
+        if (target == null) return null;
+        if (target.prompt.remaining(SystemClock.elapsedRealtime()) <= 0
+                || !target.socket.offers(standby, target.prompt)) {
+            return null;
+        }
+        return target.prompt;
+    }
+
+    boolean triggerAction(PhonePrompt.Action action) {
+        return triggerAction(shown, action);
+    }
+
+    private boolean triggerAction(Binding target, PhonePrompt.Action action) {
+        if (target == null || target != shown || action == null || !root.hasWindowFocus()
+                || !target.socket.offers(standby, target.prompt)) {
+            return false;
+        }
+        if (!permitsAction(target.prompt, action)) return false;
+        long start = SystemClock.elapsedRealtime();
+        long remaining = target.prompt.remaining(start);
+        if (remaining <= 0) return false;
+        long deadline = start + Math.min(remaining, 450);
+        PhonePrompt.Tap tap = target.prompt.tap(action);
+        sender.execute(() -> target.socket.sendPrompt(standby, tap, () -> {
+            long now = SystemClock.elapsedRealtime();
+            return shown == target && now < deadline && target.prompt.remaining(now) > 0;
+        }));
+        return true;
+    }
+
+    Predicate<VoiceCommand.Kind> captureVoiceCall() {
+        Binding target = shown;
+        if (activePrompt() == null || target.prompt.isOffer()) return kind -> false;
+        return kind -> {
+            PhonePrompt.Action action;
+            switch (kind) {
+                case CALL_ANSWER: action = PhonePrompt.Action.ANSWER; break;
+                case CALL_DECLINE: action = PhonePrompt.Action.DECLINE; break;
+                case CALL_HANGUP:
+                    action = target.prompt.phase == PhonePrompt.Phase.DIALING
+                            ? PhonePrompt.Action.CANCEL : PhonePrompt.Action.HANGUP;
+                    break;
+                default: return false;
+            }
+            return triggerAction(target, action);
+        };
+    }
+
+    private static boolean permitsAction(PhonePrompt prompt, PhonePrompt.Action action) {
+        if (prompt.isOffer()) {
+            return action == PhonePrompt.Action.ACCEPT
+                    || action == PhonePrompt.Action.LATER
+                    || action == PhonePrompt.Action.DECLINE;
+        }
+        switch (prompt.phase) {
+            case RINGING:
+                return action == PhonePrompt.Action.ANSWER || action == PhonePrompt.Action.DECLINE;
+            case DIALING:
+                return action == PhonePrompt.Action.CANCEL;
+            case CONNECTED:
+                return action == PhonePrompt.Action.HANGUP;
+            default:
+                return false;
+        }
+    }
+
     void update(WsClient owner, PhonePrompt prompt, long now) {
         if (!owner.offers(standby, prompt) || prompt.remaining(now) <= 0) {
             clear();
             return;
         }
-        if (shown == null || shown.prompt != prompt || shown.socket != owner) {
+        Binding previous = shown;
+        if (previous == null || previous.prompt != prompt || previous.socket != owner) {
+            boolean fresh = previous == null || previous.socket != owner || previous.prompt.id != prompt.id
+                    || previous.prompt.isOffer() != prompt.isOffer();
             shown = new Binding(owner, prompt);
             resetCards();
             if (prompt.isOffer()) {
@@ -146,6 +218,12 @@ final class PromptControls {
                 callCard.setVisibility(View.VISIBLE);
             }
             changed.run();
+            if (fresh && root.hasWindowFocus()) {
+                if (prompt.isOffer() && offerCard.isShown())
+                    HapticPlayer.get(root.getContext()).play(HapticPattern.Cue.OFFER_URGENT);
+                else if (prompt.phase == PhonePrompt.Phase.RINGING && callCard.isShown())
+                    HapticPlayer.get(root.getContext()).play(HapticPattern.Cue.CALL_PULSE);
+            }
         }
         if (prompt.isOffer()) {
             String time = prompt.seconds() + "s left";

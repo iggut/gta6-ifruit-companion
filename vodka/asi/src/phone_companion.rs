@@ -244,6 +244,14 @@ pub fn start_encoder() -> std::io::Result<()> {
             let mut previous_rows = 0;
             let mut quality = 0;
             let mut previous_route = 0;
+            let mut h264: Option<crate::forward_video_enc::ForwardH264Encoder> = None;
+            let mut codec_policy = crate::forward_video::CodecPolicy::default();
+            let mut last_ifv1_codec: Option<crate::forward_video::ForwardCodec> = None;
+            let mut last_ifv1_route: u32 = 0;
+            let mut motion_frames: u32 = 0;
+            let mut motion_fps: u32 = 0;
+            let mut motion_window = std::time::Instant::now();
+            let ifv1_start = std::time::Instant::now();
             while !STOP.load(Relaxed) {
                 let mut route = 0;
                 let frame = unsafe { read_frame(rgba.as_mut_ptr(), &mut route) };
@@ -348,19 +356,31 @@ pub fn start_encoder() -> std::io::Result<()> {
                     0
                 };
                 let q = jpeg_quality();
-                if CADENCE.repeated(
-                    mono_ms(),
-                    frame == 1,
-                    REFRESH.swap(false, Relaxed)
-                        || previous_route != route
-                        || previous_rows != rows,
-                    (&last, quality),
-                    (&rgba, q),
-                ) {
+                let jpeg_viewer = bridge.latest.receiver_count() > 0;
+                let avc_viewer = bridge.has_avc_viewer();
+                let idr_due = avc_viewer
+                    && (bridge
+                        .idr_requested
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        || bridge.latest_ifv1.borrow().is_none());
+                let pixels_same = !REFRESH.swap(false, Relaxed)
+                    && previous_route == route
+                    && previous_rows == rows
+                    && quality == q
+                    && last == rgba;
+                if !idr_due
+                    && CADENCE.repeated(
+                        mono_ms(),
+                        frame == 1,
+                        !pixels_same,
+                        (&last, quality),
+                        (&rgba, q),
+                    )
+                {
                     continue;
                 }
                 // Compare the raw readbacks first. Static crops skip both
-                // the color conversion and the JPEG encode.
+                // the color conversion and the JPEG/H.264 encode.
                 let pixels = if rows == 0 {
                     &rgba
                 } else {
@@ -368,22 +388,113 @@ pub fn start_encoder() -> std::io::Result<()> {
                     crate::canvas_input::correct_photo(&mut corrected, rows);
                     &corrected
                 };
-                let mut bytes = Vec::with_capacity(64000);
-                if crate::stream_jpeg::encode(&mut bytes, pixels, q, camera).is_ok() {
-                    if crate::android_tile::capture_blocked() || route != capture_route(camera) {
-                        continue;
+                let mut published = false;
+                let mut jpeg_bytes: Option<Vec<u8>> = None;
+                if jpeg_viewer || avc_viewer {
+                    let mut bytes = Vec::with_capacity(64000);
+                    let need_jpeg = jpeg_viewer;
+                    if need_jpeg
+                        && crate::stream_jpeg::encode(&mut bytes, pixels, q, camera).is_ok()
+                    {
+                        if crate::android_tile::capture_blocked() || route != capture_route(camera)
+                        {
+                            continue;
+                        }
+                        if avc_viewer {
+                            jpeg_bytes = Some(bytes.clone());
+                        }
+                        // Keep the unmodified JPEG and its generation together.
+                        // The shared bridge adds IFRT1 and camera-only IFTS1.
+                        let mut b = BUS.lock().unwrap();
+                        b.0 += 1;
+                        b.1 = route;
+                        b.2 = Arc::new(bytes);
+                        READY.notify_one();
+                        published = true;
                     }
-                    // Keep the unmodified JPEG and its generation together.
-                    // The shared bridge adds IFRT1 and camera-only IFTS1.
+                }
+                if avc_viewer {
+                    if !pixels_same {
+                        motion_frames = motion_frames.saturating_add(1);
+                    }
+                    let elapsed = motion_window.elapsed();
+                    if elapsed >= Duration::from_millis(500) {
+                        let secs = elapsed.as_secs_f32().max(0.001);
+                        motion_fps = (motion_frames as f32 / secs).round() as u32;
+                        motion_frames = 0;
+                        motion_window = std::time::Instant::now();
+                    }
+                    let mut codec = codec_policy.select_codec(camera, motion_fps, true, 0);
+                    if codec == crate::forward_video::ForwardCodec::H264 && h264.is_none() {
+                        h264 = crate::forward_video_enc::ForwardH264Encoder::new(512, 1024);
+                        if h264.is_none() {
+                            codec = crate::forward_video::ForwardCodec::Jpeg;
+                        }
+                    }
+                    let pts_us = ifv1_start.elapsed().as_micros() as u64;
+                    let cam_flag = if camera {
+                        crate::forward_video::FLAG_CAMERA_MODE
+                    } else {
+                        0
+                    };
+                    let force_idr = bridge
+                        .idr_requested
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                        || last_ifv1_codec != Some(crate::forward_video::ForwardCodec::H264)
+                        || last_ifv1_route != route;
+                    let guard = || {
+                        !crate::android_tile::capture_blocked() && route == capture_route(camera)
+                    };
+                    if codec == crate::forward_video::ForwardCodec::H264
+                        && let Some(enc) = h264.as_mut()
+                        && let Some((annex_b, is_kf)) = enc.encode_rgba(pixels, force_idr)
+                    {
+                        let mut flags = crate::forward_video::FLAG_ANNEX_B | cam_flag;
+                        if is_kf {
+                            flags |= crate::forward_video::FLAG_KEYFRAME;
+                        }
+                        let hdr = crate::forward_video::Ifv1Header {
+                            flags,
+                            codec: crate::forward_video::ForwardCodec::H264,
+                            route_id: route,
+                            pts_us,
+                            payload_len: annex_b.len() as u32,
+                        };
+                        if bridge.publish_ifv1_if(hdr, annex_b, guard) {
+                            last_ifv1_codec = Some(crate::forward_video::ForwardCodec::H264);
+                            last_ifv1_route = route;
+                            published = true;
+                        }
+                    } else {
+                        if jpeg_bytes.is_none() {
+                            let mut bytes = Vec::with_capacity(64000);
+                            if crate::stream_jpeg::encode(&mut bytes, pixels, q, camera).is_ok() {
+                                jpeg_bytes = Some(bytes);
+                            }
+                        }
+                        if let Some(bytes) = jpeg_bytes.as_deref() {
+                            let hdr = crate::forward_video::Ifv1Header {
+                                flags: crate::forward_video::FLAG_KEYFRAME | cam_flag,
+                                codec: crate::forward_video::ForwardCodec::Jpeg,
+                                route_id: route,
+                                pts_us,
+                                payload_len: bytes.len() as u32,
+                            };
+                            if bridge.publish_ifv1_if(hdr, bytes, guard) {
+                                last_ifv1_codec = Some(crate::forward_video::ForwardCodec::Jpeg);
+                                last_ifv1_route = route;
+                                published = true;
+                            }
+                        }
+                    }
+                }
+                if published {
                     previous_route = route;
                     previous_rows = rows;
                     quality = q;
-                    std::mem::swap(&mut last, &mut rgba);
-                    let mut b = BUS.lock().unwrap();
-                    b.0 += 1;
-                    b.1 = route;
-                    b.2 = Arc::new(bytes);
-                    READY.notify_one();
+                    if !pixels_same {
+                        std::mem::swap(&mut last, &mut rgba);
+                    }
                 }
             }
         })?;

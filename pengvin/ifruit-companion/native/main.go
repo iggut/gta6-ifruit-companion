@@ -16,12 +16,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -295,6 +297,14 @@ func main() {
 	tlsMode := flag.String("tls-mode", os.Getenv("IFRUIT_TLS"), "TLS mode: http, lan_https, or tailscale")
 	port := flag.Int("port", defaultWebPort, "phone port")
 	local := flag.Int("desktop-port", 18767, "desktop loopback port")
+	noMDNS := flag.Bool("no-mdns", os.Getenv("IFRUIT_NO_MDNS") == "1", "disable LAN mDNS discovery responder")
+	usbFlag := flag.Bool("usb", os.Getenv("IFRUIT_USB") == "1", "enable opt-in ADB USB loopback tunnel")
+	usbSerial := flag.String("usb-serial", os.Getenv("IFRUIT_USB_SERIAL"), "preferred ADB serial for USB tunnel")
+	telemetryFlag := flag.Bool("telemetry", os.Getenv("IFRUIT_TELEMETRY") == "1", "enable opt-in local read-only telemetry feed")
+	telemetryAddr := flag.String("telemetry-addr", envOrDefault("IFRUIT_TELEMETRY_ADDR", "127.0.0.1:8771"), "telemetry HTTP bind address")
+	telemetryBodies := flag.Bool("telemetry-include-bodies", os.Getenv("IFRUIT_TELEMETRY_INCLUDE_BODIES") == "1", "include notice message bodies in telemetry (redacted by default)")
+	telemetryToken := flag.String("telemetry-token", os.Getenv("IFRUIT_TELEMETRY_TOKEN"), "optional bearer token (required for non-loopback telemetry bind)")
+	telemetryWebhook := flag.String("telemetry-webhook", os.Getenv("IFRUIT_TELEMETRY_WEBHOOK"), "optional https or loopback http webhook URL for discrete state transitions")
 	managed := flag.Bool("managed", false, "exit when the game closes stdin")
 	flag.Parse()
 	if *version {
@@ -305,14 +315,34 @@ func main() {
 		go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
 	}
 	editable := *managed
+	telemetryFlagSet := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "port" {
 			editable = false
 		}
+		if strings.HasPrefix(f.Name, "telemetry") {
+			telemetryFlagSet = true
+		}
 	})
-	if err := runRelayWithTLS(context.Background(), *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runRelayWithOptions(ctx, *config, *socket, *vodka, *address, *tlsMode, *port, *local, editable, *noMDNS, usbOptions{enabled: *usbFlag, serial: *usbSerial}, telemetryOptions{
+		enabled:       *telemetryFlag,
+		bindAddr:      *telemetryAddr,
+		includeBodies: *telemetryBodies,
+		token:         *telemetryToken,
+		webhookURL:    *telemetryWebhook,
+		flagSet:       telemetryFlagSet,
+	}); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal(err)
 	}
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func readCredentials(path string) (credentials, error) {
@@ -327,7 +357,12 @@ func readCredentials(path string) (credentials, error) {
 	return c, nil
 }
 
-func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool) error {
+func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool, noMDNS ...bool) error {
+	disableMDNS := len(noMDNS) > 0 && noMDNS[0]
+	return runRelayWithOptions(ctx, path, socket, vodka, address, tlsFlag, port, local, editable, disableMDNS, usbOptions{})
+}
+
+func runRelayWithOptions(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int, editable bool, disableMDNS bool, usbOpts usbOptions, telOpts ...telemetryOptions) error {
 	creds, err := readCredentials(path)
 	if err != nil {
 		return err
@@ -479,6 +514,22 @@ func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, addres
 	}
 	remembered := s.initializeMobile(ctx, ip, os.Getenv("IFRUIT_ANDROID_PORT"))
 	defer s.mobile.close()
+	runner := "unknown"
+	if socket != "" {
+		runner = "pengvin"
+	} else if vodka > 0 {
+		runner = "vodka"
+	}
+	s.initializeMDNS(ctx, runner, disableMDNS)
+	defer s.closeMDNS()
+	s.initializeUSB(ctx, usbOpts)
+	defer s.closeUSB()
+	var tOpt telemetryOptions
+	if len(telOpts) > 0 {
+		tOpt = telOpts[0]
+	}
+	s.initializeTelemetry(ctx, runner, tOpt)
+	defer s.closeTelemetry()
 	done := s.browser.done
 	go func() { done <- serve(admin, http.HandlerFunc(s.admin)) }()
 	if !initial.unavailable {

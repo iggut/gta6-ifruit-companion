@@ -99,6 +99,7 @@ final class StoryCallAudio {
 
     private final Context appContext;
     private final Listener listener;
+    private final HapticPlayer.CallAudio haptics;
     private final int callId;
     private final JitterQueue queue = new JitterQueue();
     private final Thread worker = new Thread(this::loop, "ifruit-call-pcm");
@@ -115,6 +116,7 @@ final class StoryCallAudio {
         this.listener = listener;
         this.callId = callId;
         this.speaker = speaker;
+        haptics = HapticPlayer.get(appContext).new CallAudio();
     }
 
     void start() { worker.start(); }
@@ -131,6 +133,7 @@ final class StoryCallAudio {
 
     void stop() {
         stopped = true;
+        haptics.close();
         worker.interrupt();
         queue.clear();
     }
@@ -142,6 +145,7 @@ final class StoryCallAudio {
             boolean buffered = false;
             while (!stopped) {
                 if (route == 0 || speaker != selected) {
+                    haptics.rerouting();
                     route = 0;
                     selected = speaker;
                     out.select(selected);
@@ -160,12 +164,14 @@ final class StoryCallAudio {
                 out.write(pkt.pcm);
                 lastWriteMs = SystemClock.elapsedRealtime();
                 written++;
+                if (!stopped && selected == speaker) haptics.accept(pkt.pcm, lastWriteMs);
             }
         } catch (InterruptedException ignored) {
             // Normal shutdown.
         } catch (IOException | RuntimeException error) {
             if (!stopped) listener.failed(this, error.getMessage());
         } finally {
+            haptics.close();
             route = 0;
         }
     }

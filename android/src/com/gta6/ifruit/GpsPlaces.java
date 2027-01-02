@@ -37,7 +37,7 @@ final class GpsPlaces {
         boolean sameRow(Entry other);
     }
 
-    private final View root, body, backdrop, handle, voice, clear, close, guidance, rail, recenter;
+    private final View root, body, backdrop, handle, voice, mic, clear, close, guidance, rail, recenter;
     private final View dock, actions, waypoint, readout, follow;
     private final TextView open, empty, confirm, pointName, pointDetail;
     private final EditText search;
@@ -45,18 +45,17 @@ final class GpsPlaces {
     private final InputMethodManager keyboard;
     private final ArrayAdapter<Entry> rows;
     private final ArrayList<Entry> displayed = new ArrayList<>();
-    private final float density;
     private final int slop;
     private List<? extends Entry> entries = Collections.emptyList();
     private ValueAnimator transition;
+    private int cockpitWidth;
     private float downY;
-    private boolean expanded, touchingList, confirming;
+    private boolean expanded, touchingList, confirming, micVisible;
     private static final PathInterpolator EASE = new PathInterpolator(.22f, 1f, .36f, 1f);
 
     GpsPlaces(View sheet) {
         root = sheet.findViewById(R.id.gpsRoot);
         Context context = root.getContext();
-        density = context.getResources().getDisplayMetrics().density;
         keyboard = context.getSystemService(InputMethodManager.class);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         guidance = root.findViewById(R.id.gpsGuidance);
@@ -74,6 +73,7 @@ final class GpsPlaces {
         backdrop = root.findViewById(R.id.gpsBackdrop);
         handle = root.findViewById(R.id.gpsGrab);
         voice = root.findViewById(R.id.gpsVoice);
+        mic = root.findViewById(R.id.gpsMic);
         clear = root.findViewById(R.id.gpsClear);
         open = root.findViewById(R.id.gpsPlaces);
         close = root.findViewById(R.id.gpsCollapsePlaces);
@@ -138,18 +138,7 @@ final class GpsPlaces {
             return true;
         });
         root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int width = Math.max(1, Math.min(dp(560), r - l - dp(24)));
-            size(guidance, width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            size(dock, width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            // In a short window the tracking button belongs beside the rail, not on top of it.
-            int spacing = b - t < dp(560) ? dp(68) : dp(12);
-            for (View button : new View[]{recenter, follow}) {
-                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) button.getLayoutParams();
-                if (params.getMarginEnd() != spacing) {
-                    params.setMarginEnd(spacing);
-                    button.setLayoutParams(params);
-                }
-            }
+            positionControls();
             if (expanded && (oldB - oldT != b - t)) {
                 if (transition != null) transition.cancel();
                 setHeight(maxHeight());
@@ -157,7 +146,43 @@ final class GpsPlaces {
         });
     }
 
-    private int dp(float units) { return Math.round(units * density); }
+    void reserveCockpitSpace(int width) {
+        if (cockpitWidth == width) return;
+        cockpitWidth = width;
+        positionControls();
+    }
+
+    private void positionControls() {
+        int margin = dp(12);
+        int reserve = cockpitWidth == 0 ? 0 : cockpitWidth + margin;
+        int width = Math.max(1, Math.min(dp(560), root.getWidth() - 2 * margin - reserve));
+        positionCard(guidance, width, android.view.Gravity.TOP);
+        positionCard(dock, width, android.view.Gravity.BOTTOM);
+        endMargin(rail, margin + reserve);
+        // Keep tracking clear of the rail and both controls clear of the cockpit.
+        int tracking = root.getHeight() < dp(560) ? dp(68) : margin;
+        endMargin(recenter, tracking + reserve);
+        endMargin(follow, tracking + reserve);
+    }
+
+    private void positionCard(View view, int width, int verticalGravity) {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
+        int gravity = verticalGravity | (cockpitWidth == 0
+                ? android.view.Gravity.CENTER_HORIZONTAL : android.view.Gravity.START);
+        if (params.width == width && params.gravity == gravity) return;
+        params.width = width;
+        params.gravity = gravity;
+        view.setLayoutParams(params);
+    }
+
+    private static void endMargin(View view, int margin) {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
+        if (params.getMarginEnd() == margin) return;
+        params.setMarginEnd(margin);
+        view.setLayoutParams(params);
+    }
+
+    private int dp(float units) { return Math.round(units * root.getResources().getDisplayMetrics().density); }
 
     private static void size(View view, int width, int height) {
         ViewGroup.LayoutParams params = view.getLayoutParams();
@@ -201,6 +226,11 @@ final class GpsPlaces {
         transition.start();
     }
 
+    void setMicVisible(boolean visible) {
+        micVisible = visible;
+        if (mic != null) mic.setVisibility(visible && !expanded ? View.VISIBLE : View.GONE);
+    }
+
     private void controls() {
         int resting = expanded ? View.GONE : View.VISIBLE;
         int searching = expanded ? View.VISIBLE : View.GONE;
@@ -208,6 +238,7 @@ final class GpsPlaces {
         close.setVisibility(searching);
         open.setVisibility(resting);
         voice.setVisibility(resting);
+        if (mic != null) mic.setVisibility(micVisible && !expanded ? View.VISIBLE : View.GONE);
         clear.setVisibility(clear.isEnabled() ? resting : View.GONE);
         handle.setContentDescription(expanded ? "Collapse places" : "Browse nearby places");
         int importance = expanded ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -251,7 +282,7 @@ final class GpsPlaces {
         confirm.setText(remove ? "Clear pin" : "Set pin");
         confirm.setBackgroundResource(remove ? R.drawable.gps_danger : R.drawable.gps_voice_on);
         confirm.setTextColor(remove ? 0xffffadb4 : 0xff0d332e);
-        waypoint.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        HapticPlayer.feedback(waypoint, HapticFeedbackConstants.CONTEXT_CLICK);
         swapActions(true, true);
     }
 
@@ -352,7 +383,7 @@ final class GpsPlaces {
     private boolean select(View row, boolean longPress) {
         if (!expanded || !(row.getTag() instanceof Entry)) return false;
         if (!((Entry) row.getTag()).select(longPress)) return false;
-        if (longPress) row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        if (longPress) HapticPlayer.feedback(row, HapticFeedbackConstants.LONG_PRESS);
         dismiss();
         return true;
     }

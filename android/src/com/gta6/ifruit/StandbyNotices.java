@@ -8,6 +8,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Foreground-only alerts and scoped prompts. No video session or gameplay keys. */
 final class StandbyNotices implements WsClient.Listener {
@@ -29,6 +30,7 @@ final class StandbyNotices implements WsClient.Listener {
     private final PhonePrompt.ReturnToVideo returnToVideo = new PhonePrompt.ReturnToVideo();
     private final PhoneSession.Follow follow = new PhoneSession.Follow();
     private boolean followEnabled, dashboardEnabled;
+    private Runnable onPromptChanged;
     private final Runnable expireDrive = () -> dashboard(null);
     private PhoneSession.Origin returnOrigin;
     private final Consumer<PhoneSession.Origin> resumeVideo;
@@ -43,6 +45,7 @@ final class StandbyNotices implements WsClient.Listener {
         prompts = new PromptControls(standby, this, sender, () -> {
             resize();
             showPreview();
+            if (onPromptChanged != null) onPromptChanged.run();
         });
         dashboard = standby.findViewById(R.id.driveInfo);
         alerts = new PhoneAlerts(standby.findViewById(R.id.standbyAlerts), this, sender);
@@ -136,13 +139,12 @@ final class StandbyNotices implements WsClient.Listener {
         int available = width - 2 * horizontal;
         float room = (height - column.getPaddingTop() - column.getPaddingBottom()) / density;
         boolean largeText = config.fontScale > 1.3f;
-        int barHeight = shortWindow ? 64 : 97;
+        int barHeight = shortWindow ? 86 : 96;
         int promptHeight = (prompts.hasCall() ? 150 : 190) + (largeText ? 45 : 0);
         boolean focusPrompt = prompts.visible() && room < promptHeight + barHeight + 12;
         actions.setVisibility(focusPrompt ? View.GONE : View.VISIBLE);
         // A full prompt owns the controls. Keep the wallpaper tap as a fallback on short screens.
         slider.setVisibility(prompts.visible() || (driving && room < 290) ? View.GONE : View.VISIBLE);
-        limit(actions, available, density, 720);
         limit(slider, available, density, 324);
         limit(route, available, density, 720);
         boolean grouped = route.getBackground() != null;
@@ -217,6 +219,10 @@ final class StandbyNotices implements WsClient.Listener {
     boolean linked() { return socket != null && socket.isOpen(); }
     boolean prompting() { return prompts.visible(); }
     void setFeedback(boolean enabled) { haptics = enabled; }
+    void setOnPromptChanged(Runnable callback) { onPromptChanged = callback; }
+    PhonePrompt activePrompt() { return prompts.activePrompt(); }
+    boolean triggerPromptAction(PhonePrompt.Action action) { return prompts.triggerAction(action); }
+    Predicate<VoiceCommand.Kind> captureVoiceCall() { return prompts.captureVoiceCall(); }
 
     void yieldedVideo(PhoneSession.Origin previous) {
         returnOrigin = previous == PhoneSession.Origin.GAME ? previous : PhoneSession.Origin.CALL_RETURN;
@@ -329,6 +335,7 @@ final class StandbyNotices implements WsClient.Listener {
         refreshDrive(status, now);
         gps.status(owner, status);
         prompts.update(owner, status.phonePrompt, now);
+        if (onPromptChanged != null) onPromptChanged.run();
         if (prompts.visible() || change == NoticeState.Change.SHOW) island.close();
         island.update(dashboard.present(), status.notice != null && status.notice.call);
         render(status, now, change, haptics);
@@ -376,8 +383,10 @@ final class StandbyNotices implements WsClient.Listener {
             previewIsCall = notice.call;
             preview = true;
             showPreview();
-            if (change == NoticeState.Change.SHOW && feedback && notice.vibrate && card.isShown())
-                card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (change == NoticeState.Change.SHOW && feedback && notice.vibrate && card.isShown()) {
+                if (notice.call) HapticPlayer.get(card.getContext()).play(HapticPattern.Cue.CALL_PULSE);
+                else HapticPlayer.feedback(card, HapticFeedbackConstants.CLOCK_TICK);
+            }
         }
         card.removeCallbacks(expire);
         card.postDelayed(expire, state.remaining(now));

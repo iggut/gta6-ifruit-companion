@@ -5,8 +5,23 @@
     <color name="fruitEdge">#32FFFFFF</color>
     <color name="fruitHighlight">#28FFFFFF</color>
     <color name="fruitSurface">#32323B</color>
+    <color name="fruitBackdrop">#070711</color>
+    <color name="fruitSurfaceDeep">#12111E</color>
+    <color name="fruitMuted">#A9AAB8</color>
+    <color name="fruitPrimary">#C6B6FF</color>
+    <color name="fruitPrimaryInk">#23173B</color>
+    <color name="fruitDanger">#4D2028</color>
+    <color name="fruitDangerInk">#FFB8AC</color>
+    <color name="fruitMint">#7BF4CF</color>
+    <color name="cameraGold">#FFD64D</color>
+    <color name="callAnswer">#08774F</color>
+    <color name="callDecline">#C42746</color>
+    <color name="callEarpiece">#1C6EA4</color>
+    <color name="callRoute">#6E56CF</color>
+    <color name="callNeutral">#32323B</color>
     <dimen name="controlRadius">16dp</dimen>
     <dimen name="cardRadius">23dp</dimen>
+    <dimen name="pillRadius">28dp</dimen>
     <dimen name="sheetRadius">29dp</dimen>
     <dimen name="touchHeight">48dp</dimen>
     <style name="FruitHeadline" parent="Label">

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
+import AVFoundation
+import UserNotifications
 
 @main struct iFruitApp: App {
     @StateObject private var companion = Companion()
@@ -26,6 +28,8 @@ struct RootView: View {
     }
     @AppStorage("immersivePhone") private var immersivePhone = true
     @AppStorage("cameraGuide") private var cameraGuideRaw = 0
+    @AppStorage("onboardingComplete") private var onboardingComplete = false
+    @State private var showOnboarding = false
     @State private var controlsExpanded = false
     @State private var edgeSwipe: PhoneEdgeSwipe?
     @State private var cameraZoom = CameraZoom()
@@ -145,6 +149,16 @@ struct RootView: View {
             clearDraft()
             model.setForeground(phase == .active, settingsOpen: false)
         }) { setupView }
+        .sheet(isPresented: $showOnboarding, onDismiss: {
+            onboardingComplete = true
+        }) {
+            PermissionOnboardingSheet(isPresented: $showOnboarding)
+        }
+        .onAppear {
+            if !onboardingComplete && link.isEmpty {
+                showOnboarding = true
+            }
+        }
         .onChange(of: phase, initial: true) { _, new in
             if new != .active { edgeSwipe = nil; cameraZoom.reset() }
             model.setForeground(new == .active, settingsOpen: setup)
@@ -154,6 +168,7 @@ struct RootView: View {
         }
         .onOpenURL { url in
             guard !model.busy else { return }
+            showOnboarding = false
             clearDraft()
             link = url.absoluteString
             setup = true
@@ -321,7 +336,14 @@ struct RootView: View {
                     Toggle("Story calls on iPhone", isOn: $model.storyCallEnabled)
                     Toggle("Start calls on speakerphone", isOn: $model.storyCallSpeakerDefault)
                         .disabled(!model.storyCallEnabled)
+                    Toggle("Lock screen calls & Live Activities", isOn: $model.lockScreenAlertsEnabled)
                     Toggle("Vibration", isOn: $model.vibrationEnabled)
+                    Button("Review permissions") {
+                        setup = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showOnboarding = true
+                        }
+                    }
                     Text("Calls and notifications are active while iFruit is open. Pairing credentials stay in this iPhone’s Keychain.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -396,7 +418,9 @@ private struct StoryCallView: View {
                         if call.isRinging {
                             control("Decline", "phone.down.fill", .red) { model.storyCallAction(.decline, for: call) }
                                 .disabled(!call.allows(.decline))
-                            control("Answer", "phone.fill", .green) { model.storyCallAction(.answer, for: call) }
+                            control("Earpiece", "phone.fill", .blue) { model.answerStoryCall(for: call, speaker: false) }
+                                .disabled(!call.allows(.answer))
+                            control("Speaker", "speaker.wave.3.fill", .green) { model.answerStoryCall(for: call, speaker: true) }
                                 .disabled(!call.allows(.answer))
                         } else if !call.onOtherPhone {
                             if model.storyCallOnPhone {
@@ -475,6 +499,90 @@ private struct SavedPCRow: View {
                             isPresented: $forgetting, titleVisibility: .visible) {
             Button("Forget", role: .destructive) { model.editPC(pc.id, name: nil) }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+}
+
+private struct PermissionOnboardingSheet: View {
+    @Binding var isPresented: Bool
+    @State private var stepIndex = 0
+    private let steps = OnboardingPolicy.defaultSteps
+
+    var body: some View {
+        NavigationStack {
+            let step = steps[min(stepIndex, steps.count - 1)]
+            let copy = OnboardingPolicy.copy(for: step, index: stepIndex + 1, total: steps.count)
+            VStack(spacing: 22) {
+                Spacer()
+                Image(systemName: icon(for: step))
+                    .font(.system(size: 56, weight: .light))
+                    .foregroundStyle(.cyan)
+                Text(copy.title)
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
+                Text(copy.message)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                Spacer()
+                Button(copy.positiveLabel) {
+                    request(step)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.cyan)
+                .foregroundStyle(.black)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity)
+                Button("Not now") {
+                    advance()
+                }
+                .buttonStyle(.borderless)
+                .padding(.bottom, 12)
+            }
+            .padding(24)
+            .navigationTitle("Quick Setup")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Skip") { isPresented = false }
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+    }
+
+    private func icon(for step: OnboardingStep) -> String {
+        switch step {
+        case .localNetwork: return "wifi"
+        case .notifications: return "bell.badge.fill"
+        case .camera: return "qrcode.viewfinder"
+        }
+    }
+
+    private func request(_ step: OnboardingStep) {
+        switch step {
+        case .localNetwork:
+            Task {
+                _ = await LanBrowser.discoverOnce()
+                await MainActor.run { advance() }
+            }
+        case .notifications:
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
+                DispatchQueue.main.async { advance() }
+            }
+        case .camera:
+            AVCaptureDevice.requestAccess(for: .video) { _ in
+                DispatchQueue.main.async { advance() }
+            }
+        }
+    }
+
+    private func advance() {
+        if stepIndex + 1 < steps.count {
+            stepIndex += 1
+        } else {
+            isPresented = false
         }
     }
 }

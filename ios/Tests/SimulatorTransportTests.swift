@@ -14,7 +14,10 @@ final class SimulatorTransportTests: XCTestCase {
         // PairLink, API, RelayDelegate and VideoStream handle every relay request.
         func command(_ name: String) async throws -> String {
             let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(control)/\(name)"))
-            var request = URLRequest(url: url, timeoutInterval: 8)
+            // /link starts a new native process, possibly after a 5s shutdown,
+            // then makes two desktop requests with separate 5s timeouts.
+            // Give only fixture setup this budget. Never replay a one-time link.
+            var request = URLRequest(url: url, timeoutInterval: name == "link" ? 30 : 8)
             request.httpMethod = "POST"
             request.setValue("1", forHTTPHeaderField: "X-iFruit-Simulator")
             let (data, response) = try await URLSession.shared.data(for: request)

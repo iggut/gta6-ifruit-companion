@@ -11,10 +11,21 @@ import ImageIO
 class RelayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let base: URL
     private let certificate: String?
+    private let spkiFingerprint: String?
+    private let onVerifiedSPKI: ((String) -> Void)?
 
-    init(base: URL, certificate: String?) {
+    // ASN.1 DER SubjectPublicKeyInfo header for an uncompressed P-256 EC public key.
+    private static let p256SPKIPrefix = Data([
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00
+    ])
+
+    init(base: URL, certificate: String?, spkiFingerprint: String? = nil,
+         onVerifiedSPKI: ((String) -> Void)? = nil) {
         self.base = base
         self.certificate = certificate
+        self.spkiFingerprint = spkiFingerprint
+        self.onVerifiedSPKI = onVerifiedSPKI
     }
 
     static func configuration() -> URLSessionConfiguration {
@@ -44,7 +55,8 @@ class RelayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             return
         }
         guard let trust = space.serverTrust,
-              Self.verify(trust: trust, host: space.host, fingerprint: certificate) else {
+              Self.verify(trust: trust, host: space.host, fingerprint: certificate,
+                          spkiFingerprint: spkiFingerprint, onVerifiedSPKI: onVerifiedSPKI) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
@@ -56,7 +68,21 @@ class RelayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         urlSession(session, didReceive: challenge, completionHandler: completionHandler)
     }
 
-    static func verify(trust: SecTrust, host: String, fingerprint: String) -> Bool {
+    static func spkiSHA256(for leaf: SecCertificate) -> String? {
+        guard let key = SecCertificateCopyKey(leaf),
+              let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?,
+              raw.count == 65, raw.first == 0x04 else {
+            return nil
+        }
+        var spki = Data()
+        spki.append(p256SPKIPrefix)
+        spki.append(raw)
+        return SHA256.hash(data: spki).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func verify(trust: SecTrust, host: String, fingerprint: String,
+                       spkiFingerprint: String? = nil,
+                       onVerifiedSPKI: ((String) -> Void)? = nil) -> Bool {
         // The native relay advertises the SHA-256 of its leaf certificate, not a CA.
         guard SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
               let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
@@ -66,8 +92,14 @@ class RelayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         guard digest == fingerprint,
               SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess,
               SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
-              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { return false }
-        return SecTrustEvaluateWithError(trust, nil)
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else { return false }
+        let observed = spkiSHA256(for: leaf)
+        if let expected = spkiFingerprint, !expected.isEmpty {
+            guard observed == expected else { return false }
+        }
+        if let observed { onVerifiedSPKI?(observed) }
+        return true
     }
 }
 
@@ -77,9 +109,11 @@ final class API {
     private let pairing: Pairing
     private let session: URLSession
 
-    init(_ pairing: Pairing) {
+    init(_ pairing: Pairing, onVerifiedSPKI: ((String) -> Void)? = nil) {
         self.pairing = pairing
-        let delegate = RelayDelegate(base: pairing.base, certificate: pairing.certificate)
+        let delegate = RelayDelegate(base: pairing.base, certificate: pairing.certificate,
+                                     spkiFingerprint: pairing.spkiFingerprint,
+                                     onVerifiedSPKI: onVerifiedSPKI)
         session = URLSession(configuration: RelayDelegate.configuration(), delegate: delegate, delegateQueue: nil)
     }
 

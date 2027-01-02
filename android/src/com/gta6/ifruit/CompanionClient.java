@@ -790,7 +790,8 @@ public final class CompanionClient {
         if (authHeader == null) throw new IOException("Pair first");
         KeepAliveConn conn = new KeepAliveConn();
         try {
-            return new JSONObject(execute(conn,url("/api/mods",null),"GET",false));
+            byte[] body = conn.requestBytes(url("/api/mods", null), "GET", authHeader, 2 * 1024 * 1024);
+            return new JSONObject(new String(body, StandardCharsets.UTF_8));
         } finally { conn.close(); }
     }
 

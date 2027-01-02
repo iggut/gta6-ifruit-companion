@@ -9,12 +9,11 @@
             android:background="@drawable/gps_handle" android:importantForAccessibility="no"/>
         <LinearLayout style="@style/Row" android:gravity="center_vertical" android:layout_marginBottom="12dp">
             <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1"
-                android:paddingStart="8dp" android:textSize="23sp" android:textStyle="bold"
+                android:paddingStart="8dp" android:textSize="23sp" android:fontFamily="sans-serif-medium"
                 android:letterSpacing="-0.02" android:accessibilityHeading="true" android:text="Map layers"/>
             <ImageButton android:id="@+id/gpsLayersDone" android:contentDescription="Close map layers"
                 android:layout_width="48dp" android:layout_height="48dp"
-                android:src="@drawable/gps_ic_done" android:background="@drawable/gps_button"
-                android:foreground="?android:attr/selectableItemBackgroundBorderless"/>
+                android:src="@drawable/gps_ic_done" android:background="@drawable/gps_button"/>
         </LinearLayout>
         <LinearLayout android:id="@+id/gpsFullMap" style="@style/Row" android:gravity="center_vertical"
             android:background="@drawable/gps_guidance" android:foreground="?android:attr/selectableItemBackground"
@@ -24,7 +23,7 @@
             <LinearLayout android:orientation="vertical" android:layout_marginStart="14dp"
                 android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content">
                 <TextView style="@style/Label" android:text="Full map" android:textSize="17sp"
-                    android:textColor="#8EFDDA" android:textStyle="bold"/>
+                    android:textColor="#8EFDDA" android:fontFamily="sans-serif-medium"/>
                 <TextView android:id="@+id/gpsFullMapHint" style="@style/Label"
                     android:layout_marginTop="2dp" android:textSize="13sp"
                     android:textColor="#D5E8E5" android:text="See the whole region, north up"/>
@@ -34,7 +33,7 @@
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="8dp" android:minHeight="56dp" android:gravity="center_vertical"
             android:drawableStart="@drawable/gps_ic_layers" android:drawablePadding="16dp"
-            android:background="@drawable/menu_row" android:foreground="?android:attr/selectableItemBackground"
+            android:background="@drawable/menu_row"
             android:paddingHorizontal="16dp" android:textSize="16sp" android:fontFamily="sans-serif-medium"
             android:clickable="true" android:focusable="true" android:text="Download map from PC"/>
     </LinearLayout>

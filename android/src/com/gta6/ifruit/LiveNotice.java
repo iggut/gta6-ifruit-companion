@@ -65,7 +65,7 @@ final class LiveNotice {
         position();
         if (feedback && s.notice.vibrate && change == NoticeState.Change.SHOW
                 && (card.isShown() || compact.isShown()))
-            screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            HapticPlayer.feedback(screen, HapticFeedbackConstants.CLOCK_TICK);
         card.removeCallbacks(expire);
         card.postDelayed(expire, state.remaining(now));
     }

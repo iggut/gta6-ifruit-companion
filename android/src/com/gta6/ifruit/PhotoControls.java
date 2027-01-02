@@ -101,7 +101,7 @@ final class PhotoControls {
             c.drawRect(b, ink);
             host.postInvalidateOnAnimation();
         }
-        ink.setColor(0xffffd544);
+        ink.setColor(host.getContext().getColor(R.color.cameraGold));
         if (marked != 0 && now-marked < 4200) {
             float radius = dp*(33 + 16*Math.max(0, 1-(now-marked)/200f));
             c.save();
@@ -132,8 +132,15 @@ final class PhotoControls {
         body.setPadding(pad,0,pad,0);
         ImageView preview = new ImageView(context);
         preview.setImageBitmap(still);
-        body.addView(preview, -1, Math.min(host.getHeight()/3, (int)(260*dp)));
-        TextView value = new TextView(context);
+        preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        preview.setClipToOutline(true);
+        preview.setBackgroundResource(R.drawable.button);
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.min(host.getHeight() / 3, (int) (260 * dp)));
+        previewLp.topMargin = (int) (12 * dp);
+        body.addView(preview, previewLp);
+        TextView value = new TextView(context, null, 0, R.style.FruitHeadline);
+        value.setPadding(0, (int) (12 * dp), 0, 0);
         body.addView(value);
         SeekBar slider = new SeekBar(context);
         slider.setMax(40);
@@ -142,7 +149,10 @@ final class PhotoControls {
         Spinner looks = new Spinner(context);
         looks.setAdapter(new ArrayAdapter<>(context,android.R.layout.simple_spinner_dropdown_item,styles));
         looks.setSelection(style);
-        body.addView(looks,-1,(int)(48*dp));
+        LinearLayout.LayoutParams looksLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (int) (48 * dp));
+        looksLp.topMargin = (int) (8 * dp);
+        body.addView(looks, looksLp);
         Runnable refresh = () -> {
             preview.setColorFilter(filter);
             value.setText(String.format(Locale.US,"Exposure   %+.1f EV",ev));

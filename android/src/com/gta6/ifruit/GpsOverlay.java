@@ -6,6 +6,7 @@ import android.animation.ValueAnimator;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Outline;
@@ -14,6 +15,7 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -23,7 +25,9 @@ import android.view.ViewOutlineProvider;
 import android.view.animation.PathInterpolator;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,8 +51,21 @@ final class GpsOverlay {
     private static final PathInterpolator MORPH_EASE = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     private final View root, link, standbyPill, livePill, recenterBtn;
+    private final View gpsRoot;
+    private final CockpitView cockpitPane;
+    private final ImageButton gpsMic;
     private final NavigationSheet sheet;
     private final android.widget.ImageButton followButton;
+    private CompanionClient pairedClient;
+    private long radioFetchedAt;
+    private boolean radioFetching;
+    private boolean floatingCockpit;
+    private StoryCallController.Snapshot storySnap;
+    private PhonePrompt activePrompt;
+    private boolean lastCockpitAlertShown;
+    private Runnable onVoiceTap, onVoiceStop;
+    private java.util.function.Consumer<PhonePrompt.Action> onPromptAction;
+    private Runnable onAlertHostChanged;
     private float expansion;
     private final TextView standbyPillText, livePillText, instruction, worldLabel;
     private final PhoneScreen phoneScreen;
@@ -128,6 +145,7 @@ final class GpsOverlay {
     private MapView map;
     private GpsRoads roads;
     private final GpsPlan.PinTracker pinTracker = new GpsPlan.PinTracker();
+    private final GpsPlan.Voice turnHaptics = new GpsPlan.Voice(true);
     private boolean pinResetPending;
     private volatile WsClient active;
     private volatile long editGeneration;
@@ -155,7 +173,36 @@ final class GpsOverlay {
         livePill = root.findViewById(R.id.liveNavPill);
         livePillText = root.findViewById(R.id.liveNavText);
         sheet = root.findViewById(R.id.gpsSheet);
+        gpsRoot = sheet.findViewById(R.id.gpsRoot);
+        cockpitPane = sheet.findViewById(R.id.cockpitPane);
+        gpsMic = sheet.findViewById(R.id.gpsMic);
         places = new GpsPlaces(sheet);
+        if (gpsMic != null) {
+            gpsMic.setOnClickListener(v -> {
+                if (onVoiceTap != null) onVoiceTap.run();
+            });
+        }
+        cockpitPane.setCallbacks(new CockpitView.Callbacks() {
+            @Override public void onToggleUnits() {
+                miles = !miles;
+                prefs.edit().putBoolean("drive_miles", miles).apply();
+                showDirections(reading);
+            }
+            @Override public void onPromptAction(PhonePrompt.Action action) {
+                if (onPromptAction != null) onPromptAction.accept(action);
+            }
+            @Override public void onStationStep(int delta) {
+                String msg = executeVoiceStationStep(delta);
+                setVoiceStatus(msg);
+                message(msg);
+            }
+            @Override public void onVoiceTap() {
+                if (onVoiceTap != null) onVoiceTap.run();
+            }
+        });
+        gpsRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) applyCockpitLayout();
+        });
         heading = sheet.findViewById(R.id.gpsHeading);
         direction = sheet.findViewById(R.id.gpsDirection);
         scaleLabel = sheet.findViewById(R.id.gpsScale);
@@ -240,7 +287,185 @@ final class GpsOverlay {
 
     boolean isOpen() { return open; }
 
+    void setCockpitCallbacks(Runnable onVoiceTap, Runnable onVoiceStop,
+            java.util.function.Consumer<PhonePrompt.Action> onPromptAction,
+            Runnable onAlertHostChanged) {
+        this.onVoiceTap = onVoiceTap;
+        this.onVoiceStop = onVoiceStop;
+        this.onPromptAction = onPromptAction;
+        this.onAlertHostChanged = onAlertHostChanged;
+    }
+
+    boolean showsCockpitAlert() {
+        return open && floatingCockpit && cockpitPane.hasAlert();
+    }
+
+    void updateAlerts(StoryCallController.Snapshot story, PhonePrompt prompt) {
+        storySnap = story;
+        activePrompt = prompt;
+        cockpitPane.updateAlerts(story, prompt);
+        applyCockpitLayout();
+    }
+
+    void setVoiceListening(boolean listening) {
+        cockpitPane.setVoiceListening(listening);
+        if (gpsMic != null) {
+            int ink = context.getColor(listening ? R.color.fruitPrimaryInk : R.color.fruitInk);
+            gpsMic.setImageTintList(ColorStateList.valueOf(ink));
+            if (listening) {
+                gpsMic.setBackgroundTintList(ColorStateList.valueOf(context.getColor(R.color.fruitPrimary)));
+                gpsMic.setContentDescription("Stop voice command");
+            } else {
+                gpsMic.setBackgroundTintList(null);
+                gpsMic.setBackgroundResource(R.drawable.gps_button);
+                gpsMic.setContentDescription("Voice command");
+            }
+        }
+    }
+
+    void setVoiceStatus(String text) {
+        cockpitPane.setVoiceStatus(text);
+    }
+
+    void applyCockpitLayout() {
+        android.util.DisplayMetrics dm = gpsRoot.getResources().getDisplayMetrics();
+        int widthPx = gpsRoot.getWidth() > 0 ? gpsRoot.getWidth() : dm.widthPixels;
+        int heightPx = gpsRoot.getHeight() > 0 ? gpsRoot.getHeight() : dm.heightPixels;
+        int widthDp = Math.round(widthPx / dm.density);
+        int heightDp = Math.round(heightPx / dm.density);
+        int controlsDp = CockpitLayout.controlsWidthDp(Config.cockpitSplitEnabled(context), widthDp, heightDp);
+        int controlsWidth = Math.round(controlsDp * dm.density);
+        floatingCockpit = controlsWidth > 0;
+
+        ViewGroup.LayoutParams params = cockpitPane.getLayoutParams();
+        if (floatingCockpit && params.width != controlsWidth) {
+            params.width = controlsWidth;
+            cockpitPane.setLayoutParams(params);
+        }
+        boolean voiceEnabled = Config.voiceCommandsEnabled(context);
+        cockpitPane.setVisibility(floatingCockpit ? View.VISIBLE : View.GONE);
+        cockpitPane.updateControls(voiceEnabled);
+        places.reserveCockpitSpace(controlsWidth);
+        places.setMicVisible(voiceEnabled && !floatingCockpit);
+
+        if (open && floatingCockpit && pairedClient != null) {
+            fetchRadioStationsIfNeeded();
+        }
+        notifyAlertHostIfChanged();
+    }
+
+    private void notifyAlertHostIfChanged() {
+        boolean nowShown = showsCockpitAlert();
+        if (nowShown != lastCockpitAlertShown) {
+            lastCockpitAlertShown = nowShown;
+            if (onAlertHostChanged != null) onAlertHostChanged.run();
+        }
+    }
+
+    private void fetchRadioStationsIfNeeded() {
+        CompanionClient client = pairedClient;
+        if (client == null || radioFetching) return;
+        long now = SystemClock.elapsedRealtime();
+        if (radioFetchedAt != 0L && now - radioFetchedAt < 60_000L) return;
+        radioFetching = true;
+        new Thread(() -> {
+            java.util.ArrayList<CockpitView.Station> parsed = new java.util.ArrayList<>();
+            boolean ok = false;
+            try {
+                JSONObject data = client.modCards();
+                if (data != null) {
+                    JSONArray radio = data.optJSONArray("radio");
+                    if (radio != null) {
+                        for (int i = 0; i < Math.min(48, radio.length()); i++) {
+                            JSONObject s = radio.optJSONObject(i);
+                            if (s == null) continue;
+                            String name = s.optString("name", "").trim();
+                            if (!name.isEmpty()) {
+                                parsed.add(new CockpitView.Station(name, s.optString("genre", "").trim()));
+                            }
+                        }
+                    }
+                    ok = true;
+                }
+            } catch (Exception ignored) {}
+            final boolean fetched = ok;
+            link.post(() -> {
+                radioFetching = false;
+                if (fetched) radioFetchedAt = SystemClock.elapsedRealtime();
+                if (client != pairedClient) return;
+                cockpitPane.setStations(parsed);
+                applyCockpitLayout();
+            });
+        }, "ifruit-cockpit-radio").start();
+    }
+
+    String executeVoiceNavigateFavourite(String target) {
+        if (!open || map == null || !map.fresh() || map.world == null) {
+            return "Open GPS while connected to the game";
+        }
+        if (!canEdit()) return "Waypoint editing is paused";
+        int idx = VoiceCommand.favouriteSlotIndex(target);
+        if (idx < 0 || idx >= slots.length) return "Unknown favourite destination";
+        String stored = prefs.getString("gps_slot_" + idx, "");
+        if (stored.isEmpty()) return "No saved " + slots[idx] + " destination";
+        String[] pair = stored.split(",");
+        if (pair.length != 2) return "No saved " + slots[idx] + " destination";
+        try {
+            GpsMapProjection.World point = GpsMapProjection.World.at(
+                    Double.parseDouble(pair[0]), Double.parseDouble(pair[1]));
+            if (point == null) return "No saved " + slots[idx] + " destination";
+            int dx = (int) Math.round(point.east - map.world.east);
+            int dy = (int) Math.round(point.north - map.world.north);
+            GpsPlan.Change change = map.plan.select(dx, dy, PhoneSound.nowMs());
+            if (change == null) return "Map changed. Try again.";
+            sendChange(change, false);
+            return "Routing to " + slots[idx];
+        } catch (NumberFormatException ignored) {
+            return "No saved " + slots[idx] + " destination";
+        }
+    }
+
+    String executeVoiceNavigateNearest(String category) {
+        if (!open || map == null || !map.fresh() || map.world == null) {
+            return "Open GPS while connected to the game";
+        }
+        if (!canEdit()) return "Waypoint editing is paused";
+        ArrayList<VoiceCommand.PlaceCandidate> candidates = new ArrayList<>(map.items.size());
+        for (Place item : map.items) {
+            candidates.add(new VoiceCommand.PlaceCandidate(item.title, item.sprite, item.x, item.y));
+        }
+        int idx = VoiceCommand.findNearestIndex(category, candidates);
+        if (idx < 0 || idx >= map.items.size()) return "No nearby " + category + " found";
+        Place place = map.items.get(idx);
+        GpsPlan.Change change = map.plan.select(place.x, place.y, PhoneSound.nowMs());
+        if (change == null) return "Map changed. Try again.";
+        sendChange(change, false);
+        return "Routing to " + place.title;
+    }
+
+    String executeVoiceClearPin() {
+        if (!open || map == null || !map.fresh()) {
+            return "Open GPS while connected to the game";
+        }
+        if (!canEdit()) return "Waypoint editing is paused";
+        if (!map.pin) return "No active waypoint";
+        GpsPlan.Change change = map.plan.clear(PhoneSound.nowMs());
+        if (change == null) return "Map changed. Try again.";
+        sendChange(change, false);
+        return "Cleared waypoint";
+    }
+
+    String executeVoiceStationStep(int delta) {
+        CockpitView.Station station = cockpitPane.stepStation(delta);
+        if (station == null) return "Station controls unavailable";
+        return "Previewing " + station.name + " \u00b7 Remote station switch unavailable";
+    }
+
     void pair(CompanionClient connection) {
+        if (pairedClient != connection) {
+            pairedClient = connection;
+            radioFetchedAt = 0L;
+        }
         background.pair(connection);
         tiles.pair(connection);
         icons.pair(connection);
@@ -261,9 +486,11 @@ final class GpsOverlay {
     }
 
     void status(WsClient socket, CompanionClient.Status status) {
+        boolean cockpitOpen = open && floatingCockpit;
         if (!status.interactiveGps || status.stowing || status.camera
-                || status.callHandoff || status.promptPresent || status.gameCall != null
-                || (status.notice != null && status.notice.call) || reverseSharing) {
+                || status.callHandoff || reverseSharing
+                || (!cockpitOpen && (status.promptPresent || status.gameCall != null
+                    || (status.notice != null && status.notice.call)))) {
             stop();
             return;
         }
@@ -461,13 +688,23 @@ final class GpsOverlay {
     private GpsMapProjection.World lot;
     private String lotName;
     private long lotDeadline;
+    private boolean cardPinPreview;
 
     private boolean dockReady() {
-        return hasInteractiveGps && !liveMode && !reverseSharing
+        // The game can have its handset open while this companion is on standby.
+        return hasInteractiveGps && !reverseSharing
                 && sessionSocket != null && sessionSocket.isOpen();
     }
 
     void previewLot(GpsMapProjection.World point, String name) {
+        previewFromStandby(point, name, false);
+    }
+
+    void previewCardPin(GpsMapProjection.World point, String name) {
+        previewFromStandby(point, name, true);
+    }
+
+    private void previewFromStandby(GpsMapProjection.World point, String name, boolean readOnly) {
         if (open || !link.isShown() || !dockReady()) {
             message("GPS unavailable");
             return;
@@ -476,6 +713,7 @@ final class GpsOverlay {
         if (open) {
             lot = point;
             lotName = name;
+            cardPinPreview = readOnly;
             lotDeadline = PhoneSound.nowMs() + 5000;
         }
     }
@@ -511,6 +749,7 @@ final class GpsOverlay {
         lost();
         computeTargetRect(targetRect);
         sheet.setVisibility(View.VISIBLE);
+        applyCockpitLayout();
         drawExpansion(0);
         animateMorph(false);
         poll.run();
@@ -519,6 +758,7 @@ final class GpsOverlay {
     void closeAnimated() {
         if (!open || closing) return;
         closing = true;
+        if (onVoiceStop != null) onVoiceStop.run();
         if (lastSourcePill != null && lastSourcePill.isShown()) captureRect(lastSourcePill, sourceRect);
         computeTargetRect(targetRect);
         animateMorph(true);
@@ -570,6 +810,7 @@ final class GpsOverlay {
 
     private void closeImmediate() {
         lot = null;
+        turnHaptics.clear();
         if (!open) return;
         if (morphAnim != null) {
             morphAnim.cancel();
@@ -580,6 +821,7 @@ final class GpsOverlay {
         active = null;
         editGeneration++;
         open = false;
+        if (onVoiceStop != null) onVoiceStop.run();
         closing = false;
         link.removeCallbacks(poll);
         link.removeCallbacks(expire);
@@ -600,6 +842,7 @@ final class GpsOverlay {
         pinTracker.clear();
         pinResetPending = false;
         voice(false);
+        notifyAlertHostIfChanged();
         updatePillVisibility();
     }
 
@@ -622,6 +865,7 @@ final class GpsOverlay {
         }
         direction.setScaleX(reflect ? -1f : 1f);
         direction.setRotation(angle);
+        cockpitPane.updateTelemetry(reading, miles, title, detail, icon, reflect, angle);
     }
 
     private void showDirections(Handset.Drive current) {
@@ -642,8 +886,18 @@ final class GpsOverlay {
             guidance("Teleporting", "Loading terrain…", R.drawable.gps_ic_pin, false, 0);
             return;
         }
-        if (voice != null) voice.update(map.pin ? current : null, !map.pin || pinResetPending);
+        boolean reset = !map.pin || pinResetPending;
+        if (voice != null) voice.update(map.pin ? current : null, reset);
+        if (reset) turnHaptics.clear();
+        if (map.pin && !closing && sheet.hasWindowFocus()) {
+            HapticPattern.Cue cue = HapticPattern.forNavigation(turnHaptics.next(current, PhoneSound.nowMs()));
+            if (cue != null) HapticPlayer.get(context).play(cue);
+        }
         pinResetPending = false;
+        if (map.cardPin != null && map.browsed && !map.fullMap) {
+            guidance(map.cardPinName, "Card location preview", R.drawable.gps_ic_pin, false, 0);
+            return;
+        }
         if (map.fullMap && !map.pin) {
             guidance("Full map", map.mapSetup ? GpsBackground.MAP_SETUP : "Pinch to zoom or drag to explore",
                     R.drawable.gps_ic_overview, false, 0);
@@ -719,12 +973,14 @@ final class GpsOverlay {
         if (lot != null && !closing) {
             if (now >= lotDeadline) {
                 lot = null;
-                message("Location unavailable. Choose the garage again.");
+                message(cardPinPreview ? "Location unavailable. Choose the card again."
+                        : "Location unavailable. Choose the garage again.");
             } else if (map.world != null) {
                 int x = (int)Math.round(lot.east - map.world.east);
                 int y = (int)Math.round(lot.north - map.world.north);
+                if (cardPinPreview) map.showCardPin(lot, lotName, x, y);
+                else if (canEdit()) confirm(sample.select(x,y,now),lotName);
                 lot = null;
-                if (canEdit()) confirm(sample.select(x,y,now),lotName);
             }
         }
         link.removeCallbacks(expire);
@@ -942,6 +1198,8 @@ final class GpsOverlay {
         private ValueAnimator steering;
         private boolean following, browsed;
         private GpsPlan.Change pendingPin;
+        private GpsMapProjection.World cardPin;
+        private String cardPinName;
         private float angleTarget = Float.NaN, offsetTarget;
         private ValueAnimator motion;
         private float zoomTarget = widthMetres;
@@ -963,7 +1221,7 @@ final class GpsOverlay {
             @Override public void run() {
                 if (!dragging && !pinching && teleportAllowed() && fresh()) {
                     longPressed = true;
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    HapticPlayer.feedback(MapView.this, HapticFeedbackConstants.LONG_PRESS);
                     invalidate();
                     selectForTeleport(pressX, pressY);
                 }
@@ -1010,6 +1268,16 @@ final class GpsOverlay {
         void preview(GpsPlan.Change change) {
             pendingPin = change != null && "set".equals(change.action) ? change : null;
             invalidate();
+        }
+
+        void showCardPin(GpsMapProjection.World point, String name, int x, int y) {
+            cardPin = point;
+            cardPinName = name;
+            browsed = true;
+            following = false;
+            followControls();
+            steer();
+            animateTo(widthMetres, x, y);
         }
 
         private void followControls() {
@@ -1575,6 +1843,15 @@ final class GpsOverlay {
             c.translate(0, course.ahead);
             c.rotate(-course.degrees);
             c.translate(-panX / scale, panY / scale);
+            if (cardPin != null && world != null) {
+                float x = (float) (cardPin.east - world.east) / scale;
+                float y = (float) (world.north - cardPin.north) / scale;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xff140f24);
+                c.drawCircle(x, y, 10 * unit, paint);
+                paint.setColor(0xff73f6d6);
+                c.drawCircle(x, y, 7 * unit, paint);
+            }
             if (pendingPin != null) {
                 float x = pendingPin.x / scale, y = -pendingPin.y / scale;
                 paint.setStyle(Paint.Style.FILL);

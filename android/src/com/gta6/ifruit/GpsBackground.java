@@ -152,7 +152,7 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
             imageOptions();
             return;
         }
-        Dialog options = new Dialog(context, android.R.style.Theme_Material_Dialog_NoActionBar);
+        Dialog options = new Dialog(context, R.style.FruitAlert);
         options.setContentView(R.layout.gps_layers);
         options.setCanceledOnTouchOutside(true);
         options.findViewById(R.id.gpsLayersDone).setOnClickListener(v -> options.dismiss());
@@ -262,7 +262,7 @@ final class GpsBackground implements SharedPreferences.OnSharedPreferenceChangeL
 
     private void align(Bitmap bitmap, GpsMapProjection frame) {
         aligning = current;
-        Dialog sheet = new Dialog(context, android.R.style.Theme_Material_NoActionBar);
+        Dialog sheet = new Dialog(context, R.style.FruitTheme);
         sheet.setContentView(R.layout.gps_align);
         SeekBar slider = sheet.findViewById(R.id.gpsAlignScale);
         TextView width = sheet.findViewById(R.id.gpsAlignWidth);

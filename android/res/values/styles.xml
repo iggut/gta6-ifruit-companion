@@ -4,6 +4,9 @@
         <item name="android:colorAccent">@color/fruitAccent</item>
         <item name="android:colorControlHighlight">@color/fruitHighlight</item>
         <item name="android:popupMenuStyle">@style/FruitMenu</item>
+        <item name="android:checkboxStyle">@style/FruitCheckBox</item>
+        <item name="android:radioButtonStyle">@style/FruitRadioButton</item>
+        <item name="android:spinnerStyle">@style/FruitSpinner</item>
     </style>
     <style name="FruitMenu" parent="@android:style/Widget.Material.PopupMenu">
         <item name="android:popupBackground">@drawable/sheet</item>
@@ -17,16 +20,53 @@
         <item name="android:windowEnterAnimation">@anim/fruit_in</item>
         <item name="android:windowExitAnimation">@anim/fruit_out</item>
     </style>
+    <style name="FruitDialogTitleText" parent="@android:style/TextAppearance.Material.DialogWindowTitle">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:letterSpacing">-0.02</item>
+        <item name="android:textColor">@color/fruitInk</item>
+    </style>
+    <style name="FruitDialogTitle">
+        <item name="android:textAppearance">@style/FruitDialogTitleText</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:scrollHorizontally">true</item>
+    </style>
     <style name="FruitAlert" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/sheet</item>
+        <item name="android:dialogCornerRadius">@dimen/sheetRadius</item>
         <item name="android:windowElevation">22dp</item>
         <item name="android:backgroundDimAmount">0.48</item>
         <item name="android:windowAnimationStyle">@style/FruitMotion</item>
+        <item name="android:windowTitleStyle">@style/FruitDialogTitle</item>
         <item name="android:colorAccent">@color/fruitAccent</item>
         <item name="android:textColorPrimary">@color/fruitInk</item>
         <item name="android:textColorSecondary">@color/fruitSecondary</item>
         <item name="android:buttonBarButtonStyle">@style/FruitAction</item>
+        <item name="android:checkboxStyle">@style/FruitCheckBox</item>
+        <item name="android:radioButtonStyle">@style/FruitRadioButton</item>
+        <item name="android:spinnerStyle">@style/FruitSpinner</item>
         <item name="android:listDivider">@drawable/fruit_divider</item>
+    </style>
+    <style name="FruitCheckBox" parent="@android:style/Widget.Material.CompoundButton.CheckBox">
+        <item name="android:minHeight">@dimen/touchHeight</item>
+        <item name="android:textColor">@color/fruitInk</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:buttonTint">@color/fruitAccent</item>
+        <item name="android:paddingStart">8dp</item>
+    </style>
+    <style name="FruitRadioButton" parent="@android:style/Widget.Material.CompoundButton.RadioButton">
+        <item name="android:minHeight">@dimen/touchHeight</item>
+        <item name="android:textColor">@color/fruitInk</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:buttonTint">@color/fruitAccent</item>
+        <item name="android:paddingStart">8dp</item>
+    </style>
+    <style name="FruitSpinner" parent="@android:style/Widget.Material.Spinner">
+        <item name="android:background">@drawable/spinner_field</item>
+        <item name="android:popupBackground">@drawable/sheet</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">40dp</item>
     </style>
     <style name="FruitAction" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:textAllCaps">false</item>
@@ -54,22 +94,12 @@
         <item name="android:layout_marginTop">9dp</item>
         <item name="android:background">@drawable/field</item>
         <item name="android:paddingHorizontal">16dp</item>
-        <item name="android:textColor">#FFFFFFFF</item>
-        <item name="android:textColorHint">#FFAFACC3</item>
+        <item name="android:textColor">@color/fruitInk</item>
+        <item name="android:textColorHint">@color/fruitMuted</item>
         <item name="android:textSize">16sp</item>
         <item name="android:singleLine">true</item>
         <item name="android:importantForAutofill">no</item>
         <item name="android:saveEnabled">false</item>
-    </style>
-    <style name="Preference" parent="@android:style/Widget.Material.CompoundButton.CheckBox">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">@dimen/touchHeight</item>
-        <item name="android:layoutDirection">rtl</item>
-        <item name="android:gravity">left|center_vertical</item>
-        <item name="android:textColor">#FFEDEBF8</item>
-        <item name="android:textSize">15sp</item>
-        <item name="android:buttonTint">@color/fruitAccent</item>
     </style>
     <style name="Action" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:fontFamily">sans-serif-medium</item>
@@ -78,14 +108,25 @@
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_weight">1</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_margin">4dp</item>
+        <item name="android:layout_marginStart">4dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:layout_marginBottom">4dp</item>
         <item name="android:minHeight">52dp</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:textColor">@color/fruitInk</item>
         <item name="android:textSize">15sp</item>
-        <item name="android:letterSpacing">0</item>
         <item name="android:paddingHorizontal">4dp</item>
+    </style>
+    <style name="Action.Full">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_weight">0</item>
+        <item name="android:layout_marginStart">0dp</item>
+        <item name="android:layout_marginEnd">0dp</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:layout_marginBottom">0dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
     </style>
     <style name="CameraControl" parent="Action">
         <item name="android:maxLines">1</item>
@@ -95,38 +136,31 @@
         <item name="android:autoSizeStepGranularity">1sp</item>
     </style>
     <style name="Primary" parent="Action">
-        <item name="android:backgroundTint">#FFC6B6FF</item>
-        <item name="android:textColor">#FF23173B</item>
-        <item name="android:textStyle">bold</item>
+        <item name="android:backgroundTint">@color/fruitPrimary</item>
+        <item name="android:textColor">@color/fruitPrimaryInk</item>
+    </style>
+    <style name="Primary.Full">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_weight">0</item>
+        <item name="android:layout_marginStart">0dp</item>
+        <item name="android:layout_marginEnd">0dp</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:layout_marginBottom">0dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
     </style>
     <style name="CallAction" parent="Action">
         <item name="android:background">@drawable/call_button</item>
-        <item name="android:backgroundTint">#C42746</item>
-        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:backgroundTint">@color/callDecline</item>
+        <item name="android:textColor">@color/fruitInk</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:layout_height">52dp</item>
+        <item name="android:paddingHorizontal">12dp</item>
         <item name="android:maxLines">1</item>
         <item name="android:autoSizeTextType">uniform</item>
         <item name="android:autoSizeMinTextSize">12sp</item>
         <item name="android:autoSizeMaxTextSize">16sp</item>
         <item name="android:autoSizeStepGranularity">1sp</item>
         <item name="android:saveEnabled">false</item>
-    </style>
-    <style name="StandbyLink" parent="@android:style/Widget.Material.Button.Borderless">
-        <item name="android:layout_width">0dp</item>
-        <item name="android:layout_height">match_parent</item>
-        <item name="android:paddingHorizontal">3dp</item>
-        <item name="android:paddingVertical">0dp</item>
-        <item name="android:minWidth">@dimen/touchHeight</item>
-        <item name="android:minHeight">@dimen/touchHeight</item>
-        <item name="android:maxLines">1</item>
-        <item name="android:letterSpacing">0</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textColor">#E2E0FF</item>
-        <item name="android:autoSizeTextType">uniform</item>
-        <item name="android:autoSizeMinTextSize">10dp</item>
-        <item name="android:autoSizeMaxTextSize">15sp</item>
-        <item name="android:autoSizeStepGranularity">1sp</item>
     </style>
     <style name="Row">
         <item name="android:layout_width">match_parent</item>

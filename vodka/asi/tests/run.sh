@@ -16,3 +16,5 @@ python3 -c 'from pathlib import Path; import zlib; Path("tests/setup.rgba").writ
 c++ -std=c++20 -Wall -Wextra -Werror -I VISE-*/sdk/include \
    ../tests/phone_events.cpp -o tests/phone_events
 ./tests/phone_events
+c++ -std=c++20 -Wall -Wextra -Werror ../tests/standalone_host.cpp -o tests/standalone_host
+./tests/standalone_host

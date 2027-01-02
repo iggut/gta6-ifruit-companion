@@ -48,7 +48,7 @@ public final class CameraBar extends FrameLayout {
         // Keep both direct shortcuts, even while recording. Don't move a held shutter.
         if (photo.isPressed() || record.isPressed()) return;
         if (video != enable) {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            HapticPlayer.feedback(this, HapticFeedbackConstants.CLOCK_TICK);
             for (View v : new View[]{photo, record}) {
                 v.setAlpha(.4f);
                 v.animate().alpha(1f).setDuration(175).start();

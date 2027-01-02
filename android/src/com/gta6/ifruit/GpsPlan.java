@@ -289,6 +289,10 @@ final class GpsPlan {
         private int stage;
         private double afterTurn, previewDistance;
         private long previewAt;
+        private final boolean oncePerTurn;
+
+        Voice() { this(false); }
+        Voice(boolean oncePerTurn) { this.oncePerTurn = oncePerTurn; }
 
         void clear() {
             last = "";
@@ -347,7 +351,7 @@ final class GpsPlan {
             // A reroute can start just outside the urgent window. Leave time
             // for a short preview to finish before the next instruction.
             if (!now && ahead - urgent < 2 * drive.speed) return null;
-            if (stage >= (now ? 2 : 1)) return null;
+            if (stage >= (now && !oncePerTurn ? 2 : 1)) return null;
             stage = now ? 2 : 1;
             if (!now) {
                 previewAt = at;

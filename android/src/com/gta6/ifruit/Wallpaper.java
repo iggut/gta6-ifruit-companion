@@ -17,7 +17,10 @@ public final class Wallpaper extends View {
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF bounds = new RectF();
     private final Bitmap coastal;
+    static final float DEFAULT_VERTICAL_ANCHOR = .7f;
+
     private Bitmap photo;
+    private float defaultVerticalAnchor = DEFAULT_VERTICAL_ANCHOR;
 
     public Wallpaper(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -26,6 +29,13 @@ public final class Wallpaper extends View {
 
     public void setPhoto(Bitmap bitmap) {
         photo = bitmap;
+        resize();
+        invalidate();
+    }
+
+    void setDefaultVerticalAnchor(float anchor) {
+        if (defaultVerticalAnchor == anchor) return;
+        defaultVerticalAnchor = anchor;
         resize();
         invalidate();
     }
@@ -42,7 +52,7 @@ public final class Wallpaper extends View {
         float scale = Math.max(w/(float)image.getWidth(), h/(float)image.getHeight());
         float dw = image.getWidth()*scale, dh = image.getHeight()*scale;
         // Keep the skyline in view on a wide display and preserve the user's own crop.
-        float left = (w-dw)*.5f, top = (h-dh)*(photo == null ? .7f : .5f);
+        float left = (w-dw)*.5f, top = (h-dh)*(photo == null ? defaultVerticalAnchor : .5f);
         bounds.set(left,top,left+dw,top+dh);
         int[] tones = photo == null
                 ? new int[]{0x22050925, 0x0004091a, 0x0004091a, 0x9a050919}

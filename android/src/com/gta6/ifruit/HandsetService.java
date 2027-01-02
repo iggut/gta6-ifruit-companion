@@ -30,6 +30,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
 
     static void connect(Activity activity) {
         if (!Config.configured(activity) || Config.legacyQuery(activity)
+                || !Config.handsetEnabled(activity)
                 || !activity.getSystemService(NotificationManager.class).areNotificationsEnabled())
             return;
         try {
@@ -75,6 +76,23 @@ public final class HandsetService extends Service implements WsClient.Listener {
     // One in-memory portrait for a quick call transition. Never persist it.
     private String recentKey = "";
     private Bitmap recentPicture;
+    private final LanReconnect lanReconnect = new LanReconnect();
+    private final LiveUpdatePublisher liveUpdates = new LiveUpdatePublisher();
+    private volatile PhonePrompt offerTarget;
+    private int offerId;
+    private String offerNonce = "";
+    private long offerStartedMs, offerCountdownEndMs, offerHeartbeatUntil;
+    private boolean offerActed;
+    private int drivePeakMeters;
+    private String driveNonce = "";
+    private long pendingClearPinUntil;
+    private final Runnable expireOffer = () -> {
+        if (now() >= offerHeartbeatUntil || now() >= offerCountdownEndMs) {
+            clearOffer();
+            refreshLiveUpdate();
+        }
+    };
+    private int disconnectCount;
     private int attempts;
     private long retryAt;
     private String portrait = "";
@@ -96,7 +114,11 @@ public final class HandsetService extends Service implements WsClient.Listener {
             ui.removeCallbacks(refreshDrive);
             manager.cancel(DRIVE);
             drive = null;
+            drivePeakMeters = 0;
+            driveNonce = "";
+            pendingClearPinUntil = 0L;
             lastDrive = "";
+            refreshLiveUpdate();
         }
     };
 
@@ -113,6 +135,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
         channel(CALLS, "Game calls", NotificationManager.IMPORTANCE_HIGH);
         channel(MESSAGES, "Game messages", NotificationManager.IMPORTANCE_HIGH);
         channel(NAV, "Driving", NotificationManager.IMPORTANCE_LOW);
+        LiveUpdatePublisher.ensureChannel(manager);
         getSharedPreferences("ifruit", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(unitsChanged);
         StoryCallController.get().init(this);
         StoryCallController.get().addListener(storyListener);
@@ -163,6 +186,21 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 else if ("STORY_SPEAKER".equals(cmd)) controller.toggleSpeaker(id);
             }
             if (socket == null) stopSelf();
+        } else if ("DRIVE_CLEAR_PIN".equals(cmd)) {
+            String tok = intent.getData() == null ? null : intent.getData().getLastPathSegment();
+            if (socket != null && socket.isOpen() && directions() != null
+                    && !driveNonce.isEmpty() && driveNonce.equals(tok)) {
+                pendingClearPinUntil = now() + 3000L;
+                WsClient owner = socket;
+                writer.execute(() -> owner.sendText("{\"t\":\"gps\",\"action\":\"map\"}"));
+            }
+            if (socket == null) stopSelf();
+        } else if (cmd != null && (cmd.equals("OFFER_ACCEPT") || cmd.equals("OFFER_LATER"))) {
+            String tok = intent.getData() == null ? null : intent.getData().getLastPathSegment();
+            if (socket != null && offerTarget != null && offerNonce.equals(tok)) {
+                replyOffer(cmd.equals("OFFER_ACCEPT") ? PhonePrompt.Action.ACCEPT : PhonePrompt.Action.LATER);
+            }
+            if (socket == null) stopSelf();
         } else if (cmd != null) {
             if (intent.getData() != null && nonce.equals(intent.getData().getLastPathSegment()))
                 reply(cmd);
@@ -176,18 +214,132 @@ public final class HandsetService extends Service implements WsClient.Listener {
                                             .build())
                             .build());
             if (!Config.configured(this) || Config.legacyQuery(this) || !manager.areNotificationsEnabled()
-                    || !getSharedPreferences("ifruit", MODE_PRIVATE).getBoolean("handset", false)) {
+                    || !Config.handsetEnabled(this)) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
             // A killed service can leave private notifications from the previous PC.
             clearMessages();
-            client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
-            socket = new WsClient(client.base, client.token, client.pin, this);
-            StoryCallController.get().watch(socket, client, true);
-            new Thread(socket, "ifruit-events").start();
+            startSocket();
         }
         return START_NOT_STICKY;
+    }
+
+    private void replyOffer(PhonePrompt.Action act) {
+        PhonePrompt p = offerTarget;
+        WsClient owner = socket;
+        if (offerActed || p == null || !p.isOffer() || p.remaining(now()) <= 0
+                || owner == null || !owner.offers(this, p)) return;
+        PhonePrompt.Tap tap = p.tap(act);
+        if (tap == null) return;
+        offerActed = true;
+        writer.execute(() -> {
+            owner.sendPrompt(this, tap, () -> p == offerTarget && p.remaining(now()) > 0);
+            ui.post(() -> {
+                if (offerTarget == p) {
+                    clearOffer();
+                    refreshLiveUpdate();
+                }
+            });
+        });
+    }
+
+    private void clearOffer() {
+        offerTarget = null;
+        offerId = 0;
+        offerNonce = "";
+        offerStartedMs = offerCountdownEndMs = offerHeartbeatUntil = 0L;
+        offerActed = false;
+        ui.removeCallbacks(expireOffer);
+    }
+
+    private void updateOffer(PhonePrompt p, long receivedAt) {
+        if (p == null || !p.isOffer() || p.remaining(now()) <= 0) {
+            if (offerTarget != null) {
+                clearOffer();
+                refreshLiveUpdate();
+            }
+            return;
+        }
+        boolean fresh = offerTarget == null || offerId != p.id;
+        if (fresh) {
+            offerId = p.id;
+            offerNonce = UUID.randomUUID().toString();
+            offerStartedMs = now();
+            offerCountdownEndMs = offerStartedMs + Math.max(1000L, p.seconds() * 1000L);
+            offerActed = false;
+        }
+        offerTarget = p;
+        offerHeartbeatUntil = receivedAt + p.remaining(receivedAt);
+        ui.removeCallbacks(expireOffer);
+        long delay = Math.max(50L, Math.min(offerHeartbeatUntil, offerCountdownEndMs) - now());
+        ui.postDelayed(expireOffer, delay + 50L);
+        refreshLiveUpdate();
+        if (fresh && !foreground && key.isEmpty() && Config.liveUpdatesEnabled(this)) {
+            NotificationChannel channel = manager.getNotificationChannel(LiveUpdatePublisher.CHANNEL_LIVE);
+            if (channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE)
+                HapticPlayer.get(this).play(HapticPattern.Cue.OFFER_URGENT);
+        }
+    }
+
+    private PendingIntent offerAction(String cmd) {
+        Intent intent = new Intent(this, HandsetService.class)
+                .setAction(cmd)
+                .setData(Uri.parse("ifruit-action://offer/" + offerNonce));
+        return PendingIntent.getService(this, cmd.equals("OFFER_ACCEPT") ? 851 : 852,
+                intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private PendingIntent clearPinAction() {
+        Intent intent = new Intent(this, HandsetService.class)
+                .setAction("DRIVE_CLEAR_PIN")
+                .setData(Uri.parse("ifruit-action://drive/" + driveNonce));
+        return PendingIntent.getService(this, 854, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void refreshLiveUpdate() {
+        if (manager == null) return;
+        if (socket == null || !socket.isOpen() || !Config.liveUpdatesEnabled(this)) {
+            liveUpdates.clear(manager);
+            return;
+        }
+        long t = now();
+        LiveActivityState.CallInput callIn = null;
+        if (postedStory != null && postedStory.call != null) {
+            CompanionClient.StoryCall sc = postedStory.call;
+            callIn = new LiveActivityState.CallInput(true, sc.name,
+                    sc.connected() ? "connected" : "ringing",
+                    postedStory.mayAnswer(), sc.canDecline, sc.canHangup);
+        } else if (!key.isEmpty()) {
+            PhonePrompt p = target;
+            String phase = p != null && p.phase == PhonePrompt.Phase.CONNECTED ? "connected" : "ringing";
+            callIn = new LiveActivityState.CallInput(true, caller, phase,
+                    p != null && p.phase == PhonePrompt.Phase.RINGING,
+                    p != null && p.phase == PhonePrompt.Phase.RINGING,
+                    p != null && p.phase == PhonePrompt.Phase.CONNECTED);
+        }
+        LiveActivityState.OfferInput offerIn = null;
+        if (offerTarget != null && t < offerHeartbeatUntil && t < offerCountdownEndMs) {
+            String offerTitle = offerTarget.app + " · " + offerTarget.name;
+            offerIn = new LiveActivityState.OfferInput(true, offerTitle, offerStartedMs, offerCountdownEndMs);
+        }
+        Handset.Drive d = directions();
+        boolean miles = getSharedPreferences("ifruit", MODE_PRIVATE).getBoolean("drive_miles", false);
+        LiveActivityState.DriveInput driveIn = LiveActivityState.fromHandsetDrive(d, miles, drivePeakMeters);
+        LiveActivityState.Snapshot snap = LiveActivityState.reduce(callIn, offerIn, driveIn, t);
+
+        PendingIntent openApp = PendingIntent.getActivity(this, 850,
+                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent openGps = PendingIntent.getActivity(this, 853,
+                new Intent(this, MainActivity.class)
+                        .putExtra("open_gps", true)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE);
+        liveUpdates.publish(this, manager, snap, t, openApp, openGps,
+                offerTarget != null ? offerAction("OFFER_ACCEPT") : null,
+                offerTarget != null ? offerAction("OFFER_LATER") : null,
+                d != null && !driveNonce.isEmpty() ? clearPinAction() : null);
     }
 
     private void reply(String cmd) {
@@ -213,17 +365,59 @@ public final class HandsetService extends Service implements WsClient.Listener {
     public boolean wantsPreview() {
         return false;
     }
+
+    @Override
+    public void onGps(WsClient owner, org.json.JSONObject map, long startedMs) {
+        ui.post(() -> {
+            if (owner != socket || map == null || now() >= pendingClearPinUntil) return;
+            pendingClearPinUntil = 0L;
+            String cmd = LiveActivityState.clearPinCommand(
+                    map.optInt("revision", 0), map.optBoolean("pin", false));
+            if (cmd == null) return;
+            writer.execute(() -> owner.sendText(cmd));
+            refreshLiveUpdate();
+        });
+    }
+    private void startSocket() {
+        disconnectCount = 0;
+        client = new CompanionClient(Config.host(this), Config.token(this), Config.pin(this), false);
+        socket = new WsClient(client.base, client.token, client.pin, this);
+        StoryCallController.get().watch(socket, client, true);
+        new Thread(socket, "ifruit-events").start();
+    }
+
+    @Override
+    public void onConnectFailed(WsClient owner) {
+        ui.post(() -> {
+            if (socket != owner || ++disconnectCount < 2) return;
+            lanReconnect.attempt(this, client, () -> socket == owner && !owner.isOpen() && disconnectCount >= 2,
+                    () -> {
+                        owner.stop();
+                        startSocket();
+                    });
+        });
+    }
+
     @Override
     public void onState(WsClient owner, boolean open) {
         ui.post(() -> {
             if (owner != socket)
                 return;
             if (!open) {
+                disconnectCount = 1;
                 recentPicture = null;
                 recentKey = "";
                 endCall();
+                clearOffer();
                 driveUntil = 0;
                 clearDrive.run();
+                liveUpdates.clear(manager);
+            } else {
+                disconnectCount = 0;
+                if (client != null) {
+                    String spki = HttpWire.lastVerifiedSpki(client.base);
+                    if (!spki.isEmpty()) Config.recordVerifiedSpki(this, client.base, spki);
+                }
             }
             if (key.isEmpty())
                 manager.notify(LINK,
@@ -249,11 +443,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
             long received = s.receivedAt - s.deliveryDelay;
             updateDrive(s.drive, received);
             messages(s, received);
+            PhonePrompt p = s.phonePrompt;
+            updateOffer(p != null && p.isOffer() && owner.offers(this, p) ? p : null, s.receivedAt);
             if (postedStory != null) {
                 if (player != null && !audible()) stopTone();
                 return;
             }
-            PhonePrompt p = s.phonePrompt;
             CompanionClient.Notice n = s.gameCall != null ? s.gameCall : s.notice;
             if (manager.getNotificationChannel(CALLS).getImportance()
                     == NotificationManager.IMPORTANCE_NONE) {
@@ -281,7 +476,18 @@ public final class HandsetService extends Service implements WsClient.Listener {
             }
             return;
         }
+        if (drive == null || driveNonce.isEmpty()) {
+            driveNonce = UUID.randomUUID().toString();
+        }
         drive = reading;
+        int curMeters = (int) Math.round(reading.road > 0 ? reading.road : reading.direct);
+        if (curMeters > 0) {
+            if (drivePeakMeters == 0 || curMeters > drivePeakMeters + 150) {
+                drivePeakMeters = curMeters;
+            } else {
+                drivePeakMeters = Math.max(drivePeakMeters, curMeters);
+            }
+        }
         driveUntil = received + reading.lifetime;
         ui.removeCallbacks(clearDrive);
         ui.postDelayed(clearDrive, Math.max(0, driveUntil - now()) + 50);
@@ -294,6 +500,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
         ui.removeCallbacks(refreshDrive);
         Handset.Drive reading = directions();
         if (reading == null || socket == null || !socket.isOpen()) return;
+        if (Config.liveUpdatesEnabled(this)) {
+            manager.cancel(DRIVE);
+            lastDrive = "";
+            refreshLiveUpdate();
+            return;
+        }
         boolean miles = getSharedPreferences("ifruit", MODE_PRIVATE).getBoolean("drive_miles", false);
         String info = new Handset.Drive.Display(reading, miles).notice;
         if (info.equals(lastDrive)) return;
@@ -364,9 +576,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
                             .setTimeoutAfter(history.timeout(c))
                             .build());
         }
-        if (vibrate && Config.hapticsEnabled(this) && audibleOrVibrate())
-            getSystemService(Vibrator.class)
-                    .vibrate(VibrationEffect.createOneShot(75, VibrationEffect.DEFAULT_AMPLITUDE));
+        if (vibrate) HapticPlayer.get(this).message();
         if (audible()) {
             MediaPlayer chime = MediaPlayer.create(this, R.raw.phone_message);
             if (chime != null) {
@@ -405,9 +615,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
         boolean incoming = prompt == null || prompt.phase == PhonePrompt.Phase.RINGING;
         if (changed)
             postCall();
-        if (fresh && incoming && !foreground && Config.hapticsEnabled(this) && audibleOrVibrate())
-            getSystemService(Vibrator.class)
-                    .vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE));
+        if (fresh && incoming && !foreground)
+            HapticPlayer.get(this).play(HapticPattern.Cue.CALL_PULSE);
         if (Handset.validIcon(icon) && icon.equals(portrait) && picture == null && attempts < 2
                 && now() >= retryAt) {
             attempts++;
@@ -498,7 +707,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
         // Restoring LINK on expiry also removes this notification.
         if (Build.VERSION.SDK_INT >= 31)
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (Config.liveUpdatesEnabled(this)) {
+            String chip = (p != null && p.phase == PhonePrompt.Phase.CONNECTED) ? "In call" : "Call";
+            LiveUpdatePublisher.applyPromotedExtras(b, chip);
+        }
         startForeground(CALL, b.build());
+        refreshLiveUpdate();
     }
 
     private boolean audibleOrVibrate() {
@@ -606,6 +820,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
                             .build());
         }
         manager.cancel(CALL);
+        refreshLiveUpdate();
     }
     private void updateStoryCall(StoryCallController.Snapshot snap) {
         CompanionClient.StoryCall sc = snap.call;
@@ -620,9 +835,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
             key = "s" + sc.id;
             nonce = snap.ticket;
             acted = false;
-            if (sc.ringing() && !foreground && Config.hapticsEnabled(this) && audibleOrVibrate())
-                getSystemService(Vibrator.class)
-                        .vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE));
+            if (sc.ringing() && !foreground)
+                HapticPlayer.get(this).play(HapticPattern.Cue.CALL_PULSE);
         }
         expiry = snap.expiresAtMs;
         boolean incoming = sc.ringing() && (!snap.busy || snap.declining);
@@ -665,8 +879,13 @@ public final class HandsetService extends Service implements WsClient.Listener {
         b.setContentIntent(openCall);
         // Open the private activity directly from the user's tap. Background
         // services cannot reliably launch an activity on modern Android.
+        boolean defaultSpeaker = Config.storyCallSpeakerDefault(this);
         PendingIntent answer = PendingIntent.getActivity(this, 702,
-                new Intent(openIntent).setAction("STORY_ANSWER"), PendingIntent.FLAG_IMMUTABLE);
+                new Intent(openIntent).setAction("STORY_ANSWER").putExtra("speaker", defaultSpeaker),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent answerAlt = PendingIntent.getActivity(this, 703,
+                new Intent(openIntent).setAction("STORY_ANSWER").putExtra("speaker", !defaultSpeaker),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent end = storyAction(sc.ringing() ? "STORY_DECLINE" : "STORY_HANGUP");
         boolean canEnd = !snap.busy && (sc.ringing() ? sc.canDecline : sc.canHangup);
         if (Build.VERSION.SDK_INT >= 31 && canEnd && (sc.connected() || snap.mayAnswer())) {
@@ -678,8 +897,12 @@ public final class HandsetService extends Service implements WsClient.Listener {
         } else {
             if (canEnd) b.addAction(new Notification.Action.Builder((Icon) null,
                     sc.ringing() ? "Decline" : "Hang up", end).build());
-            if (snap.mayAnswer()) b.addAction(new Notification.Action.Builder((Icon) null, "Answer", answer).build());
+            if (snap.mayAnswer()) b.addAction(new Notification.Action.Builder((Icon) null,
+                    defaultSpeaker ? "Speaker" : "Earpiece", answer).build());
         }
+        if (sc.ringing() && snap.mayAnswer())
+            b.addAction(new Notification.Action.Builder((Icon) null,
+                    defaultSpeaker ? "Earpiece" : "Speaker", answerAlt).build());
         if (sc.connected() && snap.onPhone && !snap.busy)
             b.addAction(new Notification.Action.Builder((Icon) null,
                     snap.speaker ? "Earpiece" : "Speaker", storyAction("STORY_SPEAKER")).build());
@@ -687,7 +910,11 @@ public final class HandsetService extends Service implements WsClient.Listener {
         if (sc.ringing() && !snap.busy && !foreground && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())
                 && manager.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_ALL)
             b.setFullScreenIntent(openCall, true);
+        if (Config.liveUpdatesEnabled(this)) {
+            LiveUpdatePublisher.applyPromotedExtras(b, sc.connected() ? "In call" : "Call");
+        }
         startForeground(CALL, b.build());
+        refreshLiveUpdate();
     }
 
     private void clearMessages() {
@@ -705,10 +932,13 @@ public final class HandsetService extends Service implements WsClient.Listener {
         }
         socket = null;
         endCall();
+        clearOffer();
         driveUntil = 0;
         clearDrive.run();
+        liveUpdates.clear(manager);
         clearMessages();
         ui.removeCallbacksAndMessages(null);
+        lanReconnect.close();
         writer.shutdownNow();
         media.shutdownNow();
         super.onDestroy();

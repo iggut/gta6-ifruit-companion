@@ -1,0 +1,8 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/field"/>
+    <item android:drawable="@drawable/ic_dropdown"
+        android:gravity="end|center_vertical"
+        android:end="14dp"
+        android:width="20dp"
+        android:height="20dp"/>
+</layer-list>

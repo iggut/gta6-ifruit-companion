@@ -1,0 +1,56 @@
+<resources>
+    <color name="settingsCanvas">#100F16</color>
+    <color name="settingsSurface">#211F29</color>
+
+    <dimen name="settingsArtworkPhoneHeight">128dp</dimen>
+    <dimen name="settingsArtworkTabletHeight">164dp</dimen>
+    <dimen name="settingsArtworkLandscapeHeight">88dp</dimen>
+    <dimen name="settingsTopPadding">40dp</dimen>
+    <dimen name="settingsLandscapeTopPadding">20dp</dimen>
+    <dimen name="settingsColumnGap">20dp</dimen>
+
+    <style name="SettingsColumn">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:baselineAligned">false</item>
+    </style>
+
+    <style name="SettingsHeading" parent="Label">
+        <item name="android:textColor">@color/fruitSecondary</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:layout_marginTop">22dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:layout_marginStart">12dp</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="SettingsGroup">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:padding">14dp</item>
+        <item name="android:background">@drawable/settings_group</item>
+    </style>
+    <style name="SettingsHint" parent="Hint">
+        <item name="android:textSize">13sp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+    </style>
+    <style name="SettingsSwitch" parent="@android:style/Widget.Material.CompoundButton.Switch">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingVertical">8dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:switchPadding">12dp</item>
+        <item name="android:switchMinWidth">48dp</item>
+        <item name="android:splitTrack">false</item>
+        <item name="android:thumb">@drawable/settings_switch_thumb</item>
+        <item name="android:track">@drawable/settings_switch_track</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">@color/settings_row_text</item>
+        <item name="android:thumbTint">@color/settings_row_text</item>
+        <item name="android:trackTint">@color/settings_switch_track</item>
+        <item name="android:showText">false</item>
+    </style>
+</resources>

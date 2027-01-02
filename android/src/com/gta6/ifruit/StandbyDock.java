@@ -15,7 +15,7 @@ public final class StandbyDock extends ViewGroup {
     private static final float CORNER = .26f;
     private static final PathInterpolator RELEASE = new PathInterpolator(.22f, 1f, .32f, 1f);
     private int tileSize;
-    private int columns, rows, rowHeight, gap, inset, leftCount;
+    private int columns, rowHeight, inset, visibleCount;
 
     public StandbyDock(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -57,20 +57,18 @@ public final class StandbyDock extends ViewGroup {
 
     @Override protected void onMeasure(int w, int h) {
         float dp = getResources().getDisplayMetrics().density;
-        int width = MeasureSpec.getSize(w);
-        int n = 0;
-        for (int i = 0; i < getChildCount(); i++) if (getChildAt(i).getVisibility() != GONE) n++;
-        boolean split = width >= 540 * dp;
-        boolean shortWindow = getResources().getConfiguration().screenHeightDp < 465;
-        inset = Math.round((shortWindow ? 3 : 8) * dp);
-        rows = width + 1 < Math.round(n * 48 * dp) && !shortWindow ? 2 : 1;
-        columns = Math.max(1, (n + rows - 1) / rows);
-        gap = split ? Math.round(28*dp) : 0;
-        leftCount = split ? n / 2 : columns;
-        rowHeight = Math.round((shortWindow ? 57 : 79)*dp);
-        int size = Math.min(Math.round((shortWindow ? 31 : 43)*dp),
-                (width - gap - 2*inset - (columns - 1)*Math.round(5*dp)) / columns);
-        size = Math.max(1, size);
+        visibleCount = 0;
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i).getVisibility() != GONE) visibleCount++;
+        }
+        int desiredWidth = Math.round((visibleCount * 60 + 16) * dp);
+        int width = resolveSize(desiredWidth, w);
+        inset = Math.round(8 * dp);
+        int fit = Math.max(1, (width - 2 * inset) / Math.round(48 * dp));
+        int rows = Math.max(1, (visibleCount + fit - 1) / fit);
+        columns = Math.max(1, (visibleCount + rows - 1) / rows);
+        int size = Math.min(Math.round(43 * dp),
+                Math.max(1, (width - 2 * inset) / columns - Math.round(5 * dp)));
         if (tileSize != size) {
             tileSize = size;
             if (getBackground() instanceof GradientDrawable)
@@ -82,38 +80,30 @@ public final class StandbyDock extends ViewGroup {
             tile(R.id.standbyAlerts, R.drawable.dock_alert, 0xffffb052, 0xffff5240);
             tile(R.id.standbySetup, R.drawable.dock_setup, 0xffa4adbf, 0xff495369);
         }
-        setMeasuredDimension(width, resolveSize(rowHeight * rows, h));
+        setMeasuredDimension(width, resolveSize(Math.round(79 * dp) * rows, h));
         rowHeight = getMeasuredHeight() / rows;
         arrange(width, false);
     }
 
     private void arrange(int width, boolean layout) {
         int i = 0;
+        int span = Math.max(0, width - 2 * inset);
         for (int k = 0; k < getChildCount(); k++) {
             View child = getChildAt(k);
             if (child.getVisibility() == GONE) continue;
-            int row = i / columns, col = i % columns;
-            boolean right = gap > 0 && col >= leftCount;
-            int x = right ? (width + gap)/2 : 0;
-            int span = gap > 0 ? (width - gap)/2 : width;
-            int count = right ? columns - leftCount : leftCount;
-            int index = right ? col - leftCount : col;
-            int l = x + span * index / count, r = x + span * (index + 1) / count;
-            // Keep full-width touch cells but distribute the artwork edge to edge.
-            // The first and last icon use the same inset as the top edge.
-            if (!layout) {
-                int travel = span - tileSize - 2 * inset;
-                int target = count == 1 ? (span - tileSize) / 2
-                        : inset + Math.round((float) travel * index / (count - 1));
-                int shift = 2 * (x + target) + tileSize - l - r;
-                int start = Math.max(0, shift), end = Math.max(0, -shift);
-                if (child.getPaddingLeft() != start || child.getPaddingRight() != end
-                        || child.getPaddingTop() != inset)
-                    child.setPadding(start, inset, end, 0);
+            int row = i / columns;
+            int col = i % columns;
+            int count = Math.min(columns, visibleCount - row * columns);
+            int start = inset + span * (columns - count) / (2 * columns);
+            int l = start + span * col / columns;
+            int r = start + span * (col + 1) / columns;
+            if (layout) {
+                child.layout(l, row * rowHeight, r, (row + 1) * rowHeight);
+            } else {
+                if (child.getPaddingTop() != inset) child.setPadding(0, inset, 0, 0);
+                child.measure(MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(rowHeight, MeasureSpec.EXACTLY));
             }
-            if (layout) child.layout(l, row * rowHeight, r, (row+1) * rowHeight);
-            else child.measure(MeasureSpec.makeMeasureSpec(r-l, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(rowHeight, MeasureSpec.EXACTLY));
             i++;
         }
     }

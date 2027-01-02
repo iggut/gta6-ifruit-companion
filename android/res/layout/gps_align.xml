@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:orientation="vertical" android:background="#100E1F"
+    android:orientation="vertical" android:background="@color/fruitSurfaceDeep"
     android:padding="12dp" style="@style/Full">
     <TextView style="@style/Label" android:text="Align the map" android:textSize="20sp"
-        android:textStyle="bold" android:textColor="#7BF4CF" android:layout_gravity="center"/>
+        android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"
+        android:textColor="@color/fruitMint" android:layout_gravity="center"/>
     <TextView style="@style/Hint" android:text="Stay still. Match the purple dots to the map icons by adjusting the width. The mint ring marks your position."
         android:gravity="center" android:layout_gravity="center" android:paddingVertical="6dp"/>
     <FrameLayout android:id="@+id/gpsAlignPreview" android:layout_width="match_parent"
@@ -11,15 +12,16 @@
     <TextView android:id="@+id/gpsAlignWidth" style="@style/Label"
         android:layout_gravity="center" android:paddingVertical="4dp"/>
     <LinearLayout style="@style/Row" android:gravity="center_vertical">
-        <Button android:id="@+id/gpsAlignNarrow" style="@style/CameraControl"
+        <Button android:id="@+id/gpsAlignNarrow" style="@style/Action"
             android:layout_width="48dp" android:layout_weight="0" android:text="−" android:contentDescription="Decrease map width"/>
         <SeekBar android:id="@+id/gpsAlignScale" android:layout_width="0dp" android:layout_height="48dp"
             android:layout_weight="1" android:contentDescription="Map width in meters" android:max="1000"/>
-        <Button android:id="@+id/gpsAlignWiden" style="@style/CameraControl"
+        <Button android:id="@+id/gpsAlignWiden" style="@style/Action"
             android:layout_width="48dp" android:layout_weight="0" android:text="+" android:contentDescription="Increase map width"/>
     </LinearLayout>
     <LinearLayout style="@style/Row">
-        <Button android:id="@+id/gpsAlignCancel" style="@style/CameraControl" android:text="Cancel"/>
-        <Button android:id="@+id/gpsAlignUse" style="@style/CameraControl" android:text="Use map" android:textColor="#7BF4CF"/>
+        <Button android:id="@+id/gpsAlignCancel" style="@style/Action" android:text="Cancel"/>
+        <Button android:id="@+id/gpsAlignUse" style="@style/Action" android:text="Use map"
+            android:background="@drawable/gps_voice_on" android:textColor="#0D332E"/>
     </LinearLayout>
 </LinearLayout>

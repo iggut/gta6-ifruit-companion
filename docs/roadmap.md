@@ -1,6 +1,6 @@
 # iFruit Companion release goals
 
-These are acceptance criteria for future releases. The version in a test build does not mean that milestone has shipped.
+These are acceptance criteria for future releases. The version in a test build does not mean that milestone has shipped. For the ranked v1.2.0 enhancement proposals and agent-handoff scaffolding (P1–P8), see [proposals/README.md](proposals/README.md).
 
 | Milestone | What a player should be able to do | Evidence to collect before release |
 | --- | --- | --- |

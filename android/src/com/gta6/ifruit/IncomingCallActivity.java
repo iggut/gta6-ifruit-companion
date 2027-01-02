@@ -31,7 +31,7 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
     private TextView header, name, subtitle;
     private ImageView portrait;
     private LinearLayout actions;
-    private Button speakerBtn, pcBtn, answerBtn, endBtn;
+    private Button speakerBtn, pcBtn, answerSpeakerBtn, answerEarpieceBtn, endBtn;
     private Bitmap last;
     private boolean renderedConnected;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -52,7 +52,7 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
     private void bind(Intent intent) {
         StoryCallController.get().removeListener(this);
         renderedConnected = false;
-        speakerBtn = answerBtn = pcBtn = endBtn = null;
+        speakerBtn = answerSpeakerBtn = answerEarpieceBtn = pcBtn = endBtn = null;
         ticket = intent.getData() == null ? null : intent.getData().getLastPathSegment();
         storyMode = intent.getData() != null && "story".equals(intent.getData().getHost());
         setShowWhenLocked(true);
@@ -69,8 +69,9 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
             buildShell(snap.call.name);
             StoryCallController.get().addListener(this);
             if ("STORY_ANSWER".equals(intent.getAction())) {
+                boolean useSpeaker = intent.getBooleanExtra("speaker", Config.storyCallSpeakerDefault(this));
                 intent.setAction(null);
-                StoryCallController.get().answer(ticket);
+                StoryCallController.get().answer(ticket, useSpeaker);
             }
             return;
         }
@@ -85,10 +86,10 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
         subtitle.setText(call.actionable() ? "iFruit Companion" : "Answer in the game");
         actions.removeAllViews();
         if (call.actionable()) {
-            legacyAction("Decline", "DECLINE", 0xffb22b40);
-            legacyAction("Answer", "ANSWER", 0xff087350);
+            legacyAction("Decline", "DECLINE", getColor(R.color.callDecline));
+            legacyAction("Answer", "ANSWER", getColor(R.color.callAnswer));
         } else {
-            legacyAction("Silence", "SILENCE", 0xff534888);
+            legacyAction("Silence", "SILENCE", getColor(R.color.callRoute));
         }
     }
 
@@ -100,7 +101,9 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[] {0xff312d55, 0xff101222, 0xff080a12}));
 
-        header = text(root, "iFruit  ·  Call", 16, 0xffd0c8ff);
+        Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        header = text(root, "iFruit  ·  Call", 16, getColor(R.color.fruitPrimary));
+        header.setTypeface(medium);
         int size = Math.min(dp(150), getResources().getDisplayMetrics().heightPixels / 5);
         portrait = new ImageView(this);
         portrait.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -112,12 +115,14 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
         image.setMargins(0, dp(25), 0, dp(14));
         root.addView(portrait, image);
 
-        name = text(root, callerName, 32, Color.WHITE);
+        name = text(root, callerName, 32, getColor(R.color.fruitInk));
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTypeface(medium);
+        name.setLetterSpacing(-0.025f);
 
-        subtitle = text(root, "", 16, 0xffc7c6dc);
+        subtitle = text(root, "", 16, getColor(R.color.fruitSecondary));
+        subtitle.setTypeface(medium);
         actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         actions.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -152,7 +157,7 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
         }
         // Keep the same buttons throughout each phase. Replacing a view on
         // each heartbeat can cancel a press between ACTION_DOWN and ACTION_UP.
-        if (speakerBtn == null || renderedConnected != c.connected()) {
+        if (endBtn == null || renderedConnected != c.connected()) {
             renderedConnected = c.connected();
             actions.removeAllViews();
             String bound = snap.ticket;
@@ -161,37 +166,41 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
             row.setGravity(Gravity.CENTER);
             actions.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            speakerBtn = pillButton("Speaker", 0xff2f3250, () -> controller.toggleSpeaker(bound));
-            int green = 0xff087350;
             if (c.connected()) {
                 header.setText("iFruit  ·  Story call");
-                pcBtn = pillButton("PC audio", 0xff2f3250, () -> controller.togglePcAudio(bound));
+                speakerBtn = pillButton("Speaker", getColor(R.color.callNeutral), () -> controller.toggleSpeaker(bound));
+                answerSpeakerBtn = answerEarpieceBtn = null;
+                pcBtn = pillButton("PC audio", getColor(R.color.callNeutral), () -> controller.togglePcAudio(bound));
                 row.addView(speakerBtn, pillParams(dp(5)));
                 row.addView(pcBtn, pillParams(dp(5)));
-                endBtn = pillButton("End call", 0xffb22b40, () -> controller.end(bound, false));
+                endBtn = pillButton("End call", getColor(R.color.callDecline), () -> controller.end(bound, false));
                 actions.addView(endBtn, bottomButton());
             } else {
                 header.setText("iFruit  ·  Incoming call");
-                endBtn = pillButton("Decline", 0xffb22b40, () -> controller.end(bound, true));
-                answerBtn = pillButton("Answer", green, () -> controller.answer(bound));
-                row.addView(endBtn, pillParams(dp(5)));
-                row.addView(answerBtn, pillParams(dp(5)));
-                actions.addView(speakerBtn, bottomButton());
+                speakerBtn = pcBtn = null;
+                answerSpeakerBtn = pillButton("Speaker", getColor(R.color.callAnswer), () -> controller.answer(bound, true));
+                answerEarpieceBtn = pillButton("Earpiece", getColor(R.color.callEarpiece), () -> controller.answer(bound, false));
+                row.addView(answerSpeakerBtn, pillParams(dp(5)));
+                row.addView(answerEarpieceBtn, pillParams(dp(5)));
+                endBtn = pillButton("Decline", getColor(R.color.callDecline), () -> controller.end(bound, true));
+                actions.addView(endBtn, bottomButton());
             }
         }
         setVolumeControlStream(c.connected() && snap.onPhone
                 ? AudioManager.STREAM_VOICE_CALL : AudioManager.USE_DEFAULT_STREAM_TYPE);
         enabled(endBtn, !snap.busy && (c.ringing() ? c.canDecline : c.canHangup));
-        enabled(speakerBtn, !snap.busy && (c.ringing() || snap.onPhone));
-        speakerBtn.setText(snap.speaker ? "Use earpiece" : "Use speaker");
         if (c.connected()) {
+            enabled(speakerBtn, !snap.busy && snap.onPhone);
+            speakerBtn.setText(snap.speaker ? "Use earpiece" : "Use speaker");
             enabled(pcBtn, snap.mayRoute());
             pcBtn.setText(snap.onPhone ? "Use PC" : "Use phone");
             long secs = Math.max(0, (SystemClock.elapsedRealtime() - snap.connectedAtMs) / 1000L);
             subtitle.setText(String.format(java.util.Locale.US, "%02d:%02d  ·  %s", secs / 60, secs % 60, snap.route));
         } else {
-            enabled(answerBtn, snap.mayAnswer());
-            subtitle.setText(snap.route + "  ·  " + (snap.speaker ? "Speakerphone" : "Earpiece"));
+            boolean canAns = snap.mayAnswer();
+            enabled(answerSpeakerBtn, canAns);
+            enabled(answerEarpieceBtn, canAns);
+            subtitle.setText(snap.route + "  ·  Choose Speaker or Earpiece");
         }
     }
 
@@ -214,22 +223,13 @@ public final class IncomingCallActivity extends Activity implements StoryCallCon
     }
 
     private Button pillButton(String label, int color, Runnable onClick) {
-        Button button = new Button(this);
+        Button button = new Button(this, null, 0, R.style.CallAction);
         button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(16);
-        button.setTextColor(Color.WHITE);
-        button.setBackground(roundRect(color, 29));
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color));
         button.setFilterTouchesWhenObscured(true);
+        StandbyDock.tactile(button);
         button.setOnClickListener(v -> onClick.run());
         return button;
-    }
-
-    private GradientDrawable roundRect(int color, int radiusDp) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radiusDp));
-        return shape;
     }
 
     private TextView text(LinearLayout parent, String label, int sp, int color) {

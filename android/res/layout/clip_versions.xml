@@ -5,12 +5,12 @@
         android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
         <TextView style="@style/Hint" android:layout_marginHorizontal="4dp"
             android:text="The two videos may start and end at different times. Check both before deleting either."/>
-        <Button android:id="@+id/playPhone" style="@style/Action" android:layout_width="match_parent"
-            android:layout_weight="0" android:layout_marginTop="16dp" android:text="Play phone recording"/>
+        <Button android:id="@+id/playPhone" style="@style/Action.Full"
+            android:layout_marginTop="16dp" android:text="Play phone recording"/>
         <TextView android:id="@+id/phoneTiming" style="@style/Label" android:layout_marginHorizontal="4dp"
             android:lineSpacingExtra="3dp" android:layout_marginTop="4dp"/>
-        <Button android:id="@+id/playCopy" style="@style/Action" android:layout_width="match_parent"
-            android:layout_weight="0" android:layout_marginTop="20dp" android:text="Play PC copy"/>
+        <Button android:id="@+id/playCopy" style="@style/Action.Full"
+            android:layout_marginTop="20dp" android:text="Play PC copy"/>
         <TextView android:id="@+id/copyTiming" style="@style/Label" android:layout_marginHorizontal="4dp"
             android:lineSpacingExtra="3dp" android:layout_marginTop="4dp"/>
         <LinearLayout android:id="@+id/matchPanel" android:visibility="gone"

@@ -121,6 +121,9 @@ type relay struct {
 	cameraPool    viewerPool
 	cameraReports cameraReports
 	mobile        mobilePorts
+	mdns          mdnsState
+	usb           usbState
+	telemetry     telemetryState
 	creds         credentials
 	configPath    string
 	public, local string
@@ -220,6 +223,18 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		s.changeMobile(w, r)
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/mdns" {
+		s.changeMDNS(w, r)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/usb" {
+		s.changeUSB(w, r)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/telemetry" {
+		s.changeTelemetry(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk" {
 		serveAPK(w, r)
 		return
@@ -237,21 +252,24 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	case r.Method == "GET" && r.URL.Path == "/interfaces":
-		json.NewEncoder(w).Encode(s.ips)
+		json.NewEncoder(w).Encode(s.availableIPs())
 	case r.Method == "GET" && r.URL.Path == "/network":
 		mode := s.tlsMode
 		if mode == "" {
 			mode = tlsModeHTTP
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"ips":      s.ips,
-			"android":  mobile,
-			"address":  b.address,
-			"web":      s.webInfo(b),
-			"scheme":   s.effScheme(),
-			"tlsMode":  mode,
-			"tsDomain": s.tsDomain,
-			"origin":   origin,
+			"ips":       s.availableIPs(),
+			"android":   mobile,
+			"address":   b.address,
+			"web":       s.webInfo(b),
+			"mdns":      s.mdnsInfo(),
+			"usb":       s.usbInfo(),
+			"telemetry": s.telemetryInfo(),
+			"scheme":    s.effScheme(),
+			"tlsMode":   mode,
+			"tsDomain":  s.tsDomain,
+			"origin":    origin,
 		})
 	case r.Method == "POST" && r.URL.Path == "/tls" && s.chooseTLS != nil:
 		if s.chooseTLS(r.URL.Query().Get("mode")) != nil {
@@ -471,6 +489,12 @@ func (s *relay) connect(network, address string) {
 			p.Out.Header.Del(cameraPacingHeader)
 			p.Out.Header.Del(cameraPackHeader)
 			p.Out.Header.Del(cameraRecoveryHeader)
+			p.Out.Header.Del(forwardVideoHeader)
+			if p.In.URL.Path == "/stream" &&
+				strings.TrimSpace(p.In.Header.Get("Accept")) == "application/octet-stream" &&
+				strings.EqualFold(strings.TrimSpace(p.In.Header.Get(forwardVideoHeader)), videoModeAVC) {
+				p.Out.Header.Set(forwardVideoHeader, videoModeAVC)
+			}
 			if wantsCameraRecovery(p.In) {
 				p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), recoveryKey{}, true))
 			}
@@ -537,6 +561,38 @@ func (s *relay) connect(network, address string) {
 				// Preserve exact byte framing for non-MIME consumers.
 				body.preamble = resp.Request.Header.Get("Accept") == "multipart/x-mixed-replace" && resp.ContentLength < 0
 				resp.Body = body
+			} else if resp.StatusCode == http.StatusOK && resp.Request.URL.Path == "/stream" && resp.Header.Get("X-iFruit-Framing") == "ifv1" {
+				reqHost := resp.Request.Host
+				if reqHost == "" {
+					reqHost = s.public
+				}
+				authHdr := resp.Request.Header.Get("Authorization")
+				tokHdr := resp.Request.Header.Get("X-iFruit-Token")
+				pinHdr := resp.Request.Header.Get("X-iFruit-Pin")
+				requestIDR := func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+					defer cancel()
+					req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+reqHost+"/api/resync?idr=1", nil)
+					if err != nil {
+						return
+					}
+					if authHdr != "" {
+						req.Header.Set("Authorization", authHdr)
+					} else {
+						if tokHdr != "" {
+							req.Header.Set("X-iFruit-Token", tokHdr)
+						}
+						if pinHdr != "" {
+							req.Header.Set("X-iFruit-Pin", pinHdr)
+						}
+					}
+					r, err := transport.RoundTrip(req)
+					if err == nil && r != nil {
+						_, _ = io.Copy(io.Discard, r.Body)
+						_ = r.Body.Close()
+					}
+				}
+				resp.Body = startIFV1Stream(resp.Body, requestIDR)
 			}
 			if resp.StatusCode == 200 && resp.Request.URL.Path == "/api/status" {
 				s.paired()

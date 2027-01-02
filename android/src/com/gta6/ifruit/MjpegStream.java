@@ -34,20 +34,51 @@ public final class MjpegStream implements Runnable {
     private final CompanionClient client;
     private final Listener listener;
     private final int pacing;
+    private final boolean preferAvc;
+    private volatile boolean avcFailed;
+    private volatile boolean cameraSuspended;
+    private volatile boolean avcActive;
+    private volatile boolean modeSwitching;
+    private int avcErrors;
     private volatile boolean running = true;
     private volatile Socket activeSocket;
     private volatile Reader connection;
 
     Reader recordingSource() { return connection; }
 
+    boolean isAvcActive() { return avcActive; }
+
+    /**
+     * Camera Pro recording and pacing require the MJPEG {@link Reader}.
+     * Switch cleanly off/back onto IFV1 without permanently disabling AVC.
+     */
+    void setCameraMode(boolean cameraActive) {
+        cameraSuspended = cameraActive;
+        if (!preferAvc || avcFailed) return;
+        boolean needSwitch = (cameraActive && avcActive)
+                || (!cameraActive && !avcActive && connection != null);
+        if (!needSwitch) return;
+        modeSwitching = true;
+        Socket s = activeSocket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+        synchronized (this) { notifyAll(); }
+    }
+
     private final Bitmap[] slots = new Bitmap[SLOT_COUNT];
     private final boolean[] slotInUse = new boolean[SLOT_COUNT];
     private int nextSlot;
 
     MjpegStream(CompanionClient client, Listener listener, int pacing) {
+        this(client, listener, pacing, false);
+    }
+
+    MjpegStream(CompanionClient client, Listener listener, int pacing, boolean preferAvc) {
         this.pacing = pacing;
         this.client = client;
         this.listener = listener;
+        this.preferAvc = preferAvc;
     }
 
     public void stop() {
@@ -282,6 +313,17 @@ public final class MjpegStream implements Runnable {
                 activeSocket = raw;
                 if (!running) return;
                 String viewer = java.util.UUID.randomUUID().toString().replace("-", "");
+                modeSwitching = false;
+                if (ForwardCodec.shouldUseAvc(preferAvc, avcFailed, cameraSuspended)) {
+                    boolean fallback = runIfv1(raw, viewer, opts);
+                    if (fallback) {
+                        avcFailed = true;
+                        backoffMs = 150;
+                        continue;
+                    }
+                    backoffMs = modeSwitching ? 0 : 300;
+                    continue;
+                }
                 Reader reader = openStream(raw, viewer);
                 connection = reader;
                 // Closing the socket on stop or reconnect unblocks this reader.
@@ -321,13 +363,20 @@ public final class MjpegStream implements Runnable {
                     }
                 }
             } catch (IOException e) {
-                if (running) {
+                if (running && modeSwitching) {
+                    backoffMs = 0;
+                } else if (running) {
                     String message = e instanceof SocketTimeoutException ? "Waiting for a frame" : e.getMessage();
                     listener.onState(this, message == null ? "Stream unavailable" : message, false);
                 }
             } finally {
+                avcActive = false;
                 connection = null;
                 activeSocket = null;
+            }
+            if (modeSwitching) {
+                modeSwitching = false;
+                continue;
             }
             synchronized (this) {
                 if (!running) return;
@@ -351,6 +400,186 @@ public final class MjpegStream implements Runnable {
         if ("early".equals(mode) || "standard".equals(mode) || "off".equals(mode))
             return "Camera pacing · " + mode;
         return "Camera pacing unavailable on this PC";
+    }
+
+    private void requestIdrAsync() {
+        new Thread(() -> {
+            try {
+                HttpWire.Endpoint ep = new HttpWire.Endpoint(client.base + "/api/resync?idr=1");
+                try (Socket s = new Socket()) {
+                    s.setSoTimeout(1500);
+                    Socket conn = ep.connect(s);
+                    String req = "POST " + ep.path + " HTTP/1.1\r\n"
+                            + "Host: " + ep.authority + "\r\n"
+                            + (client.authHeader == null ? "" : "Authorization: " + client.authHeader + "\r\n")
+                            + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+                    OutputStream out = conn.getOutputStream();
+                    out.write(req.getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                }
+            } catch (IOException ignored) {}
+        }, "ifruit-idr").start();
+    }
+
+    /** Returns true if the caller should permanently fall back to jpeg-v1 for this session. */
+    private boolean runIfv1(Socket raw, String viewer, BitmapFactory.Options opts) throws IOException {
+        HttpWire.Endpoint endpoint = new HttpWire.Endpoint(client.streamUrl());
+        raw.setReceiveBufferSize(131072);
+        Socket connected = endpoint.connect(raw);
+        OutputStream out = connected.getOutputStream();
+        String request = "GET " + endpoint.path + " HTTP/1.1\r\n"
+                + "Host: " + endpoint.authority + "\r\n"
+                + (client.authHeader == null ? "" : "Authorization: " + client.authHeader + "\r\n")
+                + (endpoint.pinned() ? "X-iFruit-Viewer: " + viewer + "\r\n" : "")
+                + "X-iFruit-Camera-Timing: 1\r\n"
+                + "X-iFruit-Camera-Recovery: 1\r\n"
+                + pacingHeader(endpoint.pinned(), pacing)
+                + ForwardCodec.VIDEO_HEADER + ": " + ForwardCodec.MODE_AVC + "\r\n"
+                + "Accept: application/octet-stream\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(request.getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+        InputStream in = new BufferedInputStream(connected.getInputStream(), 32768);
+        HttpWire.Response response = HttpWire.readResponse(in);
+        if (response.code != 200) throw new CompanionClient.HttpException(response.code);
+        if (!"ifv1".equalsIgnoreCase(response.framing)) {
+            // Host does not speak IFV1 — drain this connection via the normal MJPEG reader.
+            Reader reader = new Reader(response.content(in), viewer,
+                    pacingLabel(endpoint.pinned(), response),
+                    endpoint.pinned() && "zeros-v1".equals(response.cameraPack));
+            connection = reader;
+            new Thread(reader, "iFruit-MJPEG").start();
+            Jpeg jpeg = null;
+            int frameCount = 0;
+            int invalidFrames = 0;
+            long fpsWindowStart = System.nanoTime();
+            while (running) {
+                jpeg = reader.take(jpeg);
+                int slot = acquireSlot();
+                if (slot < 0) continue;
+                boolean delivered = false;
+                try {
+                    Bitmap bmp = decode(jpeg.bytes, jpeg.length, opts, slots[slot]);
+                    if (!running) return false;
+                    if (bmp == null) {
+                        if (++invalidFrames >= 3) throw new IOException("Cannot decode stream");
+                        continue;
+                    }
+                    invalidFrames = 0;
+                    slots[slot] = bmp;
+                    frameCount++;
+                    long now = System.nanoTime();
+                    long dt = now - fpsWindowStart;
+                    int fps = -1;
+                    if (dt >= 1_000_000_000L) {
+                        fps = (int) Math.round(frameCount * 1_000_000_000.0 / dt);
+                        frameCount = 0;
+                        fpsWindowStart = now;
+                    }
+                    listener.onFrame(this, bmp, slot, fps, jpeg.routeId());
+                    delivered = true;
+                } finally {
+                    if (!delivered) releaseSlot(slot);
+                }
+            }
+            return false;
+        }
+
+        InputStream body = response.content(in);
+        byte[] hdrBuf = new byte[ForwardCodec.HEADER_LEN];
+        byte[] payload = new byte[64 * 1024];
+        ForwardVideoDecoder avc = new ForwardVideoDecoder();
+        int frameCount = 0;
+        int avcNullStreak = 0;
+        long fpsWindowStart = System.nanoTime();
+        long lastIdrMs = 0L;
+        avcActive = true;
+        if (cameraSuspended) {
+            avcActive = false;
+            avc.close();
+            modeSwitching = true;
+            return false;
+        }
+        try {
+            while (running && !cameraSuspended) {
+                HttpWire.readFully(body, hdrBuf, ForwardCodec.HEADER_LEN);
+                ForwardCodec.Header hdr = ForwardCodec.parseHeader(hdrBuf);
+                if (hdr == null) {
+                    if (cameraSuspended || modeSwitching) return false;
+                    avc.state.onDecodeError();
+                    if (avc.isFellBackToJpeg() || ++avcErrors >= 3) return true;
+                    throw new IOException("Invalid IFV1 header");
+                }
+                if (payload.length < hdr.payloadLen) {
+                    payload = new byte[Math.min(ForwardCodec.MAX_PAYLOAD,
+                            Math.max(hdr.payloadLen, payload.length * 2))];
+                }
+                HttpWire.readFully(body, payload, hdr.payloadLen);
+                if (!avc.state.shouldDecode(hdr)) {
+                    if (hdr.codec == ForwardCodec.CODEC_H264) {
+                        long nowMs = System.nanoTime() / 1_000_000L;
+                        if (nowMs - lastIdrMs >= 500L) {
+                            lastIdrMs = nowMs;
+                            requestIdrAsync();
+                        }
+                    }
+                    continue;
+                }
+                int slot = acquireSlot();
+                if (slot < 0) {
+                    avc.state.onPacketLoss();
+                    continue;
+                }
+                boolean delivered = false;
+                try {
+                    Bitmap bmp;
+                    if (hdr.codec == ForwardCodec.CODEC_H264) {
+                        bmp = avc.decodeH264(payload, hdr.payloadLen, hdr.ptsUs,
+                                hdr.isKeyframe(), slots[slot]);
+                        if (cameraSuspended || modeSwitching) return false;
+                        if (avc.isFellBackToJpeg()) return true;
+                        if (bmp != null) avcErrors = 0;
+                    } else {
+                        bmp = decode(payload, hdr.payloadLen, opts, slots[slot]);
+                    }
+                    if (!running || cameraSuspended || modeSwitching) return false;
+                    if (bmp == null) {
+                        if (hdr.codec == ForwardCodec.CODEC_H264) {
+                            if (++avcNullStreak >= 10) {
+                                avc.state.onDecodeError();
+                                return true;
+                            }
+                            long nowMs = System.nanoTime() / 1_000_000L;
+                            if (nowMs - lastIdrMs >= 500L) {
+                                lastIdrMs = nowMs;
+                                requestIdrAsync();
+                            }
+                        }
+                        continue;
+                    }
+                    if (hdr.codec == ForwardCodec.CODEC_H264) avcNullStreak = 0;
+                    slots[slot] = bmp;
+                    frameCount++;
+                    long now = System.nanoTime();
+                    long dt = now - fpsWindowStart;
+                    int fps = -1;
+                    if (dt >= 1_000_000_000L) {
+                        fps = (int) Math.round(frameCount * 1_000_000_000.0 / dt);
+                        frameCount = 0;
+                        fpsWindowStart = now;
+                    }
+                    listener.onFrame(this, bmp, slot, fps, hdr.routeId);
+                    delivered = true;
+                } finally {
+                    if (!delivered) releaseSlot(slot);
+                }
+            }
+            return false;
+        } finally {
+            avcActive = false;
+            connection = null;
+            avc.close();
+        }
     }
 
     private Reader openStream(Socket raw, String viewer) throws IOException {

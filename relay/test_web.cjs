@@ -1926,3 +1926,111 @@ test('a paired browser shows its reference and forgets it on local removal or ma
     assert.equal(storage.get('ifruit_device_ref'),'');
   }
 });
+
+function makeIfv1Packet(flags, codec, routeId, ptsUs, payload) {
+  const out = new Uint8Array(24 + payload.length);
+  out[0] = 73; out[1] = 70; out[2] = 86; out[3] = 49;
+  const view = new DataView(out.buffer);
+  view.setUint16(4, flags, true);
+  out[6] = codec;
+  view.setUint32(8, routeId, true);
+  view.setUint32(12, ptsUs >>> 0, true);
+  view.setUint32(16, Math.floor(ptsUs / 4294967296) >>> 0, true);
+  view.setUint32(20, payload.length, true);
+  out.set(payload, 24);
+  return out;
+}
+
+function byteStream(chunks) {
+  let i = 0;
+  return {
+    getReader() {
+      return {
+        async read() {
+          if (i >= chunks.length) return {done: true, value: undefined};
+          return {done: false, value: chunks[i++]};
+        }
+      };
+    }
+  };
+}
+
+test('web client does not opt into H.264 by default', async () => {
+  const p = page(null, {ReadableStream: class {}});
+  p.open();
+  await p.advance(0);
+  const streamReq = p.requests.find(r => r.url === '/stream');
+  assert.ok(streamReq, 'expected /stream request');
+  assert.equal(streamReq.options.headers['X-iFruit-Video'], undefined);
+});
+
+test('web client decodes split IFV1 H.264 frames via WebCodecs, closes VideoFrames, and falls back on error', async () => {
+  const decoded = [];
+  let closed = 0, configured = 0, triggerErr = null;
+  class MockChunk {
+    constructor(init) { Object.assign(this, init); }
+  }
+  class MockDecoder {
+    constructor(init) { this.output = init.output; this.error = init.error; }
+    configure(cfg) { configured++; this.cfg = cfg; }
+    decode(chunk) {
+      decoded.push(chunk);
+      this.output({displayWidth: 512, displayHeight: 1024, close() { closed++; }});
+      if (triggerErr) this.error(triggerErr);
+    }
+    close() {}
+  }
+
+  const pframe = makeIfv1Packet(2, 1, 7, 1000, new Uint8Array([0,0,0,1,0x41,1]));
+  const idr = makeIfv1Packet(3, 1, 7, 2000, new Uint8Array([0,0,0,1,0x65,2,3]));
+  const delta = makeIfv1Packet(2, 1, 7, 3000, new Uint8Array([0,0,0,1,0x41,4]));
+  const combined = new Uint8Array(pframe.length + idr.length + delta.length);
+  combined.set(pframe, 0);
+  combined.set(idr, pframe.length);
+  combined.set(delta, pframe.length + idr.length);
+  // Split across arbitrary header/payload boundaries.
+  const chunks = [combined.subarray(0, 7), combined.subarray(7, 31), combined.subarray(31)];
+
+  let streamCalls = 0;
+  const p = page(url => {
+    if (url === '/stream') {
+      streamCalls++;
+      if (streamCalls <= 2) {
+        return {
+          ok: true, status: 200,
+          headers: {get: k => k.toLowerCase() === 'x-ifruit-framing' ? 'ifv1' : 'avc-v1'},
+          body: byteStream(chunks)
+        };
+      }
+      return {ok: true, status: 200, headers: {get: () => 'jpeg-v1'}, body: byteStream([])};
+    }
+    return null;
+  }, {
+    ReadableStream: class {},
+    VideoDecoder: MockDecoder,
+    EncodedVideoChunk: MockChunk,
+    localStorage: {getItem: k => k === 'ifruit_avc' ? '1' : 'fixture', setItem() {}}
+  });
+
+  const flush = () => new Promise(r => setImmediate(r));
+  await flush();
+  assert.equal(p.requests.find(r => r.url === '/stream').options.headers['X-iFruit-Video'], 'avc-v1');
+  assert.equal(configured, 1);
+  // Initial P-frame before IDR must be skipped.
+  assert.equal(decoded.length, 2);
+  assert.equal(decoded[0].type, 'key');
+  assert.equal(decoded[0].timestamp, 2000);
+  assert.equal(decoded[1].type, 'delta');
+  assert.equal(closed, 2);
+
+  // Trigger a WebCodecs error and verify reconnect falls back to jpeg-v1 without X-iFruit-Video.
+  triggerErr = new Error('decoder boom');
+  await p.advance(400);
+  await flush();
+  const lastStream = p.requests.filter(r => r.url === '/stream').at(-1);
+  assert.ok(lastStream);
+  await p.advance(1000);
+  await flush();
+  const fallbackStream = p.requests.filter(r => r.url === '/stream').at(-1);
+  assert.equal(fallbackStream.options.headers['X-iFruit-Video'], undefined);
+});

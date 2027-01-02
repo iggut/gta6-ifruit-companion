@@ -33,17 +33,70 @@ final class HttpWire {
     // A pending QR applies only to its redemption thread. A cancelled or failed
     // proposal must never replace the current pairing, even for the same IP.
     private static final class Pin {
-        final String origin, digest;
-        Pin(String origin, String digest) { this.origin = origin; this.digest = digest; }
+        final String origin, digest, spki, usbOrigin;
+        Pin(String origin, String digest, String spki) {
+            this(origin, digest, spki, "");
+        }
+        Pin(String origin, String digest, String spki, String usbOrigin) {
+            this.origin = origin;
+            this.digest = digest;
+            this.spki = spki == null ? "" : spki;
+            this.usbOrigin = usbOrigin == null ? "" : usbOrigin;
+        }
+        boolean matches(String key) {
+            return key.equals(origin) || (!usbOrigin.isEmpty() && key.equals(usbOrigin));
+        }
     }
     private static final ThreadLocal<Pin> proposal = new ThreadLocal<>();
-    private static volatile Pin saved = new Pin("", "");
+    private static volatile Pin saved = new Pin("", "", "");
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> VERIFIED_SPKI =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
-    static void paired(String origin, String digest) { saved = new Pin(origin, digest); }
-    static void beginPair(String origin, String digest) { proposal.set(new Pin(origin, digest)); }
+    static void paired(String origin, String digest) { paired(origin, digest, ""); }
+    static synchronized void paired(String origin, String digest, String spki) {
+        // Config.host() is also read by background services during a USB session.
+        Pin current = saved;
+        String alias = !digest.isEmpty() && current.origin.equals(origin) && current.digest.equals(digest)
+                ? current.usbOrigin : "";
+        saved = new Pin(origin, digest, spki, alias);
+    }
+    static synchronized void setUsbAlias(String usbOrigin) {
+        Pin cur = saved;
+        saved = new Pin(cur.origin, cur.digest, cur.spki, usbOrigin);
+    }
+    static void beginPair(String origin, String digest) { beginPair(origin, digest, ""); }
+    static void beginPair(String origin, String digest, String spki) { proposal.set(new Pin(origin, digest, spki)); }
     static void endPair() { proposal.remove(); }
+    static void beginUsbProbe(String usbOrigin, String digest, String spki) {
+        proposal.set(new Pin(usbOrigin, digest, spki));
+    }
+    static void endUsbProbe() { proposal.remove(); }
+    static void beginRecovery(String origin, String newLeafDigest, String pinnedSpki) {
+        proposal.set(new Pin(origin, newLeafDigest, pinnedSpki));
+    }
+    static void endRecovery() { proposal.remove(); }
+    static String verifiedKeyForLeaf(String digest) {
+        return VERIFIED_SPKI.getOrDefault(digest, "");
+    }
+    static String lastVerifiedSpki(String origin) {
+        Pin pin = proposal.get();
+        if (pin == null) pin = saved;
+        return origin != null && pin.matches(origin) ? verifiedKeyForLeaf(pin.digest) : "";
+    }
 
-    private static SSLSocketFactory pinned(String host, String digest) throws IOException {
+    static String sha256Hex(byte[] data) throws java.security.NoSuchAlgorithmException {
+        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : bytes) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return hex.toString();
+    }
+
+    static String spkiDigest(X509Certificate leaf) throws java.security.NoSuchAlgorithmException {
+        byte[] encoded = leaf.getPublicKey().getEncoded();
+        return encoded == null ? "" : sha256Hex(encoded);
+    }
+
+    private static SSLSocketFactory pinned(String host, String digest, String spki) throws IOException {
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[]{new X509TrustManager() {
@@ -55,16 +108,28 @@ final class HttpWire {
                     if (chain == null || chain.length == 0) throw new CertificateException("Missing certificate");
                     X509Certificate leaf = chain[0];
                     leaf.checkValidity();
+                    String actualSpki;
                     try {
-                        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(leaf.getEncoded());
-                        StringBuilder hex = new StringBuilder();
-                        for (byte b : bytes) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
-                        if (!digest.equals(hex.toString())) throw new CertificateException("New pairing required");
+                        String actualLeaf = sha256Hex(leaf.getEncoded());
+                        if (!MessageDigest.isEqual(
+                                digest.getBytes(StandardCharsets.US_ASCII),
+                                actualLeaf.getBytes(StandardCharsets.US_ASCII))) {
+                            throw new CertificateException("New pairing required");
+                        }
+                        actualSpki = spkiDigest(leaf);
+                        if (!spki.isEmpty() && !MessageDigest.isEqual(
+                                spki.getBytes(StandardCharsets.US_ASCII),
+                                actualSpki.getBytes(StandardCharsets.US_ASCII))) {
+                            throw new CertificateException("Key mismatch");
+                        }
                     } catch (java.security.NoSuchAlgorithmException e) { throw new CertificateException(e); }
                     // Custom trust managers on Android can skip normal hostname checks.
                     if (leaf.getSubjectAlternativeNames() != null)
                         for (java.util.List<?> san : leaf.getSubjectAlternativeNames())
-                            if (Integer.valueOf(7).equals(san.get(0)) && host.equals(san.get(1))) return;
+                            if (Integer.valueOf(7).equals(san.get(0)) && host.equals(san.get(1))) {
+                                if (!actualSpki.isEmpty()) VERIFIED_SPKI.put(digest, actualSpki);
+                                return;
+                            }
                     throw new CertificateException("Unexpected relay address");
                 }
             }}, null);
@@ -85,7 +150,7 @@ final class HttpWire {
 
     static final class Endpoint {
         final String key, authority, path, poolKey;
-        private final String digest;
+        private final String digest, spki;
         private final String host;
         private final boolean tls;
         private final int port;
@@ -111,28 +176,42 @@ final class HttpWire {
             key = uri.getScheme() + "://" + authority;
             Pin pin = proposal.get();
             if (pin == null) pin = saved;
-            digest = tls && key.equals(pin.origin) ? pin.digest : "";
+            digest = tls && pin.matches(key) ? pin.digest : "";
+            spki = tls && pin.matches(key) ? pin.spki : "";
             poolKey = key + "#" + digest;
             path = (uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
                     + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
         }
 
         boolean pinned() { return tls && !digest.isEmpty(); }
+        boolean isLoopback() {
+            return host.startsWith("127.") && host.matches("127(\\.[0-9]{1,3}){3}")
+                    || "::1".equals(host) || "localhost".equalsIgnoreCase(host);
+        }
 
         Socket connect(Socket raw) throws IOException {
+            return connect(raw, 3000, 3500);
+        }
+
+        Socket probeConnect(Socket raw, int timeoutMs) throws IOException {
+            int clamped = Math.max(150, Math.min(timeoutMs, 2000));
+            return connect(raw, clamped, clamped);
+        }
+
+        private Socket connect(Socket raw, int connectMs, int readMs) throws IOException {
             raw.setTcpNoDelay(true);
             raw.setKeepAlive(true);
-            raw.setSoTimeout(3500);
+            raw.setSoTimeout(readMs);
             try {
-                raw.connect(new InetSocketAddress(host, port), 3000);
+                raw.connect(new InetSocketAddress(host, port), connectMs);
             } catch (SocketTimeoutException timeout) {
                 throw new ConnectTimeout(port);
             }
             if (!tls) return raw;
             SSLSocketFactory factory = digest.isEmpty() ? (SSLSocketFactory) SSLSocketFactory.getDefault()
-                    : HttpWire.pinned(host, digest);
+                    : HttpWire.pinned(host, digest, spki);
             SSLSocket socket = (SSLSocket) factory.createSocket(raw, host, port, true);
-            socket.setSoTimeout(3500);
+            socket.setSoTimeout(readMs);
             SSLParameters parameters = socket.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             socket.setSSLParameters(parameters);
@@ -141,10 +220,44 @@ final class HttpWire {
         }
     }
 
+    // Capture the verified pin in the endpoint so a share can use it without
+    // changing the viewer's global USB alias.
+    static Endpoint probeUsb(String usbUrl, String digest, String spki, String authHeader) {
+        if (usbUrl == null || digest == null || digest.isEmpty()) return null;
+        beginUsbProbe(usbUrl, digest, spki);
+        try {
+            Endpoint candidate = new Endpoint(usbUrl);
+            if (!candidate.pinned() || !candidate.isLoopback()) return null;
+            return probeStatus(usbUrl, authHeader, 400) ? candidate : null;
+        } catch (IOException invalid) {
+            return null;
+        } finally {
+            endUsbProbe();
+        }
+    }
+
+    static boolean probeStatus(String baseUrl, String authHeader, int timeoutMs) {
+        try (Socket raw = new Socket()) {
+            Endpoint ep = new Endpoint(baseUrl + "/api/status");
+            if (!ep.pinned()) return false;
+            Socket conn = ep.probeConnect(raw, timeoutMs);
+            String req = "GET " + ep.path + " HTTP/1.1\r\n"
+                    + "Host: " + ep.authority + "\r\n"
+                    + (authHeader == null ? "" : "Authorization: " + authHeader + "\r\n")
+                    + "Connection: close\r\n\r\n";
+            conn.getOutputStream().write(req.getBytes(StandardCharsets.US_ASCII));
+            conn.getOutputStream().flush();
+            Response resp = readResponse(conn.getInputStream());
+            return resp.code == 200;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     static final class Response {
         final int code;
         boolean closeAfter, avc, requestSync;
-        String datagram, cameraPacing, cameraPack, copyResume;
+        String datagram, cameraPacing, cameraPack, copyResume, framing, videoMode;
         int copySeconds;
         private int length = -1;
         private boolean chunked;
@@ -205,6 +318,10 @@ final class HttpWire {
             } else if ("x-ifruit-camera-pacing".equals(name)) {
                 // An unknown or repeated advisory cannot invalidate the video stream.
                 response.cameraPacing = response.cameraPacing == null ? value : "";
+            } else if ("x-ifruit-framing".equals(name)) {
+                response.framing = value;
+            } else if ("x-ifruit-video".equals(name)) {
+                response.videoMode = value;
             } else if ("x-ifruit-avc".equals(name)) {
                 response.avc = "1".equals(value);
             } else if ("x-ifruit-datagram".equals(name)) {

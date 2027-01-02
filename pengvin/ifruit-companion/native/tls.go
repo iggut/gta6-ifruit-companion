@@ -7,9 +7,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -107,6 +109,82 @@ func certHasIPsAndValidity(cert *x509.Certificate, requiredIPs []netip.Addr, min
 	return true
 }
 
+const maxCertIPSANs = 16
+
+func certSPKIFingerprint(cert *x509.Certificate) string {
+	if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
+func tlsCertFingerprints(cfg *tls.Config) (leafFP, spkiFP string) {
+	if cfg == nil || len(cfg.Certificates) == 0 || len(cfg.Certificates[0].Certificate) == 0 {
+		return "", ""
+	}
+	raw := cfg.Certificates[0].Certificate[0]
+	leafSum := sha256.Sum256(raw)
+	leafFP = hex.EncodeToString(leafSum[:])
+	if cert, err := x509.ParseCertificate(raw); err == nil {
+		spkiFP = certSPKIFingerprint(cert)
+	}
+	return leafFP, spkiFP
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".ifruit-tls-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func loadOrCreateECKey(keyPath string) (*ecdsa.PrivateKey, []byte, bool, error) {
+	if data, err := os.ReadFile(keyPath); err == nil {
+		if block, _ := pem.Decode(data); block != nil {
+			if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil && key.Curve == elliptic.P256() {
+				return key, data, false, nil
+			}
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var keyPEM bytes.Buffer
+	if err := pem.Encode(&keyPEM, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}); err != nil {
+		return nil, nil, false, err
+	}
+	return key, keyPEM.Bytes(), true, nil
+}
+
 func ensureSelfSignedTLS(dir string, ips []string) (*tls.Config, error) {
 	certPath := filepath.Join(dir, "ifruit_cert.pem")
 	keyPath := filepath.Join(dir, "ifruit_key.pem")
@@ -129,7 +207,8 @@ func ensureSelfSignedTLS(dir string, ips []string) (*tls.Config, error) {
 		addIP(s)
 	}
 
-	if cert, err := parseLeafCert(certPath); err == nil && certHasIPsAndValidity(cert, reqIPs, 30*24*time.Hour) {
+	existingCert, existingErr := parseLeafCert(certPath)
+	if existingErr == nil && certHasIPsAndValidity(existingCert, reqIPs, 30*24*time.Hour) {
 		if pair, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
 			return &tls.Config{
 				Certificates: []tls.Certificate{pair},
@@ -141,17 +220,41 @@ func ensureSelfSignedTLS(dir string, ips []string) (*tls.Config, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// Preserve existing P-256 key so derived Android credentials and SPKI pins
+	// stay stable across DHCP IP changes.
+	key, keyPEMBytes, keyCreated, err := loadOrCreateECKey(keyPath)
 	if err != nil {
 		return nil, err
+	}
+	// Carry forward previously valid private IPv4 SANs (capped) so switching
+	// back to an earlier LAN lease reuses the exact same leaf certificate.
+	sanIPs := append([]netip.Addr(nil), reqIPs...)
+	if !keyCreated && existingCert != nil {
+		for _, ip := range existingCert.IPAddresses {
+			if len(sanIPs) >= maxCertIPSANs {
+				break
+			}
+			addr, ok := netip.AddrFromSlice(ip)
+			if !ok {
+				continue
+			}
+			addr = addr.Unmap()
+			if !addr.Is4() || (!addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !tailnet.Contains(addr)) {
+				continue
+			}
+			if !reqSet[addr] {
+				reqSet[addr] = true
+				sanIPs = append(sanIPs, addr)
+			}
+		}
 	}
 	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serial, err := rand.Int(rand.Reader, serialLimit)
 	if err != nil {
 		return nil, err
 	}
-	ipList := make([]net.IP, 0, len(reqIPs))
-	for _, a := range reqIPs {
+	ipList := make([]net.IP, 0, len(sanIPs))
+	for _, a := range sanIPs {
 		ipList = append(ipList, a.AsSlice())
 	}
 	now := time.Now()
@@ -172,24 +275,19 @@ func ensureSelfSignedTLS(dir string, ips []string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return nil, err
-	}
-	var certPEM, keyPEM bytes.Buffer
+	var certPEM bytes.Buffer
 	if err := pem.Encode(&certPEM, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
 		return nil, err
 	}
-	if err := pem.Encode(&keyPEM, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}); err != nil {
+	if keyCreated {
+		if err := writeFileAtomic(keyPath, keyPEMBytes, 0600); err != nil {
+			return nil, err
+		}
+	}
+	if err := writeFileAtomic(certPath, certPEM.Bytes(), 0644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(certPath, certPEM.Bytes(), 0644); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(keyPath, keyPEM.Bytes(), 0600); err != nil {
-		return nil, err
-	}
-	pair, err := tls.X509KeyPair(certPEM.Bytes(), keyPEM.Bytes())
+	pair, err := tls.X509KeyPair(certPEM.Bytes(), keyPEMBytes)
 	if err != nil {
 		return nil, err
 	}

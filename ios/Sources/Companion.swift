@@ -44,8 +44,14 @@ import UIKit
             if !storyCallEnabled { stopStoryCall() }
         }
     }
-    @Published var storyCallSpeakerDefault = UserDefaults.standard.object(forKey:"storyCallSpeakerDefault") as? Bool ?? false {
+    @Published var storyCallSpeakerDefault = UserDefaults.standard.object(forKey:"storyCallSpeakerDefault") as? Bool ?? true {
         didSet { UserDefaults.standard.set(storyCallSpeakerDefault, forKey:"storyCallSpeakerDefault") }
+    }
+    @Published var lockScreenAlertsEnabled = UserDefaults.standard.object(forKey:"lockScreenAlertsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(lockScreenAlertsEnabled, forKey:"lockScreenAlertsEnabled")
+            if !lockScreenAlertsEnabled { liveActivity.endAll() }
+        }
     }
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"phoneSounds") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEnabled,forKey:"phoneSounds"); if !soundEnabled { phoneAudio.stop() } }
@@ -53,6 +59,16 @@ import UIKit
     @Published var vibrationEnabled = UserDefaults.standard.object(forKey:"phoneVibration") as? Bool ?? true {
         didSet { UserDefaults.standard.set(vibrationEnabled,forKey:"phoneVibration") }
     }
+    @Published var liveActivityEnabled = UserDefaults.standard.object(forKey:"liveActivityEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveActivityEnabled, forKey:"liveActivityEnabled")
+            if !liveActivityEnabled { liveActivity.endAll() }
+        }
+    }
+    private let liveActivity = LiveActivityManager()
+    private var liveOfferKey = ""
+    private var liveOfferStartedMs: Int64 = 0
+    private var liveDrivePeakMeters = 0
     private var lifecycle = CompanionLifecycle()
     private var foreground: Bool { lifecycle.foreground }
     private var tracker = CallTracker()
@@ -75,6 +91,8 @@ import UIKit
     private var video: VideoStream?
     private var poll: Task<Void,Never>?
     private var connectionID = UUID()
+    private var lastLanRecovery: TimeInterval = 0
+    private var consecutivePollFailures = 0
     private var lastStatus: TimeInterval=0
     private var lastNotice = 0
     private var gestureRoute: UInt32?
@@ -132,12 +150,23 @@ import UIKit
         guard foreground, let p = pairing else { return }
         lifecycle.requestConnection()
         suspendTransport()
-        let a=API(p);api=a;connected=true;message="Connecting…"
-        let id=connectionID
+        let id = connectionID
+        let selectedID = saved.selected
+        let a = API(p) { [weak self] spki in
+            Task { @MainActor in
+                guard let self, self.connectionID == id, let selectedID, self.saved.selected == selectedID else { return }
+                if self.saved.entries.first(where: { $0.id == selectedID })?.pairing.spkiFingerprint != spki {
+                    self.saved.recordSPKI(selectedID, spki: spki)
+                    try? self.vault.save(self.saved)
+                }
+            }
+        }
+        api=a;connected=true;message="Connecting…";consecutivePollFailures=0
         poll=Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     let s=try await a.status();guard let self,self.connectionID==id else{return}
+                    self.consecutivePollFailures = 0
                     let now=ProcessInfo.processInfo.systemUptime
                     if !self.socketReady { self.applyStatus(s, call:nil, fromSocket:false) }
                     else if now-self.lastStatus > 1 {
@@ -152,7 +181,37 @@ import UIKit
                     self.disconnect()
                     self.message = "Pairing rejected. Get a fresh code on the PC."
                     return
-                } catch { guard let self,self.connectionID==id else{return};self.status=nil;self.stopVideo();self.closeSocket();self.message="Connection lost. Retrying…" }
+                } catch {
+                    guard let self,self.connectionID==id else{return}
+                    self.consecutivePollFailures += 1
+                    self.status=nil;self.stopVideo();self.closeSocket();self.message="Connection lost. Retrying…"
+                    if self.consecutivePollFailures >= 2,
+                       let activeID = self.saved.selected,
+                       LanDiscovery.isLanAutoDiscoverable(p.base),
+                       ProcessInfo.processInfo.systemUptime - self.lastLanRecovery >= 8 {
+                        self.lastLanRecovery = ProcessInfo.processInfo.systemUptime
+                        let candidates = await LanBrowser.discoverOnce()
+                        guard self.connectionID == id, !Task.isCancelled else { return }
+                        if let candidate = self.saved.recoveryCandidate(for: activeID, among: candidates),
+                           let certificate = candidate.certificate,
+                           (try? await API(candidate).status()) != nil,
+                           self.connectionID == id, self.saved.selected == activeID {
+                            var next = self.saved
+                            do {
+                                try next.updateRecoveredHost(
+                                    activeID, newBase: candidate.base, newCertificate: certificate,
+                                    spki: candidate.spkiFingerprint ?? "", hostID: candidate.hostID ?? ""
+                                )
+                                try self.vault.save(next)
+                                self.saved = next
+                                self.connect()
+                                return
+                            } catch {
+                                self.message = "Could not save the new PC address. Retrying…"
+                            }
+                        }
+                    }
+                }
                 try? await Task.sleep(nanoseconds:500_000_000)
             }
         }
@@ -186,6 +245,96 @@ import UIKit
         } else if socketReady, foreground, video==nil, let p=pairing {
             openVideo(p,id:connectionID)
         }
+        publishLiveActivity()
+    }
+    private func publishLiveActivity() {
+        guard lockScreenAlertsEnabled && liveActivityEnabled else {
+            liveActivity.endAll()
+            return
+        }
+        let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+        let callIn: LiveCallInput?
+        if let sc = storyCall {
+            callIn = LiveCallInput(
+                active: true,
+                caller: sc.name,
+                phase: sc.phase == .connected ? "connected" : "ringing",
+                canAnswer: sc.can_answer == true,
+                canDecline: sc.can_decline == true,
+                canHangup: sc.can_hangup == true
+            )
+        } else if let pc = phoneCall {
+            callIn = LiveCallInput(
+                active: true,
+                caller: pc.name,
+                phase: pc.phase == .connected ? "connected" : "ringing",
+                canAnswer: pc.phase == .ringing,
+                canDecline: pc.phase == .ringing,
+                canHangup: pc.phase == .connected
+            )
+        } else {
+            callIn = nil
+        }
+        let offerIn: LiveOfferInput?
+        if let off = status?.phone_offer, let rem = off.remaining_ms, rem.isFinite, rem > 0 {
+            let appName = (off.app ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dealName = (off.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title: String
+            if appName.isEmpty { title = dealName }
+            else if dealName.isEmpty { title = appName }
+            else { title = "\(appName): \(dealName)" }
+            let key = "\(off.id ?? 0):\(title)"
+            if key != liveOfferKey {
+                liveOfferKey = key
+                liveOfferStartedMs = nowMs
+            }
+            offerIn = LiveOfferInput(
+                active: true,
+                title: title,
+                startedAtMs: liveOfferStartedMs,
+                expiresAtMs: nowMs + Int64(rem)
+            )
+        } else {
+            liveOfferKey = ""
+            liveOfferStartedMs = 0
+            offerIn = nil
+        }
+        let driveIn: LiveDriveInput?
+        if let dr = status?.drive, dr.vehicle == true, (dr.remaining_ms.map { $0 > 0 } ?? true) {
+            let rawDist: Double?
+            if let r = dr.road_m, r.isFinite, r >= 5, r < 100_000 { rawDist = r }
+            else if let d = dr.distance, d.isFinite, d >= 0, d < 100_000 { rawDist = d }
+            else { rawDist = nil }
+            if let dist = rawDist {
+                let etaMeters = Int(dist.rounded())
+                if etaMeters > liveDrivePeakMeters { liveDrivePeakMeters = etaMeters }
+                let turnText: String
+                switch (dr.turn ?? "").lowercased() {
+                case "left": turnText = "Turn left"
+                case "right": turnText = "Turn right"
+                case "keep_left": turnText = "Keep left"
+                case "keep_right": turnText = "Keep right"
+                case "u_turn": turnText = "U-turn"
+                default: turnText = (dr.turn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                driveIn = LiveDriveInput(
+                    active: true,
+                    maneuver: turnText,
+                    etaMeters: etaMeters,
+                    totalMeters: liveDrivePeakMeters,
+                    etaSeconds: -1
+                )
+            } else {
+                liveDrivePeakMeters = 0
+                driveIn = nil
+            }
+        } else {
+            liveDrivePeakMeters = 0
+            driveIn = nil
+        }
+        let state = LiveActivityReducer.reduce(call: callIn, offer: offerIn, drive: driveIn, nowMs: nowMs)
+        let pcName = saved.entries.first(where: { $0.id == saved.selected })?.name ?? "iFruit PC"
+        liveActivity.update(state: state, pcName: pcName, nowMs: nowMs)
     }
     private func stopVideo() {
         cancelContact(); videoID=UUID(); video?.stop();video=nil;frame=nil
@@ -343,6 +492,10 @@ import UIKit
         message = "Disconnected"
         notice = nil
         lastNotice = 0
+        liveOfferKey = ""
+        liveOfferStartedMs = 0
+        liveDrivePeakMeters = 0
+        liveActivity.endAll()
     }
     func editPC(_ id: UUID, name: String?) {
         guard loaded, !busy, saved.entries.contains(where: { $0.id == id }) else { return }
@@ -507,14 +660,22 @@ import UIKit
               call.matches(expected), let command = call.command(action) else { return }
         storyError = nil
         if action == .answer {
-            prepareStoryAudio(for: call)
+            prepareStoryAudio(for: call, speaker: storyCallSpeakerDefault)
         } else {
             storyRequest = StoryCallRequest(.end, call: call, now: now)
             sendStoryCallJSON(command, scopedTo: call)
         }
     }
 
-    private func prepareStoryAudio(for requested: StoryCall) {
+    func answerStoryCall(for expected: StoryCall, speaker: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !storyPending, storyReady, now < storyExpires, let call = storyCall,
+              call.matches(expected), call.command(.answer) != nil else { return }
+        storyError = nil
+        prepareStoryAudio(for: call, speaker: speaker)
+    }
+
+    private func prepareStoryAudio(for requested: StoryCall, speaker: Bool? = nil) {
         phoneAudio.stop()
         storyRequest = StoryCallRequest(.audio, call: requested, now: ProcessInfo.processInfo.systemUptime)
         let token = UUID()
@@ -539,7 +700,7 @@ import UIKit
             }
         }
         storyPlayer = player
-        player.start(speaker: storyCallSpeakerDefault)
+        player.start(speaker: speaker ?? storyCallSpeakerDefault)
     }
 
     private func updateStoryOutput(_ output: StoryCallAudioPlayer.Output) {

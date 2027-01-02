@@ -205,6 +205,60 @@ public final class TransportTest {
     }
 
     // A pin mismatch fails even when the platform would trust the certificate.
+    private static void usbLoopbackPin() throws Exception {
+        java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
+        try (InputStream file = new java.io.FileInputStream(System.getProperty("javax.net.ssl.keyStore"))) {
+            keys.load(file, System.getProperty("javax.net.ssl.keyStorePassword").toCharArray());
+        }
+        java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) keys.getCertificate("test");
+        String pin = HttpWire.sha256Hex(cert.getEncoded());
+        String spki = HttpWire.spkiDigest(cert);
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 2, InetAddress.getByName("127.0.0.2"))) {
+            server.setSoTimeout(4000);
+            FutureTask<Void> peer = new FutureTask<>(() -> {
+                try (Socket wrong = server.accept()) {
+                    try { readRequest(wrong); } catch (IOException expected) {}
+                }
+                for (int i = 0; i < 2; i++) {
+                    try (Socket right = server.accept()) {
+                        readRequest(right);
+                        right.getOutputStream().write(OK.getBytes(US_ASCII));
+                    }
+                }
+                return null;
+            });
+            new Thread(peer).start();
+            String usbUrl = "https://127.0.0.2:" + server.getLocalPort();
+            // Mismatched pin on aliased endpoint must fail.
+            HttpWire.beginUsbProbe(usbUrl, "0".repeat(64), spki);
+            try {
+                assert !HttpWire.probeStatus(usbUrl, "Bearer token:pin", 1000) : "mismatched USB cert accepted";
+            } finally {
+                HttpWire.endUsbProbe();
+            }
+            // Matching pin aliased from LAN origin must succeed.
+            HttpWire.paired("https://192.168.2.37:53317", pin, spki);
+            HttpWire.setUsbAlias(usbUrl);
+            try {
+                // Reading Config.host() in the handset service re-publishes the LAN pin.
+                HttpWire.paired("https://192.168.2.37:53317", pin, spki);
+                assert new HttpWire.Endpoint(usbUrl).pinned() : "config refresh lost the USB pin";
+                assert HttpWire.probeStatus(usbUrl, "Bearer token:pin", 1000) : "matching USB alias rejected";
+                assert HttpWire.probeUsb(usbUrl, "", "", "Bearer token:pin") == null;
+                HttpWire.Endpoint share = HttpWire.probeUsb(usbUrl, pin, spki, "Bearer token:pin");
+                assert share != null && share.pinned() : "matching USB share rejected";
+                HttpWire.paired("https://192.168.2.37:53317", "0".repeat(64), "");
+                assert !new HttpWire.Endpoint(usbUrl).pinned() : "alias carried over to a different PC";
+                assert HttpWire.lastVerifiedSpki(usbUrl).isEmpty();
+                assert share.pinned() : "independent share lost its pin";
+            } finally {
+                HttpWire.paired("", "");
+            }
+            peer.get(4, TimeUnit.SECONDS);
+        }
+    }
+
     private static void pinnedTls() throws Exception {
         java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
         try (InputStream file = new java.io.FileInputStream(System.getProperty("javax.net.ssl.keyStore"))) {
@@ -241,6 +295,45 @@ public final class TransportTest {
                 HttpWire.endPair();
             }
             assert new CompanionClient(host, "token", "", false).input("A", 55).equals("{}");
+            task.get(4, TimeUnit.SECONDS);
+        } finally {
+            HttpWire.paired("", "");
+            CompanionClient.closeAll();
+        }
+        // Verify SPKI recovery pinning on a real TLS socket.
+        java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) keys.getCertificate("test");
+        String spki = HttpWire.spkiDigest(cert);
+        try (ServerSocket server = SSLServerSocketFactory.getDefault().createServerSocket(
+                0, 2, InetAddress.getByName("127.0.0.2"))) {
+            server.setSoTimeout(4000);
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try (Socket wrongSpki = server.accept()) {
+                    try { request(wrongSpki); throw new AssertionError("wrong SPKI accepted"); }
+                    catch (IOException expected) {}
+                }
+                try (Socket rightSpki = server.accept()) {
+                    request(rightSpki);
+                    rightSpki.getOutputStream().write(OK.getBytes(US_ASCII));
+                }
+                return null;
+            });
+            new Thread(task).start();
+            String host = "https://127.0.0.2:" + server.getLocalPort();
+            HttpWire.beginRecovery(host, pin.toString(), "f".repeat(64));
+            try {
+                new CompanionClient(host, "token", "", false).input("A", 55);
+                throw new AssertionError("mismatched SPKI accepted");
+            } catch (SSLHandshakeException expected) {
+            } finally {
+                HttpWire.endRecovery();
+            }
+            HttpWire.beginRecovery(host, pin.toString(), spki);
+            try {
+                assert new CompanionClient(host, "token", "", false).input("A", 55).equals("{}");
+                assert spki.equals(HttpWire.lastVerifiedSpki(host));
+            } finally {
+                HttpWire.endRecovery();
+            }
             task.get(4, TimeUnit.SECONDS);
         } finally {
             HttpWire.paired("", "");
@@ -1394,6 +1487,35 @@ public final class TransportTest {
         }
     }
 
+    private static void failedWebSocketHandshake() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(2000);
+            CountDownLatch failures = new CountDownLatch(2);
+            WsClient ws = new WsClient("http://127.0.0.1:" + server.getLocalPort(), "tok", "1234",
+                    new WsClient.Listener() {
+                        public void onStatus(WsClient owner, CompanionClient.Status status) {}
+                        public void onState(WsClient owner, boolean open) {
+                            throw new AssertionError("failed upgrade announced as a state transition");
+                        }
+                        public void onConnectFailed(WsClient owner) { failures.countDown(); }
+                    });
+            Thread thread = new Thread(ws);
+            thread.start();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket peer = server.accept()) {
+                        readRequest(peer);
+                        peer.getOutputStream().write("HTTP/1.1 503 Unavailable\r\n\r\n".getBytes(US_ASCII));
+                    }
+                }
+                assert failures.await(1, TimeUnit.SECONDS) : "handset recovery never saw failed upgrades";
+            } finally {
+                ws.stop();
+                thread.join(1000);
+            }
+        }
+    }
+
     private static void upgrade(Socket peer) throws Exception {
         Map<String, String> h = new HashMap<>();
         readRequest(peer, h);
@@ -2121,6 +2243,17 @@ public final class TransportTest {
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: -1\r\n\r\n")));
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: 8oops\r\n\r\n")));
         reject(() -> MjpegStream.readPartContentLength(bytes("--frame\r\nContent-Length: 9999999\r\n\r\n")));
+        // IFV1 response header parsing
+        HttpWire.Response ifv1Resp = HttpWire.readResponse(bytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                        + "X-iFruit-Framing: ifv1\r\nX-iFruit-Video: avc-v1\r\n\r\n"));
+        assert "ifv1".equals(ifv1Resp.framing) : "missing x-ifruit-framing";
+        assert "avc-v1".equals(ifv1Resp.videoMode) : "missing x-ifruit-video";
+        // USB loopback alias keeps strict pinned TLS verification on 127.0.0.1.
+        assert new HttpWire.Endpoint("https://127.0.0.1:53317/api/status").isLoopback();
+        assert !new HttpWire.Endpoint("https://192.168.2.37:53317/api/status").isLoopback();
+        failedWebSocketHandshake();
+        usbLoopbackPin();
         System.out.println("Transport tests passed");
     }
 }

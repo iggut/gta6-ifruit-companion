@@ -27,13 +27,13 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** An immersive viewer. Only the active session may publish frames or receive touches. */
 public final class MainActivity extends Activity implements MjpegStream.Listener, TouchController.Callbacks {
@@ -61,7 +63,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhoneScreen screen;
     private TouchOverlayView overlay;
     private View standby, handle, controls, sheet, captureToast;
-    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810;
+    private static final int SHARE_NOTIFICATIONS = 809, SHARE_DISPLAY = 810, SCAN_QR = 911, CAMERA_PERMISSION = 912, VOICE_PERMISSION = 913;
+    private static final int ONBOARD_NOTIF = 921, ONBOARD_FULLSCREEN = 922, ONBOARD_PROMOTED = 923, ONBOARD_CAMERA = 924;
+    private java.util.ArrayDeque<PermissionOnboarding.Step> onboardingQueue;
+    private int onboardingTotal, onboardingIndex;
+    private AlertDialog onboardingDialog;
+    private AlertDialog pairSaveDialog;
+    private boolean fromQrScan;
     private boolean requestingShare;
     private View sharePanel;
     private Wallpaper standbyWallpaper;
@@ -75,11 +83,19 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private PhonePreview preview;
     private PhoneAudio audio;
     private boolean standbyCapable;
-    private CheckBox followGame;
+    private Switch followGame;
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, phoneWeaponChk, legacy;
+    private Switch natural, haptics, audioHaptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
+    private Button liveChipPermBtn;
+    private boolean pendingOpenGps;
+    private volatile boolean usingUsb;
+    private volatile boolean skipUsbOnce;
+    private android.widget.LinearLayout nearbyPcsBox, nearbyPcsList;
+    private final NsdDiscovery nsdDiscovery = new NsdDiscovery();
+    private final LanReconnect lanReconnect = new LanReconnect();
+    private int consecutivePollFailures;
     private android.widget.LinearLayout storyCallBar;
     private android.widget.TextView storyCallBarText;
     private android.widget.Button storyCallBarA, storyCallBarB, storyCallBarC;
@@ -128,7 +144,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private CameraBar cameraBar;
     private final VolumeShutter volumeKeys = new VolumeShutter();
     private Spinner cameraPacing;
-    private CheckBox volumeShutter, volumeRecord, sourceCopy, longCopy;
+    private Switch volumeShutter, volumeRecord, sourceCopy, longCopy;
     private boolean notifiedCopyLimit, notifiedWindow;
     private boolean copying, notifiedRetry;
     private TextView copyStatus;
@@ -185,7 +201,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     };
     private CameraTools cameraTools;
     private long lastSensor;
-    private CheckBox handset, dashboard, gpsTeleport, smooth;
+    private Switch handset, dashboard, gpsTeleport, cockpitSplitChk, voiceCommandsChk, smooth;
+    private VoiceCommandController voiceCommands;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
     private final Object gyroLock = new Object();
@@ -271,7 +288,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         findViewById(R.id.shareHome).setOnClickListener(v -> moveTaskToBack(true));
         audio = new PhoneAudio(getWindow().getDecorView(), () ->
                 hapticsEnabled && liveScreen() && !editing && !sleeping && !cameraMode
-                        && screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK));
+                        && HapticPlayer.feedback(screen, HapticFeedbackConstants.CLOCK_TICK));
         standbyWallpaper = findViewById(R.id.standbyWallpaper);
         captureToast = findViewById(R.id.captureToast);
         Bitmap cachedWall = GalleryOverlay.loadCachedWallpaper(this);
@@ -284,6 +301,44 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 findViewById(R.id.standbyGps), screen, standby, promptSender);
         notices = new StandbyNotices(standby, audio, promptSender, noticeState, gpsOverlay, origin -> {
             if (sleeping && !editing && hasWindowFocus() && !galleryOverlay.isOpen()) beginViewing(origin);
+        });
+        voiceCommands = new VoiceCommandController(this, new VoiceCommandController.Listener() {
+            @Override public void onListeningChanged(boolean listening) {
+                if (gpsOverlay != null) gpsOverlay.setVoiceListening(listening);
+                if (listening) feedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+            @Override public Consumer<VoiceCommand.Result> captureCommandTarget() {
+                StoryCallController.Snapshot story = StoryCallController.get().snapshot();
+                boolean hasStory = Config.storyCallPhoneEnabled(MainActivity.this)
+                        && story.call != null && story.matches(story.ticket);
+                Predicate<VoiceCommand.Kind> prompt =
+                        hasStory ? kind -> false : notices.captureVoiceCall();
+                return command -> {
+                    if (!voiceContextEligible()) return;
+                    String msg = dispatchVoiceCommand(command, hasStory ? story : null, prompt);
+                    feedback(command.kind == VoiceCommand.Kind.UNKNOWN
+                            ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.CONTEXT_CLICK);
+                    gpsOverlay.setVoiceStatus(msg);
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                };
+            }
+            @Override public void onFeedback(String message) {
+                if (gpsOverlay != null) gpsOverlay.setVoiceStatus(message);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onPermissionRequired() {
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, VOICE_PERMISSION);
+            }
+        });
+        gpsOverlay.setCockpitCallbacks(
+                () -> { if (voiceContextEligible()) voiceCommands.toggle(); },
+                () -> voiceCommands.stop(),
+                action -> { if (notices != null) notices.triggerPromptAction(action); },
+                () -> renderStoryCallBar(StoryCallController.get().snapshot()));
+        notices.setOnPromptChanged(() -> {
+            if (gpsOverlay != null) {
+                gpsOverlay.updateAlerts(StoryCallController.get().snapshot(), notices.activePrompt());
+            }
         });
         centre = new ControlCentre(this, standby, notices, prefs,
                 () -> resumed && !editing && standby.isShown() && !notices.prompting()
@@ -311,6 +366,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         gestureHint = findViewById(R.id.gestureHint);
         natural = findViewById(R.id.chkNaturalScroll);
         haptics = findViewById(R.id.chkHaptics);
+        audioHaptics = findViewById(R.id.chkAudioHaptics);
+        haptics.setOnCheckedChangeListener((view, enabled) -> audioHaptics.setEnabled(enabled));
         sounds = findViewById(R.id.chkSounds);
         storyCallPhone = findViewById(R.id.chkStoryCallPhone);
         storyCallSpeaker = findViewById(R.id.chkStoryCallSpeaker);
@@ -321,6 +378,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         followGame = findViewById(R.id.chkFollow);
         dashboard = findViewById(R.id.chkDashboard);
         gpsTeleport = findViewById(R.id.chkGpsTeleport);
+        cockpitSplitChk = findViewById(R.id.chkCockpitSplit);
+        voiceCommandsChk = findViewById(R.id.chkVoiceCommands);
         handset = findViewById(R.id.chkHandset);
         handset.setOnCheckedChangeListener((button, checked) -> callAccess());
         findViewById(R.id.btnCallScreen).setOnClickListener(v -> {
@@ -342,16 +401,29 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         longCopy = findViewById(R.id.chkLongCopy);
         sourceCopy.setOnCheckedChangeListener((button, enabled) ->
                 longCopy.setVisibility(enabled ? View.VISIBLE : View.GONE));
+        lanDiscoveryChk = findViewById(R.id.chkLanDiscovery);
+        usbTransportChk = findViewById(R.id.chkUsbTransport);
+        forwardAvcChk = findViewById(R.id.chkForwardAvc);
+        liveUpdatesChk = findViewById(R.id.chkLiveUpdates);
+        liveChipPermBtn = findViewById(R.id.btnLiveChipPerm);
+        liveUpdatesChk.setOnCheckedChangeListener((btn, checked) -> updateLiveChipButton(checked));
+        liveChipPermBtn.setOnClickListener(v -> {
+            try {
+                startActivity(LiveUpdatePublisher.promotionSettingsIntent(this));
+            } catch (RuntimeException ignored) {}
+        });
+        nearbyPcsBox = findViewById(R.id.nearbyPcsBox);
+        nearbyPcsList = findViewById(R.id.nearbyPcsList);
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
         connect = findViewById(R.id.connectBtn);
         density = getResources().getDisplayMetrics().density;
-        viewOnlyLabel = new TextView(this);
+        viewOnlyLabel = new TextView(this, null, 0, R.style.Label);
         viewOnlyLabel.setText("View only");
+        viewOnlyLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         viewOnlyLabel.setTextSize(12);
-        viewOnlyLabel.setTextColor(0xFFFFFFFF);
-        viewOnlyLabel.setBackgroundResource(R.drawable.sheet);
-        int pad = Math.round(10 * density);
-        viewOnlyLabel.setPadding(pad, pad / 5, pad, pad / 5);
+        viewOnlyLabel.setBackgroundResource(R.drawable.standby_glass);
+        int hPad = Math.round(12 * density), vPad = Math.round(4 * density);
+        viewOnlyLabel.setPadding(hPad, vPad, hPad, vPad);
         viewOnlyLabel.setVisibility(View.GONE);
         viewOnlyLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ((FrameLayout) handle).addView(viewOnlyLabel, new FrameLayout.LayoutParams(
@@ -372,7 +444,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (notices.hasCall()) return;
             if (session != null && session.useGamePhone(now())) return;
             if (sleeping || (session != null && now() - openedAt > 3500)) {
-                feedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                HapticPlayer.get(this).play(HapticPattern.Cue.UNLOCK_DETENT);
                 if (session != null) endSession(false);
                 beginViewing();
             }
@@ -391,6 +463,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             hideToast();
             send("B");
         });
+        findViewById(R.id.btnPermissions).setOnClickListener(v -> startPermissionOnboarding(true));
         findViewById(R.id.btnResetWallpaper).setOnClickListener(v -> {
             GalleryOverlay.clearCachedWallpaper(this);
             if (standbyWallpaper != null) standbyWallpaper.setPhoto(null);
@@ -475,6 +548,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             public void afterTextChanged(android.text.Editable s) { updatePairAction(); }
         });
         connect.setOnClickListener(v -> pair());
+        findViewById(R.id.scanQrBtn).setOnClickListener(v -> startQrScan());
         findViewById(R.id.manualSetup).setOnClickListener(v -> showSetup());
         pin.setOnEditorActionListener((v, action, ev) -> {
             if (connect.isEnabled()) pair();
@@ -532,7 +606,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             return;
         }
         Object retained = getLastNonConfigurationInstance();
-        if (retained instanceof Config.Parsed) showProposal((Config.Parsed) retained);
+        if (retained instanceof Config.Parsed) {
+            Config.Parsed draft = (Config.Parsed) retained;
+            showProposal(draft);
+            fromQrScan = draft.fromQrScan;
+        }
         else if (saved == null) {
             Intent launch = getIntent();
             applyExtras(launch);
@@ -568,6 +646,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         draft.cert = pairingCert;
         draft.token = token.getText().toString();
         draft.pin = pin.getText().toString();
+        draft.fromQrScan = fromQrScan;
         return draft;
     }
 
@@ -576,11 +655,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         touch.setDensity(density);
         notices.resize();
         int width = getResources().getDisplayMetrics().widthPixels;
-        for (View panel : new View[]{sheet, findViewById(R.id.form)}) {
-            ViewGroup.LayoutParams params = panel.getLayoutParams();
-            params.width = width > 550*density ? (int)(520*density) : ViewGroup.LayoutParams.MATCH_PARENT;
-            panel.setLayoutParams(params);
-        }
+        int phonePanelWidth = width > 550 * density
+                ? (int) (520 * density) : ViewGroup.LayoutParams.MATCH_PARENT;
+        ViewGroup.LayoutParams sheetParams = sheet.getLayoutParams();
+        sheetParams.width = phonePanelWidth;
+        sheet.setLayoutParams(sheetParams);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -588,6 +667,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         noteAppDisplay(config.orientation, true);
         cancelGesture();
         sizePanels();
+        if (gpsOverlay != null) gpsOverlay.applyCockpitLayout();
         immersive();
     }
 
@@ -664,6 +744,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     // Links and explicit intents are equally untrusted. Only pair() persists a proposal.
     private void applyExtras(Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra("open_gps", false)) {
+            pendingOpenGps = true;
+        }
         Uri data = intent.getData();
         Config.Parsed proposal;
         if (data != null && "ifruit".equalsIgnoreCase(data.getScheme())) {
@@ -718,16 +801,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         callAccess();
         HandsetService.foreground = true;
         StoryCallController.get().addListener(storyCallUiListener);
-        if (!requestingShare && !ShareService.sharing() && prefs.getBoolean("handset", false))
+        if (!requestingShare && !ShareService.sharing() && Config.handsetEnabled(this))
             HandsetService.connect(this);
         driveTick.run();
         applyPreferences();
         if (!editing && !sleeping) beginViewing();
         else if (!editing) listenOnStandby(null);
         immersive();
+        if (!Config.onboardingComplete(this) && editing && pairingCode.isEmpty()
+                && onboardingQueue == null && onboardingDialog == null) {
+            startPermissionOnboarding(false);
+        }
     }
 
     @Override protected void onPause() {
+        nsdDiscovery.stop();
         modHub.close();
         centre.pause();
         notices.background();
@@ -738,6 +826,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         main.removeCallbacks(driveTick);
         notices.interruptPromptTap();
         audio.release();
+        if (voiceCommands != null) voiceCommands.stop();
         stopGyro();
         stopWeaponSensors();
         pairingAttempt++;
@@ -765,12 +854,23 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     @Override protected void onDestroy() {
+        if (onboardingDialog != null) {
+            onboardingDialog.dismiss();
+            onboardingDialog = null;
+        }
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
+        nsdDiscovery.stop();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.dismiss();
         if (galleryOverlay != null) galleryOverlay.destroy();
+        lanReconnect.close();
         polls.shutdownNow();
         promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
+        if (voiceCommands != null) voiceCommands.stop();
         if (gpsOverlay != null) gpsOverlay.shutdown();
         lookExecutor.shutdownNow();
         commands.shutdown();
@@ -828,6 +928,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             liveNotice.clear();
             notices.waiting(null, false);
             notices.interruptPromptTap();
+            if (voiceCommands != null) voiceCommands.stop();
             audio.silence();
             cancelGesture();
             finishClip();
@@ -861,6 +962,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         audio.enable(Config.soundsEnabled(this));
         setRequestedOrientation(Config.lockPortrait(this) ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (!Config.voiceCommandsEnabled(this) && voiceCommands != null) {
+            voiceCommands.stop();
+        }
+        if (gpsOverlay != null) gpsOverlay.applyCockpitLayout();
         updateWeaponSensors();
     }
 
@@ -868,9 +973,11 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pairingCode = code;
         pairingCert = "";
         boolean manual = code.isEmpty();
+        if (manual) fromQrScan = false;
         host.setEnabled(manual);
         int manualVisibility = manual ? View.VISIBLE : View.GONE;
         findViewById(R.id.manualHint).setVisibility(manualVisibility);
+        findViewById(R.id.scanQrBtn).setVisibility(View.VISIBLE);
         findViewById(R.id.portHint).setVisibility(manualVisibility);
         findViewById(R.id.credentials).setVisibility(manualVisibility);
         legacy.setVisibility(manualVisibility);
@@ -910,16 +1017,21 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void editPc(Config.Pc pc) {
-        EditText name = new EditText(this);
+        EditText name = new EditText(this, null, 0, R.style.Field);
         name.setSingleLine(true);
         name.setHint("Name this PC or game");
         name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
         name.setText(pc.name);
         name.setSaveEnabled(false);
+        FrameLayout wrap = new FrameLayout(this);
+        int hPad = Math.round(20 * density);
+        wrap.setPadding(hPad, Math.round(8 * density), hPad, 0);
+        wrap.addView(name, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(pc.active() ? "Current PC" : "Switch PC")
                 .setMessage(pc.host + (pc.reference.isEmpty() ? "" : "\nDevice reference · " + pc.reference))
-                .setView(name)
+                .setView(wrap)
                 .setNeutralButton("Rename", (d, w) -> {
                     pc.rename(prefs, name.getText().toString());
                     refreshPcs();
@@ -954,7 +1066,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         button.setText("Saved PCs (" + pcs.size() + ")" + suffix);
     }
 
+    private void updateLiveChipButton(boolean checked) {
+        boolean show = checked
+                && LiveActivityState.supportsNativeLiveUpdates(android.os.Build.VERSION.SDK_INT)
+                && !LiveUpdatePublisher.canPostPromoted(this);
+        liveChipPermBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
     private void showSetup() {
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
         restoredTicket = false;
         setTicket("");
         pairingAttempt++;
@@ -968,6 +1091,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         pin.setText(Config.pin(this));
         natural.setChecked(Config.naturalScroll(this));
         haptics.setChecked(Config.hapticsEnabled(this));
+        audioHaptics.setEnabled(haptics.isChecked());
+        audioHaptics.setChecked(Config.audioHapticsEnabled(this));
         sounds.setChecked(Config.soundsEnabled(this));
         storyCallPhone.setChecked(Config.storyCallPhoneEnabled(this));
         storyCallSpeaker.setChecked(Config.storyCallSpeakerDefault(this));
@@ -976,7 +1101,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         followGame.setChecked(prefs.getBoolean("follow_game", false));
         dashboard.setChecked(prefs.getBoolean("dashboard", true));
         gpsTeleport.setChecked(prefs.getBoolean("gps_teleport", false));
-        handset.setChecked(prefs.getBoolean("handset", false));
+        cockpitSplitChk.setChecked(Config.cockpitSplitEnabled(this));
+        voiceCommandsChk.setChecked(Config.voiceCommandsEnabled(this));
+        handset.setChecked(Config.handsetEnabled(this));
         smooth.setChecked(prefs.getBoolean("smooth_camera", true));
         volumeShutter.setChecked(prefs.getBoolean("volume_shutter", false));
         volumeRecord.setChecked(prefs.getBoolean("volume_record", false));
@@ -984,10 +1111,24 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sourceCopy.setChecked(prefs.getBoolean("source_copy", false));
         longCopy.setVisibility(sourceCopy.isChecked() ? View.VISIBLE : View.GONE);
         longCopy.setChecked(prefs.getBoolean("long_copy", false));
+        lanDiscoveryChk.setChecked(Config.lanDiscoveryEnabled(this));
+        usbTransportChk.setChecked(Config.usbTransportEnabled(this));
+        forwardAvcChk.setChecked(Config.forwardAvcEnabled(this));
+        boolean liveOn = Config.liveUpdatesEnabled(this);
+        liveUpdatesChk.setChecked(liveOn);
+        updateLiveChipButton(liveOn);
         phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
         stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
         refreshPcs();
+        renderNearbyPcs(java.util.Collections.emptyList());
+        if (Config.lanDiscoveryEnabled(this)) {
+            nsdDiscovery.start(this, hosts -> main.post(() -> {
+                if (editing && resumed) renderNearbyPcs(hosts);
+            }));
+        } else {
+            nsdDiscovery.stop();
+        }
         int saved = Config.configured(this) ? View.VISIBLE : View.GONE;
         findViewById(R.id.btnUnpair).setVisibility(saved);
         findViewById(R.id.btnForget).setVisibility(saved);
@@ -998,6 +1139,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void setupBusy(boolean busy) {
         connect.setEnabled(!busy);
+        findViewById(R.id.scanQrBtn).setEnabled(!busy);
         findViewById(R.id.savedPcs).setEnabled(!busy);
         cameraPacing.setEnabled(!busy);
         findViewById(R.id.btnUnpair).setEnabled(!busy);
@@ -1024,16 +1166,23 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void connectPc(Config.Pc pc) {
+        connectPc(pc, null);
+    }
+
+    private void connectPc(Config.Pc pc, LanDiscovery.Resolution nearby) {
         Config.Parsed p = pc == null ? Config.parseInput(host.getText().toString(),
                 token.getText().toString(), pin.getText().toString()) : new Config.Parsed();
         if (pc != null) {
-            p.host = pc.host;
+            p.host = nearby != null ? nearby.hostUrl : pc.host;
             p.token = pc.token;
             p.pin = pc.pin;
         }
         setupMsg.setVisibility(View.VISIBLE);
         String code = pc == null ? pairingCode : "";
-        String cert = pc != null ? pc.cert : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        String cert = nearby != null ? nearby.leafCertSha256 : pc != null ? pc.cert
+                : code.isEmpty() ? Config.certificate(this, p.host) : pairingCert;
+        String key = nearby != null ? nearby.spkiSha256 : pc != null ? pc.spki : "";
+        final boolean askSaveChoice = pc == null && fromQrScan;
         if (p.host.isEmpty() || (code.isEmpty() && (p.token.isEmpty() || p.pin.isEmpty()))) {
             setupMsg.setText("Enter a valid address, token and PIN.");
             return;
@@ -1049,7 +1198,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         hideKeyboard();
         // A previous session may still be completing stow and closing its sockets.
         commands.execute(() -> {
-            HttpWire.beginPair(p.host, cert);
+            HttpWire.beginPair(p.host, cert, key);
             try {
                 if (!code.isEmpty()) {
                     org.json.JSONObject reply = CompanionClient.redeem(p.host, code);
@@ -1065,10 +1214,29 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     p.host = p.host.substring(0, p.host.lastIndexOf(':') + 1) + port;
                 }
                 new CompanionClient(p.host, p.token, p.pin, legacyQuery).confirmPairing();
+                String observedSpki = HttpWire.lastVerifiedSpki(p.host);
                 main.post(() -> {
                     if (attempt != pairingAttempt || !editing || !resumed) return;
+                    if (nearby != null) {
+                        if (!pc.activateRecovered(prefs, nearby, observedSpki)) {
+                            setupBusy(false);
+                            setupMessage("Saved PC changed. Select it again.");
+                            refreshPcs();
+                            return;
+                        }
+                    } else {
+                        Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
+                        if (!cert.isEmpty() && !observedSpki.isEmpty()) {
+                            Config.recordVerifiedSpki(this, p.host, observedSpki);
+                        }
+                    }
                     ShareService.clearReport();
-                    Config.save(this, p.host, p.token, p.pin, legacyQuery, cert, p.reference);
+                    Config.setLanDiscoveryEnabled(this, lanDiscoveryChk.isChecked());
+                    Config.setUsbTransportEnabled(this, usbTransportChk.isChecked());
+                    Config.setForwardAvcEnabled(this, forwardAvcChk.isChecked());
+                    Config.setLiveUpdatesEnabled(this, liveUpdatesChk.isChecked());
+                    Config.setCockpitSplitEnabled(this, cockpitSplitChk.isChecked());
+                    Config.setVoiceCommandsEnabled(this, voiceCommandsChk.isChecked());
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
                             hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
                     prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
@@ -1080,6 +1248,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                             .putBoolean("follow_game", followGame.isChecked())
                             .putBoolean("dashboard", dashboard.isChecked())
                             .putBoolean("gps_teleport", gpsTeleport.isChecked())
+                            .putBoolean(Config.AUDIO_HAPTICS, audioHaptics.isChecked())
                             .putBoolean("story_call_phone", storyCallPhone.isChecked())
                             .putBoolean("story_call_speaker_default", storyCallSpeaker.isChecked())
                             .putBoolean("handset", handset.isChecked()).apply();
@@ -1092,7 +1261,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         else HandsetService.connect(this);
                     }
                     applyPreferences();
-                    beginViewing();
+                    fromQrScan = false;
+                    refreshPcs();
+                    if (askSaveChoice) {
+                        setTicket("");
+                        setupMsg.setVisibility(View.GONE);
+                        setupBusy(false);
+                        promptSavePairedSession(p.host, p.reference);
+                    } else {
+                        beginViewing();
+                    }
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -1112,6 +1290,105 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 HttpWire.endPair();
             }
         });
+    }
+
+    private void promptSavePairedSession(String pairedHost, String reference) {
+        if (pairSaveDialog != null) {
+            pairSaveDialog.dismiss();
+            pairSaveDialog = null;
+        }
+        List<Config.Pc> pcs = Config.Pc.list(prefs);
+        java.util.ArrayList<Config.Pc> others = new java.util.ArrayList<>();
+        for (Config.Pc entry : pcs) {
+            if (!entry.active()) others.add(entry);
+        }
+        int hPad = Math.round(20 * density);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(hPad, Math.round(10 * density), hPad, Math.round(4 * density));
+
+        EditText name = new EditText(this, null, 0, R.style.Field);
+        name.setSingleLine(true);
+        name.setHint(others.isEmpty() ? "Name this session (optional)" : "Session name (optional)");
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        name.setSaveEnabled(false);
+        body.addView(name, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        android.widget.RadioGroup choices = null;
+        if (!others.isEmpty()) {
+            TextView choiceTitle = new TextView(this, null, 0, R.style.FruitHeadline);
+            choiceTitle.setText("Save location");
+            choiceTitle.setTextSize(14);
+            choiceTitle.setPadding(0, Math.round(14 * density), 0, Math.round(4 * density));
+            body.addView(choiceTitle);
+
+            choices = new android.widget.RadioGroup(this);
+            android.widget.RadioButton addNew = new android.widget.RadioButton(this);
+            int addNewId = View.generateViewId();
+            addNew.setId(addNewId);
+            addNew.setText("Add as new session");
+            addNew.setTag(null);
+            choices.addView(addNew);
+            for (Config.Pc existing : others) {
+                android.widget.RadioButton opt = new android.widget.RadioButton(this);
+                opt.setId(View.generateViewId());
+                opt.setText("Replace " + existing.title()
+                        + (existing.name.isEmpty() ? "" : " (" + existing.host + ")"));
+                opt.setTag(existing);
+                choices.addView(opt);
+            }
+            choices.check(addNewId);
+            final String[] autoFilled = {""};
+            final android.widget.RadioGroup group = choices;
+            choices.setOnCheckedChangeListener((rg, checkedId) -> {
+                View selected = group.findViewById(checkedId);
+                Object tag = selected == null ? null : selected.getTag();
+                String current = name.getText().toString();
+                if (current.isEmpty() || current.equals(autoFilled[0])) {
+                    String next = tag instanceof Config.Pc ? ((Config.Pc) tag).name : "";
+                    name.setText(next);
+                    name.setSelection(next.length());
+                    autoFilled[0] = next;
+                }
+            });
+            body.addView(choices, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(body);
+        final android.widget.RadioGroup finalChoices = choices;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Save paired session")
+                .setMessage("Paired with " + pairedHost + (reference.isEmpty() ? "" : " · " + reference))
+                .setView(scroll)
+                .setPositiveButton("Save", (d, w) -> {
+                    pairSaveDialog = null;
+                    Config.Pc target = null;
+                    if (finalChoices != null) {
+                        View selected = finalChoices.findViewById(finalChoices.getCheckedRadioButtonId());
+                        if (selected != null && selected.getTag() instanceof Config.Pc) {
+                            target = (Config.Pc) selected.getTag();
+                        }
+                    }
+                    Config.Pc.replaceInactive(prefs, target, name.getText().toString());
+                    refreshPcs();
+                    beginViewing();
+                })
+                .setNegativeButton("Skip", (d, w) -> {
+                    pairSaveDialog = null;
+                    refreshPcs();
+                    beginViewing();
+                })
+                .setOnCancelListener(d -> {
+                    pairSaveDialog = null;
+                    refreshPcs();
+                    beginViewing();
+                })
+                .create();
+        pairSaveDialog = dialog;
+        dialog.show();
     }
 
     private void showStreamReport() {
@@ -1153,8 +1430,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         android.widget.LinearLayout options = new android.widget.LinearLayout(this);
         options.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int hPad = Math.round(20 * density);
+        options.setPadding(hPad, Math.round(10 * density), hPad, Math.round(4 * density));
         options.addView(motion);
-        options.addView(modes);
+        android.widget.LinearLayout.LayoutParams modesLp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        modesLp.topMargin = Math.round(4 * density);
+        options.addView(modes, modesLp);
         AlertDialog.Builder share = new AlertDialog.Builder(this)
                 .setTitle("Share to game")
                 .setView(options)
@@ -1209,8 +1491,146 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
     }
 
+    private PermissionOnboarding.Status currentPermissionStatus() {
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        boolean notifOk = android.os.Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean fsOk = android.os.Build.VERSION.SDK_INT < 34 || (nm != null && nm.canUseFullScreenIntent());
+        boolean liveOk = !LiveActivityState.supportsNativeLiveUpdates(android.os.Build.VERSION.SDK_INT)
+                || LiveUpdatePublisher.canPostPromoted(this);
+        boolean hasCam = getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY);
+        boolean camOk = !hasCam || checkSelfPermission(android.Manifest.permission.CAMERA)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        return new PermissionOnboarding.Status(
+                android.os.Build.VERSION.SDK_INT, notifOk, fsOk, liveOk, hasCam, camOk);
+    }
+
+    private void startPermissionOnboarding(boolean manual) {
+        if (onboardingDialog != null && onboardingDialog.isShowing()) return;
+        java.util.List<PermissionOnboarding.Step> steps =
+                PermissionOnboarding.pendingSteps(currentPermissionStatus());
+        if (steps.isEmpty()) {
+            Config.setOnboardingComplete(this, true);
+            if (manual) {
+                Toast.makeText(this, "All iFruit permissions are already enabled.", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        onboardingQueue = new java.util.ArrayDeque<>(steps);
+        onboardingTotal = steps.size();
+        onboardingIndex = 0;
+        showNextOnboardingStep();
+    }
+
+    private void showNextOnboardingStep() {
+        if (onboardingDialog != null) {
+            onboardingDialog.dismiss();
+            onboardingDialog = null;
+        }
+        if (onboardingQueue == null || onboardingQueue.isEmpty()) {
+            onboardingQueue = null;
+            Config.setOnboardingComplete(this, true);
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            return;
+        }
+        PermissionOnboarding.Step step = onboardingQueue.poll();
+        onboardingIndex++;
+        PermissionOnboarding.Copy copy = PermissionOnboarding.copyFor(step, onboardingIndex, onboardingTotal);
+        onboardingDialog = new AlertDialog.Builder(this)
+                .setTitle(copy.title)
+                .setMessage(copy.message)
+                .setCancelable(false)
+                .setPositiveButton(copy.positiveLabel, (d, w) -> {
+                    onboardingDialog = null;
+                    triggerOnboardingStep(step);
+                })
+                .setNegativeButton(copy.negativeLabel, (d, w) -> {
+                    onboardingDialog = null;
+                    showNextOnboardingStep();
+                })
+                .setNeutralButton("Skip all", (d, w) -> {
+                    onboardingDialog = null;
+                    onboardingQueue = null;
+                    Config.setOnboardingComplete(this, true);
+                    callAccess();
+                    updateLiveChipButton(liveUpdatesChk.isChecked());
+                })
+                .show();
+    }
+
+    private void triggerOnboardingStep(PermissionOnboarding.Step step) {
+        try {
+            switch (step) {
+                case NOTIFICATIONS:
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ONBOARD_NOTIF);
+                        return;
+                    }
+                    break;
+                case FULL_SCREEN_CALLS:
+                    if (android.os.Build.VERSION.SDK_INT >= 34) {
+                        startActivityForResult(new Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                android.net.Uri.parse("package:" + getPackageName())), ONBOARD_FULLSCREEN);
+                        return;
+                    }
+                    break;
+                case LIVE_UPDATES:
+                    startActivityForResult(LiveUpdatePublisher.promotionSettingsIntent(this), ONBOARD_PROMOTED);
+                    return;
+                case CAMERA:
+                    requestPermissions(new String[]{android.Manifest.permission.CAMERA}, ONBOARD_CAMERA);
+                    return;
+            }
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(this, "Could not open that setting right now. You can enable it later in Setup.",
+                    Toast.LENGTH_SHORT).show();
+        }
+        showNextOnboardingStep();
+    }
+
+    private void startQrScan() {
+        if (unpairing) return;
+        if (!getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
+            setupMessage("No camera detected. Paste the pairing link below instead.");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, CAMERA_PERMISSION);
+            return;
+        }
+        try {
+            startActivityForResult(new Intent(this, QrScannerActivity.class), SCAN_QR);
+        } catch (RuntimeException blocked) {
+            setupMessage("Could not open camera scanner. Paste the pairing link below instead.");
+        }
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_QR) {
+            if (result == RESULT_OK && data != null) {
+                String link = data.getStringExtra(QrScannerActivity.EXTRA_QR_LINK);
+                Config.Parsed proposal = Config.parseInput(link, "", "");
+                if (!proposal.host.isEmpty()) {
+                    showProposal(proposal);
+                    fromQrScan = true;
+                    setup.scrollTo(0, 0);
+                } else {
+                    setupMessage("Invalid pairing QR. Scan a fresh code from your PC.");
+                }
+            }
+            return;
+        }
+        if (request == ONBOARD_FULLSCREEN || request == ONBOARD_PROMOTED) {
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            showNextOnboardingStep();
+            return;
+        }
         if (request != SHARE_DISPLAY || !requestingShare) return;
         requestingShare = false;
         if (result == RESULT_OK && data != null && ShareLink.ready(this)) {
@@ -1234,7 +1654,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             sharePanel.setVisibility(View.GONE);
             if (gpsOverlay != null) gpsOverlay.setUiState(controls.getVisibility() == View.VISIBLE, false);
-            if (wasActive && resumed && prefs.getBoolean("handset", false)) HandsetService.connect(this);
+            if (wasActive && resumed && Config.handsetEnabled(this)) HandsetService.connect(this);
         }
     }
 
@@ -1244,20 +1664,44 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (ShareService.sharing() != (sharePanel.getVisibility() == View.VISIBLE)) refreshSharePanel();
             updateStats(); // Expire old HTTP timings even when only WebSocket status is active.
             if (sleeping && !editing && prefs.getBoolean("dashboard", true))
-                notices.serviceDashboard(prefs.getBoolean("handset", false) ? HandsetService.directions() : null);
+                notices.serviceDashboard(Config.handsetEnabled(MainActivity.this) ? HandsetService.directions() : null);
             main.postDelayed(this, 500);
         }
     };
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ONBOARD_NOTIF || request == ONBOARD_CAMERA) {
+            callAccess();
+            updateLiveChipButton(liveUpdatesChk.isChecked());
+            showNextOnboardingStep();
+            return;
+        }
+        if (request == CAMERA_PERMISSION) {
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                startQrScan();
+            } else {
+                setupMessage("Camera permission denied. You can still paste the pairing link below.");
+            }
+            return;
+        }
+        if (request == VOICE_PERMISSION) {
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Press push-to-talk to start listening.", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this,
+                        "Microphone permission is needed only for push-to-talk voice commands.",
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (request == SHARE_NOTIFICATIONS) {
             chooseDisplay();
             return;
         }
         if (request != 808) return;
         if (getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
-            if (resumed && prefs.getBoolean("handset",false)) HandsetService.connect(this);
+            if (resumed && Config.handsetEnabled(this)) HandsetService.connect(this);
         } else {
             prefs.edit().putBoolean("handset", false).apply();
             android.widget.Toast.makeText(this, "Alerts off. Enable notifications in Android settings.",
@@ -1270,35 +1714,30 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         storyCallBar = new android.widget.LinearLayout(this);
         storyCallBar.setOrientation(android.widget.LinearLayout.VERTICAL);
         storyCallBar.setVisibility(View.GONE);
-        int pad = Math.round(14 * getResources().getDisplayMetrics().density);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = Math.round(14 * d);
         storyCallBar.setPadding(pad, pad, pad, pad);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(0xe6141628);
-        bg.setCornerRadius(Math.round(20 * getResources().getDisplayMetrics().density));
-        bg.setStroke(Math.round(1 * getResources().getDisplayMetrics().density), 0x55a898ff);
-        storyCallBar.setBackground(bg);
+        storyCallBar.setBackgroundResource(R.drawable.notice);
+        storyCallBar.setElevation(Math.round(12 * d));
 
-        storyCallBarText = new android.widget.TextView(this);
-        storyCallBarText.setTextColor(android.graphics.Color.WHITE);
-        storyCallBarText.setTextSize(15);
-        storyCallBarText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        storyCallBarText = new android.widget.TextView(this, null, 0, R.style.FruitHeadline);
+        storyCallBarText.setTextSize(16);
+        storyCallBarText.setMaxLines(1);
+        storyCallBarText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         storyCallBar.addView(storyCallBarText);
 
         android.widget.LinearLayout row = new android.widget.LinearLayout(this);
         row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        row.setPadding(0, Math.round(8 * getResources().getDisplayMetrics().density), 0, 0);
-        storyCallBarA = new android.widget.Button(this);
-        storyCallBarB = new android.widget.Button(this);
-        storyCallBarC = new android.widget.Button(this);
+        row.setPadding(0, Math.round(10 * d), 0, 0);
+        storyCallBarA = new android.widget.Button(this, null, 0, R.style.CallAction);
+        storyCallBarB = new android.widget.Button(this, null, 0, R.style.CallAction);
+        storyCallBarC = new android.widget.Button(this, null, 0, R.style.CallAction);
         for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC}) {
-            b.setAllCaps(false);
-            b.setTextColor(android.graphics.Color.WHITE);
-            b.setTextSize(13);
             b.setFilterTouchesWhenObscured(true);
+            StandbyDock.tactile(b);
             android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(
-                    0, Math.round(50 * getResources().getDisplayMetrics().density), 1f);
-            bp.setMargins(Math.round(3 * getResources().getDisplayMetrics().density), 0,
-                    Math.round(3 * getResources().getDisplayMetrics().density), 0);
+                    0, Math.round(48 * d), 1f);
+            bp.setMargins(Math.round(4 * d), 0, Math.round(4 * d), 0);
             row.addView(b, bp);
         }
         storyCallBar.addView(row);
@@ -1307,15 +1746,90 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.TOP);
-        int margin = Math.round(12 * getResources().getDisplayMetrics().density);
-        lp.setMargins(margin, Math.round(38 * getResources().getDisplayMetrics().density), margin, 0);
+        int margin = Math.round(12 * d);
+        lp.setMargins(margin, Math.round(38 * d), margin, 0);
         root.addView(storyCallBar, lp);
     }
 
+    private void tintStoryCallButton(android.widget.Button button, int colorRes) {
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(colorRes)));
+    }
+
+    private boolean voiceContextEligible() {
+        return Config.voiceCommandsEnabled(this) && resumed && hasWindowFocus() && !editing && !cameraMode
+                && (sleeping || gpsOverlay != null && gpsOverlay.isOpen());
+    }
+
+    private String dispatchVoiceCommand(VoiceCommand.Result command, StoryCallController.Snapshot story,
+            Predicate<VoiceCommand.Kind> prompt) {
+        if (command == null || command.kind == VoiceCommand.Kind.UNKNOWN) {
+            return "Command unclear. Try again.";
+        }
+        switch (command.kind) {
+            case NAVIGATE_FAVOURITE:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceNavigateFavourite(command.target)
+                        : "Open GPS while connected to the game";
+            case NAVIGATE_NEAREST:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceNavigateNearest(command.target)
+                        : "Open GPS while connected to the game";
+            case CLEAR_PIN:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceClearPin()
+                        : "Open GPS while connected to the game";
+            case CALL_ANSWER:
+            case CALL_DECLINE:
+            case CALL_HANGUP:
+                return dispatchVoiceCall(command.kind, story, prompt);
+            case STATION_NEXT:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceStationStep(1)
+                        : "Station controls unavailable";
+            case STATION_PREV:
+                return gpsOverlay != null ? gpsOverlay.executeVoiceStationStep(-1)
+                        : "Station controls unavailable";
+            default:
+                return "Command not recognized";
+        }
+    }
+
+    private String dispatchVoiceCall(VoiceCommand.Kind kind, StoryCallController.Snapshot started,
+            Predicate<VoiceCommand.Kind> prompt) {
+        StoryCallController controller = StoryCallController.get();
+        StoryCallController.Snapshot current = controller.snapshot();
+        if (started == null) {
+            if ((Config.storyCallPhoneEnabled(this) && current.call != null)
+                    || !prompt.test(kind)) return "No matching active call";
+            return kind == VoiceCommand.Kind.CALL_ANSWER ? "Answering call"
+                    : kind == VoiceCommand.Kind.CALL_DECLINE ? "Declining call" : "Ending call";
+        }
+        if (!Config.storyCallPhoneEnabled(this) || !current.matches(started.ticket)
+                || !current.call.phase.equals(started.call.phase) || current.busy) {
+            return "Call changed. Try again.";
+        }
+        switch (kind) {
+            case CALL_ANSWER:
+                if (!current.mayAnswer()) return "Call cannot be answered";
+                controller.answer(current.ticket, Config.storyCallSpeakerDefault(this));
+                return "Answering " + current.call.name;
+            case CALL_DECLINE:
+                if (!current.call.ringing()) return "Call is no longer ringing";
+                controller.end(current.ticket, true);
+                return "Declining " + current.call.name;
+            case CALL_HANGUP:
+                if (!current.call.connected() || !current.call.canHangup) return "Call cannot be ended";
+                controller.end(current.ticket, false);
+                return "Ending call";
+            default:
+                return "Command unclear. Try again.";
+        }
+    }
+
     private void renderStoryCallBar(StoryCallController.Snapshot snap) {
+        if (gpsOverlay != null) {
+            gpsOverlay.updateAlerts(snap, notices != null ? notices.activePrompt() : null);
+        }
         if (storyCallBar == null) return;
         CompanionClient.StoryCall sc = snap.call;
-        if (sc == null || editing || !Config.storyCallPhoneEnabled(this)) {
+        if (sc == null || editing || !Config.storyCallPhoneEnabled(this)
+                || (gpsOverlay != null && gpsOverlay.showsCockpitAlert())) {
             storyCallBar.setVisibility(View.GONE);
             return;
         }
@@ -1326,33 +1840,35 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // Only open the separate call window when the service owns the call.
         storyCallBarText.setOnClickListener(snap.service ? v -> openStoryCall(snap.ticket) : null);
         storyCallBarA.setEnabled(sc.ringing() ? snap.mayAnswer() : !snap.busy && snap.onPhone);
-        storyCallBarB.setEnabled(sc.ringing() ? !snap.busy && sc.canDecline : snap.mayRoute());
+        storyCallBarB.setEnabled(sc.ringing() ? snap.mayAnswer() : snap.mayRoute());
         storyCallBarC.setEnabled(!snap.busy && (sc.ringing() || sc.canHangup));
         storyCallBarC.setOnClickListener(v -> {
-            if (sc.ringing()) controller.toggleSpeaker(snap.ticket);
-            else controller.end(snap.ticket, false);
+            controller.end(snap.ticket, sc.ringing());
         });
         if (sc.ringing()) {
-            storyCallBarA.setText("Answer");
-            storyCallBarA.setBackgroundColor(0xff087350);
+            storyCallBarA.setText("Speaker");
+            tintStoryCallButton(storyCallBarA, R.color.callAnswer);
             storyCallBarA.setOnClickListener(v -> {
-                controller.answer(snap.ticket);
+                controller.answer(snap.ticket, true);
                 if (snap.service) openStoryCall(snap.ticket);
             });
-            storyCallBarB.setText("Decline");
-            storyCallBarB.setBackgroundColor(0xffb22b40);
-            storyCallBarB.setOnClickListener(v -> controller.end(snap.ticket, true));
-            storyCallBarC.setText(snap.speaker ? "Earpiece" : "Speaker");
-            storyCallBarC.setBackgroundColor(0xff2f3250);
+            storyCallBarB.setText("Earpiece");
+            tintStoryCallButton(storyCallBarB, R.color.callEarpiece);
+            storyCallBarB.setOnClickListener(v -> {
+                controller.answer(snap.ticket, false);
+                if (snap.service) openStoryCall(snap.ticket);
+            });
+            storyCallBarC.setText("Decline");
+            tintStoryCallButton(storyCallBarC, R.color.callDecline);
         } else {
             storyCallBarA.setText(snap.speaker ? "Earpiece" : "Speaker");
-            storyCallBarA.setBackgroundColor(snap.speaker ? 0xff087350 : 0xff2f3250);
+            tintStoryCallButton(storyCallBarA, snap.speaker ? R.color.callAnswer : R.color.callNeutral);
             storyCallBarA.setOnClickListener(v -> controller.toggleSpeaker(snap.ticket));
             storyCallBarB.setText(snap.onPhone ? "PC audio" : "Phone");
-            storyCallBarB.setBackgroundColor(snap.onPhone ? 0xff2f3250 : 0xff6e56cf);
+            tintStoryCallButton(storyCallBarB, snap.onPhone ? R.color.callNeutral : R.color.callRoute);
             storyCallBarB.setOnClickListener(v -> controller.togglePcAudio(snap.ticket));
             storyCallBarC.setText("End");
-            storyCallBarC.setBackgroundColor(0xffb22b40);
+            tintStoryCallButton(storyCallBarC, R.color.callDecline);
         }
         for (android.widget.Button b : new android.widget.Button[]{storyCallBarA, storyCallBarB, storyCallBarC})
             b.setAlpha(b.isEnabled() ? 1f : .5f);
@@ -1368,6 +1884,53 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(host.getWindowToken(), 0);
     }
 
+    private void renderNearbyPcs(List<LanDiscovery.DiscoveredHost> hosts) {
+        if (nearbyPcsBox == null || nearbyPcsList == null) return;
+        nearbyPcsList.removeAllViews();
+        if (hosts == null || hosts.isEmpty()) {
+            nearbyPcsBox.setVisibility(View.GONE);
+            return;
+        }
+        nearbyPcsBox.setVisibility(View.VISIBLE);
+        for (LanDiscovery.DiscoveredHost item : hosts) {
+            String url = item.tlsPort > 0
+                    ? "https://" + item.hostIp + ":" + item.tlsPort
+                    : "http://" + item.hostIp + ":" + item.httpPort;
+            String runnerLabel = "pengvin".equals(item.runner) ? "PengVIn"
+                    : "vodka".equals(item.runner) ? "Vodka" : "PC";
+            Button btn = new Button(this, null, 0, R.style.Action);
+            btn.setAllCaps(false);
+            btn.setPadding(Math.round(16 * density), 0, Math.round(16 * density), 0);
+            StandbyDock.tactile(btn);
+            btn.setText(runnerLabel + " · " + item.hostIp + ":"
+                    + (item.tlsPort > 0 ? item.tlsPort : item.httpPort));
+            btn.setOnClickListener(v -> {
+                if (!editing || unpairing || !connect.isEnabled()) return;
+                for (Config.Pc pc : Config.Pc.list(prefs)) {
+                    if (!LanDiscovery.isLanAutoDiscoverable(pc.host)) continue;
+                    LanDiscovery.Resolution match = LanDiscovery.resolve(
+                            pc.identity(), Collections.singletonList(item));
+                    if (match != null) {
+                        // The advertisement is a hint. Verify the selected profile before swapping it in.
+                        connectPc(pc, match);
+                        return;
+                    }
+                }
+                host.setText(url);
+                token.setText("");
+                pin.setText("");
+                setTicket("");
+                pairingCert = "";
+                setupMessage("Selected " + item.hostIp
+                        + ". Scan or paste the pairing link from your PC to pair.");
+            });
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = Math.round(8 * density);
+            nearbyPcsList.addView(btn, lp);
+        }
+    }
+
     private void beginViewing() {
         beginViewing(PhoneSession.Origin.HANDSET);
     }
@@ -1378,6 +1941,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             showSetup();
             return;
         }
+        nsdDiscovery.stop();
         editing = sleeping = false;
         notices.waking(origin != PhoneSession.Origin.HANDSET, prefs.getBoolean("dashboard", true));
         standbyCapable = false;
@@ -1387,12 +1951,70 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showStandby("Connecting…");
         openedAt = now();
-        PhoneSession next = new PhoneSession(new CompanionClient(Config.host(this), Config.token(this),
-                Config.pin(this), Config.legacyQuery(this)), origin);
+        String savedHost = Config.host(this);
+        String savedToken = Config.token(this);
+        String savedPin = Config.pin(this);
+        boolean legacyMode = Config.legacyQuery(this);
+        String savedCert = Config.certificate(this, savedHost);
+        String savedSpki = Config.spki(this);
+        boolean tryUsb = Config.usbTransportEnabled(this) && !legacyMode && !skipUsbOnce
+                && LanDiscovery.isValidSha256Hex(savedCert);
+        skipUsbOnce = false;
+        String usbUrl = tryUsb
+                ? UsbEndpoint.rewriteForUsbLoopback(savedHost, UsbEndpoint.extractPort(savedHost), true)
+                : null;
+        if (usbUrl == null || usbUrl.equals(savedHost)) {
+            HttpWire.setUsbAlias("");
+            usingUsb = false;
+            startViewingSession(savedHost, savedToken, savedPin, legacyMode, origin);
+            return;
+        }
+        String authHdr = CompanionClient.bearerHeader(savedToken, savedPin);
+        int myAttempt = ++pairingAttempt;
+        commands.execute(() -> {
+            boolean useLoopback = HttpWire.probeUsb(usbUrl, savedCert, savedSpki, authHdr) != null;
+            main.post(() -> {
+                if (myAttempt != pairingAttempt || !resumed || editing || session != null) return;
+                if (!savedHost.equals(Config.host(this)) || !savedToken.equals(Config.token(this))
+                        || !savedCert.equals(Config.certificate(this, savedHost))) {
+                    beginViewing(origin);
+                    return;
+                }
+                if (useLoopback) {
+                    HttpWire.setUsbAlias(usbUrl);
+                    usingUsb = true;
+                    android.util.Log.i("iFruitUsb", "Connected over USB loopback " + usbUrl);
+                    startViewingSession(usbUrl, savedToken, savedPin, false, origin);
+                } else {
+                    HttpWire.setUsbAlias("");
+                    usingUsb = false;
+                    startViewingSession(savedHost, savedToken, savedPin, legacyMode, origin);
+                }
+            });
+        });
+    }
+
+    private void failoverFromUsb() {
+        android.util.Log.i("iFruitUsb", "USB tunnel lost; failing over to Wi-Fi");
+        HttpWire.setUsbAlias("");
+        usingUsb = false;
+        skipUsbOnce = true;
+        consecutivePollFailures = 0;
+        endSession(false);
+        beginViewing();
+    }
+
+    private void startViewingSession(String activeHost, String token, String pin,
+            boolean legacyMode, PhoneSession.Origin origin) {
+        if (!resumed || session != null || requestingShare || ShareService.sharing()) return;
+        PhoneSession next = new PhoneSession(new CompanionClient(activeHost, token, pin, legacyMode), origin);
         session = next;
+        consecutivePollFailures = 0;
         commands.execute(() -> main.post(() -> {
             if (next != session) return;
-            MjpegStream reader = new MjpegStream(next.client, this, prefs.getInt("camera_pacing", 0));
+            MjpegStream reader = new MjpegStream(next.client, this,
+                    prefs.getInt("camera_pacing", 0), Config.forwardAvcEnabled(this));
+            if (cameraMode || clip != null) reader.setCameraMode(true);
             stream = reader;
             new Thread(reader, "ifruit-video").start();
             poll();
@@ -1484,6 +2106,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cameraMode = false;
         if (cameraTools != null) cameraTools.route(false);
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
+        if (voiceCommands != null) voiceCommands.stop();
         stopGyro();
         stopWeaponSensors();
         main.removeCallbacks(pollRunnable);
@@ -1550,7 +2173,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (owner != wsClient || session != current || !hasWindowFocus()) return;
                     if (hapticsEnabled && screen != null) {
-                        screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        HapticPlayer.feedback(screen, HapticFeedbackConstants.LONG_PRESS);
                     }
                 });
             }
@@ -1573,6 +2196,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (gpsOverlay != null) {
                         gpsOverlay.pair(current.client);
                         gpsOverlay.status(owner, s);
+                        if (pendingOpenGps && !gpsOverlay.isOpen()) {
+                            pendingOpenGps = false;
+                            findViewById(R.id.standbyGps).performClick();
+                        }
                     }
                     // The initial WS snapshot can predate a newer frame. Confirm
                     // a close or call handoff before giving up the video stream.
@@ -1908,6 +2535,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // must not hide a rejection, and the watchdog must not invite a stale retry.
         if (error instanceof CompanionClient.HttpException) {
             int code = ((CompanionClient.HttpException) error).code;
+            if (code == 403 && usingUsb) {
+                failoverFromUsb();
+                return;
+            }
             if (code == 401 || code == 403) {
                 standbyCapable = false;
                 endSession(false);
@@ -1919,9 +2550,28 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // A push received during the request is newer than the pending snapshot.
         if (current.pushedStatus == revision) {
             if (error == null) {
+                consecutivePollFailures = 0;
+                String activeHost = current.client.base;
+                String observedSpki = HttpWire.lastVerifiedSpki(activeHost);
+                if (!observedSpki.isEmpty()) Config.recordVerifiedSpki(this, activeHost, observedSpki);
                 if (!current.staleStatus(status)) applyStatus(current, wasLive, status);
+            } else {
+                consecutivePollFailures++;
+                if (usingUsb && consecutivePollFailures >= 2) {
+                    failoverFromUsb();
+                    return;
+                }
+                if (consecutivePollFailures >= 2) {
+                    lanReconnect.attempt(this, current.client,
+                            () -> resumed && !editing && session == current && consecutivePollFailures >= 2,
+                            () -> {
+                                consecutivePollFailures = 0;
+                                endSession(false);
+                                beginViewing(current.origin);
+                            });
+                }
+                if (session == current && !current.live(now())) showStandby(errorMessage(error));
             }
-            else if (!current.live(now())) showStandby(errorMessage(error));
         }
         current.polling = false;
         if (session != current) return;
@@ -2109,6 +2759,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void updateStats() {
         if (controls.getVisibility() != View.VISIBLE || session == null) return;
         String info = fps > 0 ? fps + " fps" : "Live";
+        if (usingUsb) info = "USB · " + info;
         long http = session.client.recentHttpMs(System.nanoTime());
         if (http >= 0) info += " · HTTP " + http + " ms";
         if (wsOpen) info += " · WS";
@@ -2400,11 +3051,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         LinearLayout box = new LinearLayout(dialog.getContext());
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, pad / 2, pad, 0);
-        TextView value = new TextView(box.getContext());
-        value.setTextColor(0xFFFFD64D);
+        TextView value = new TextView(box.getContext(), null, 0, R.style.FruitHeadline);
+        value.setTextColor(getColor(R.color.cameraGold));
         value.setTextSize(16);
         value.setText(String.format(Locale.US, "Sensitivity: %.2f\u00d7", gyroGain));
         SeekBar slider = new SeekBar(box.getContext());
+        slider.setMinimumHeight(Math.round(48 * density));
         slider.setMax(90); // 0.50x .. 5.00x in 0.05 steps
         slider.setProgress(Math.max(0, Math.min(90, Math.round((gyroGain - 0.5f) / 0.05f))));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -2418,7 +3070,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         box.addView(slider);
         MjpegStream current = stream;
         MjpegStream.Reader reader = current == null ? null : current.recordingSource();
-        TextView pacing = new TextView(box.getContext());
+        TextView pacing = new TextView(box.getContext(), null, 0, R.style.Hint);
         pacing.setPadding(0, pad / 2, 0, 0);
         pacing.setText(reader == null ? "Waiting for camera pacing" : reader.pacingLabel);
         box.addView(pacing);
@@ -2438,6 +3090,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_HEADSETHOOK
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && voiceContextEligible()) {
+            if (voiceCommands != null) voiceCommands.toggle();
+            return true;
+        }
         if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)
             return super.dispatchKeyEvent(event);
         boolean video = code == KeyEvent.KEYCODE_VOLUME_DOWN && volumeRecordEnabled;
@@ -2517,7 +3176,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         }
         MjpegStream.Reader source = displayed == null ? null : displayed.owner.recordingSource();
         if (source == null || !recordable(displayed.route)) {
-            Toast.makeText(this, "Waiting for a verified camera frame · check the game plugin",
+            if (displayed != null && displayed.owner.isAvcActive() && recordable(displayed.route)) {
+                displayed.owner.setCameraMode(true);
+                Toast.makeText(this, "Switching to camera recorder\u2026 tap again",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "Waiting for a verified camera frame \u00b7 check the game plugin",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -2563,6 +3228,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         copying = false;
         draftPending = pending;
         preparing = saving = false;
+        MjpegStream activeStream = stream;
+        if (activeStream != null) activeStream.setCameraMode(cameraMode);
         main.removeCallbacks(clipTick);
         if (!isDestroyed()) updateRecorder();
         showRecordingResult(outcome);
@@ -2746,6 +3413,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         finishClip();
         cameraRoute = route;
         cameraMode = on;
+        MjpegStream activeStream = stream;
+        if (activeStream != null) activeStream.setCameraMode(on || clip != null);
         camTouching = camPinching = false;
         if (cameraBar == null) return;
         cameraTools.route(on);
@@ -3013,8 +3682,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void cameraAction(String action) {
         if (!cameraMode || !hasWindowFocus() || !canTouch()) return;
-        feedback(HapticFeedbackConstants.CLOCK_TICK);
-        if ("take".equals(action)) showCaptureToast();
+        if ("take".equals(action)) {
+            HapticPlayer.get(this).play(HapticPattern.Cue.SHUTTER_CLICK);
+            showCaptureToast();
+        } else feedback(HapticFeedbackConstants.CLOCK_TICK);
         if (action.startsWith("zoom_") || "selfie".equals(action)) screen.photo.lens();
         PhoneSession current = session;
         long queuedAt = now(), route = cameraRoute, generation = gyroGeneration;
@@ -3586,7 +4257,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void feedback(int effect) {
-        if (hapticsEnabled) screen.performHapticFeedback(effect);
+        if (hapticsEnabled) HapticPlayer.feedback(screen, effect);
     }
 
     private String errorMessage(Exception error) {

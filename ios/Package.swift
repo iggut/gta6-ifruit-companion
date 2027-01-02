@@ -8,7 +8,7 @@ let package = Package(
     platforms: [.macOS(.v13), .iOS(.v17)],
     targets: [
         .target(name: "iFruitCompanion", path: "Sources",
-                exclude: ["App.swift", "Companion.swift", "PhoneAudio.swift", "Transport.swift"]),
+                exclude: ["App.swift", "Companion.swift", "LanBrowser.swift", "LiveActivityManager.swift", "PhoneAudio.swift", "Transport.swift"]),
         .testTarget(name: "iFruitCompanionTests", dependencies: ["iFruitCompanion"], path: "Tests")
     ]
 )

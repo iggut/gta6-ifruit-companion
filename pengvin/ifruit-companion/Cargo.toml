@@ -40,6 +40,7 @@ lto = "thin"
 inherits = "release"
 
 [target."cfg(unix)".dependencies]
+libc = "0.2"
 sha2 = "0.10.9"
 
 # cc builds the bundled C++ codec outside rustc's path remapping.

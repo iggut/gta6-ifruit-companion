@@ -182,6 +182,7 @@ struct Request {
     quality: Option<u8>,
     name: Option<String>,
     download: Option<u8>,
+    idr: Option<u8>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     vk: Option<u32>,
 }
@@ -1196,6 +1197,9 @@ pub struct Bridge {
     frames: AtomicU64,
     pub back_presses: AtomicU64,
     pub latest: watch::Sender<Option<Bytes>>,
+    pub latest_ifv1: watch::Sender<Option<Bytes>>,
+    pub avc_viewers: std::sync::atomic::AtomicUsize,
+    pub idr_requested: AtomicBool,
     published_route: AtomicU32,
     #[cfg(unix)]
     pub(crate) preview: crate::preview::Preview,
@@ -1215,6 +1219,7 @@ impl Bridge {
 
     fn create(config: Config, config_path: Option<PathBuf>) -> Self {
         let (latest, _) = watch::channel(None);
+        let (latest_ifv1, _) = watch::channel(None);
         let (auth_tx, _) = watch::channel(0);
         #[cfg(unix)]
         let (weapon_hits, _) = tokio::sync::broadcast::channel(8);
@@ -1318,6 +1323,9 @@ impl Bridge {
                 quick_messages_select_at: None,
             }),
             latest,
+            latest_ifv1,
+            avc_viewers: std::sync::atomic::AtomicUsize::new(0),
+            idr_requested: AtomicBool::new(false),
             published_route: AtomicU32::new(0),
             status_tx,
             sounds: cues::Sounds::default(),
@@ -1427,8 +1435,30 @@ impl Bridge {
         )
     }
 
+    pub fn viewer_count(&self) -> usize {
+        self.latest.receiver_count() + self.latest_ifv1.receiver_count()
+    }
+
     pub fn has_viewer(&self) -> bool {
-        self.latest.receiver_count() > 0
+        self.viewer_count() > 0
+    }
+
+    pub(crate) fn has_avc_viewer(&self) -> bool {
+        self.avc_viewers.load(Ordering::Acquire) > 0 || self.latest_ifv1.receiver_count() > 0
+    }
+
+    pub(crate) fn request_idr(&self) {
+        self.idr_requested.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn clear_frames(&self) {
+        self.latest.send_replace(None);
+        self.latest_ifv1.send_replace(None);
+    }
+
+    pub(crate) fn replay_frames(&self) {
+        self.latest.send_if_modified(|frame| frame.is_some());
+        self.latest_ifv1.send_if_modified(|frame| frame.is_some());
     }
 
     #[cfg(windows)]
@@ -1617,7 +1647,7 @@ impl Bridge {
             call_handoff: pending.call_only
                 && call.is_some()
                 && viewer
-                && self.latest.receiver_count() == 1
+                && self.viewer_count() == 1
                 && visible
                 && can_yield
                 && !camera
@@ -1760,7 +1790,7 @@ impl Bridge {
         self.story_call.fail_open();
         let epoch = self.auth_epoch.fetch_add(1, Ordering::Release) + 1;
         let _ = self.auth_tx.send(epoch);
-        self.latest.send_replace(None);
+        self.clear_frames();
         Ok(())
     }
 
@@ -1968,7 +1998,7 @@ impl Bridge {
         if pointer.interrupt(Some(retired)) {
             self.cancel_touch();
         }
-        self.latest.send_replace(None);
+        self.clear_frames();
     }
 
     #[cfg(any(windows, test))]
@@ -2034,6 +2064,31 @@ impl Bridge {
             }
             *frame = Some(Bytes::from(part));
             self.published_route.store(route, Ordering::Release);
+            self.frames.fetch_add(1, Ordering::Relaxed);
+            true
+        })
+    }
+
+    pub(crate) fn publish_ifv1_if(
+        &self,
+        header: crate::forward_video::Ifv1Header,
+        payload: &[u8],
+        current: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(packet) = crate::forward_video::encode_frame_packet(header, payload) else {
+            return false;
+        };
+        self.latest_ifv1.send_if_modified(|frame| {
+            if reverse::active()
+                || !current()
+                || !self.visible.load(Ordering::Relaxed)
+                || !self.has_avc_viewer()
+            {
+                return false;
+            }
+            *frame = Some(Bytes::from(packet));
+            self.published_route
+                .store(header.route_id, Ordering::Release);
             self.frames.fetch_add(1, Ordering::Relaxed);
             true
         })
@@ -2734,50 +2789,55 @@ impl ViewerStream {
     }
 }
 
+impl Bridge {
+    fn cleanup_if_no_viewer(&self, pending: &mut PendingControls) {
+        if self.has_viewer() {
+            return;
+        }
+        #[cfg(windows)]
+        if self.frame_routes {
+            self.retire_capture(pending);
+            crate::ifruit::PORTRAIT_ROUTE.store(0, Ordering::Release);
+            crate::ifruit::VIEWFINDER_ROUTE.store(0, Ordering::Release);
+        }
+        #[cfg(unix)]
+        {
+            // A new viewer can connect before the next game tick.
+            pending.list_back = None;
+            pending.app_action = None;
+            self.grid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interrupt_return();
+        }
+        if self.camera_active.load(Ordering::Acquire) {
+            // The native phone watcher is absent in camera mode. Invalidate
+            // the picture and any pending viewfinder input here.
+            pending.queue.retain(|c| !c.is_button());
+            #[cfg(unix)]
+            {
+                pending.next_route();
+                self.camera.clear_pending();
+                self.clear_frames();
+            }
+            #[cfg(windows)]
+            self.camera.clear();
+        }
+        self.cancel_owned_touch(HTTP_TOUCH);
+        #[cfg(unix)]
+        self.handset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset();
+    }
+}
+
 impl Drop for ViewerStream {
     fn drop(&mut self) {
         let bridge = &self.bridge;
         let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
         drop(self.frames.take());
-        if !bridge.has_viewer() {
-            #[cfg(windows)]
-            if bridge.frame_routes {
-                bridge.retire_capture(&mut pending);
-                crate::ifruit::PORTRAIT_ROUTE.store(0, Ordering::Release);
-                crate::ifruit::VIEWFINDER_ROUTE.store(0, Ordering::Release);
-            }
-            #[cfg(unix)]
-            {
-                // A new viewer can connect before the next game tick.
-                pending.list_back = None;
-                pending.app_action = None;
-                bridge
-                    .grid
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .interrupt_return();
-            }
-            if bridge.camera_active.load(Ordering::Acquire) {
-                // The native phone watcher is absent in camera mode. Invalidate
-                // the picture and any pending viewfinder input here.
-                pending.queue.retain(|c| !c.is_button());
-                #[cfg(unix)]
-                {
-                    pending.next_route();
-                    bridge.camera.clear_pending();
-                    bridge.latest.send_replace(None);
-                }
-                #[cfg(windows)]
-                bridge.camera.clear();
-            }
-            bridge.cancel_owned_touch(HTTP_TOUCH);
-            #[cfg(unix)]
-            bridge
-                .handset
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .reset();
-        }
+        bridge.cleanup_if_no_viewer(&mut pending);
     }
 }
 
@@ -2795,6 +2855,65 @@ impl tokio_stream::Stream for ViewerStream {
     }
 }
 
+struct Ifv1ViewerStream {
+    frames: Option<WatchStream<Option<Bytes>>>,
+    bridge: Arc<Bridge>,
+    auth_epoch: u64,
+}
+
+impl Ifv1ViewerStream {
+    fn new(bridge: Arc<Bridge>) -> Self {
+        let auth_epoch = bridge.auth_epoch.load(Ordering::Acquire);
+        let frames = {
+            let _pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.avc_viewers.fetch_add(1, Ordering::AcqRel);
+            bridge.request_idr();
+            WatchStream::new(bridge.latest_ifv1.subscribe())
+        };
+        Self {
+            frames: Some(frames),
+            bridge,
+            auth_epoch,
+        }
+    }
+}
+
+impl Drop for Ifv1ViewerStream {
+    fn drop(&mut self) {
+        let bridge = &self.bridge;
+        let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.frames.take());
+        bridge.avc_viewers.fetch_sub(1, Ordering::AcqRel);
+        bridge.cleanup_if_no_viewer(&mut pending);
+    }
+}
+
+impl tokio_stream::Stream for Ifv1ViewerStream {
+    type Item = Option<Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        if self.bridge.auth_epoch.load(Ordering::Acquire) != self.auth_epoch {
+            return std::task::Poll::Ready(None);
+        }
+        std::pin::Pin::new(self.frames.as_mut().expect("stream is live until drop")).poll_next(cx)
+    }
+}
+
+fn wants_avc_stream(headers: &HeaderMap) -> bool {
+    let accept_ok = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "application/octet-stream");
+    let video_ok = headers
+        .get("x-ifruit-video")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("avc-v1"));
+    accept_ok && video_ok
+}
+
 async fn stream(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -2802,6 +2921,20 @@ async fn stream(
 ) -> Response {
     if !bridge.authorized(&headers, &req) {
         return rejected();
+    }
+    if wants_avc_stream(&headers) {
+        let frames =
+            Ifv1ViewerStream::new(bridge).filter_map(|frame| frame.map(Ok::<_, Infallible>));
+        return (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::HeaderName::from_static("x-ifruit-framing"), "ifv1"),
+                (header::HeaderName::from_static("x-ifruit-video"), "avc-v1"),
+            ],
+            Body::from_stream(frames),
+        )
+            .into_response();
     }
     let frames = ViewerStream::new(bridge).filter_map(|frame| frame.map(Ok::<_, Infallible>));
     (
@@ -2902,9 +3035,12 @@ async fn resync(
     if !bridge.authorized(&headers, &req) {
         return rejected();
     }
+    if req.idr.unwrap_or(0) != 0 {
+        bridge.request_idr();
+    }
     // Replay the current part even when no new screen read is due. Dropping it
     // here can leave a viewer of a completely static screen waiting forever.
-    bridge.latest.send_if_modified(|frame| frame.is_some());
+    bridge.replay_frames();
     Json::<Value>(json!({"ok": true})).into_response()
 }
 
@@ -2972,11 +3108,11 @@ async fn unpair_route(
     }
 }
 
-#[cfg(unix)]
+#[cfg(not(feature = "standalone"))]
 #[path = "mod_cards.rs"]
 mod mod_cards;
 
-#[cfg(unix)]
+#[cfg(not(feature = "standalone"))]
 async fn mod_cards_route(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -2985,13 +3121,20 @@ async fn mod_cards_route(
     if !bridge.authorized(&headers, &req) {
         return rejected();
     }
-    let Some(dir) = bridge
+    #[cfg(unix)]
+    let root = bridge
         .config_path
         .as_deref()
         .and_then(std::path::Path::parent)
         .and_then(std::path::Path::parent)
-        .map(std::path::Path::to_owned)
-    else {
+        .map(std::path::Path::to_owned);
+    #[cfg(not(unix))]
+    let root = bridge
+        .config_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_owned);
+    let Some(dir) = root else {
         return Json(json!({})).into_response();
     };
     let summary = tokio::task::spawn_blocking(move || mod_cards::snapshot(&dir))
@@ -3259,10 +3402,11 @@ impl Bridge {
     }
 
     pub(crate) fn picture_current(&self, route: u32) -> Option<bool> {
-        self.latest
-            .borrow()
-            .as_ref()
-            .map(|_| self.published_route.load(Ordering::Acquire) == route)
+        // An IFV1-only viewer can receive a frame without a JPEG ever being
+        // encoded. Both publishers stamp the route and retire together.
+        let has_jpeg = self.latest.borrow().is_some();
+        (has_jpeg || self.latest_ifv1.borrow().is_some())
+            .then(|| self.published_route.load(Ordering::Acquire) == route)
     }
 
     // The caller already holds commands. A page can share the previous
@@ -3996,7 +4140,7 @@ impl RunningServer {
         let app = app
             .route("/api/gallery", get(gallery_list_route))
             .route("/api/gallery/photo", get(gallery_photo_route));
-        #[cfg(unix)]
+        #[cfg(not(feature = "standalone"))]
         let app = app.route("/api/mods", get(mod_cards_route));
         let app = app.with_state(bridge);
         let (stop, done) = oneshot::channel();
@@ -6794,6 +6938,32 @@ mod tests {
     }
 
     #[test]
+    fn avc_only_frames_authorize_scoped_input_until_retired() {
+        use crate::forward_video::{FLAG_ANNEX_B, FLAG_KEYFRAME, ForwardCodec, Ifv1Header};
+
+        let bridge = native_phone();
+        let latest = crate::LatestRgba::with_route(bridge.capture_route());
+        bridge.set_camera_mode(true, &latest);
+        let route = bridge.status_snapshot().route_id;
+        let _viewer = bridge.latest_ifv1.subscribe();
+        let payload = [0, 0, 0, 1, 0x65, 0x80];
+        let header = Ifv1Header {
+            flags: FLAG_ANNEX_B | FLAG_KEYFRAME,
+            codec: ForwardCodec::H264,
+            route_id: route,
+            pts_us: 42,
+            payload_len: payload.len() as u32,
+        };
+        assert!(bridge.camera_request(Some(route)).is_err());
+        assert!(bridge.publish_ifv1_if(header, &payload, || true));
+        assert!(bridge.latest.borrow().is_none());
+        assert!(bridge.camera_request(Some(route)).is_ok());
+        assert!(bridge.camera_request(Some(route + 1)).is_err());
+        bridge.clear_frames();
+        assert!(bridge.camera_request(Some(route)).is_err());
+    }
+
+    #[test]
     fn camera_scoped_requests_require_a_live_viewer_even_with_a_cached_picture() {
         let bridge = native_phone();
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
@@ -7277,6 +7447,89 @@ mod tests {
         );
         assert!(viewer.has_changed().unwrap());
         assert_eq!(*viewer.borrow(), Some(shown));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stream_negotiates_ifv1_only_on_explicit_opt_in() {
+        let (bridge, query) = paired();
+        bridge.visible.store(true, Ordering::Relaxed);
+
+        let default_resp = stream(
+            State(Arc::clone(&bridge)),
+            HeaderMap::new(),
+            Query(Request {
+                t: query.t.clone(),
+                pin: query.pin.clone(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(default_resp.status(), StatusCode::OK);
+        assert_eq!(
+            default_resp.headers().get("x-ifruit-framing").unwrap(),
+            "jpeg-v1"
+        );
+        assert!(default_resp.headers().get("x-ifruit-video").is_none());
+        assert!(!bridge.has_avc_viewer());
+
+        let mut opt_in = HeaderMap::new();
+        opt_in.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/octet-stream"),
+        );
+        opt_in.insert("x-ifruit-video", header::HeaderValue::from_static("avc-v1"));
+        let avc_resp = stream(
+            State(Arc::clone(&bridge)),
+            opt_in,
+            Query(Request {
+                t: query.t.clone(),
+                pin: query.pin.clone(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(avc_resp.status(), StatusCode::OK);
+        assert_eq!(
+            avc_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(avc_resp.headers().get("x-ifruit-framing").unwrap(), "ifv1");
+        assert_eq!(avc_resp.headers().get("x-ifruit-video").unwrap(), "avc-v1");
+        assert!(bridge.has_avc_viewer());
+        assert!(bridge.idr_requested.load(Ordering::Acquire));
+
+        let resync_resp = resync(
+            State(Arc::clone(&bridge)),
+            HeaderMap::new(),
+            Query(Request {
+                t: query.t.clone(),
+                pin: query.pin.clone(),
+                idr: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(resync_resp.status(), StatusCode::OK);
+        assert!(bridge.idr_requested.load(Ordering::Acquire));
+
+        let mut missing_accept = HeaderMap::new();
+        missing_accept.insert("x-ifruit-video", header::HeaderValue::from_static("avc-v1"));
+        let fallback_resp = stream(
+            State(Arc::clone(&bridge)),
+            missing_accept,
+            Query(Request {
+                t: query.t.clone(),
+                pin: query.pin.clone(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(
+            fallback_resp.headers().get("x-ifruit-framing").unwrap(),
+            "jpeg-v1"
+        );
+        drop(avc_resp);
+        assert!(!bridge.has_avc_viewer());
     }
 
     #[test]
@@ -7838,6 +8091,84 @@ mod tests {
         assert_eq!(bridge.stream_fps.load(Ordering::Relaxed), 60);
         assert_eq!(bridge.jpeg_quality.load(Ordering::Relaxed), 35);
         assert!(rx.has_changed().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn mod_cards_route_preserves_builtin_data_and_ignores_invalid_manifests() {
+        use std::os::unix::fs::symlink;
+
+        let config = temp_config_path("cards").with_file_name("ifruit-companion/companion.json");
+        let root = config.parent().unwrap().parent().unwrap();
+        let dir = root.join("ifruit-cards");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.join("vicedrive")).unwrap();
+        fs::write(root.join("vicedrive/stations.json"), r#"[{"name":"City"}]"#).unwrap();
+        let valid = json!({
+            "schema": "ifruit-card.v1", "mod_id": "couriers", "title": "Vice Couriers",
+            "items": [{"kind":"row","title":"Dock","pin":{"x":120.5,"y":-340.0}}],
+            "actions": [{"kind":"preview_pin","label":"Preview","pin":{"x":120.5,"y":-340.0}}]
+        });
+        let write_card =
+            |id: &str, content: &[u8]| fs::write(dir.join(format!("{id}.json")), content).unwrap();
+        write_card("couriers", valid.to_string().as_bytes());
+        write_card("broken", b"{");
+        write_card("huge", &vec![b' '; 1024 * 1024]);
+        write_card("mismatch", valid.to_string().as_bytes());
+        for (id, title, x, unknown) in [
+            ("control", "Bad\nTitle", 0, false),
+            ("outside", "Outside", 999_999, false),
+            ("unknown", "Unknown", 0, true),
+        ] {
+            let mut card = valid.clone();
+            card["mod_id"] = json!(id);
+            card["title"] = json!(title);
+            card["items"][0]["pin"]["x"] = json!(x);
+            if unknown {
+                card["items"][0]["script"] = json!("ignored as an invalid field");
+            }
+            write_card(id, card.to_string().as_bytes());
+        }
+        let mut linked = valid;
+        linked["mod_id"] = json!("linked");
+        let outside = root.join("elsewhere.json");
+        fs::write(&outside, linked.to_string()).unwrap();
+        symlink(outside, dir.join("linked.json")).unwrap();
+
+        let cfg = Config::generate().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}:{}", cfg.token, cfg.pin).parse().unwrap(),
+        );
+        let bridge = Arc::new(Bridge::with_config_path(cfg, config));
+        let request = || Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            mod_cards_route(State(bridge.clone()), HeaderMap::new(), request())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let snapshot = || async {
+            let response = mod_cards_route(State(bridge.clone()), headers.clone(), request()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let full = snapshot().await;
+        assert_eq!(full["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(full["cards"][0]["mod_id"], "couriers");
+        assert_eq!(full["cards"][0]["actions"][0]["pin"]["x"], 120.5);
+        let baseline = json!({"jobs":null,"lots":null,"radio":[{"name":"City","genre":""}]});
+
+        let moved = dir.with_file_name("unpublished");
+        fs::rename(&dir, &moved).unwrap();
+        symlink(moved, &dir).unwrap();
+        assert_eq!(snapshot().await, baseline);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

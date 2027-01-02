@@ -149,7 +149,29 @@ Android app · <code id="android-address">ANDROID_ADDRESS</code></p>
 </select></p>
 <p id="custom-ip-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="custom-ip" type="text" placeholder="Custom private IPv4" aria-label="Custom private IPv4" style="font:inherit;padding:6px 10px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff;width:190px"><button id="use-ip" type="button" style="background:#1c293d;color:#f4f7ff;padding:6px 14px">Use IP</button></p>
 </details>
-<button id="unpair" type="button" style="background:#3d1d24;color:#ffb4a8">Unpair all devices</button></section></main>
+<button id="unpair" type="button" style="background:#3d1d24;color:#ffb4a8">Unpair all devices</button>
+<details id="lan-discovery" style="margin-top:14px">
+<summary>LAN auto-discovery (mDNS)</summary>
+<p>Lets paired phones follow this PC if its local Wi-Fi IP changes. Never broadcasts tokens, PINs or pairing codes.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="mdns-toggle" type="checkbox"> Advertise this PC on local Wi-Fi (<code>_ifruit._tcp.local.</code>)</label></p>
+<p id="mdns-result" role="status"></p>
+</details>
+<details id="usb-transport" style="margin-top:10px">
+<summary>USB cable mode (ADB)</summary>
+<p>Routes your Android phone over a pinned-TLS USB loopback tunnel (<code>adb reverse</code>) for zero-Wi-Fi Camera Pro &amp; screen sharing. TCP only.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="usb-toggle" type="checkbox"> Enable USB cable tunnel when plugged in</label></p>
+<p id="usb-serial-row" hidden><label for="usb-serial">Device: </label><select id="usb-serial" style="font:inherit;padding:4px 8px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff"></select></p>
+<div id="usb-tether-row" hidden style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0"></div>
+<p id="usb-result" role="status"></p>
+</details>
+<details id="telemetry-feed" style="margin-top:10px">
+<summary>Local telemetry feed (SSE / OBS / Home Assistant)</summary>
+<p>Opt-in, read-only local feed (<code>127.0.0.1:8771</code>) for OBS overlays, Home Assistant, and dashboards. Never exposes controls or credentials.</p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="telemetry-toggle" type="checkbox"> Enable local read-only telemetry feed</label></p>
+<p><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input id="telemetry-bodies" type="checkbox"> Include message bodies (redacted by default)</label></p>
+<p id="telemetry-result" role="status"></p>
+<p id="telemetry-urls" hidden style="font-size:13px;overflow-wrap:anywhere"></p>
+</details></section></main>
 <script>
 const qr=document.querySelector('#qr'),info=document.querySelector('#status');
 let active=false,secure=false,generation=0;
@@ -296,7 +318,105 @@ fetch('/network').then(r=>r.ok?r.json():null).then(n=>{
  if(n.tlsMode)tlsSel.value=n.tlsMode;
  if(n.android)displayPort(n.android);
  if(n.web)displayWeb(n.web);
+ if(n.mdns)displayMDNS(n.mdns);
+ if(n.usb)displayUSB(n.usb);
+ if(n.telemetry)displayTelemetry(n.telemetry);
 }).catch(()=>{});
+const telToggle=document.querySelector('#telemetry-toggle'),telBodies=document.querySelector('#telemetry-bodies'),telResult=document.querySelector('#telemetry-result'),telUrls=document.querySelector('#telemetry-urls');
+function displayTelemetry(state){
+ telToggle.checked=!!state.enabled;
+ telBodies.checked=!state.redactBodies;
+ telToggle.disabled=!!state.locked;
+ telBodies.disabled=!!state.locked;
+ telResult.className=state.active?'success':'';
+ const msgs={disabled:'Off. No telemetry listener is open.',token_required_for_non_loopback:'Refused non-loopback bind without --telemetry-token.',invalid_bind_addr:'Invalid telemetry bind address.',bind_failed:'Could not bind telemetry port.'};
+ telResult.textContent=state.active?('Active on '+state.bindAddr+' ('+state.subscribers+' subscriber'+(state.subscribers===1?'':'s')+').'):(msgs[state.reason]||state.reason||'Off.');
+ if(state.active&&state.streamUrl){
+  telUrls.hidden=false;
+  const rows=[['SSE: ',state.streamUrl],['JSON: ',state.snapshotUrl],['Home Assistant: ',state.haUrl],['OBS Overlay: ',state.overlayUrl]];
+  const nodes=[];
+  rows.forEach(([label,url],i)=>{
+   if(i>0)nodes.push(document.createElement('br'));
+   nodes.push(document.createTextNode(label));
+   const c=document.createElement('code');c.textContent=url;nodes.push(c);
+  });
+  telUrls.replaceChildren(...nodes);
+ }else{
+  telUrls.hidden=true;
+  telUrls.textContent='';
+ }
+}
+async function postTelemetry(){
+ telToggle.disabled=telBodies.disabled=true;
+ const params=new URLSearchParams({enabled:telToggle.checked?'1':'0',redact:telBodies.checked?'0':'1'});
+ try{
+  const r=await fetch('/telemetry?'+params.toString(),{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayTelemetry(await r.json());
+ }catch{
+  telToggle.disabled=telBodies.disabled=false;
+  telResult.className='';
+  telResult.textContent='Could not update telemetry setting.';
+ }
+}
+telToggle.onchange=postTelemetry;
+telBodies.onchange=postTelemetry;
+const usbToggle=document.querySelector('#usb-toggle'),usbSerial=document.querySelector('#usb-serial'),usbSerialRow=document.querySelector('#usb-serial-row'),usbTetherRow=document.querySelector('#usb-tether-row'),usbResult=document.querySelector('#usb-result');
+function displayUSB(state){
+ usbToggle.checked=!!state.enabled;
+ usbToggle.disabled=!!state.locked;
+ const ready=(state.devices||[]).filter(d=>d.State==='device');
+ const selected=state.selectedSerial||'';
+ usbSerialRow.hidden=!state.enabled||(!selected&&ready.length<=1);
+ usbSerial.disabled=!!state.locked;
+ usbSerial.replaceChildren(new Option('Automatic (one authorized phone)',''));
+ if(selected&&!ready.some(d=>d.Serial===selected))usbSerial.add(new Option(selected+' (unavailable)',selected));
+ for(const d of ready)usbSerial.add(new Option(d.Serial,d.Serial));
+ usbSerial.value=selected;
+ const tethers=state.tetherAddrs||[];
+ usbTetherRow.hidden=tethers.length===0;
+ usbTetherRow.replaceChildren(...tethers.map(ip=>{const b=document.createElement('button');b.type='button';b.style.cssText='background:#1c293d;color:#f4f7ff;padding:6px 12px';b.textContent='Use USB tether IP '+ip;b.onclick=async()=>{const r=await fetch('/interface?address='+encodeURIComponent(ip),{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});if(r.ok)location.reload();};return b;}));
+ usbResult.className=state.active?'success':'';
+ const msgs={disabled:'Off. Phones connect over Wi-Fi / Tailscale.',adb_missing:'adb not found on this PC.',adb_error:'Could not query adb devices.',no_usb_device:'No authorized USB phone detected.',unauthorized:'Approve USB debugging on your phone.',multiple_devices:'Multiple phones attached — select one above.',selected_unavailable:'Connect and authorize the selected phone, or choose another device.',reverse_failed:'Could not open the USB tunnel. Check whether the port is already in use.',starting:'Checking USB devices…',tether_only:'USB tethering interface detected — select its IP above for driverless USB networking.'};
+ usbResult.textContent=state.active?('Active on '+state.serial+' (tcp:'+state.remotePort+').'):(msgs[state.reason]||'Waiting for USB device.');
+}
+async function postUSB(){
+ usbToggle.disabled=true;
+ const params=new URLSearchParams({enabled:usbToggle.checked?'1':'0'});
+ params.set('serial',usbSerial.value);
+ try{
+  const r=await fetch('/usb?'+params.toString(),{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayUSB(await r.json());
+ }catch{
+  usbToggle.disabled=false;
+  usbResult.className='';
+  usbResult.textContent='Could not update USB setting.';
+ }
+}
+usbToggle.onchange=postUSB;
+usbSerial.onchange=postUSB;
+const mdnsToggle=document.querySelector('#mdns-toggle'),mdnsResult=document.querySelector('#mdns-result');
+function displayMDNS(state){
+ mdnsToggle.checked=!!state.enabled;
+ mdnsToggle.disabled=!!state.locked;
+ mdnsResult.className=state.active?'success':'';
+ mdnsResult.textContent=state.locked?'Disabled by launcher (--no-mdns).':state.enabled?(state.active?'Advertising on local Wi-Fi.':'Enabled (multicast unavailable on this host).'):'Off. Paired phones use only their saved address.';
+}
+mdnsToggle.onchange=async()=>{
+ const want=mdnsToggle.checked?'1':'0';
+ mdnsToggle.disabled=true;
+ try{
+  const r=await fetch('/mdns?enabled='+want,{method:'POST',headers:{'X-iFruit-Setup':'1'},redirect:'error'});
+  if(!r.ok)throw Error();
+  displayMDNS(await r.json());
+ }catch{
+  mdnsToggle.checked=!mdnsToggle.checked;
+  mdnsToggle.disabled=false;
+  mdnsResult.className='';
+  mdnsResult.textContent='Could not update LAN discovery setting.';
+ }
+};
 async function switchAddr(ip){
  if(!ip)return;
  invalidate();network.disabled=true;

@@ -299,3 +299,76 @@ func TestOutstandingCodesCannotReturnRetiredCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestTLSKeyContinuityOnIPChange(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "ifruit_key.pem")
+	certPath := filepath.Join(dir, "ifruit_cert.pem")
+	parent := &relay{creds: credentials{Token: "fixture-token-012345", PIN: "9827"}}
+
+	cfg1, err := ensureSelfSignedTLS(dir, []string{"192.168.1.42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key1, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf1, spki1 := tlsCertFingerprints(cfg1)
+	if len(leaf1) != 64 || len(spki1) != 64 {
+		t.Fatalf("unexpected fingerprints: leaf=%q spki=%q", leaf1, spki1)
+	}
+	android1, err := newAndroid(parent, "192.168.1.42:9768", cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate DHCP lease change to a new LAN IP.
+	cfg2, err := ensureSelfSignedTLS(dir, []string{"192.168.1.88"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(key1) != string(key2) {
+		t.Fatal("private key regenerated on LAN IP change")
+	}
+	leaf2, spki2 := tlsCertFingerprints(cfg2)
+	if spki1 != spki2 {
+		t.Fatalf("SPKI changed across IP rotation: %s != %s", spki1, spki2)
+	}
+	android2, err := newAndroid(parent, "192.168.1.88:9768", cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if android1.creds != android2.creds {
+		t.Fatal("derived Android credentials changed on IP rotation")
+	}
+	if android2.pubFP != spki1 {
+		t.Fatalf("android pubFP mismatch: %s != %s", android2.pubFP, spki1)
+	}
+	cert2, err := parseLeafCert(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSANs := []netip.Addr{
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("192.168.1.88"),
+		netip.MustParseAddr("192.168.1.42"),
+	}
+	if !certHasIPsAndValidity(cert2, wantSANs, 30*24*time.Hour) {
+		t.Fatal("rotated cert missing preserved prior LAN IP SAN")
+	}
+
+	// Returning to the earlier IP must reuse the exact same leaf certificate.
+	cfg3, err := ensureSelfSignedTLS(dir, []string{"192.168.1.42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf3, _ := tlsCertFingerprints(cfg3)
+	if leaf3 != leaf2 {
+		t.Fatalf("expected leaf reuse when returning to preserved IP: %s != %s", leaf3, leaf2)
+	}
+}
