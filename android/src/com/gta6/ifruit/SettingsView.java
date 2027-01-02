@@ -13,6 +13,7 @@ public final class SettingsView extends ScrollView {
     private Wallpaper artwork;
     private LinearLayout columns;
     private SettingsFoldMotion motion;
+    private final Runnable stopHinge = () -> motion.watchHinge(false);
     private boolean wide, shortLandscape;
     private int densityDpi;
 
@@ -82,16 +83,25 @@ public final class SettingsView extends ScrollView {
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
         if (changedView != this || motion == null) return;
-        motion.watchHinge(visibility == VISIBLE && hasWindowFocus());
+        removeCallbacks(stopHinge);
+        motion.watchHinge(visibility == VISIBLE && getWindowVisibility() == VISIBLE);
         if (visibility != VISIBLE) motion.cancel();
     }
 
-    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
-        super.onWindowFocusChanged(hasWindowFocus);
-        motion.watchHinge(hasWindowFocus && isShown());
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (motion == null) return;
+        removeCallbacks(stopHinge);
+        if (visibility == VISIBLE && isShown()) {
+            motion.watchHinge(true);
+        } else {
+            // The old display can lose its window before Android delivers the closing angle.
+            postDelayed(stopHinge, 750);
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
+        removeCallbacks(stopHinge);
         motion.watchHinge(false);
         motion.cancel();
         super.onDetachedFromWindow();

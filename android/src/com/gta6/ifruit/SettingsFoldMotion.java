@@ -56,14 +56,13 @@ final class SettingsFoldMotion implements SensorEventListener {
         if (active) {
             listening = sensors.registerListener(this, hinge, SensorManager.SENSOR_DELAY_UI);
         } else {
-            // Focus can briefly move away during the cover display handoff.
             sensors.unregisterListener(this);
             listening = false;
         }
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (!listening || !settings.isShown()) return;
+        if (!listening) return;
         if (!ValueAnimator.areAnimatorsEnabled()) {
             cancel();
             return;
