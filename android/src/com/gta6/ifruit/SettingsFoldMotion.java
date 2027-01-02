@@ -1,11 +1,14 @@
 package com.gta6.ifruit;
 
 import android.animation.ValueAnimator;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.animation.PathInterpolator;
@@ -14,17 +17,24 @@ import android.widget.LinearLayout;
 final class SettingsFoldMotion implements ViewTreeObserver.OnPreDrawListener, SensorEventListener {
     private static final PathInterpolator SETTLE = new PathInterpolator(.22f, .76f, .24f, 1f);
     private static final long HINGE_IDLE_MS = 180;
+    private static final long HALF_HANDOFF_MS = 500;
+    private static final float HALFWAY = .5f;
+    private static final int MAX_BLUR_LEVEL = 12;
     private static final long MAX_SAMPLE_GAP_NS = 250_000_000L;
 
     private final View settings, artwork, primary, secondary;
     private final LinearLayout columns;
     private final SensorManager sensors;
     private final Sensor hinge;
-    private final Runnable settleHinge = () -> settleOpen(150, 0);
+    private final Runnable settleHinge = () -> animatePose(true, 0f, 150, 0);
     private boolean opening, listening;
     private float previousAngle = Float.NaN;
     private long previousSample;
+    private long halfHandoffUntil;
     private ViewTreeObserver pending;
+    private ValueAnimator transition;
+    private float glassAmount, blurDensity;
+    private RenderEffect[] blurLevels;
 
     SettingsFoldMotion(View settings) {
         this.settings = settings;
@@ -46,7 +56,7 @@ final class SettingsFoldMotion implements ViewTreeObserver.OnPreDrawListener, Se
         } else {
             sensors.unregisterListener(this);
             listening = false;
-            previousAngle = Float.NaN;
+            previousSample = 0;
             cancel();
         }
     }
@@ -63,81 +73,121 @@ final class SettingsFoldMotion implements ViewTreeObserver.OnPreDrawListener, Se
         clearPending();
         if (!settings.isShown()) return true;
 
-        // The live views keep their focus and scroll position while the new pane settles.
-        if (opening) {
-            setOpenPose(1f);
-            settleOpen(330, 24);
+        // The new viewport inherits the hinge pose even if the panel switches displays.
+        if (isHalfOpen(previousAngle)) {
+            setPose(opening, HALFWAY);
         } else {
-            artwork.setPivotX(direction() < 0 ? artwork.getWidth() : 0);
-            artwork.setScaleX(1.08f);
-            artwork.setAlpha(.9f);
-            artwork.animate().scaleX(1f).alpha(1f)
-                    .setStartDelay(0).setDuration(240).setInterpolator(SETTLE).start();
-            primary.setTranslationX(direction() * 10f * density());
-            primary.setAlpha(.88f);
-            primary.animate().translationX(0f).alpha(1f)
-                    .setStartDelay(0).setDuration(260).setInterpolator(SETTLE).start();
+            float from = SystemClock.uptimeMillis() < halfHandoffUntil ? HALFWAY : 1f;
+            setPose(opening, from);
+            animatePose(opening, 0f, opening ? 330 : 260, opening && from == 1f ? 24 : 0);
         }
         return true;
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (!listening) return;
+        if (!listening || !ValueAnimator.areAnimatorsEnabled()) return;
         float angle = event.values[0];
         float previous = previousAngle;
-        long gap = event.timestamp - previousSample;
+        long gap = previousSample == 0 ? Long.MAX_VALUE : event.timestamp - previousSample;
         previousAngle = angle;
         previousSample = event.timestamp;
+        boolean wide = columns.getOrientation() == LinearLayout.HORIZONTAL;
 
-        // Some phones only report fixed stops. Keep the timed transition until
-        // we see consecutive, nearby readings between the endpoints.
+        if (isHalfOpen(angle)) {
+            halfHandoffUntil = 0;
+            if (pending == null) {
+                stopAnimations();
+                animatePose(wide, HALFWAY, 170, 0);
+            }
+            return;
+        }
+        if (angle <= 5f || angle >= 175f) {
+            if (isHalfOpen(previous)) {
+                halfHandoffUntil = SystemClock.uptimeMillis() + HALF_HANDOFF_MS;
+                if (pending == null) {
+                    stopAnimations();
+                    animatePose(wide, 0f, 220, 0);
+                }
+            }
+            return;
+        }
+
         float change = Math.abs(angle - previous);
-        if (!(angle > 5f && angle < 175f && previous > 5f && previous < 175f
-                && change >= 1f && change <= 40f && gap > 0 && gap <= MAX_SAMPLE_GAP_NS)
-                || columns.getOrientation() != LinearLayout.HORIZONTAL
-                || !ValueAnimator.areAnimatorsEnabled()) return;
-
+        if (!(wide && previous > 5f && previous < 175f && change >= 1f && change <= 40f
+                && gap > 0 && gap <= MAX_SAMPLE_GAP_NS)) {
+            // A continuous sensor can leave the midpoint without giving a nearby reading.
+            if (isHalfOpen(previous)) {
+                stopAnimations();
+                animatePose(wide, 0f, 170, 0);
+            }
+            return;
+        }
         float open = Math.max(0f, Math.min(1f, (angle - 35f) / 135f));
         cancel();
-        setOpenPose(1f - open);
-        // A parked half-open screen should remain readable and fully interactive.
+        setPose(true, 1f - open);
         settings.postDelayed(settleHinge, HINGE_IDLE_MS);
     }
 
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    private void setOpenPose(float amount) {
-        float direction = direction();
-        artwork.setPivotX(direction < 0 ? artwork.getWidth() : 0);
-        artwork.setScaleX(1f - .12f * amount);
-        artwork.setAlpha(1f - .1f * amount);
-        secondary.setPivotX(direction < 0 ? secondary.getWidth() : 0);
-        secondary.setCameraDistance(secondary.getWidth() * 8f);
-        secondary.setRotationY(direction * 32f * amount);
-        secondary.setTranslationX(-direction * 8f * density() * amount);
-        secondary.setAlpha(1f - .48f * amount);
+    private static boolean isHalfOpen(float angle) {
+        return Math.abs(angle - 90f) <= 2f;
     }
 
-    private void settleOpen(long duration, long delay) {
-        artwork.animate().scaleX(1f).alpha(1f)
-                .setStartDelay(0).setDuration(duration).setInterpolator(SETTLE).start();
-        secondary.animate().rotationY(0f).translationX(0f).alpha(1f)
-                .setStartDelay(delay).setDuration(duration).setInterpolator(SETTLE).start();
+    private void setPose(boolean wide, float amount) {
+        glassAmount = amount;
+        View moving = wide ? secondary : primary;
+        View stationary = wide ? primary : secondary;
+        artwork.setAlpha(1f - .14f * amount);
+        moving.setAlpha(1f - .28f * amount);
+        moving.setTranslationX(direction() * (wide ? -5f : 5f) * density() * amount);
+        stationary.setAlpha(1f);
+        stationary.setTranslationX(0f);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Keep the other pane sharp while the moving glass comes into focus.
+            artwork.setRenderEffect(blur(amount * .65f));
+            moving.setRenderEffect(blur(amount));
+            stationary.setRenderEffect(null);
+        }
+    }
+
+    private RenderEffect blur(float amount) {
+        int level = Math.round(amount * MAX_BLUR_LEVEL);
+        if (level == 0) return null;
+        float density = density();
+        if (blurLevels == null || blurDensity != density) {
+            blurLevels = new RenderEffect[MAX_BLUR_LEVEL + 1];
+            blurDensity = density;
+        }
+        if (blurLevels[level] == null) {
+            float radius = level * .8f * density;
+            blurLevels[level] = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
+        }
+        return blurLevels[level];
+    }
+
+    private void animatePose(boolean wide, float amount, long duration, long delay) {
+        if (transition != null) transition.cancel();
+        transition = ValueAnimator.ofFloat(glassAmount, amount);
+        transition.setDuration(duration);
+        transition.setStartDelay(delay);
+        transition.setInterpolator(SETTLE);
+        transition.addUpdateListener(frame -> setPose(wide, (float) frame.getAnimatedValue()));
+        transition.start();
     }
 
     void cancel() {
+        stopAnimations();
+        setPose(false, 0f);
+    }
+
+    private void stopAnimations() {
         clearPending();
         settings.removeCallbacks(settleHinge);
-        artwork.animate().cancel();
-        artwork.setScaleX(1f);
-        artwork.setAlpha(1f);
-        primary.animate().cancel();
-        primary.setTranslationX(0f);
-        primary.setAlpha(1f);
-        secondary.animate().cancel();
-        secondary.setRotationY(0f);
-        secondary.setTranslationX(0f);
-        secondary.setAlpha(1f);
+        if (transition != null) {
+            transition.cancel();
+            transition = null;
+        }
     }
 
     private float direction() {
