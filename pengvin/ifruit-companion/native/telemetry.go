@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -99,12 +100,13 @@ func SanitizeTelemetry(in telemetryEnvelope, redactBodies bool) telemetryEnvelop
 	} else if out.Driving.SpeedKPH > 600 {
 		out.Driving.SpeedKPH = 600
 	}
-	for out.Driving.HeadingDeg < 0 {
-		out.Driving.HeadingDeg += 360
+	heading := math.Mod(out.Driving.HeadingDeg, 360)
+	if math.IsNaN(heading) {
+		heading = 0
+	} else if heading < 0 {
+		heading += 360
 	}
-	for out.Driving.HeadingDeg >= 360 {
-		out.Driving.HeadingDeg -= 360
-	}
+	out.Driving.HeadingDeg = heading
 	if out.Driving.ETAMeters < 0 {
 		out.Driving.ETAMeters = 0
 	}
@@ -116,7 +118,7 @@ func SanitizeTelemetry(in telemetryEnvelope, redactBodies bool) telemetryEnvelop
 	out.Call.Caller = cleanTelemetryText(out.Call.Caller, 80)
 	out.Offer.Title = cleanTelemetryText(out.Offer.Title, 80)
 	out.Notice.Source = cleanTelemetryText(out.Notice.Source, 80)
-	if out.Notice.Active && redactBodies && out.Notice.Body != "" {
+	if redactBodies && out.Notice.Body != "" {
 		out.Notice.Body = "[redacted]"
 	} else {
 		out.Notice.Body = cleanTelemetryText(out.Notice.Body, 240)
@@ -226,6 +228,22 @@ func (h *telemetryHub) SubscriberCount() int {
 func (h *telemetryHub) SetRedactBodies(redact bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if redact && !h.cfg.RedactMessageBodies && h.latest.Schema != "" {
+		// The next snapshot or SSE subscription may arrive before another poll.
+		h.latest = SanitizeTelemetry(h.latest, true)
+		for ch := range h.subs {
+			// Only the hub can publish or close a subscription under this lock.
+		drain:
+			for {
+				select {
+				case <-ch:
+				default:
+					break drain
+				}
+			}
+			ch <- h.latest
+		}
+	}
 	h.cfg.RedactMessageBodies = redact
 }
 

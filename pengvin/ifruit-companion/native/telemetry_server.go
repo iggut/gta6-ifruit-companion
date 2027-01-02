@@ -406,11 +406,10 @@ func (s *relay) initializeTelemetry(ctx context.Context, runner string, opts tel
 	st.webhookURL = webhookURL
 	st.hub = newTelemetryHub(cfg)
 	st.reason = "disabled"
-	st.mu.Unlock()
-
 	if enabled {
 		s.startTelemetryLocked()
 	}
+	st.mu.Unlock()
 }
 
 func (s *relay) closeTelemetry() {
@@ -458,7 +457,6 @@ func (s *relay) startTelemetryLocked() {
 		return
 	}
 	st.bindAddr = ln.Addr().String()
-	st.hub.SetRedactBodies(st.redactBodies)
 
 	baseCtx := st.ctx
 	if baseCtx == nil {
@@ -523,35 +521,46 @@ func (s *relay) changeTelemetry(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	st := &s.telemetry
 	st.mu.Lock()
+	cfg := telemetryFileConfig{
+		Enabled: st.enabled, BindAddr: st.bindAddr, RedactBodies: st.redactBodies,
+		Token: st.token, WebhookURL: st.webhookURL,
+	}
 	if en := q.Get("enabled"); en != "" {
-		st.enabled = en == "1" || strings.EqualFold(en, "true")
+		cfg.Enabled = en == "1" || strings.EqualFold(en, "true")
 	}
 	if rb := q.Get("redact"); rb != "" {
-		st.redactBodies = rb == "1" || strings.EqualFold(rb, "true")
-		if st.hub != nil {
-			st.hub.SetRedactBodies(st.redactBodies)
-		}
+		cfg.RedactBodies = rb == "1" || strings.EqualFold(rb, "true")
 	}
 	if addr := strings.TrimSpace(q.Get("addr")); addr != "" {
-		st.bindAddr = addr
+		cfg.BindAddr = addr
 	}
-	if wh, ok := q["webhook"]; ok {
-		if len(wh) == 0 || strings.TrimSpace(wh[0]) == "" {
-			st.webhookURL = ""
-		} else if valid, err := validateTelemetryWebhookURL(wh[0]); err != nil {
+	if q.Has("webhook") {
+		valid, err := validateTelemetryWebhookURL(q.Get("webhook"))
+		if err != nil {
 			st.mu.Unlock()
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		} else {
-			st.webhookURL = valid
 		}
+		cfg.WebhookURL = valid
 	}
-	fileCfg := telemetryFileConfig{
-		Enabled:      st.enabled,
-		BindAddr:     st.bindAddr,
-		RedactBodies: st.redactBodies,
-		Token:        st.token,
-		WebhookURL:   st.webhookURL,
+	if _, reason := validateTelemetryBindAddr(cfg.BindAddr, cfg.Token); cfg.Enabled && reason != "" {
+		st.mu.Unlock()
+		http.Error(w, reason, http.StatusBadRequest)
+		return
+	}
+	// Commit only a complete, validated update. Serialize persistence with toggles.
+	if err := saveTelemetryFileConfig(s.configPath, cfg); err != nil {
+		st.mu.Unlock()
+		http.Error(w, "could not save telemetry setting", http.StatusServiceUnavailable)
+		return
+	}
+	st.enabled, st.bindAddr, st.webhookURL = cfg.Enabled, cfg.BindAddr, cfg.WebhookURL
+	st.redactBodies = cfg.RedactBodies
+	if st.hub != nil {
+		st.hub.SetRedactBodies(st.redactBodies)
+	}
+	if st.redactBodies && st.hasLastSnap {
+		st.lastSnap = SanitizeTelemetry(st.lastSnap, true)
 	}
 	if st.enabled {
 		s.startTelemetryLocked()
@@ -559,10 +568,6 @@ func (s *relay) changeTelemetry(w http.ResponseWriter, r *http.Request) {
 		s.stopTelemetryLocked()
 	}
 	st.mu.Unlock()
-
-	if err := saveTelemetryFileConfig(s.configPath, fileCfg); err != nil {
-		log.Printf("Could not persist telemetry config: %v", err)
-	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.telemetryInfo())
 }
@@ -745,15 +750,11 @@ func (s *relay) publishTelemetryEnv(env telemetryEnvelope, now time.Time) {
 	st := &s.telemetry
 	st.mu.Lock()
 	hub := st.hub
-	st.mu.Unlock()
-	if hub == nil {
-		return
-	}
-	if !hub.Publish(env, now) {
+	if hub == nil || !hub.Publish(env, now) {
+		st.mu.Unlock()
 		return
 	}
 	sanitized := hub.Latest()
-	st.mu.Lock()
 	var events []string
 	if st.hasLastSnap {
 		events = detectTelemetryTransitions(st.lastSnap, sanitized)

@@ -41,6 +41,13 @@ func TestTelemetryDefaultsAndRedaction(t *testing.T) {
 	}
 }
 
+func TestTelemetryLargeHeading(t *testing.T) {
+	env := SanitizeTelemetry(telemetryEnvelope{Driving: telemetryDriving{HeadingDeg: 1e30}}, true)
+	if !(env.Driving.HeadingDeg >= 0 && env.Driving.HeadingDeg < 360) {
+		t.Fatalf("invalid heading %v", env.Driving.HeadingDeg)
+	}
+}
+
 func TestTelemetryHubRateLimitAndNonBlocking(t *testing.T) {
 	cfg := defaultTelemetryConfig()
 	cfg.MinInterval = 50 * time.Millisecond
@@ -492,5 +499,45 @@ func TestTelemetryOverlaySupportsBearerTokenHash(t *testing.T) {
 	body := string(bodyBytes)
 	if !strings.Contains(body, "location.hash") || !strings.Contains(body, "Authorization:'Bearer '+tok") {
 		t.Fatalf("overlay missing #token= Bearer fetch support")
+	}
+}
+
+func TestTelemetryRedactionAppliesToCachedAndQueuedNotices(t *testing.T) {
+	cfg := defaultTelemetryConfig()
+	cfg.RedactMessageBodies = false
+	hub := newTelemetryHub(cfg)
+	ch, ok := hub.Subscribe()
+	if !ok {
+		t.Fatal("subscribe failed")
+	}
+	defer hub.Unsubscribe(ch)
+	notice := telemetryNotice{Active: true, Body: "Meet at the pier"}
+	hub.Publish(telemetryEnvelope{Notice: notice}, time.Now())
+	hub.SetRedactBodies(true)
+	if got := hub.Latest().Notice.Body; got != "[redacted]" {
+		t.Error("cached notice was not redacted immediately")
+	}
+	select {
+	case env := <-ch:
+		if env.Notice.Body != "[redacted]" {
+			t.Error("unredacted notice left in stream queue")
+		}
+	default:
+	}
+}
+
+func TestRejectedTelemetrySettingsLeaveFeedUnchanged(t *testing.T) {
+	s := &relay{}
+	s.initializeTelemetry(context.Background(), "pengvin", telemetryOptions{bindAddr: "127.0.0.1:0"})
+	defer s.closeTelemetry()
+	before := s.telemetryInfo()
+	w := httptest.NewRecorder()
+	s.changeTelemetry(w, httptest.NewRequest(http.MethodPost, "/telemetry?enabled=1&redact=0&webhook=bad", nil))
+	if w.Code != http.StatusBadRequest || before != s.telemetryInfo() {
+		t.Fatal("rejected settings changed the active feed configuration")
+	}
+	s.publishTelemetryEnv(telemetryEnvelope{Notice: telemetryNotice{Active: true, Body: "Example"}}, time.Now())
+	if s.telemetry.hub.Latest().Notice.Body != "[redacted]" {
+		t.Fatal("redaction changed")
 	}
 }

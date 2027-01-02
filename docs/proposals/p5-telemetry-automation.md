@@ -53,7 +53,7 @@ Companion already extracts the hardest telemetry in the entire GTA VI PC ecosyst
 1. **Dedicated telemetry server & projection (`native/telemetry_server.go`, `native/telemetry.go`):**
    - Strictly opt-in (`Enabled = false` by default), default bind `127.0.0.1:8771`, `RedactMessageBodies = true`.
    - CLI / env flags in `native/main.go`: `-telemetry` (`IFRUIT_TELEMETRY=1`), `-telemetry-addr` (`IFRUIT_TELEMETRY_ADDR`), `-telemetry-include-bodies` (`IFRUIT_TELEMETRY_INCLUDE_BODIES=1`), `-telemetry-token` (`IFRUIT_TELEMETRY_TOKEN`), `-telemetry-webhook` (`IFRUIT_TELEMETRY_WEBHOOK`).
-   - Persists UI toggles atomically at `<configPath>.telemetry` (`0600`).
+   - Validates settings before saving UI toggles atomically at `<configPath>.telemetry` (`0600`). Enabling redaction also replaces cached and queued notice bodies before the next poll.
    - Security: `GET`-only (`405` otherwise), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, no CORS wildcard; refuses non-loopback binds without `-telemetry-token` (`token_required_for_non_loopback`); validates webhooks (`https://` or loopback `http://` only); constant-time bearer auth when token configured.
    - Endpoints:
      - `GET /telemetry/v1/snapshot` — sanitized `ifruit.telemetry.v1` JSON.
