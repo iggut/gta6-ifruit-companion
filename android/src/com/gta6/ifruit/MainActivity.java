@@ -86,6 +86,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private Switch followGame;
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
+    private SettingsFoldMotion settingsFoldMotion;
     private EditText host, token, pin;
     private Switch natural, haptics, audioHaptics, sounds, storyCallPhone, storyCallSpeaker, hints, portrait, lanDiscoveryChk, usbTransportChk, forwardAvcChk, liveUpdatesChk, phoneWeaponChk, legacy;
     private Button liveChipPermBtn;
@@ -358,6 +359,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         stats = findViewById(R.id.stats);
         statusText = findViewById(R.id.status);
         setup = findViewById(R.id.setup);
+        settingsFoldMotion = new SettingsFoldMotion(setup);
         setupMsg = findViewById(R.id.setupMsg);
         host = findViewById(R.id.hostInput);
         token = findViewById(R.id.tokenInput);
@@ -673,7 +675,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         form.setLayoutParams(formParams);
 
         LinearLayout columns = findViewById(R.id.settingsColumns);
-        columns.setOrientation(tablet ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        int orientation = tablet ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+        boolean modeChanged = columns.getOrientation() != orientation;
+        columns.setOrientation(orientation);
         int columnWidth = tablet ? 0 : ViewGroup.LayoutParams.MATCH_PARENT;
         float weight = tablet ? 1 : 0;
         findViewById(R.id.settingsPrimary).setLayoutParams(new LinearLayout.LayoutParams(
@@ -689,6 +693,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 tablet ? R.dimen.settingsArtworkTabletHeight : R.dimen.settingsArtworkPhoneHeight);
         art.setLayoutParams(artParams);
         art.setDefaultVerticalAnchor(tablet ? .675f : Wallpaper.DEFAULT_VERTICAL_ANCHOR);
+        if (modeChanged) settingsFoldMotion.play(tablet);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -764,6 +769,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             pairingAttempt++;
             setTicket("");
             editing = false;
+            settingsFoldMotion.cancel();
             setup.setVisibility(View.GONE);
             return;
         }
@@ -902,6 +908,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (gpsOverlay != null) gpsOverlay.shutdown();
         lookExecutor.shutdownNow();
         commands.shutdown();
+        settingsFoldMotion.cancel();
         super.onDestroy();
     }
 
@@ -1997,6 +2004,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         notices.waking(origin != PhoneSession.Origin.HANDSET, prefs.getBoolean("dashboard", true));
         standbyCapable = false;
         hideKeyboard();
+        settingsFoldMotion.cancel();
         setup.setVisibility(View.GONE);
         immersive();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
