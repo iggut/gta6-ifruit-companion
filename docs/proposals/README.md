@@ -18,6 +18,10 @@ These eight proposals capture high-value improvements drawn from adjacent second
 | **P7** | [Rich Haptics & Optional Audio-to-Haptics](p7-rich-haptics.md) | **Medium** — distinct shutter, detent, turn-direction & optional rumble cues | Low-Med / Low | Android, iOS | — | `HapticPattern.java`, `HapticPlayer.java`, `HapticPatternTest.java` | Implemented (Android) |
 | **P8** | [CarPlay / Android Auto Driving Split & Hands-Free Voice Commands](p8-driving-split-voice.md) | **Medium-Low** — landscape/Fold7 cockpit + allowlisted local voice actions | Medium / Low | Android, (opt. iOS) | P6 (optional station/mod actions) | `VoiceCommand.java`, `VoiceCommandTest.java`, `CockpitLayout.java`, `CockpitLayoutTest.java` | Implemented (Android) |
 
+## Deferred Android Settings polish
+
+- **Fold/unfold transition.** The current Fold7 effect is accepted for now. Start the reverse fade when iFruit receives the inner display’s viewport, hold 50% blur at 90°, and fade to black over 72 ms on the closing leg when Android reports it. When revisiting, record slow and quick folds on a physical Fold7 in portrait and landscape. Use those recordings to tune any late black flash on opening and any visible frame before the cover handoff. The public hinge sensor reported only 0°, 90°, and 180° during the physical checks, so timing between those readings depends on Android’s display handoff. Keep the 90° hold and reduced-motion behavior.
+
 ## Dependency Graph
 
 ```mermaid
