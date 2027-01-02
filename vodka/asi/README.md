@@ -1,6 +1,6 @@
 # iFruit Companion for VISE
 
-For installation and upgrading, see [INSTALL.md](INSTALL.md). This Windows x64 plugin targets stock Vodka. See the [runner matrix](../../docs/compatibility.md) for the experimental Bogdy profile and the VIvidia failure. The Android client, relay and PengVIn mod share the version in [VERSION](../../VERSION).
+For installation and upgrading, see [INSTALL.md](INSTALL.md). This Windows x64 plugin targets stock Vodka and has [experimental Suspect Native support](INSTALL.md#suspect-native). See the [runner matrix](../../docs/compatibility.md) for test coverage. The Android client, relay and PengVIn mod share the version in [VERSION](../../VERSION).
 
 ## Build from a Linux checkout
 

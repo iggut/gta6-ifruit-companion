@@ -18,6 +18,12 @@ The [Vodka Exit measurements](vodka-control.md) cover faster confirmation after 
 
 [Build 73 preview recordings](long-recording.md#redmagic-build-73-on-both-runners) on REDMAGIC decoded completely. In the first 180 seconds, stock Vodka had 39 gaps over 250 ms and PengVIn with the iFruit renderer had 63. The [build 63 recording comparison](camera-rc1.md) covers eight in-game captures on PengVIn and stock Vodka with Fold7 and REDMAGIC. The [VISE startup notes](vise-startup.md#when-startup-stops-during-phone-setup) cover a fresh Proton profile that needed a retry.
 
+## Suspect Native
+
+The experimental Suspect path is scoped to `suspect-native.exe` and the verified retail 1.0.2.1 title layout. Suspect can use a dedicated phone action instead of depending on a D-pad Up binding. Companion submits that action only when the focused game has released input and the player can open the handset. Phone navigation uses the SDL virtual controller.
+
+On Suspect Native 3.3.1 with Proton Experimental, VISE 1.2.6 and SDL 3.4.20, the loopback browser protocol passed single-use QR pairing, remote wake on foot, live portrait JPEG, positional touch and stowing. The same check passed after a checked install into a second mod configuration with the existing VISE plugins and scripts enabled. VISE logged exceptions during startup in the modded run and gameplay continued. Native Windows, Android over Wi-Fi, Camera Pro, Gallery, driving and third-party phone apps still need testing.
+
 ## What has been tested
 
 [Build 56](camera-progress.md) covers the PC recording limit and transfer feedback on Android. The [packaged upgrade and rollback check](releasing.md#verify-an-upgrade-from-a-previous-package) exercised build 55 and 56 on Linux in separate profiles for PengVIn, stock Vodka and experimental Bogdy. The tests used copies of runner files and synthetic user data. For live gameplay with both phones see the [build 55 interruption study](camera-resume-live.md).
@@ -29,6 +35,7 @@ The [Vodka Exit measurements](vodka-control.md) cover faster confirmation after 
 | Stock Vodka 0.9.0-rc.2, VISE 1.2.2 | [Phone Wallpaper and PhoneComms on Fold7 cover and REDMAGIC](phone-mods.md#vise-122-on-stock-vodka), [Apps and Palmshift on REDMAGIC](phone-mods.md#apps-and-palmshift-on-stock-vodka) | [In-game tile setup, privacy and Back](vise-startup.md#stock-vodka-with-vise-122). Handset video upload unverified. | Untested on this bundle | Local VISE ZIP on Proton. Upgraded an isolated profile from 1.2.1. |
 | Stock Vodka 0.9.0-rc.2, VISE 1.2.1 | [Phone Wallpaper and PhoneComms on Fold7 and REDMAGIC](phone-mods.md#phone-wallpaper-on-stock-vodka) | Untested on this bundle | Untested on this bundle | Local VISE ZIP on Proton. Separate profile, checked install and removal. |
 | Bogdy VIctory AMD fac3da1a, VISE 0.9.8 | 1.0.0 phone, touch, on-foot camera, saved photo, Gallery, reconnect and Back | [Both preview apps paired in game and streamed over Wi-Fi](bogdy-wifi.md). | Live guidance on both phones. Four earlier recordings with long frame gaps. [Build 38](installer-recovery.md#recording-in-bogdy) saved four more recordings and all four requested PC copies. | Checked installer, standalone and embedded relay in a copied profile. [Live RC1 upgrade and rollback](installer-recovery.md#playing-after-an-rc1-upgrade) with emulated Android. Experimental. |
+| [Suspect Native 3.3.1, VISE 1.2.6](#suspect-native) | Experimental browser pairing, wake, portrait video, touch and stow on Proton | In-game tile registered. Physical handset tests pending. | Untested | [Separate Native profile](../vodka/asi/INSTALL.md#suspect-native) |
 | VIvidia, VISE 0.9.8 | Failed during loading | Untested | Untested | **Unsupported.** Installer rejects `victory.exe`. |
 | Standalone Vodka 0.9.0-rc.2 | [Gallery on both phones](#snapmatic-gallery-on-fold7-and-redmagic) | Game to phone only, no VISE GameUI Android tile | Dashboard and recording unverified | [Source kit instructions](../vodka/README.md) |
 

@@ -1,7 +1,7 @@
 [workspace]
 [package]
 name = "ifruit-asi"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"

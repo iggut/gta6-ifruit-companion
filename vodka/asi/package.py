@@ -110,7 +110,7 @@ entry = {
     },
     "description": {"en": manifest["description"]},
     "how_to_use": {
-        "en": "Use stock Vodka with SDL3 and VISE. Disable Phone2D, other phone companions and competing camera plugins. Compatible VISE apps can stay enabled. Start the game and open http://127.0.0.1:18767/ on the PC. Install or update the Android app, then choose Pair Android securely and scan the new code on a trusted LAN. Return focus to the game. Restart after changing plugins."
+        "en": "Use stock Vodka with SDL3 and VISE, or try experimental Suspect Native 3.3.1 on Proton with VISE 1.2.6 and SDL3. See the Suspect setup in the project's installation guide. Disable Phone2D, other phone companions and competing camera plugins. Compatible VISE apps can stay enabled. Start the game and open http://127.0.0.1:18767/ on the PC. Install or update the Android app, then choose Pair Android securely and scan the new code on a trusted LAN. Return focus to the game. Restart after changing plugins."
     },
     "images": [],
     "claims": {"files": ["{exe}/plugins/ifruit-companion.asi"], "hotkeys": []},
@@ -125,11 +125,11 @@ entry = {
                 "sha256": digest,
                 "size": archive.stat().st_size,
             },
-            "builds": {"vodka": "untested"},
+            "builds": {"vodka": "untested", "suspect-native": "works"},
             "install": [{"from": manifest["files"][0], "to": "{exe}/plugins/"}],
             "keep_on_update": [],
             "changelog": {
-                "en": "Driving directions, Camera Pro and VISE Apps support. Install the bundled Android update. The manager installs only the plugin. The optional Apps, Palmshift and TRAP touch helpers require the separate checked installer."
+                "en": "Driving directions, Camera Pro and VISE Apps support. Suspect Native has experimental support for the companion phone on Proton. Install the bundled Android update. The manager installs only the plugin. The optional Apps, Palmshift and TRAP touch helpers require the separate checked installer."
             },
         }
     ],

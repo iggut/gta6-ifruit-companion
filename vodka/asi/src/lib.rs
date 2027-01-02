@@ -444,10 +444,21 @@ unsafe extern "C" fn companion_take_canvas(
     data.len()
 }
 
+fn suspect_wake_allowed(invoke: &impl Fn(u64, &[u64]) -> Option<[u64; 2]>) -> bool {
+    let Some(ped) = invoke(0x6471_f11f_f69d_8a77, &[]) else { return false }; // PLAYER_PED_ID
+    ped != [0, 0]
+        && invoke(0xc8fc_a87a_cd4a_3fa2, &ped) // _CAN_PED_USE_MOBILE_PHONE
+            .is_some_and(|result| result[0] as u8 != 0)
+        && invoke(0x6f13_1168_4178_a291, &[ped[0], ped[1], 9, 0]) // enter the phone grid
+            .is_some_and(|result| result[0] as u8 != 0)
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn companion_tick(menu: bool) -> State {
-    let (play, bindings) = title::sample(menu || !unsafe { rendering() });
-    let play = play && (phone_companion::is_phone_visible() || unsafe { gameplay_visible() });
+extern "C" fn companion_tick(menu: bool, suspect_native: bool) -> State {
+    let draws = unsafe { rendering() };
+    let (sample, bindings) = title::sample(menu || !draws);
+    let phone = phone_companion::is_phone_visible();
+    let play = sample && (phone || unsafe { gameplay_visible() });
     PLAY.store(play, Ordering::Relaxed);
     let focused = !menu && ifruit::focused();
     let private = android_tile::tick(play && focused && !title::camera());
@@ -463,13 +474,34 @@ extern "C" fn companion_tick(menu: bool) -> State {
         }
         phone_touch::observer::sample(bridge, play && !private, focused, false, &invoke);
     }
-    ifruit::WAKE.publish(bindings);
+    let direct_wake = suspect_native && play && focused && !private && !phone
+        && suspect_wake_allowed(&invoke);
+    if suspect_native {
+        ifruit::WAKE.publish_direct(direct_wake);
+    } else {
+        ifruit::WAKE.publish(bindings);
+    }
     // An unfocused poll releases every held key and retires pending wake,
     // aim and stow requests. It must run even while Android owns the screen.
-    let input = ifruit::poll_with_native_call(focused && !private, play && !private, || {
+    let mut input = ifruit::poll_with_native_call(focused && !private, play && !private, || {
         phone_touch::observer::mobile_state(&invoke)
             .is_some_and(phone_touch::observer::game_call_state)
     });
+    if suspect_native {
+        static WAKING: AtomicBool = AtomicBool::new(false);
+        if input.key != 0x26 {
+            WAKING.store(false, Ordering::Relaxed);
+        } else if !phone || WAKING.load(Ordering::Relaxed) {
+            WAKING.store(true, Ordering::Relaxed);
+            input.key = 0;
+            if direct_wake {
+                // Suspect's controller need not bind D-pad Up to the phone.
+                // Keep the entire wake pulse off the gamepad, including once
+                // the handset appears and Up would move within its grid.
+                invoke(0x045c_4fa1_175d_a798, &[0, 0x4cf8_71d0, u64::from(1.0_f32.to_bits())]);
+            }
+        }
+    }
     let eligible = ifruit::INSTANCE.get().filter(|bridge| {
         focused
             && play

@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/banner.png" alt="iFruit Companion" width="100%" /></h1>
+<h1 align="center"><img src="docs/images/portwatch/ifruit-portwatch-v1.1.1.webp" alt="iFruit Companion with standby, live GPS and Camera Pro screens" width="100%" /></h1>
 
 <p align="center">
   <strong>Put the in-game iFruit in your hand.</strong><br/>
@@ -139,6 +139,7 @@ Choose your PC build. Both packages embed the auto-managed relay and serve the s
 | --- | --- |
 | [PengVIn · Linux](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/ifruit-companion-pengvin-linux-x86_64.tar.gz) | Find **iFruit Companion** in the mod browser or [install the archive](docs/guide.md#pengvin). Allow network access. |
 | [Vodka · Windows or Proton](https://github.com/iggut/gta6-ifruit-companion/releases/latest/download/ifruit-companion-vodka-vise.zip) | Install the VISE plugin with your mod manager. [Switching from another phone plugin?](vodka/asi/INSTALL.md) |
+| [Suspect Native · Proton](https://github.com/DKSus17/Suspect) | Experimental support in the VISE package starting with v1.1.1. See [Suspect setup and test coverage](vodka/asi/INSTALL.md#suspect-native). |
 
 1. **Start the game.** Put both devices on the same trusted LAN or Tailscale network. If setup doesn't open automatically, visit [desktop setup](http://127.0.0.1:18767/) on your PC.
 2. **Install or use the browser.** For Android 10 or later, scan **Install Android app** and tap **Download Android APK**. To use the browser instead, choose **Pair a browser** on the PC, scan and tap **Use the web companion**.

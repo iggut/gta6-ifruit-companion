@@ -1,4 +1,4 @@
-# iFruit Companion — Android App (v1.1.0)
+# iFruit Companion — Android App (v1.1.1)
 
 Build 93 pauses background map collection on PengVIn when the PC runs low on memory. If you see a [low-memory warning](../docs/interactive-gps.md#if-the-game-stays-dark-after-leaving-the-map), close unused PC apps before leaving the game map. A second press within six seconds exits anyway.
 

@@ -37,14 +37,14 @@ pub(crate) fn input_ready(wake: bool, call: bool, gameplay: bool, held: bool, wo
 }
 
 pub(crate) struct WakeGate {
-    owns_up: AtomicBool,
+    allowed: AtomicBool,
     opened: AtomicBool,
 }
 
 impl WakeGate {
     pub(crate) const fn new() -> Self {
         Self {
-            owns_up: AtomicBool::new(false),
+            allowed: AtomicBool::new(false),
             opened: AtomicBool::new(false),
         }
     }
@@ -52,8 +52,12 @@ impl WakeGate {
     // Publish a complete sample, including empty/invalid tables, on every
     // title input update. Never carry the last good binding through a cut.
     pub(crate) fn publish(&self, bindings: UpBindings) {
-        self.owns_up
-            .store(bindings.phone && !bindings.script, Ordering::Release);
+        self.publish_direct(bindings.phone && !bindings.script);
+    }
+
+    // A runner with a dedicated phone action samples that action's permission.
+    pub(crate) fn publish_direct(&self, allowed: bool) {
+        self.allowed.store(allowed, Ordering::Release);
     }
 
     pub(crate) fn awaiting_first_open(&self) -> bool {
@@ -73,14 +77,14 @@ impl WakeGate {
         }
         if !gameplay || held || !world {
             // Polling can resume before the title updates the bindings.
-            self.owns_up.store(false, Ordering::Release);
+            self.allowed.store(false, Ordering::Release);
             return visible;
         }
         // On VISE, a call armed before the first phone screen can consume
         // both Up attempts. Withhold readiness so the client retains its
         // conditional wake. Never queue a key to replay after the call.
         visible
-            || (self.owns_up.load(Ordering::Acquire) && (!self.awaiting_first_open() || !ringing()))
+            || (self.allowed.load(Ordering::Acquire) && (!self.awaiting_first_open() || !ringing()))
     }
 }
 
